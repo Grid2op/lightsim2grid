@@ -51,6 +51,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
         return;
     }
 
+    // a row whose outer loops restart from the grid's targets starts from its set-points too,
+    // as without init_from_n_powerflow; the row's own gen_v and topology seeds come after it
+    if(row_view != nullptr && _row_restarts_outer_loops_from_solved_v(i)) _seed_vm_at_set_points(V);
     _apply_step_gen_v(i, V);
     _apply_step_topo_seed(i, V);
     _apply_step_dc_vm_reset(i, V);
@@ -656,6 +659,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // a regulating shunt a row trips is not supported under the outer loops: that row
         // is left out of the batch (after the two above, which say which rows are skipped anyway)
         _check_shunt_trips(nb_steps);
+        // ... nor a transformer a row gives parameters of its own while a loop moves its taps
+        _check_trafo_param_rows(nb_steps);
         // the storage units the contingencies trip (ContingencyAnalysis)
         _prepare_storage_trips(nb_steps);
         _check_svc_trips(nb_steps);
@@ -682,6 +687,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // ... and, where asked, the OLF-style redistribution of what each row loses (it
     // reads the per-row injections above, the masks and the generator contingencies:
     // after all of them, before the "n" solve it leaves untouched)
+    // the slack weights rows give units of their own: checked against the layout, the
+    // rows' actions and contingencies above, and the slack options
+    _check_slack_weight_rows(nb_steps);
     _prepare_slack_redistribution(nb_steps);
     // A row whose slack weights differ from the base case's (a participant it disconnects,
     // one its pre-pass saturates) zeroes a value of the Jacobian's slack column that the
