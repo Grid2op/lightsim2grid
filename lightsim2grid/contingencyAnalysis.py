@@ -73,7 +73,10 @@ class ContingencyResult:
         ``LimitViolationType.NOT_SIMULATED`` (a pre-check skipped this contingency, eg it splits
         the grid, without ever invoking the solver), ``LimitViolationType.BATCH_UNSUPPORTED`` (the batch
         does not support what it trips, see ``batch_unsupported_reason``) or
-        ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge).
+        ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge),
+        ``LimitViolationType.UNREALISTIC_STATE`` (the outer loops' realistic-voltage check rejected
+        the state, followed by one ``BUS`` entry per bus outside the band),
+        ``LimitViolationType.OUTER_LOOP_FAILED`` or ``LimitViolationType.SOLVER_FAILED``.
     """
     element_ids: List[int]  #: branch ids (lines then trafos) disconnected by this contingency
     element_names: List[str]  #: names (`env.name_line`) of the elements disconnected by this contingency
@@ -645,6 +648,14 @@ class ContingencyAnalysis(object):
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
         row whose Newton diverged, or that was never solved)."""
         return self.computer.get_outer_results()
+
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
 
     @property
     def nb_thread(self):

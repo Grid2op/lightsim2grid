@@ -4043,10 +4043,11 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
     }
     std::vector<LimitViolation> out;
     if(algo.get_error() != ErrorType::NoError){
-        // the batch's own convention for a row that did not converge
-        out.push_back(LimitViolation{ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                                     std::numeric_limits<real_type>::quiet_NaN(),
-                                     std::numeric_limits<real_type>::quiet_NaN()});
+        // the batch's own convention for a row that did not converge: one GRID entry naming
+        // the cause, and for an unrealistic state the buses it rejected
+        const OuterLoopStats stats = algo.get_outer_loop_stats();
+        batch_sweep_detail::append_solver_failure_violations(
+            algo.get_error(), &stats.unrealistic_voltages, substations_.get_bus_vn_kv(), substations_, out);
         return out;
     }
     // the grid IS the row: nothing masked, nothing disconnected "by the contingency"

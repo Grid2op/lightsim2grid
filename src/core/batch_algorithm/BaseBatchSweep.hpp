@@ -84,6 +84,8 @@ struct LS2G_API OuterRowResult
     OuterLoopStatus status = OuterLoopStatus::STABLE;
     /// the unrealistic-voltage check stopped the row (see OuterLoopStats::unrealistic_state)
     bool unrealistic_state = false;
+    /// the buses it rejected, with their voltage and the bound crossed, pu (empty otherwise)
+    std::vector<UnrealisticVoltage> unrealistic_voltages;
     /// the loop that failed, empty otherwise
     std::string failed_loop;
     int nb_outer_iterations = 0;
@@ -286,6 +288,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _converged_mask_.clear();
             _row_solve_time_.clear();
             _row_nb_iter_.clear();
+            _row_errors_.clear();
             _row_lin_stats_.clear();
             _row_J_dim_.clear();
             _row_J_nnz_.clear();
@@ -1649,6 +1652,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         IntVect get_row_nb_iter() const {
             return IntVect::Map(_row_nb_iter_.data(), static_cast<Eigen::Index>(_row_nb_iter_.size()));
         }
+        // The error the algorithm reported on each row (ErrorType::NoError for a row that
+        // converged, and for a row never handed to the solver -- converged_mask() tells the
+        // two apart): the same information as the GRID entry of get_violations(), without
+        // compute_limit_violations, and for an algorithm without outer loops too.
+        const std::vector<ErrorType> & get_row_errors() const { return _row_errors_; }
         // What the linear solver ran for each row: its counters are the row's own (what they
         // grew by during its solve), its timers and min_rgrowth_ the row's too (they cover
         // one solve). All 0 for a row never handed to the solver.
@@ -2490,6 +2498,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(i >= _row_solve_time_.size()) return;
             _row_solve_time_[i] = algo.get_computation_time();
             _row_nb_iter_[i] = algo.get_nb_iter();
+            _row_errors_[i] = algo.get_error();
             _record_row_lin_stats(i, algo, lin_before);
             _record_row_outer(i, algo);
         }
@@ -2525,6 +2534,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const OuterLoopStats stats = algo.get_outer_loop_stats();
             r.status = stats.status;
             r.unrealistic_state = stats.unrealistic_state;
+            r.unrealistic_voltages = stats.unrealistic_voltages;
             r.failed_loop = stats.failed_loop;
             r.nb_outer_iterations = stats.nb_outer_iterations;
             for(int n : stats.nr_iterations) r.nb_nr_iterations += n;
@@ -3707,17 +3717,32 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
         }
 
+        // the violations of row i, solved and not converged: why, as the algorithm said
+        // (_row_errors_, recorded with the row's solve), and for an unrealistic state the
+        // buses the outer loops rejected (see append_solver_failure_violations)
+        void _append_row_failure(size_t i, std::vector<LimitViolation> & out) const {
+            const ErrorType error = i < _row_errors_.size() ? _row_errors_[i] : ErrorType::NoError;
+            const std::vector<UnrealisticVoltage> * unrealistic =
+                i < _outer_results_.size() ? &_outer_results_[i].unrealistic_voltages : nullptr;
+            batch_sweep_detail::append_solver_failure_violations(
+                error, unrealistic, _grid_model.get_bus_vn_kv(), _grid_model.get_substations(), out);
+        }
+
         void _store_row_status(size_t i, bool conv, bool invertible, const CplxVect & V_solver){
             _converged_mask_[i] = conv ? 1 : 0;
             if(!_compute_limit_violations_) return;
             _converged[i] = conv ? 1 : 0;
             if(!conv){
-                _violations[i].push_back(LimitViolation{
-                    ViolationElementType::GRID, -1, 0,
-                    _row_is_batch_unsupported(i) ? LimitViolationType::BATCH_UNSUPPORTED :
-                    invertible ? LimitViolationType::DIVERGENCE : LimitViolationType::NOT_SIMULATED,
-                    std::numeric_limits<real_type>::quiet_NaN(),
-                    std::numeric_limits<real_type>::quiet_NaN()});
+                if(!_row_is_batch_unsupported(i) && invertible){
+                    // the solver ran: say why it failed
+                    _append_row_failure(i, _violations[i]);
+                } else {
+                    _violations[i].push_back(LimitViolation{
+                        ViolationElementType::GRID, -1, 0,
+                        _row_is_batch_unsupported(i) ? LimitViolationType::BATCH_UNSUPPORTED : LimitViolationType::NOT_SIMULATED,
+                        std::numeric_limits<real_type>::quiet_NaN(),
+                        std::numeric_limits<real_type>::quiet_NaN()});
+                }
             } else {
                 _record_row_violations_dispatch(i, V_solver, nullptr);
             }
@@ -4593,11 +4618,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _violations[i].clear();
                     if(conv){
                         _record_row_violations(i, V_solver, _row_masked_ids(i));
+                    } else if(error.empty()){
+                        // the solver ran and did not converge: why, as it said
+                        _append_row_failure(i, _violations[i]);
                     } else {
-                        // the solver ran and did not converge: DIVERGENCE; it could not run: still BATCH_UNSUPPORTED
+                        // it could not run: still BATCH_UNSUPPORTED
                         _violations[i].push_back(LimitViolation{
-                            ViolationElementType::GRID, -1, 0,
-                            error.empty() ? LimitViolationType::DIVERGENCE : LimitViolationType::BATCH_UNSUPPORTED,
+                            ViolationElementType::GRID, -1, 0, LimitViolationType::BATCH_UNSUPPORTED,
                             std::numeric_limits<real_type>::quiet_NaN(),
                             std::numeric_limits<real_type>::quiet_NaN()});
                     }
@@ -6063,6 +6090,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     const std::vector<Coeff> & coeffs_modif = ybus_policy_.li_coeffs[cont_id];
                     bool conv = false;
                     bool do_store = false;
+                    // the row was solved, and failed (its violations then say why)
+                    bool solve_failed = false;
                     LimitViolationType div_reason = LimitViolationType::NOT_SIMULATED;
 
                     // same as _run_one_step: a row whose gen_v set-points contradict
@@ -6125,7 +6154,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             for(int b : masked) if(b >= 0 && b < V.size()) V(b) = cplx_type(0., 0.);
                             do_store = true;
                         } else {
-                            div_reason = LimitViolationType::DIVERGENCE;
+                            solve_failed = true;
                         }
                     } else {
                         // a row the connectivity check skipped is never marked unsupported (see
@@ -6140,7 +6169,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _converged_mask_[cont_id] = do_store ? 1 : 0;
                     if(_compute_limit_violations_){
                         _converged[cont_id] = do_store ? 1 : 0;
-                        if(!do_store){
+                        if(solve_failed){
+                            _append_row_failure(cont_id, _violations[cont_id]);
+                        } else if(!do_store){
                             _violations[cont_id].push_back(LimitViolation{
                                 ViolationElementType::GRID, -1, 0, div_reason,
                                 std::numeric_limits<real_type>::quiet_NaN(),
@@ -6357,6 +6388,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // per-row solve statistics of the last compute(): see get_row_nb_iter
         std::vector<double> _row_solve_time_;
         std::vector<int> _row_nb_iter_;
+        std::vector<ErrorType> _row_errors_;   // see get_row_errors
         std::vector<LinearSolverStats> _row_lin_stats_;
         std::vector<int> _row_J_dim_;
         std::vector<int> _row_J_nnz_;

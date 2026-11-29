@@ -20,6 +20,7 @@
 // (isnan(...), not std::isnan(...)), and only math.h guarantees them in the global
 // namespace across compilers -- cmath only guarantees std::isnan / std::isfinite.
 #include <array>
+#include <limits>
 #include <utility>
 #include <math.h>
 #include <cmath>
@@ -33,6 +34,7 @@
 #include "TaggedIdVec.hpp"
 #include "Utils.hpp"
 #include "LimitViolation.hpp"
+#include "powerflow_algorithm/outer_loop/OuterLoopDriver.hpp"
 #include "element_container/BranchContainer.hpp"
 
 namespace ls2g {
@@ -351,6 +353,34 @@ inline void check_current_violations(
                                           LimitViolationType::CURRENT, amps2, limit2(el_idx),
                                           el_id < el_names.size() ? el_names[el_id] : std::string()});
         }
+    }
+}
+
+// appends what a solve that ran and did not converge reports: one GRID entry naming the
+// cause (violation_type_of_error of the algorithm's `error`), then, for an unrealistic state,
+// one BUS UNREALISTIC_STATE entry per bus the realistic-voltage check rejected
+// (`unrealistic`, null or empty when there is none to name), its voltage and the bound it
+// crossed converted to kV of that bus. The GRID entry always comes first, and is the row's
+// only GRID entry: a consumer that reads a row's status off it keeps working.
+inline void append_solver_failure_violations(
+    ErrorType error,
+    const std::vector<UnrealisticVoltage> * unrealistic,
+    const Eigen::Ref<const RealVect> & bus_vn_kv,
+    const SubstationContainer & subs,
+    std::vector<LimitViolation> & out)
+{
+    const LimitViolationType type = violation_type_of_error(error);
+    const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
+    out.push_back(LimitViolation{ViolationElementType::GRID, -1, 0, type, nan, nan});
+    if(type != LimitViolationType::UNREALISTIC_STATE || unrealistic == nullptr) return;
+    const std::vector<std::string> & sub_names = subs.get_sub_names();  // empty if never set
+    for(const UnrealisticVoltage & u : *unrealistic){
+        if(u.bus_id < 0 || u.bus_id >= bus_vn_kv.size()) continue;
+        const real_type vn = bus_vn_kv(u.bus_id);
+        const int sub_id = subs.sub_id_of_bus(u.bus_id);
+        const std::string sub_name = sub_id >= 0 && static_cast<size_t>(sub_id) < sub_names.size() ? sub_names[sub_id] : std::string();
+        out.push_back(LimitViolation{ViolationElementType::BUS, u.bus_id, 0, LimitViolationType::UNREALISTIC_STATE,
+                                     u.vm_pu * vn, u.limit_pu * vn, sub_name});
     }
 }
 

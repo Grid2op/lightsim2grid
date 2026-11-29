@@ -884,7 +884,8 @@ const std::string DocSolver::OuterLoopDriverParams = R"mydelimiter(
 const std::string DocSolver::OuterLoopStats = R"mydelimiter(
     What the outer loops of the last NROuter_* solve did: the final `status`
     (:class:`OuterLoopStatus`), the loop that failed if any (`failed_loop`), whether the
-    unrealistic-voltage check failed (`unrealistic_state`), the number of outer iterations
+    unrealistic-voltage check failed (`unrealistic_state`) and on which buses
+    (`unrealistic_voltages`, a list of :class:`UnrealisticVoltage`), the number of outer iterations
     and of passes, the number of times each loop changed something (`loop_iterations`, in
     the order of the list), the Newton iterations of every inner solve
     (`nr_iterations`, the first solve included) and every decision the loops took
@@ -4752,8 +4753,9 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     rel_tol)``), so a value on its limit up to rounding -- a bus held at its ``vmax`` -- is not
     a violation (``0.``: strictly beyond). A bus or a branch side without a
     limit is never reported. Returns a list of ``LimitViolation``; if the last powerflow did not
-    converge, the list holds the batch algorithms' own sentinel, one ``GRID`` / ``DIVERGENCE``
-    entry. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
+    converge, the list holds the batch algorithms' own sentinel: one ``GRID`` entry saying why
+    (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
+    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
     the limits the solution cannot physically meet.
 
 )mydelimiter";
@@ -8665,14 +8667,16 @@ const std::string DocContingencyAnalysis::ViolationElementType = R"mydelimiter(
     The kind of element on which a limit was violated: ``BUS`` (a voltage limit), ``LINE`` /
     ``TRAFO`` (a current limit), or ``GRID`` -- the whole grid / contingency rather than a
     specific element, used when the contingency itself could not be simulated at all (see
-    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE``).
+    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE`` /
+    ``UNREALISTIC_STATE`` / ``OUTER_LOOP_FAILED`` / ``SOLVER_FAILED``).
 
 )mydelimiter";
 
 const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     The kind of limit that was violated: ``LOW_VOLTAGE`` / ``HIGH_VOLTAGE`` (a bus voltage
     magnitude limit) or ``CURRENT`` (a line / transformer thermal limit) for an ordinary,
-    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED`` or ``DIVERGENCE`` for a contingency-level one (see
+    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED``, ``DIVERGENCE``,
+    ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED`` for a contingency-level one (see
     :class:`ViolationElementType`'s ``GRID``); ``LOW_Q`` / ``HIGH_Q``, ``LOW_P`` / ``HIGH_P`` and
     ``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q``, ``LOW_VOLTAGE_SVC_STANDBY`` /
     ``HIGH_VOLTAGE_SVC_STANDBY``, ``LOW_VOLTAGE_REMOTE_CONTROL`` /
@@ -8685,7 +8689,13 @@ const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     - ``BATCH_UNSUPPORTED``: the batch does not support what this contingency trips (eg a static var
       compensator with a standby automaton), so it was left out of the batch rather than failing all of it.
       ``get_batch_unsupported_reasons()`` says why.
-    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge.
+    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge (it
+      reached its iteration limit).
+    - ``UNREALISTIC_STATE``: the Newton converged, but the outer loops' realistic-voltage check
+      rejected the state. Followed by one ``BUS`` entry per bus outside the band (``value`` its
+      voltage, ``limit`` the bound crossed, in kV).
+    - ``OUTER_LOOP_FAILED``: an outer loop declared the solve failed.
+    - ``SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
 
 )mydelimiter";
 
@@ -8730,8 +8740,8 @@ const std::string DocContingencyAnalysis::value = R"mydelimiter(
     ``HIGH_VOLTAGE_SVC_STANDBY`` the voltage, in kV, of the bus the standby SVC regulates; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the voltage, in kV, of the
     remote controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the flow, in MW, the frozen
-    line's droop asks for in the direction ``side`` names); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    line's droop asks for in the direction ``side`` names; for a ``BUS`` ``UNREALISTIC_STATE`` the
+    bus' voltage, in kV); unused (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 
@@ -8741,8 +8751,8 @@ const std::string DocContingencyAnalysis::limit = R"mydelimiter(
     the standby automaton's threshold, both in kV of the regulated bus; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the realistic bound, in kV
     of the controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the limit the line is frozen
-    at, in MW); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    at, in MW; for a ``BUS`` ``UNREALISTIC_STATE`` the realistic bound it crossed, in kV); unused
+    (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 

@@ -320,10 +320,11 @@ Each ``LimitViolation`` reports:
   ``LINE`` / ``TRAFO``); unused (``-1``) for ``GRID``;
 - ``side``: ``1`` or ``2`` for ``LINE`` / ``TRAFO`` (unused, ``0``, for ``BUS`` / ``GRID``);
 - ``violation_type``: :class:`lightsim2grid.contingencyAnalysis.LimitViolationType`
-  (``LOW_VOLTAGE``, ``HIGH_VOLTAGE``, ``CURRENT``, ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED`` or
-  ``DIVERGENCE``, see below);
+  (``LOW_VOLTAGE``, ``HIGH_VOLTAGE``, ``CURRENT``, or for a contingency that did not converge
+  ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED``, ``DIVERGENCE``, ``UNREALISTIC_STATE``,
+  ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``, see below);
 - ``value`` / ``limit``: the value reached and the limit that was violated; unused (``NaN``) for
-  ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE``;
+  the ``GRID`` entries;
 - ``name``: for ``LINE`` / ``TRAFO``, the element's own name (see ``LSGrid.set_line_names`` /
   ``set_trafo_names``); for ``BUS``, the name of the *substation* the violating bus belongs to
   (see ``LSGrid.set_substation_names`` -- there is no per-bus name, only per-substation ones);
@@ -361,15 +362,29 @@ could not solve, the ``batch_unsupported_reason`` (see below).
 
         res = security_analysis.run()
 
-    Also, if a contingency does not converge, its ``limit_violations`` contains exactly one
-    ``LimitViolation`` with ``element_type == ViolationElementType.GRID`` and ``violation_type``
-    ``LimitViolationType.NOT_SIMULATED`` (a pre-check -- eg it splits the grid in multiple
-    connected components -- skipped this contingency without ever invoking the solver),
-    ``LimitViolationType.BATCH_UNSUPPORTED`` (the batch does not support what it trips, eg a static var
-    compensator with a standby automaton: ``batch_unsupported_reason`` / ``get_batch_unsupported_reasons()`` say why) or
-    ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge, eg reached
-    ``max_iter``). This is unlike a converged case with an empty ``limit_violations`` list, which
-    genuinely means no violation was found.
+    Also, if a contingency does not converge, its ``limit_violations`` starts with exactly one
+    ``LimitViolation`` with ``element_type == ViolationElementType.GRID``, whose ``violation_type``
+    says why:
+
+    - ``LimitViolationType.NOT_SIMULATED``: a pre-check -- eg it splits the grid in multiple
+      connected components -- skipped this contingency without ever invoking the solver;
+    - ``LimitViolationType.BATCH_UNSUPPORTED``: the batch does not support what it trips, eg a
+      static var compensator with a standby automaton (``batch_unsupported_reason`` /
+      ``get_batch_unsupported_reasons()`` say why);
+    - ``LimitViolationType.DIVERGENCE``: the solver ran but did not converge (it reached
+      ``max_iter``, or the outer loops their iteration cap);
+    - ``LimitViolationType.UNREALISTIC_STATE``: the Newton converged, but the outer loops'
+      realistic-voltage check rejected the state (``min_realistic_voltage`` /
+      ``max_realistic_voltage`` of the outer-loop driver parameters), as OpenLoadFlow's
+      ``UNREALISTIC_STATE``. It is followed by one ``BUS`` entry of the same type per bus outside
+      the band, ``value`` its voltage and ``limit`` the bound it crossed, in kV;
+    - ``LimitViolationType.OUTER_LOOP_FAILED``: an outer loop declared the solve failed (eg a
+      slack ``DistributedSlack`` could not share with ``fail_on_residue``);
+    - ``LimitViolationType.SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
+
+    ``get_row_errors()`` gives the algorithm's own :class:`lightsim2grid.algorithm.ErrorType` per
+    contingency, even without ``compute_limit_violations``. A converged case with an empty
+    ``limit_violations`` list genuinely means no violation was found.
 
     The pre-contingency ("n") case is different: if it does not converge, `compute` (and thus
     `run` / `run_ac` / `run_dc`) raises a ``RuntimeError`` instead, since every contingency is

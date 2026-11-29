@@ -572,6 +572,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _converged_mask_.assign(nb_steps, 0);
     _row_solve_time_.assign(nb_steps, 0.);
     _row_nb_iter_.assign(nb_steps, 0);
+    _row_errors_.assign(nb_steps, ErrorType::NoError);
     _row_lin_stats_.assign(nb_steps, LinearSolverStats());
     _row_J_dim_.assign(nb_steps, 0);
     _row_J_nnz_.assign(nb_steps, 0);
@@ -739,15 +740,15 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
             // that reads as "converged, nothing found" (ScenarioSweep has no
             // converged()/converged_n() escape hatch; a violation list is meant to
             // fully encode row status by itself, see BaseBatchSweep.hpp's note next
-            // to get_compute_limit_violations()). Stamp the same GRID/DIVERGENCE
-            // sentinel _store_row_status() already uses for a per-row divergence.
+            // to get_compute_limit_violations()). Stamp the same GRID sentinel
+            // _store_row_status() already uses for a row that did not converge.
+            // The sentinel names the cause, as a row's does (see _append_row_failure).
             if(_compute_limit_violations_){
-                const LimitViolation sentinel{
-                    ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                    std::numeric_limits<real_type>::quiet_NaN(),
-                    std::numeric_limits<real_type>::quiet_NaN()};
-                _violations_n_.push_back(sentinel);
-                for(auto & row : _violations) row.push_back(sentinel);
+                const OuterLoopStats n_stats = _algo.get_outer_loop_stats();
+                batch_sweep_detail::append_solver_failure_violations(
+                    _algo.get_error(), &n_stats.unrealistic_voltages, _grid_model.get_bus_vn_kv(),
+                    _grid_model.get_substations(), _violations_n_);
+                for(auto & row : _violations) row.insert(row.end(), _violations_n_.begin(), _violations_n_.end());
             }
             _results_stale_ = false;
             _timer_total = timer.duration();
