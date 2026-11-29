@@ -359,7 +359,44 @@ not OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSerie
         V = grid.ac_pf(V, 30, 1e-8)     # its loops start from the previous solve's
 
 It is the algorithm's setting: ``copy()`` and a pickle keep it, ``change_algorithm`` starts the new
-algorithm from its own (off).
+algorithm from its own (off), and keeps it when it selects the algorithm already in place.
+
+``resume_outer_state`` does not carry the active targets a ``DistributedSlack`` loop moved: each
+step shares the whole imbalance again, from the units' own targets. To continue from those
+targets as well, resume from a point.
+
+Resuming from a point
+^^^^^^^^^^^^^^^^^^^^^
+
+``get_outer_resume_point()`` returns where the outer loops of the last converged ``ac_pf`` ended:
+their states, the taps and sections they settled on, the active targets they moved and the
+voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
+seeded from its "n" solve (``init_from_n_powerflow``) starts from that solve. The point is used by
+that one solve and then cleared; it is immutable, so it can be kept and reused, and it can be
+taken on one grid and given to a copy of it. This is what a network cache does between two load
+flows on the same network, as OpenLoadFlow's does:
+
+.. code-block:: python
+
+    # in place: the grid itself, solved again after a change (its factorization is kept)
+    V = grid.ac_pf(V0, 30, 1e-8)
+    point = grid.get_outer_resume_point()
+    grid.change_p_load(load_id, new_p_mw)
+    grid.set_outer_resume_point(point)
+    V = grid.ac_pf(V, 30, 1e-8)
+
+    # on a copy: a grid kept unsolved, each run solving a copy of it from the previous run's point
+    run = kept.copy()
+    run.set_outer_resume_point(point)
+    V = run.ac_pf(V, 30, 1e-8)
+    point = run.get_outer_resume_point()
+
+With a ``DistributedSlack`` loop the units start from the targets the point moved them to, so only
+the imbalance added since is shared. A unit whose target was changed on the grid since starts from
+its new target: that change is the caller's. The result therefore depends on the solves before it,
+as with OpenLoadFlow's cache. The voltages are read on the solve's own buses, so the topology may
+change in between. The grid must run the same list of loops as the solve the point was taken on
+(``ac_pf`` raises otherwise).
 
 .. _outer-loops-backend:
 
@@ -627,5 +664,5 @@ Detailed API
 The classes are in :mod:`lightsim2grid.algorithm`: :class:`BaseOuterLoop`, :class:`DistributedSlack`,
 :class:`HvdcAcEmulationLimits`, :class:`VoltageMonitoring`, :class:`ReactiveLimits`,
 :class:`PhaseControl`, :class:`TransformerVoltageControl`, :class:`ShuntVoltageControl`,
-:class:`OuterLoopDriverParams`, :class:`OuterLoopStatus`, :class:`OuterLoopStats` (the full API is
-in :doc:`solvers`).
+:class:`OuterLoopDriverParams`, :class:`OuterLoopStatus`, :class:`OuterLoopStats`,
+:class:`OuterResumePoint` (the full API is in :doc:`solvers`).

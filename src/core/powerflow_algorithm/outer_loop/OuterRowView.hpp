@@ -42,10 +42,19 @@ struct OuterResumePoint
     /// the active targets a loop moved, MW, NaN elsewhere (OuterInjections' convention)
     std::vector<real_type> gen_target_p;
     std::vector<real_type> storage_target_p;
+    /// the input each of those units had in that solve (the row's target, the grid's
+    /// otherwise), MW, NaN where no loop moved it: a solve resuming from this one keeps a moved
+    /// target only for a unit whose input is still that one. A changed input is the caller's
+    /// (a redispatch made since), and it wins, as it does in OpenLoadFlow's network cache.
+    std::vector<real_type> gen_input_p;
+    std::vector<real_type> storage_input_p;
     /// the solve's voltages, solver numbering: what a resuming loop reads of the solve before
     CplxVect V;
     RealVect Va;
     RealVect Vm;
+    /// the grid bus of each solver bus of that solve: a solve whose labelling differs (a
+    /// topology changed in between) reads V on its own buses through it
+    std::vector<int> bus_grid;
 };
 
 /**
@@ -74,7 +83,8 @@ struct OuterRowView
     /// are the previous row's), not from the grid (see OuterLoopDriverParams::resume_outer_state)
     bool resume = false;
     /// with `resume`, the solve they start from instead of the algorithm's own last one: the
-    /// batch's "n" solve, for a row seeded from it (init_from_n_powerflow). Null: the last one.
+    /// batch's "n" solve, for a row seeded from it (init_from_n_powerflow), or the point a
+    /// whole-grid solve was given (LSGrid::set_outer_resume_point). Null: the last one.
     const OuterResumePoint * resume_from = nullptr;
     /// the active power the row's contingency takes out of the balance (MW, generator
     /// convention: lost generation minus lost load), at the units' row or grid targets: the

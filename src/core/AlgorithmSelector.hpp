@@ -183,6 +183,14 @@ class LS2G_API AlgorithmSelector final
         // Change solver by registry name (primary API; supports plugin solvers).
         void change_algorithm(const std::string& name);
 
+        // Whether change_algorithm(name) would keep the algorithm in place: it is that
+        // built-in one already (a plugin is made anew each time, to pick up a re-registered
+        // factory). Nothing of it is then reset -- its configuration, the state its outer
+        // loops carry from one solve to the next.
+        bool is_current(const std::string& name) const;
+        // the same for change_algorithm(type); false for AlgorithmType::Custom
+        bool is_current(const AlgorithmType& type) const;
+
         void reset() {
             get_prt_solver("reset", false)->reset();
         }

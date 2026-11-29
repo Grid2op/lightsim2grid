@@ -166,6 +166,39 @@ bool LSGrid::get_resume_outer_state() const
     return !cfg.int_params.empty() && cfg.int_params.back() != 0;
 }
 
+std::shared_ptr<const OuterResumePoint> LSGrid::get_outer_resume_point() const
+{
+    return _algo.supports_outer_loops() ? _algo.get_outer_resume_point() : nullptr;
+}
+
+void LSGrid::set_outer_resume_point(const std::shared_ptr<const OuterResumePoint> & point)
+{
+    if (point == nullptr) {
+        outer_resume_point_.reset();
+        return;
+    }
+    if (!_algo.supports_outer_loops()) {
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the AC algorithm ('" << _algo.get_name()
+             << "') runs no outer loop. Select an NROuter_* algorithm first (change_algorithm).";
+        throw std::runtime_error(exc_.str());
+    }
+    // what the solve indexes by element id without a bound (the targets it carries): a point
+    // taken on another grid would read past this one's units
+    const auto check = [](const std::vector<real_type> & v, int nb, const char * what) {
+        if (v.empty() || static_cast<int>(v.size()) == nb) return;
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the point was taken on a grid with " << v.size() << " "
+             << what << ", this one has " << nb << ". Take it on this grid, or on a copy of it.";
+        throw std::invalid_argument(exc_.str());
+    };
+    check(point->gen_target_p, generators_.nb(), "generators");
+    check(point->gen_input_p, generators_.nb(), "generators");
+    check(point->storage_target_p, storages_.nb(), "storage units");
+    check(point->storage_input_p, storages_.nb(), "storage units");
+    outer_resume_point_ = point;
+}
+
 std::vector<std::shared_ptr<BaseOuterLoop> > LSGrid::get_outer_loops() const
 {
     if (outer_loops_default_) return make_default_outer_loops(*this);
@@ -1025,6 +1058,27 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
         const std::vector<std::shared_ptr<BaseOuterLoop> > loops = get_outer_loops();
         _algo.set_outer_loops(std::vector<std::shared_ptr<const BaseOuterLoop> >(loops.begin(), loops.end()),
                               outer_driver_params_);
+    }
+
+    // a resume point (set_outer_resume_point) is for this solve only, whatever happens to it.
+    // It is handed over as a batch row seeded from its "n" solve is: a row that overrides
+    // nothing of the grid, resuming from the point. The algorithm keeps a pointer to the row,
+    // so it is detached on the way out, a throw included.
+    const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
+    outer_resume_point_.reset();
+    OuterRowView resume_row;
+    struct DetachRow {
+        AlgorithmSelector * algo = nullptr;
+        ~DetachRow() {
+            if (algo == nullptr) return;
+            try { algo->set_outer_row_view(nullptr); } catch (...) {}  // the algorithm is there: it does not throw
+        }
+    } detach_row;
+    if (resume_point != nullptr && _algo.supports_outer_loops()) {
+        resume_row.resume = true;
+        resume_row.resume_from = resume_point.get();
+        _algo.set_outer_row_view(&resume_row);
+        detach_row.algo = &_algo;
     }
 
     // start the solver

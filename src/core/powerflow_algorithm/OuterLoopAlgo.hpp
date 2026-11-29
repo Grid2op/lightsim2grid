@@ -330,6 +330,9 @@ private:
     std::vector<int> carried_ratio_tap_;
     std::vector<int> carried_sections_;
     std::vector<int> carried_bus_grid_;  // the grid bus of each solver bus of that solve
+    // the input of each unit a loop moved in that solve (OuterResumePoint::gen_input_p)
+    std::vector<real_type> carried_gen_input_p_;
+    std::vector<real_type> carried_storage_input_p_;
     bool has_carry_ = false;
     OuterInjections injections_;  // what the loops inject; kept after the solve for its results
     OuterSolveCache solve_cache_;  // what the loops share, emptied at each solve (see _context)

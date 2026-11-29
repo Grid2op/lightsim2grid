@@ -56,11 +56,27 @@ void AlgorithmSelector::change_algorithm(const AlgorithmType& type)
     change_algorithm(algo_type_to_name(type));
 }
 
+bool AlgorithmSelector::is_current(const std::string& name) const
+{
+    if (!_algo) return false;
+    const AlgorithmType type = name_to_algo_type(name);   // AlgorithmType::Custom if plugin
+    if (type != AlgorithmType::Custom) return type == _algo_type;
+    // a built-in with no AlgorithmType value (NROuter_*, NRRefactorRetry_*): by its name.
+    // Compared by type alone, as it used to be, it never matched, and re-selecting an NROuter_*
+    // algorithm reset it -- its resume_outer_state flag and the loops' carried state with it.
+    return name == _algo_name && AlgorithmRegistry::instance().is_builtin(name);
+}
+
+bool AlgorithmSelector::is_current(const AlgorithmType& type) const
+{
+    return type != AlgorithmType::Custom && is_current(algo_type_to_name(type));
+}
+
 void AlgorithmSelector::change_algorithm(const std::string& name)
 {
     AlgorithmType type = name_to_algo_type(name);   // AlgorithmType::Custom if plugin
 
-    if (type == _algo_type && type != AlgorithmType::Custom) return;
+    if (is_current(name)) return;
 
     #ifndef KLU_SOLVER_AVAILABLE
         if (type == AlgorithmType::NR_KLU ||

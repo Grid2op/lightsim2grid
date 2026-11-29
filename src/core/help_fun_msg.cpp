@@ -881,6 +881,17 @@ const std::string DocSolver::OuterLoopDriverParams = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocSolver::OuterResumePoint = R"mydelimiter(
+    Where the outer loops of a converged solve ended -- their states, the taps and sections
+    they settled on, the active targets they moved, the voltages -- for another solve to start
+    from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
+    :func:`LSGrid.set_outer_resume_point`.
+
+    Read-only and immutable: a copy is the same object. It cannot be pickled, as it holds the
+    loops' internal state.
+
+)mydelimiter";
+
 const std::string DocSolver::OuterLoopStats = R"mydelimiter(
     What the outer loops of the last NROuter_* solve did: the final `status`
     (:class:`OuterLoopStatus`), the loop that failed if any (`failed_loop`), whether the
@@ -6569,7 +6580,12 @@ const std::string DocLSGrid::set_resume_outer_state = R"mydelimiter(
     It is a setting of the algorithm, not of the grid: the ``resume_outer_state`` property of a
     standalone ``NROuter_*`` algorithm, which the grid keeps as the last integer of
     :func:`get_ac_algo_config`. It is copied and pickled with the grid's algorithm
-    configuration; :func:`change_algorithm` starts from the new algorithm's own (off).
+    configuration; :func:`change_algorithm` starts from the new algorithm's own (off), and
+    keeps it when it selects the algorithm already in place.
+
+    It does not carry the active targets a ``DistributedSlack`` loop moved: each solve shares
+    the whole imbalance again. To continue from them, resume from the grid's own last solve
+    (:func:`get_outer_resume_point` and :func:`set_outer_resume_point`).
 
     Parameters
     ----------
@@ -6586,6 +6602,68 @@ const std::string DocLSGrid::set_resume_outer_state = R"mydelimiter(
 const std::string DocLSGrid::get_resume_outer_state = R"mydelimiter(
     Get the value set by :func:`set_resume_outer_state`: ``False`` when the AC algorithm runs
     no outer loop.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_outer_resume_point = R"mydelimiter(
+    Where the outer loops of the last converged :func:`ac_pf` ended: their states (buses frozen
+    PQ, controllers held, standby SVCs switched on, hvdc regimes), the taps and sections they
+    settled on, the active targets they moved (a distributed slack) and the voltages. Hand it to
+    :func:`set_outer_resume_point`, on this grid or on a copy of it, to start a later solve
+    from there.
+
+    It is immutable: keep it, share it, use it as many times as needed. It cannot be pickled.
+
+    Returns
+    -------
+    point: :class:`OuterResumePoint` or ``None``
+        ``None`` when the last :func:`ac_pf` did not converge, when there was none, or when the
+        AC algorithm runs no outer loop.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_outer_resume_point = R"mydelimiter(
+    Start the outer loops of the **next** :func:`ac_pf` from ``point`` rather than from the
+    grid, as a batch row seeded from its "n" solve does (``init_from_n_powerflow``).
+
+    The point applies to that one :func:`ac_pf`, whether it converges or raises, and is cleared
+    afterwards. ``None`` clears it. It is not copied with the grid.
+
+    Two ways to warm-start a whole-grid solve with it:
+
+    - **in place**: change the grid, then resume from its own last solve, which also keeps the
+      factorization::
+
+          point = grid.get_outer_resume_point()
+          grid.change_p_load(load_id, new_p_mw)  # or any other change
+          grid.set_outer_resume_point(point)
+          V = grid.ac_pf(V, max_iter, tol)
+
+    - **on a copy**: keep a grid that is never solved, and solve a copy of it each time,
+      resuming from the previous run's point. What a run changes on its copy never reaches the
+      next run.
+
+    With a ``DistributedSlack`` loop, this is what continues the slack sharing: the units start
+    from the targets the point's loops moved them to, and only the new imbalance is shared.
+    :func:`set_resume_outer_state` does not carry those targets, so each solve shares the whole
+    imbalance again from the units' own targets.
+
+    A unit whose input target changed on the grid since the point was taken starts from its new
+    target: that change is the caller's. The voltages are read on this solve's buses, so a
+    topology change in between is fine.
+
+    Parameters
+    ----------
+    point: :class:`OuterResumePoint` or ``None``
+        Taken with :func:`get_outer_resume_point`, on this grid or on a copy of it. The grid
+        must run the same list of outer loops (the next :func:`ac_pf` raises otherwise).
+
+    Raises
+    ------
+    RuntimeError
+        If the AC algorithm runs no outer loop (it is not an ``NROuter_*`` one).
+    ValueError
+        If the point was taken on a grid with another number of generators or storage units.
 
 )mydelimiter";
 

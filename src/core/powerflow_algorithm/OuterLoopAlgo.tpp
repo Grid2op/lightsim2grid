@@ -92,8 +92,10 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     // where that solve left the loops; any other from the grid
     const bool resume = from != nullptr ||
                         (has_carry_ && (row_ != nullptr ? row_->resume : params_.resume_outer_state));
+    // the voltages of the solve resumed from, on this solve's buses: the same labelling for
+    // a batch row, not for a whole grid whose topology changed since that solve
+    if (resume) _relabel_carried_voltages(V);
     if (from != nullptr) _take_targets(*from);
-    else if (resume) _relabel_carried_voltages(V);
     if (resume) _apply_carried_positions();
 
     // OpenLoadFlow's isNeeded filter, then initialize, both before the first solve
@@ -231,10 +233,24 @@ bool OuterLoopAlgo<Inner>::compute_pf(
         inner_.ratio_tap(carried_ratio_tap_);
         inner_.shunt_sections(carried_sections_);
         carried_bus_grid_.clear();
+        carried_gen_input_p_.clear();
+        carried_storage_input_p_.clear();
         if (lsgrid_ptr_ != nullptr) {
-            const GlobalBusIdVect & to_me = OuterGridView(*lsgrid_ptr_, row_).id_solver_to_me();
+            const OuterGridView view(*lsgrid_ptr_, row_);
+            const GlobalBusIdVect & to_me = view.id_solver_to_me();
             carried_bus_grid_.reserve(to_me.size());
             for (std::size_t b = 0; b < to_me.size(); ++b) carried_bus_grid_.push_back(to_me[b].cast_int());
+            // the input of each unit a loop moved: read now, the row is the caller's for this
+            // solve only
+            const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
+            carried_gen_input_p_.assign(injections_.gen_target_p.size(), nan);
+            for (std::size_t g = 0; g < injections_.gen_target_p.size(); ++g) {
+                if (!std::isnan(injections_.gen_target_p[g])) carried_gen_input_p_[g] = view.gen_target_p(static_cast<int>(g));
+            }
+            carried_storage_input_p_.assign(injections_.storage_target_p.size(), nan);
+            for (std::size_t s = 0; s < injections_.storage_target_p.size(); ++s) {
+                if (!std::isnan(injections_.storage_target_p[s])) carried_storage_input_p_[s] = view.storage_target_p(static_cast<int>(s));
+            }
         }
     }
     if (solver_ok) {
@@ -429,9 +445,12 @@ std::shared_ptr<const OuterResumePoint> OuterLoopAlgo<Inner>::get_outer_resume_p
     point->sections = carried_sections_;
     point->gen_target_p = injections_.gen_target_p;
     point->storage_target_p = injections_.storage_target_p;
+    point->gen_input_p = carried_gen_input_p_;
+    point->storage_input_p = carried_storage_input_p_;
     point->V = V_;
     point->Va = Va_;
     point->Vm = Vm_;
+    point->bus_grid = carried_bus_grid_;
     return point;
 }
 
@@ -452,6 +471,7 @@ void OuterLoopAlgo<Inner>::_take_loops(const OuterResumePoint & from)
     carried_phase_tap_ = from.phase_tap;
     carried_ratio_tap_ = from.ratio_tap;
     carried_sections_ = from.sections;
+    carried_bus_grid_ = from.bus_grid;
     V_ = from.V;
     Va_ = from.Va;
     Vm_ = from.Vm;
@@ -462,17 +482,23 @@ void OuterLoopAlgo<Inner>::_take_targets(const OuterResumePoint & from)
 {
     if (lsgrid_ptr_ == nullptr) return;
     // the units start at the targets the loops moved them to there -- but where the row sets
-    // its own: that is the row's input
+    // its own, or where the unit's input is no longer the one that solve had (the caller moved
+    // it on the grid since): that is this solve's input
     const OuterGridView view(*lsgrid_ptr_, row_);
+    const auto same_input = [](const std::vector<real_type> & inputs, std::size_t id, real_type now) {
+        return id < inputs.size() && inputs[id] == now;  // NaN: none recorded, never the same
+    };
     for (std::size_t g = 0; g < from.gen_target_p.size(); ++g) {
         const int gen_id = static_cast<int>(g);
         if (std::isnan(from.gen_target_p[g]) || view.row_sets_gen_target_p(gen_id)) continue;
+        if (!same_input(from.gen_input_p, g, view.gen_target_p(gen_id))) continue;
         const int bus = view.gen_bus_solver(gen_id);
         if (bus >= 0) injections_.move_gen_target_p(view, gen_id, bus, from.gen_target_p[g]);
     }
     for (std::size_t s = 0; s < from.storage_target_p.size(); ++s) {
         const int storage_id = static_cast<int>(s);
         if (std::isnan(from.storage_target_p[s]) || view.row_sets_storage_target_p(storage_id)) continue;
+        if (!same_input(from.storage_input_p, s, view.storage_target_p(storage_id))) continue;
         const int bus = view.storage_bus_solver(storage_id);
         if (bus >= 0) injections_.move_storage_target_p(view, storage_id, bus, from.storage_target_p[s]);
     }

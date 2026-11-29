@@ -136,6 +136,14 @@ void bind_gridmodel(py::module_& m) {
              DocLSGrid::set_resume_outer_state.c_str())
         .def("get_resume_outer_state", &LSGrid::get_resume_outer_state,
              DocLSGrid::get_resume_outer_state.c_str())
+        .def("get_outer_resume_point",
+             [](const LSGrid & self){ return std::const_pointer_cast<OuterResumePoint>(self.get_outer_resume_point()); },
+             DocLSGrid::get_outer_resume_point.c_str())
+        .def("set_outer_resume_point",
+             [](LSGrid & self, const std::shared_ptr<OuterResumePoint> & point){ self.set_outer_resume_point(point); },
+             py::arg("point").none(true), DocLSGrid::set_outer_resume_point.c_str())
+        .def("has_outer_resume_point", &LSGrid::has_outer_resume_point,
+             "Whether the next ac_pf starts its outer loops from a point given by set_outer_resume_point.")
         // deprecated method
         .def("change_solver", py::overload_cast<const AlgorithmType&>(&LSGrid::change_algorithm), "DEPRECATED: use 'change_algorithm' instead")
         .def("change_solver", py::overload_cast<const std::string&>(&LSGrid::change_algorithm), "DEPRECATED: use 'change_algorithm' instead")

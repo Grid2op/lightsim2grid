@@ -269,6 +269,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the solve ignores, still made the active-power check treat the unit as sharing the slack (#317).
 - [FIXED] ``ScenarioSweep`` under outer loops: a row weighting a unit it disconnects made ``compute()``
   refuse the whole batch, and stopped that row resuming the "n" solve's loops; the weight is ignored (#318).
+- [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
+  its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
+- [FIXED] resuming outer loops from another solve: a target changed on the grid since was overwritten by
+  the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
+- [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
+  ``resume_outer_state`` and what its loops carried (#295).
 
 
 [1.3.1] 2026-11-13

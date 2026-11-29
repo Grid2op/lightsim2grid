@@ -425,7 +425,8 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
    * - ``void set_outer_row_view(const OuterRowView * row)`` (no-op)
      - What a batch row changes compared with the grid (its labelling, stranded buses, the units it disconnects
        or moves, the branches it opens), before each row's solve. ``nullptr``: the grid as it is. The caller keeps
-       it alive until the next call. Only an algorithm with loops reads it.
+       it alive until the next call. Only an algorithm with loops reads it. ``LSGrid.ac_pf`` hands one too, with
+       no override, when it was given a resume point (``set_outer_resume_point``).
    * - ``OuterLoopStats get_outer_loop_stats() const`` (empty)
      - What the last solve's loops did.
    * - ``get_outer_target_p(std::vector<real_type> & gen_p_mw, std::vector<real_type> & storage_p_mw)``,
@@ -436,7 +437,8 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
        count of each element (grid id; ``INT_MIN`` where the grid's own is kept).
    * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
      - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
-       the previous row of a ``TimeSeries``). ``nullptr`` when it did not converge.
+       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``).
+       ``nullptr`` when it did not converge.
    * - ``OuterControlLayout get_outer_control_layout() const`` (empty layout)
      - The J rows and columns of the continuous controls (phase shifters, ratio groups, shunt controllers) in the
        system the last rebuild built, for a solver that poses the same system (see the ``OuterControlLayout`` class in Python).
