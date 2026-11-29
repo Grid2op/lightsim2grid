@@ -538,6 +538,10 @@ counterparts for the DC solver) instead, which read/write a serialisable
     config.int_params = int_params  # reassign the whole list, see warning below
     env.backend.set_ac_algo_config(config)
 
+To scale the steps as OpenLoadFlow does for some pypowsybl load flow parameters, without
+editing the lists by hand, use ``set_olf_algo_config`` (see :ref:`the outer loops page
+<outer-loops-pypowsybl>`).
+
 Unlike calling ``env.backend._grid.set_ac_algo_config(...)`` directly, which is silently
 reverted on the next ``env.reset()``, going through the
 :class:`~lightsim2grid.lightSimBackend.LightSimBackend` methods above remembers the
