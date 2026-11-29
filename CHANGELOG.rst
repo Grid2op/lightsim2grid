@@ -269,6 +269,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the solve ignores, still made the active-power check treat the unit as sharing the slack (#317).
 - [FIXED] ``ScenarioSweep`` under outer loops: a row weighting a unit it disconnects made ``compute()``
   refuse the whole batch, and stopped that row resuming the "n" solve's loops; the weight is ignored (#318).
+- [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
+  reference slack (forced or picked), on their main component with another reference.
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``
+  in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
+- [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
+  ``consider_only_main_component`` left the angle reference.
 
 
 [1.3.1] 2026-11-13
