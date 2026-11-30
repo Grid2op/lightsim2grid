@@ -133,6 +133,18 @@ class TestCompareNetworkInput(unittest.TestCase):
         assert res["lines"]["0"]["stored_bus1_id"] == (bus1, bus2)
         assert "stored_bus2_id" not in res["lines"]["0"]
 
+    def test_line_status_flags(self):
+        """The two grid-level flags deciding how a branch end's status is handled
+        (`ignore_status_global`, `synch_status_both_side`) were not compared."""
+        self.grid2.set_ignore_status_global(not self.grid1.get_ignore_status_global())
+        self.grid2.set_synch_status_both_side(not self.grid1.get_synch_status_both_side())
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "grid_settings" in res
+        assert res["grid_settings"]["ignore_status_global"] == (self.grid1.get_ignore_status_global(),
+                                                                self.grid2.get_ignore_status_global())
+        assert res["grid_settings"]["synch_status_both_side"] == (self.grid1.get_synch_status_both_side(),
+                                                                  self.grid2.get_synch_status_both_side())
+
 
 if __name__ == "__main__":
     unittest.main()

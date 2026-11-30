@@ -299,6 +299,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   reported as equal.
 - [FIXED] ``compare_network_input`` compares the bus a disconnected element (or branch end) is
   reconnected on, which its ``bus_id`` does not show.
+- [IMPROVED] ``compare_network_input`` compares ``ignore_status_global`` and ``synch_status_both_side``,
+  under ``grid_settings``.
 
 
 [1.3.1] 2026-11-13

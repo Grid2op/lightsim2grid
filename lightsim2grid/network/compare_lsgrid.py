@@ -13,6 +13,13 @@ import numpy as np
 from ..lightsim2grid_cpp import LSGrid # type: ignore
 
 
+# grid-level settings, read with `LSGrid.get_<name>()`: how a branch end's status is handled
+ATTR_GRID_SETTINGS = [
+    "ignore_status_global",
+    "synch_status_both_side",
+]
+
+
 ATTR_SUBSTATIONS_INPUT = [
     "name",
     "id",
@@ -264,6 +271,16 @@ def _aux_compare(
     return res
     
         
+def _compare_grid_settings(network1: LSGrid, network2: LSGrid):
+    res = {}
+    for attr_nm in ATTR_GRID_SETTINGS:
+        val1 = getattr(network1, f"get_{attr_nm}")()
+        val2 = getattr(network2, f"get_{attr_nm}")()
+        if val1 != val2:
+            res[attr_nm] = val1, val2
+    return res
+
+
 def _compare_substations(network1: LSGrid, network2: LSGrid, tol=1e-8):
     res_sub = _aux_compare(
         network1,
@@ -414,12 +431,19 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8):
     is compared too, reported as ``stored_bus_id`` (``stored_bus1_id`` / ``stored_bus2_id``
     for a branch). SVCs are not covered: their container does not expose it.
 
+    The grid-level settings deciding how a branch end's status is handled
+    (``ignore_status_global``, ``synch_status_both_side``) are reported under
+    ``grid_settings``.
+
     .. warning::
         It does not compare the output of a powerflows: no check is done for the "results" of powerflow,
         such as "res_p_mw" for generators.
         
     """
     res = {}
+    settings = _compare_grid_settings(network1, network2)
+    if len(settings) > 0:
+        res["grid_settings"] = settings
     subs = _compare_substations(network1, network2, tol)
     if len(subs) > 0:
         res["substations"] = subs
