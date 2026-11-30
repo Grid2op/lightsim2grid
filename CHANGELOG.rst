@@ -232,6 +232,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.2] 20xx-xx-xx
 --------------------
+- [FIXED] pypowsybl: a shunt section whose conductance is unset (NaN) put a NaN active power in the
+  section table; it is 0, as in OpenLoadFlow.
 - [ADDED] ``ScenarioSweep.set_line_parameters`` / ``set_trafo_parameters``: per-row r, x, h (and a
   transformer's ratio and shift), keeping the batch's single symbolic analysis.
 - [ADDED] ``ScenarioSweep.set_gen_slack_weights`` / ``set_storage_slack_weights``: per-row
