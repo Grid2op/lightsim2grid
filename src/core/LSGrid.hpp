@@ -711,6 +711,10 @@ class LS2G_API LSGrid final
                                        const Eigen::Ref<const RealVect> & p_mw,
                                        const Eigen::Ref<const RealVect> & min_q_mvar,
                                        const Eigen::Ref<const RealVect> & max_q_mvar);
+        /// per generator, the points of its curve sorted by p (p, min q, max q), empty without one
+        [[nodiscard]] const std::vector<std::vector<std::array<real_type, 3> > > & get_gen_capability_curves() const {
+            return gen_curves_;
+        }
         /// a generator's reactive limits at `p_mw` (MVar) from its curve; false without one
         bool gen_limits_at(int gen_id, real_type p_mw, real_type & min_q, real_type & max_q) const;
         /// their derivatives with respect to `p_mw` there (MVar per MW), on the same segment;
@@ -2091,6 +2095,10 @@ class LS2G_API LSGrid final
         void change_bus_sgen_python(int sgen_id, int new_gridmodel_bus_id) {
             change_bus_sgen(sgen_id, GridModelBusId(new_gridmodel_bus_id));
         }
+        /// its active and reactive limits (MW, MVar), what init_sgens took; nothing a powerflow reads
+        void set_sgen_limits(int sgen_id, real_type min_p_mw, real_type max_p_mw, real_type min_q_mvar, real_type max_q_mvar) {
+            sgens_.set_limits(sgen_id, min_p_mw, max_p_mw, min_q_mvar, max_q_mvar);
+        }
         void change_p_sgen(int sgen_id, real_type new_p) {sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_); }
         void change_q_sgen(int sgen_id, real_type new_q) {sgens_.change_q_nothrow(sgen_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_sgen(int sgen_id) const {return sgens_.get_bus(sgen_id).cast_int();}
@@ -2142,6 +2150,9 @@ class LS2G_API LSGrid final
             hvdc_lines_.deactivate_side_2(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);
         }
+        // reconnect one converter station; the angle droop a disconnection disabled stays off
+        void reactivate_dcline_side1(int dcline_id) {hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_); }
+        void reactivate_dcline_side2(int dcline_id) {hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_); }
         void change_p_dcline(int dcline_id, real_type new_p) {hvdc_lines_.change_p(dcline_id, new_p, algo_controler_); }
         void change_v1_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_1(dcline_id, new_v_pu, algo_controler_); }
         void change_v2_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_2(dcline_id, new_v_pu, algo_controler_); }
@@ -2252,6 +2263,21 @@ class LS2G_API LSGrid final
          * Set the reactive sharing key of generator `gen_id` (NaN, 0 or a negative
          * value: no key). See GeneratorContainer::set_reactive_key.
          */
+        /**
+         * The grid bus whose voltage SVC `svc_id` regulates in VOLTAGE mode (remote voltage
+         * control); its own bus for local control.
+         */
+        void set_svc_regulated_bus(int svc_id, int bus_id) {
+            if(bus_id < 0 || bus_id >= static_cast<int>(total_bus())){
+                std::ostringstream exc_;
+                exc_ << "LSGrid::set_svc_regulated_bus: regulated bus id should be >= 0 and < ";
+                exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
+                throw std::out_of_range(exc_.str());
+            }
+            svcs_.set_regulated_bus(svc_id, bus_id, algo_controler_);
+            // an SVC in VOLTAGE mode is always the controller of a group, at its regulated bus
+            algo_controler_.ac_algo_controler().tell_voltage_control_changed();
+        }
         void set_gen_reactive_key(int gen_id, real_type key) {
             generators_.set_reactive_key(gen_id, key, algo_controler_);
         }

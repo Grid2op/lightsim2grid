@@ -311,6 +311,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
 - [FIXED] a set-point setter ignored a change from or to NaN.
 - [FIXED] ``change_bus1_dcline`` / ``change_bus2_dcline`` could not be called from Python (bound to the wrong overload).
+- [IMPROVED] ``compare_network_input(..., what="structure" | "setpoints")``; it now also compares current limits, tap
+  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits.
+- [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
+  ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
 
 
 [1.3.1] 2026-11-13

@@ -415,6 +415,23 @@ void bind_gridmodel(py::module_& m) {
              "P an outer loop moved (the ReactiveLimits loop, the results), as OpenLoadFlow reads "
              "them: interpolated, extrapolated past the ends, crossed limits being their mean. "
              "Copied with the grid and serialized.")
+        .def("get_gen_capability_curves", [](const LSGrid & self) -> py::tuple {
+                 std::vector<int> gen_id;
+                 std::vector<real_type> p_mw, min_q, max_q;
+                 const auto & curves = self.get_gen_capability_curves();
+                 for(std::size_t g = 0; g < curves.size(); ++g){
+                     for(const auto & point : curves[g]){
+                         gen_id.push_back(static_cast<int>(g));
+                         p_mw.push_back(point[0]);
+                         min_q.push_back(point[1]);
+                         max_q.push_back(point[2]);
+                     }
+                 }
+                 return py::make_tuple(py::array(py::cast(gen_id)), py::array(py::cast(p_mw)),
+                                       py::array(py::cast(min_q)), py::array(py::cast(max_q)));
+             },
+             "The capability curves set by :func:`set_gen_capability_curves`, as four arrays (generator "
+             "id, P in MW, min and max Q in MVar), sorted by generator then by P. Empty arrays: none.")
         .def("gen_limits_at", [](const LSGrid & self, int gen_id, real_type p_mw) -> py::tuple {
                  real_type lo, hi;
                  if(!self.gen_limits_at(gen_id, p_mw, lo, hi)) return py::make_tuple(py::none(), py::none());
@@ -528,8 +545,12 @@ void bind_gridmodel(py::module_& m) {
         .def("get_bus_gen", &LSGrid::get_bus_gen, DocLSGrid::get_bus_gen.c_str())
         .def("change_p_gen", &LSGrid::change_p_gen, DocLSGrid::change_p_gen.c_str())
         .def("change_p_gen_keep_slack", &LSGrid::change_p_gen_keep_slack, DocLSGrid::change_p_gen_keep_slack.c_str())
+        .def("change_q_gen", &LSGrid::change_q_gen, py::arg("gen_id"), py::arg("new_q_mvar"),
+             "The reactive set-point (MVar) of a generator, injected when it does not regulate.")
         .def("change_v_gen", &LSGrid::change_v_gen, DocLSGrid::change_v_gen.c_str())
         .def("set_gen_regulated_bus", &LSGrid::set_gen_regulated_bus, DocLSGrid::set_gen_regulated_bus.c_str())
+        .def("set_svc_regulated_bus", &LSGrid::set_svc_regulated_bus, py::arg("svc_id"), py::arg("bus_id"),
+             "The grid bus whose voltage an SVC regulates in VOLTAGE mode (its own bus: local control).")
         .def("set_gen_reactive_key", &LSGrid::set_gen_reactive_key, DocLSGrid::set_gen_reactive_key.c_str())
 
         // the remaining non-structural setters: values only `init_*` used to take, which a
@@ -646,6 +667,10 @@ void bind_gridmodel(py::module_& m) {
         .def("reactivate_sgen", &LSGrid::reactivate_sgen, DocLSGrid::reactivate_sgen.c_str())
         .def("change_bus_sgen", &LSGrid::change_bus_sgen_python, DocLSGrid::change_bus_sgen.c_str())
         .def("get_bus_sgen", &LSGrid::get_bus_sgen, DocLSGrid::get_bus_sgen.c_str())
+        .def("set_sgen_limits", &LSGrid::set_sgen_limits,
+             py::arg("sgen_id"), py::arg("min_p_mw"), py::arg("max_p_mw"), py::arg("min_q_mvar"), py::arg("max_q_mvar"),
+             "The active and reactive limits (MW, MVar) of a static generator, what init_sgens took. "
+             "Nothing a powerflow reads.")
         .def("change_p_sgen", &LSGrid::change_p_sgen, DocLSGrid::change_p_sgen.c_str())
         .def("change_q_sgen", &LSGrid::change_q_sgen, DocLSGrid::change_q_sgen.c_str())
 
@@ -661,6 +686,11 @@ void bind_gridmodel(py::module_& m) {
         .def("deactivate_dcline_side1", &LSGrid::deactivate_dcline_side1, DocLSGrid::deactivate_dcline_side1.c_str())
         .def("deactivate_dcline_side2", &LSGrid::deactivate_dcline_side2, DocLSGrid::deactivate_dcline_side2.c_str())
         .def("reactivate_dcline", &LSGrid::reactivate_dcline, DocLSGrid::reactivate_dcline.c_str())
+        .def("reactivate_dcline_side1", &LSGrid::reactivate_dcline_side1, py::arg("dcline_id"),
+             "Reconnect the converter station of side 1 of an hvdc line (see deactivate_dcline_side1); "
+             "the angle droop its disconnection disabled stays off.")
+        .def("reactivate_dcline_side2", &LSGrid::reactivate_dcline_side2, py::arg("dcline_id"),
+             "The same for side 2.")
         .def("change_p_dcline", &LSGrid::change_p_dcline, DocLSGrid::change_p_dcline.c_str())
         .def("change_v1_dcline", &LSGrid::change_v1_dcline, DocLSGrid::change_v1_dcline.c_str())
         .def("change_v2_dcline", &LSGrid::change_v2_dcline, DocLSGrid::change_v2_dcline.c_str())

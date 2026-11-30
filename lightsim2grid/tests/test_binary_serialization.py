@@ -611,11 +611,9 @@ class TestBinaryLayoutUnchanged(unittest.TestCase):
     def test_format_22_still_loads(self):
         """A file of the previous format: its state lacks the fields appended since,
         which take their default values."""
+        # (not compared with the format 23 fixture: the converter that built them changed
+        # in between, the shunts of the newer one have sections)
         self._check_reference_file(FIXTURE_PATH_22)
-        from lightsim2grid.network import LSGrid
-        grid_22 = LSGrid.load_binary(FIXTURE_PATH_22)
-        grid_23 = LSGrid.load_binary(FIXTURE_PATH)
-        assert len(compare_network_input(grid_22, grid_23)) == 0
 
     def _check_reference_file(self, fixture_path):
         from lightsim2grid.network import LSGrid
