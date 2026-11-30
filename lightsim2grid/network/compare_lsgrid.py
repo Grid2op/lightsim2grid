@@ -274,7 +274,7 @@ ATTR_DCLINE_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
     "ac_emulation_frozen",
 ]
 ATTR_DCLINE_DERIVED = [
-    # follow the converters mode and the set-point
+    # its stations' target_p_mw
     "target_p1_mw",
     "p2_mw",
 ]
@@ -309,6 +309,9 @@ ATTR_STATION_STRUCTURE = [
     "loss_factor",
 ]
 ATTR_STATION_SETPOINTS = [
+    # follows its line's converters mode and set-point, held all the same: it is not
+    # re-derived for a change below the grid's set-point tolerance
+    "target_p_mw",
     "voltage_regulator_on",
     "target_q_mvar",
     "min_q_mvar",
@@ -318,9 +321,8 @@ ATTR_STATION_SETPOINTS = [
     "can_be_pv",
 ]
 ATTR_STATION_DERIVED = [
-    # its line's set-point (target_vm1_pu / target_vm2_pu, the converters mode and p_setpoint_mw)
+    # its line's target_vm1_pu / target_vm2_pu
     "target_vm_pu",
-    "target_p_mw",
 ]
 ATTR_STATION_INPUT = ATTR_STATION_STRUCTURE + ATTR_STATION_SETPOINTS + ATTR_STATION_DERIVED
 

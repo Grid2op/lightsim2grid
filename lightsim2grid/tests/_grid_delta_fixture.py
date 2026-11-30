@@ -726,6 +726,8 @@ MUTATIONS = (
                                             lambda el, r: 0 if el.status_droop != 0 else 1, lambda el: el.droop_enabled)),
         ("dclines", "ac_emulation_frozen", _vector("get_dclines", "ac_emulation_frozen", lambda g, v: g.set_hvdc_ac_emulation_frozen(v),
                                                    lambda el, r: not el.ac_emulation_frozen, lambda el: el.droop_enabled)),
+        # a station's active target follows its line's set-point
+        ("stations", "target_p_mw", _hvdc_setpoint("p_setpoint_mw")),
     ] + [("stations", f"{field}", _station(field, side)) for side in (1, 2)
          for field in ("voltage_regulator_on", "target_q_mvar", "min_q_mvar", "max_q_mvar", "power_factor", "can_be_pv")] +
     [("stations", "reactive_range_max", _station_range(side)) for side in (1, 2)] + [

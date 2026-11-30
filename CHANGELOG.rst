@@ -315,6 +315,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits.
 - [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
   ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
+- [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
+  to the first to give the second exactly.
 
 
 [1.3.1] 2026-11-13

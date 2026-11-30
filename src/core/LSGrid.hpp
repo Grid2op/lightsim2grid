@@ -56,10 +56,16 @@
 namespace ls2g {
 
 class BinaryArchive;  // see LSGrid::read_binary_state
+struct GridDeltaAccess;  // see grid_delta/GridDelta.cpp
 
 //TODO implement a BFS check to make sure the Ymatrix is "connected" [one single component]
 class LS2G_API LSGrid final
 {
+    // GridDelta::apply writes a few fields LSGrid has no public setter for in the form it
+    // needs (a shunt's fewest sections, a disconnected station's voltage set-point, the angle
+    // droop in MW per radian, kept exactly)
+    friend struct GridDeltaAccess;
+
     public:
         using IntVectRowMaj = Eigen::Array<int, Eigen::Dynamic, Eigen::RowMajor>;
 

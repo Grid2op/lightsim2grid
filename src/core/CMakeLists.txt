@@ -342,6 +342,7 @@ add_library(lightsim2grid_core SHARED
     "${CMAKE_CURRENT_SOURCE_DIR}/SubstationContainer.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/BinaryArchive.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/VoltageControlPlan.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/grid_delta/GridDelta.cpp"
     ${SOURCES}
 )
 

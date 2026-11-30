@@ -276,6 +276,20 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         void change_v_side_2(int hvdc_id, real_type new_v_pu, DualAlgoControl & solver_control){
             side_2_.change_v(hvdc_id, new_v_pu, solver_control);
         }
+        /// the reactive set-point the station of `side` holds, whatever its type: an LCC's
+        /// follows its active power and power factor, and this writes what that gave (for a
+        /// copy of another grid's state, see GridDelta::apply)
+        void set_station_q_as_stored(int hvdc_id, int side, real_type new_q, DualAlgoControl & solver_control){
+            station_of(side, "set_station_q_as_stored").change_q_nothrow(hvdc_id, new_q, solver_control);
+        }
+        /// the same for its active target, derived from the line's set-point
+        void set_station_p_as_stored(int hvdc_id, int side, real_type new_p, DualAlgoControl & solver_control){
+            station_of(side, "set_station_p_as_stored").change_p_nothrow(hvdc_id, new_p, solver_control);
+        }
+        /// the same, for a station that may be disconnected (it keeps its set-point)
+        void change_v_side_nothrow(int hvdc_id, int side, real_type new_v_pu, DualAlgoControl & solver_control){
+            station_of(side, "change_v_side_nothrow").change_v_nothrow(hvdc_id, new_v_pu, solver_control);
+        }
 
         // ---- the IIDM parameters, as `init` takes them ------------------------------
         // Each one re-derives the station targets the way `init` does
@@ -313,6 +327,9 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         /// the droop law `p = p0 + k * (theta1 - theta2)`: p0 in MW, k in MW per DEGREE (as `init`)
         void set_droop_parameters(int hvdc_id, real_type p0_mw, real_type k_mw_per_deg,
                                   DualAlgoControl & solver_control);
+        /// the same with k in MW per radian, as it is stored (no conversion: the value is kept exactly)
+        void set_droop_parameters_rad(int hvdc_id, real_type p0_mw, real_type k_mw_per_rad,
+                                      DualAlgoControl & solver_control);
         /// the active power limits of the droop (MW, >= 0), one per direction. A line's
         /// `ac_emulation_frozen` flag is cleared when the limit of its direction moves.
         void set_droop_pmax(int hvdc_id, real_type pmax_1to2_mw, real_type pmax_2to1_mw,

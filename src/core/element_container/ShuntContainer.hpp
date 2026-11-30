@@ -130,6 +130,15 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         bool has_sections(int el) const { return !section_q_mvar_[static_cast<std::size_t>(el)].empty(); }
         int get_section_count(int el) const { return section_count_[static_cast<std::size_t>(el)]; }
         int get_max_section_count(int el) const { return static_cast<int>(section_q_mvar_[static_cast<std::size_t>(el)].size()); }
+        // the section table of set_sections (empty: no sections)
+        const std::vector<real_type> & get_section_p_mw(int el) const { return section_p_mw_[static_cast<std::size_t>(el)]; }
+        const std::vector<real_type> & get_section_q_mvar(int el) const { return section_q_mvar_[static_cast<std::size_t>(el)]; }
+        /// the fewest sections a control may leave on, clamped as set_sections clamps it; nothing a
+        /// powerflow reads
+        void set_min_section_count(int el, int min_section_count){
+            _check_in_range(el, section_count_, "ShuntContainer::set_min_section_count");
+            min_section_count_[static_cast<std::size_t>(el)] = std::max(0, std::min(min_section_count, get_max_section_count(el)));
+        }
         int get_min_section_count(int el) const { return min_section_count_[static_cast<std::size_t>(el)]; }
         bool get_section_regulating(int el) const { return regulating_[static_cast<std::size_t>(el)]; }
         real_type get_section_target_vm_pu(int el) const { return target_vm_pu_[static_cast<std::size_t>(el)]; }

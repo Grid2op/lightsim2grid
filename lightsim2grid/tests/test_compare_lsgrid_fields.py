@@ -88,14 +88,19 @@ class TestSetpointsReported(unittest.TestCase):
 class TestStructureReported(unittest.TestCase):
     """the structure fields: reported under "structure" and "all", not "setpoints" """
 
-    def _check(self, mutate, key):
+    def _check(self, mutate, key, setpoints_follow=False):
         base = build_case14_full()
         grid = base.copy()
         mutate(grid)
         res = compare_network_input(base, grid, tol=0., what="structure")
         self.assertIn(key, res)
         self.assertIn(key, compare_network_input(base, grid, tol=0.))
-        self.assertEqual(compare_network_input(base, grid, tol=0., what="setpoints"), {})
+        setpoints = compare_network_input(base, grid, tol=0., what="setpoints")
+        if setpoints_follow:
+            # a station's active target is re-derived from its line's parameters
+            self.assertEqual({nm for val in setpoints.get("dclines", {}).values() for nm in val}, {"target_p_mw"})
+        else:
+            self.assertEqual(setpoints, {})
         return res[key]
 
     def test_line_parameters(self):
@@ -127,12 +132,12 @@ class TestStructureReported(unittest.TestCase):
         def mutate(grid):
             el = grid.get_dclines()[0]
             grid.set_hvdc_dc_line_parameters(0, el.r_ohm + 1., el.nominal_v_kv + 10.)
-        self.assertIn("r_ohm", self._check(mutate, "dclines")["0"])
+        self.assertIn("r_ohm", self._check(mutate, "dclines", setpoints_follow=True)["0"])
 
     def test_loss_factors(self):
         def mutate(grid):
             grid.set_hvdc_loss_factors(0, 0.01, 0.02)
-        res = self._check(mutate, "dclines")
+        res = self._check(mutate, "dclines", setpoints_follow=True)
         self.assertTrue(any("loss_factor" in val for val in res.values()))
 
     def test_capability_curve(self):

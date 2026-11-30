@@ -1,0 +1,147 @@
+// Copyright (c) 2026, RTE (https://www.rte-france.com)
+// See AUTHORS.txt
+// This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0.
+// If a copy of the Mozilla Public License, version 2.0 was not distributed with this file,
+// you can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
+// This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
+
+#ifndef LS2G_GRID_DELTA_H
+#define LS2G_GRID_DELTA_H
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <tuple>
+#include <vector>
+
+#include "ls2g_api.hpp"
+#include "Utils.hpp"
+
+namespace ls2g {
+
+class LSGrid;
+
+/**
+ * The difference between two grids with the same elements and the same physical parameters:
+ * their statuses, buses, set-points, limits and control modes. Applied to the first grid, it
+ * gives the second, field for field:
+ *
+ *     GridDelta d = GridDelta::from_grids(g1, g2);
+ *     d.apply(g1);   // g1 now equals g2
+ *
+ * What is "structure" (the same in both grids, compared with a tolerance by `from_grids`) and
+ * what is held in a delta (compared exactly, two NaN being equal) is the split of
+ * lightsim2grid/network/compare_lsgrid.py, and docs/dev_notes/grid_delta.md lists it. Solver
+ * settings and results are neither.
+ *
+ * A delta is a header (the element count of each kind, the number of substations and of
+ * busbars per substation, both grids' line-status flags) and a list of sections, one per
+ * (element kind, field) that differs: either the value of every element of the kind (dense)
+ * or (id, value) pairs (sparse), whichever is smaller. The bus of an element's own end is
+ * stored as its busbar (a LocalBusId, its substation being structure); a bus that is not the
+ * element's own (a regulated bus, the reference slack bus) as (substation, busbar).
+ *
+ * `apply` is lazy: it checks the header and every entry against the target grid, and trusts
+ * the caller for the rest (that the target has the structure the delta was made for). It
+ * writes through the grid's own setters, so the AlgoControl flags are raised as for any
+ * other change, and a warm solver stays warm where it can.
+ */
+class LS2G_API GridDelta
+{
+    public:
+        // the element kinds, in the order of the header's counts. BUS holds the bus voltage
+        // limits (one "element" per grid bus), GRID the grid-level fields (one element).
+        enum Kind : int {LOAD = 0, GEN, SGEN, STORAGE, SHUNT, SVC, LINE, TRAFO, DCLINE, BUS, GRID};
+        static constexpr int NB_KINDS = 11;
+
+        // how a section's values are stored. BUSBAR: the busbar of the element's own end
+        // (1-based, -1 none); BUS: a (substation, busbar) pair ((-1, -1) none).
+        enum class ValueType : std::uint8_t {REAL = 0, INT = 1, BOOL = 2, BUSBAR = 3, BUS = 4};
+        // how a REAL section's values are encoded in a file; only f64 for now, a lossy one
+        // (f32, bf16) can come later without changing the layout
+        enum class RealEncoding : std::uint8_t {F64 = 0};
+
+        struct Section {
+            int kind = 0;
+            int field = 0;                  // index into the field list of the kind
+            ValueType vtype = ValueType::REAL;
+            bool dense = false;             // every element of the kind, in order, no ids
+            std::vector<int> ids;           // sparse: the elements, increasing
+            std::vector<real_type> reals;   // REAL
+            std::vector<int> ints;          // INT, BOOL, BUSBAR: one per entry; BUS: two
+
+            [[nodiscard]] std::size_t nb_entries() const;
+            bool operator==(const Section & other) const;
+        };
+
+        struct Header {
+            std::array<int, NB_KINDS> counts{};  // GRID: 1
+            int n_sub = 0;
+            int n_busbar_per_sub = 0;
+            // the line-status flags of both grids (see LSGrid::set_ignore_status_global)
+            bool ignore_status_global_1 = false;
+            bool synch_status_both_side_1 = false;
+            bool ignore_status_global_2 = false;
+            bool synch_status_both_side_2 = false;
+            bool operator==(const Header & other) const;
+        };
+
+        GridDelta() = default;
+
+        /**
+         * The delta that turns `g1` into `g2`. Throws when a grid has an element without a
+         * substation id, when the two do not have the same element counts, substations and
+         * busbars per substation, or when their structure differs by more than `tol` (names
+         * exactly). With `store_names`, the names of the elements it holds are stored too
+         * (see apply's `names_robust`), and an element without a name throws.
+         */
+        static GridDelta from_grids(const LSGrid & g1, const LSGrid & g2, real_type tol = 1e-8,
+                                    bool store_names = false);
+
+        /**
+         * Write the delta into `grid`. Everything is checked first, and nothing is written
+         * unless every check passes: the element counts, substations and busbars per
+         * substation of the header, the grid's line-status flags (equal to those of the grid
+         * the delta was made from, and the two grids' equal: a delta between grids with
+         * different flags is not supported yet), every element id and bus of every entry,
+         * and with `names_robust` the name of every element it writes (which needs a delta
+         * made with `store_names`).
+         *
+         * The fields it holds take their values in the delta, the others keep the grid's:
+         * a field one setter changes as a side effect of another (opening a converter
+         * station disables the angle droop, moving a branch end can change its global
+         * status) is written back. The grid's set-point tolerance is 0 for the duration.
+         */
+        void apply(LSGrid & grid, bool names_robust = false) const;
+
+        // ---- what it holds ------------------------------------------------------------
+        /// "<kind>_<field>" of every field a delta can hold, in their order
+        static std::vector<std::string> all_fields();
+        /// the kind names ("load", "gen", ...), by Kind
+        static const std::vector<std::string> & kind_names();
+        /// "<kind>_<field>" of each section, in their order
+        [[nodiscard]] std::vector<std::string> fields() const;
+        /// the number of values it holds, over all its sections
+        [[nodiscard]] std::size_t nb_entries() const;
+        [[nodiscard]] bool empty() const { return sections_.empty(); }
+        [[nodiscard]] const Header & header() const { return header_; }
+        [[nodiscard]] const std::vector<Section> & sections() const { return sections_; }
+        [[nodiscard]] bool has_names() const { return has_names_; }
+        bool operator==(const GridDelta & other) const;
+        bool operator!=(const GridDelta & other) const { return !(*this == other); }
+
+    private:
+        Header header_;
+        std::vector<Section> sections_;
+        // with store_names: per kind, the elements named (increasing) and their names
+        bool has_names_ = false;
+        std::array<std::vector<int>, NB_KINDS> name_ids_;
+        std::array<std::vector<std::string>, NB_KINDS> names_;
+
+        void _check_target(const LSGrid & grid, bool names_robust) const;
+};
+
+}  // namespace ls2g
+
+#endif  // LS2G_GRID_DELTA_H

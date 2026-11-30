@@ -211,6 +211,16 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
          */
         int closest_tap_position(bool phase, int el, real_type value) const;
         const TapChangers & get_tap_changers(bool phase) const { return phase ? phase_taps_ : ratio_taps_; }
+        // the neutral values the tap changers and the shift-dependent impedance apply to
+        real_type get_base_r(int el) const { return base_r_.coeff(el); }
+        real_type get_base_x(int el) const { return base_x_.coeff(el); }
+        cplx_type get_base_h1(int el) const { return base_h1_.coeff(el); }
+        cplx_type get_base_h2(int el) const { return base_h2_.coeff(el); }
+        real_type get_base_ratio(int el) const { return base_ratio_.coeff(el); }
+        // the shift-dependent impedance of set_shift_dependent_rx (empty: none)
+        bool get_shift_dependent_rx() const { return shift_dependent_rx_; }
+        const std::vector<real_type> & get_rx_corr_alpha(int el) const { return rx_corr_alpha_[static_cast<std::size_t>(el)]; }
+        const std::vector<real_type> & get_rx_corr_pct(int el) const { return rx_corr_pct_[static_cast<std::size_t>(el)]; }
 
         /**
          * The pi model coefficients (y11, y12, y21, y22, pu, the raw block of a transformer
