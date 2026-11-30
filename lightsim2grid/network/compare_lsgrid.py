@@ -17,6 +17,7 @@ from ..lightsim2grid_cpp import LSGrid # type: ignore
 ATTR_GRID_SETTINGS = [
     "ignore_status_global",
     "synch_status_both_side",
+    "setpoint_change_tol",
 ]
 
 

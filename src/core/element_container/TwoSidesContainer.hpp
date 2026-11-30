@@ -619,6 +619,12 @@ class TwoSidesContainer : public GenericContainer
         virtual void _on_deactivate(int /*el_id*/, DualAlgoControl & /*solver_control*/) {}
         virtual void _on_reactivate(int /*el_id*/, DualAlgoControl & /*solver_control*/) {}
 
+        // the sides are containers of their own, with setters (an HVDC line's stations)
+        void _on_setpoint_change_tol(real_type tol) override {
+            side_1_.set_setpoint_change_tol(tol);
+            side_2_.set_setpoint_change_tol(tol);
+        }
+
         // writable results, for a leaf that computes both ends' flows itself
         Eigen::Ref<RealVect> get_res_theta_side_1() {return side_1_.get_res_theta();}
         Eigen::Ref<RealVect> get_res_p_side_1() {return side_1_.get_res_p();}

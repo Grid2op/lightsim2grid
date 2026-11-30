@@ -176,6 +176,10 @@ void bind_gridmodel(py::module_& m) {
              py::arg("uniform"), DocLSGrid::set_uniform_voltage_start.c_str())
         .def("get_uniform_voltage_start", &LSGrid::get_uniform_voltage_start,
              DocLSGrid::get_uniform_voltage_start.c_str())
+        .def("set_setpoint_change_tol", &LSGrid::set_setpoint_change_tol,
+             py::arg("tol"), DocLSGrid::set_setpoint_change_tol.c_str())
+        .def("get_setpoint_change_tol", &LSGrid::get_setpoint_change_tol,
+             DocLSGrid::get_setpoint_change_tol.c_str())
         .def("get_group_controlled_buses",
              [](const LSGrid & self){
                  const std::set<int> buses = self.get_group_controlled_buses();

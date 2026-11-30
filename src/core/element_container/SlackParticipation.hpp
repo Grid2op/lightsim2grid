@@ -228,7 +228,7 @@ class SlackParticipation
          * is built around the split this same flag rebuilds. See
          * AlgoControl::need_recompute_voltage_control.
          */
-        void add(int el_id, real_type weight, DualAlgoControl & solver_control, const char * fun_name){
+        void add(int el_id, real_type weight, real_type change_tol, DualAlgoControl & solver_control, const char * fun_name){
             if(weight <= 0.){
                 std::ostringstream exc_;
                 exc_ << fun_name << " Cannot assign a negative (<=0) weight to the slack bus.";
@@ -236,7 +236,7 @@ class SlackParticipation
             }
             if(!slackbus_[el_id]){ solver_control.tell_slack_participate_changed(); }
             slackbus_[el_id] = true;
-            if(std::abs(weight_[el_id] - weight) > BaseConstants::_tol_equal_float){
+            if(BaseConstants::setpoint_differs(weight_[el_id], weight, change_tol)){
                 solver_control.tell_slack_weight_changed();
                 weight_[el_id] = weight;
             }
@@ -279,7 +279,8 @@ class SlackParticipation
             const real_type eps = slack_redistribution::default_eps_mw;
             if(std::isfinite(max_p_mw) && injection_mw >= max_p_mw - eps) return false;
             if(std::isfinite(min_p_mw) && injection_mw <= min_p_mw + eps) return false;
-            add(el_id, w, solver_control, fun_name);
+            // an outer loop's decision, not a setter: the grid's set-point tolerance is not concerned
+            add(el_id, w, BaseConstants::_tol_equal_float, solver_control, fun_name);
             return true;
         }
         void remove_all(){

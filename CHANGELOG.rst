@@ -307,6 +307,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   uses it to compare the bus of a disconnected SVC.
 - [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
   every converter now sets the substation of static generators, SVCs and HVDC lines.
+- [ADDED] ``LSGrid.set_setpoint_change_tol``: the smallest change a set-point setter acts on (``1e-7`` as before;
+  ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
+- [FIXED] a set-point setter ignored a change from or to NaN.
 
 
 [1.3.1] 2026-11-13

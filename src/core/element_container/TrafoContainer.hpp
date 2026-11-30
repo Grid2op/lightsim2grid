@@ -331,7 +331,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             DualAlgoControl & solver_control){
                 // el_id indexes ratio_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, ratio_, "change_ratio");
-                if(std::abs(ratio_(el_id) - new_ratio) >_tol_equal_float){
+                if(setpoint_changed(ratio_(el_id), new_ratio)){
                     ratio_(el_id) = new_ratio;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 
@@ -352,7 +352,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             DualAlgoControl & solver_control){
                 // el_id indexes shift_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, shift_, "change_shift");
-                if(std::abs(shift_(el_id) - new_shift_rad) >_tol_equal_float){
+                if(setpoint_changed(shift_(el_id), new_shift_rad)){
                     shift_(el_id) = new_shift_rad;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 

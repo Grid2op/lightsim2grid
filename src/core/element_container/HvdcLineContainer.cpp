@@ -349,7 +349,7 @@ void HvdcLineContainer::change_p(int hvdc_id, real_type new_p, DualAlgoControl &
     // off the new set-point. The same set-point written again keeps it.
     if(ac_emulation_frozen_[hvdc_id] &&
        (converters_mode_(hvdc_id) != old_mode ||
-        std::abs(p_setpoint_mw_(hvdc_id) - old_setpoint) > BaseConstants::_tol_equal_float)){
+        setpoint_changed(old_setpoint, p_setpoint_mw_(hvdc_id)))){
         ac_emulation_frozen_[hvdc_id] = false;
     }
 }

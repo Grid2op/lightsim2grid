@@ -166,7 +166,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         void change_v_nothrow(int el_id, real_type new_v_pu, DualAlgoControl & solver_control)
         {
             _check_in_range(el_id, status_, "change_v");
-            if (std::abs(target_vm_pu_(el_id) - new_v_pu) > _tol_equal_float)
+            if (setpoint_changed(target_vm_pu_(el_id), new_v_pu))
             {
                 solver_control.tell_v_changed();
                 // A setpoint is the one input of the voltage-control plan the pv/pq split does

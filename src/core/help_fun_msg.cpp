@@ -6653,6 +6653,31 @@ const std::string DocLSGrid::get_uniform_voltage_start = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_setpoint_change_tol = R"mydelimiter(
+    The smallest change the set-point setters act on (``change_p_load``, ``change_v_gen``,
+    ``change_ratio_trafo``, the weight of ``add_gen_slackbus``, ...). A new value closer than
+    this to the stored one is ignored: it is not written, and nothing is recomputed for it.
+
+    The default (``1e-7``) keeps a caller that sends every set-point at every step, as grid2op
+    does, from rebuilding the solver input on float noise. ``0.`` makes every change count,
+    which is what copying another grid's set-points exactly needs (see
+    :class:`~lightsim2grid.network.GridDelta`). A change from or to ``NaN`` always counts.
+
+    It does not change the thresholds that decide the model (a generator whose active power
+    is below ``1e-7`` is treated as off, for example). Copied with the grid and saved with it.
+
+    Parameters
+    ----------
+    tol: ``float``
+        A finite value, ``>= 0``.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_setpoint_change_tol = R"mydelimiter(
+    Get the value set by :func:`set_setpoint_change_tol` (``1e-7`` by default).
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_hold_frozen_regulators = R"mydelimiter(
     Keep, in the voltage-control group it would join, every generator an outer loop froze at a
     reactive limit and that would regulate a REMOTE bus if released -- flagged with

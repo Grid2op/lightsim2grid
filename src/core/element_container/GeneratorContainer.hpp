@@ -158,7 +158,7 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         See SlackParticipation::add for the flags this raises, and why.
         **/
         void add_slackbus(int gen_id, real_type weight, DualAlgoControl & solver_control){
-            slack_.add(gen_id, weight, solver_control, "GeneratorContainer::add_slackbus");
+            slack_.add(gen_id, weight, setpoint_change_tol_, solver_control, "GeneratorContainer::add_slackbus");
         }
         void remove_slackbus(int gen_id, DualAlgoControl & solver_control){
             slack_.remove(gen_id, solver_control);

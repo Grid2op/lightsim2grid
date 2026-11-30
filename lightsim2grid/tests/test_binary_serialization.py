@@ -574,13 +574,18 @@ class TestSerializedEnumValues(unittest.TestCase):
                          {"VSC": 0, "LCC": 1})
 
 
-# reference file saved with binary format 22 (see BINARY_FORMAT_VERSION in
+# reference file saved with binary format 23 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) + a few values it is known to contain, used by
 # TestBinaryLayoutUnchanged below. Regenerate (only after a deliberate format
 # bump) with: python -m lightsim2grid.tests.test_binary_serialization regen
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "binary_format_fixture",
-                            "case14_sandbox_format22.lsb")
+                            "case14_sandbox_format23.lsb")
+# the same grid saved with binary format 22, which this build still reads (see
+# LSGrid::read_binary_state): kept, never regenerated
+FIXTURE_PATH_22 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "binary_format_fixture",
+                               "case14_sandbox_format22.lsb")
 FIXTURE_ENV_NAME = "l2rpn_case14_sandbox"
 FIXTURE_N_SUB = 14
 FIXTURE_N_LOAD = 11
@@ -601,15 +606,27 @@ class TestBinaryLayoutUnchanged(unittest.TestCase):
     """
 
     def test_reference_file_still_loads(self):
+        self._check_reference_file(FIXTURE_PATH)
+
+    def test_format_22_still_loads(self):
+        """A file of the previous format: its state lacks the fields appended since,
+        which take their default values."""
+        self._check_reference_file(FIXTURE_PATH_22)
+        from lightsim2grid.network import LSGrid
+        grid_22 = LSGrid.load_binary(FIXTURE_PATH_22)
+        grid_23 = LSGrid.load_binary(FIXTURE_PATH)
+        assert len(compare_network_input(grid_22, grid_23)) == 0
+
+    def _check_reference_file(self, fixture_path):
         from lightsim2grid.network import LSGrid
         try:
-            grid = LSGrid.load_binary(FIXTURE_PATH)
+            grid = LSGrid.load_binary(fixture_path)
         except RuntimeError as exc:
             if "binary format" in str(exc):
                 self.fail(
                     "The committed reference file uses an older BINARY_FORMAT_VERSION. "
                     "If the format was bumped on purpose, regenerate the fixture "
-                    f"({FIXTURE_PATH}) and update the expected values next to it. "
+                    f"({fixture_path}) and update the expected values next to it. "
                     f"Original error: {exc}")
             self.fail(
                 "The committed reference file no longer loads: the binary layout "

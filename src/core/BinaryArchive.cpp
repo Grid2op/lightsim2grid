@@ -23,7 +23,8 @@ const char MAGIC[4] = {'L', 'S', 'B', '2'};
 // current one: reading an older format requires dedicated migration code
 // (the StateRes tuples are read structurally, with the current layout).
 // If such code is ever written, add the older format number here.
-const std::uint32_t SUPPORTED_BINARY_FORMATS[] = {BINARY_FORMAT_VERSION};
+// 22: LSGrid::read_binary_state reads its LSGrid state (the other types are unchanged).
+const std::uint32_t SUPPORTED_BINARY_FORMATS[] = {22, BINARY_FORMAT_VERSION};
 
 bool is_format_supported(std::uint32_t format)
 {
@@ -222,6 +223,7 @@ void BinaryArchive::check_header(const std::string & type_tag,
             << printable(file_tag) << "', not a '" << type_tag << "'.";
         throw std::runtime_error(oss.str());
     }
+    file_format_ = file_format;
 }
 
 void BinaryArchive::check_fully_consumed()

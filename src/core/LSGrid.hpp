@@ -55,6 +55,8 @@
 
 namespace ls2g {
 
+class BinaryArchive;  // see LSGrid::read_binary_state
+
 //TODO implement a BFS check to make sure the Ymatrix is "connected" [one single component]
 class LS2G_API LSGrid final
 {
@@ -139,6 +141,9 @@ class LS2G_API LSGrid final
                 std::vector<int>,
                 std::vector<double>,
                 std::vector<double>,
+                std::vector<double>,
+                // the grid-level real settings (appended in binary format 23, empty in a file of
+                // format 22 and read as the defaults): setpoint_change_tol
                 std::vector<double>
                 >;
 
@@ -183,6 +188,7 @@ class LS2G_API LSGrid final
         static const std::size_t GEN_CURVE_P_ID = 35;
         static const std::size_t GEN_CURVE_MIN_Q_ID = 36;
         static const std::size_t GEN_CURVE_MAX_Q_ID = 37;
+        static const std::size_t GRID_REAL_SETTINGS_ID = 38;
 
         LSGrid():
           timer_last_ac_pf_(0.),
@@ -193,6 +199,7 @@ class LS2G_API LSGrid final
           keep_vinit_group_controlled_(false),
           uniform_voltage_start_(false),
           hold_frozen_regulators_(false),
+          setpoint_change_tol_(BaseConstants::_tol_equal_float),
           sn_mva_(1.0),
           max_nb_bus_per_sub_(2){
             _algo.change_algorithm(AlgorithmType::NR_SparseLU);
@@ -605,6 +612,23 @@ class LS2G_API LSGrid final
          */
         void set_uniform_voltage_start(bool uniform) noexcept {uniform_voltage_start_ = uniform;}
         [[nodiscard]] bool get_uniform_voltage_start() const noexcept {return uniform_voltage_start_;}
+
+        /**
+         * The smallest change a set-point setter acts on (`change_p_load`, `change_v_gen`,
+         * `change_ratio_trafo`, `add_gen_slackbus`'s weight, ...): a new value closer than
+         * this to the stored one is not written, and raises no AlgoControl flag. The default,
+         * BaseConstants::_tol_equal_float, keeps a caller that sends every set-point at every
+         * step (grid2op) from rebuilding the solver input on float noise; 0 makes every
+         * change count, which an exact copy of another grid's set-points needs (GridDelta).
+         * A change from or to NaN always counts.
+         *
+         * Only "has this value changed" reads it: the thresholds that decide the model ("is
+         * this p zero", "is this weight zero") and the consistency checks keep
+         * _tol_equal_float. Copied with the grid, part of `get_state` / the binary format.
+         * Throws on a negative or non-finite value.
+         */
+        void set_setpoint_change_tol(real_type tol);
+        [[nodiscard]] real_type get_setpoint_change_tol() const noexcept {return setpoint_change_tol_;}
 
 
         /**
@@ -1236,6 +1260,9 @@ class LS2G_API LSGrid final
         // set_state() does not reject a cross-version load that the binary
         // format number allows
         static void fixup_binary_state(LSGrid::StateRes & state);
+        // reads a file of binary format 22 too: its state lacks the last field (the grid real
+        // settings), which stays empty and set_state reads as the defaults
+        static void read_binary_state(BinaryArchive & ar, LSGrid::StateRes & state);
 
         // algo config (scaling/refactor policy params) — also part of StateRes,
         // see LSGrid::get_state()/set_state()
@@ -3809,6 +3836,7 @@ class LS2G_API LSGrid final
         bool keep_vinit_group_controlled_;  // see set_keep_vinit_at_group_controlled_buses
         bool uniform_voltage_start_;  // see set_uniform_voltage_start
         bool hold_frozen_regulators_;  // see set_hold_frozen_regulators
+        real_type setpoint_change_tol_;  // see set_setpoint_change_tol (also held by every container)
         real_type sn_mva_;
         // An init_* / init_bus was called since the last successful check_grid() (see
         // check_grid_if_just_init). Mutable: check_grid() is const and clears it.

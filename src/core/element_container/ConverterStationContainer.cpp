@@ -132,13 +132,13 @@ void ConverterStationContainer::set_station_p(int station_id, real_type p_mw, Du
 {
     _check_in_range(station_id, status_, "set_station_p");
     _on_change_p(station_id, p_mw, solver_control);
-    if (abs(target_p_mw_(station_id) - p_mw) > _tol_equal_float) {
+    if (setpoint_changed(target_p_mw_(station_id), p_mw)) {
         target_p_mw_(station_id) = p_mw;
     }
     if(is_lcc(station_id)){
         // LCC always consumes Q = |P| * tan(acos(power_factor)) (generator sign convention)
         const real_type new_q = -abs(p_mw) * std::tan(std::acos(power_factor_(station_id)));
-        if (abs(target_q_mvar_(station_id) - new_q) > _tol_equal_float) {
+        if (setpoint_changed(target_q_mvar_(station_id), new_q)) {
             solver_control.tell_recompute_sbus();
             target_q_mvar_(station_id) = new_q;
         }
@@ -249,7 +249,7 @@ void ConverterStationContainer::fillSbus_station(Eigen::Ref<CplxVect> Sbus,
 
 void ConverterStationContainer::_on_change_p(int station_id, real_type new_p, DualAlgoControl & solver_control)
 {
-    if (abs(target_p_mw_(station_id) - new_p) > _tol_equal_float) {
+    if (setpoint_changed(target_p_mw_(station_id), new_p)) {
         solver_control.tell_recompute_sbus();
     }
     // turned off stations (p == 0) are not pv: if the active power changes,

@@ -174,14 +174,14 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         // stamps nothing in AC), so the Sbus flag is raised on the DC family alone
         void _on_change_p(int shunt_id, real_type new_p, DualAlgoControl & solver_control) override
         {
-            if(abs(target_p_mw_(shunt_id) - new_p) > _tol_equal_float){
+            if(setpoint_changed(target_p_mw_(shunt_id), new_p)){
                 solver_control.tell_recompute_ybus();
                 solver_control.dc_algo_controler().tell_recompute_sbus();
             }
         }
         void _on_change_q(int shunt_id, real_type new_q, DualAlgoControl & solver_control) override
         {
-            if(abs(target_q_mvar_(shunt_id) - new_q) > _tol_equal_float){
+            if(setpoint_changed(target_q_mvar_(shunt_id), new_q)){
                 solver_control.tell_recompute_ybus();
             }
         }

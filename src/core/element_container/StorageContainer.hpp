@@ -230,7 +230,7 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
 
         // ---- distributed slack (see SlackParticipation; LSGrid validates the ids) ----
         void add_slackbus(int storage_id, real_type weight, DualAlgoControl & solver_control){
-            slack_.add(storage_id, weight, solver_control, "StorageContainer::add_slackbus");
+            slack_.add(storage_id, weight, setpoint_change_tol_, solver_control, "StorageContainer::add_slackbus");
         }
         void remove_slackbus(int storage_id, DualAlgoControl & solver_control){
             slack_.remove(storage_id, solver_control);
