@@ -39,6 +39,33 @@ class TestCompareNetworkInput(unittest.TestCase):
     def test_same_grid(self):
         assert compare_network_input(self.grid1, self.grid2) == {}
 
+    def test_one_side_bus_compared(self):
+        """A load, a generator, a static generator, a storage unit or a shunt moved to
+        another bus was reported as no difference: their bus, status and substation were
+        never compared (only their setpoints were)."""
+        for key, getter, mover in [
+            ("loads", "get_loads", "change_bus_load"),
+            ("generators", "get_generators", "change_bus_gen"),
+            ("static_generators", "get_static_generators", "change_bus_sgen"),
+            ("storages", "get_storages", "change_bus_storage"),
+            ("shunts", "get_shunts", "change_bus_shunt"),
+        ]:
+            with self.subTest(key=key):
+                grid2 = self.grid1.copy()
+                bus1 = getattr(self.grid1, getter)()[0].bus_id
+                bus2 = self._other_bus(bus1)
+                getattr(grid2, mover)(0, bus2)
+                res = compare_network_input(self.grid1, grid2)
+                assert key in res, f"{key}: a bus change is not reported"
+                assert res[key]["0"]["bus_id"] == (bus1, bus2)
+
+    def test_one_side_status_compared(self):
+        """A load disconnected in one grid only was reported as no difference."""
+        self.grid2.deactivate_load(0)
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "loads" in res
+        assert res["loads"]["0"]["connected"] == (True, False)
+
     def test_sgen_reported_when_gens_equal(self):
         """The static generators' differences were kept only when the generators had some
         too (the result tested the generators' dict instead of the static generators')."""

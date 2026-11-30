@@ -21,6 +21,8 @@ ATTR_SUBSTATIONS_INPUT = [
 ]
 
 
+# what every one-sided element (load, generator, static generator, storage unit, shunt,
+# SVC) is compared on, on top of its own setpoints below
 ATTR_1SIDE_INPUT = [
     "id",
     "name",
@@ -28,11 +30,10 @@ ATTR_1SIDE_INPUT = [
     "pos_topo_vect",
     "connected",
     "bus_id",
-    "target_p_mw",
 ]
 
 
-ATTR_GENS_INPUT = [
+ATTR_GENS_INPUT = ATTR_1SIDE_INPUT + [
     "is_slack",
     'slack_weight',
     "voltage_regulator_on",
@@ -56,7 +57,7 @@ ATTR_GENS_INPUT = [
 ]
 
 
-ATTR_SGENS_INPUT = [
+ATTR_SGENS_INPUT = ATTR_1SIDE_INPUT + [
     "min_p_mw",
     "max_p_mw",
     "target_p_mw",
@@ -66,13 +67,13 @@ ATTR_SGENS_INPUT = [
 ]
 
 
-ATTR_LOADS_INPUT = [
+ATTR_LOADS_INPUT = ATTR_1SIDE_INPUT + [
     "target_p_mw",
     "target_q_mvar",
 ]
 
 
-ATTR_STORAGES_INPUT = [
+ATTR_STORAGES_INPUT = ATTR_1SIDE_INPUT + [
     "target_p_mw",
     "target_q_mvar",
     "is_slack",
@@ -89,7 +90,7 @@ ATTR_STORAGES_INPUT = [
 ]
 
 
-ATTR_SHUNTS_INPUT = [
+ATTR_SHUNTS_INPUT = ATTR_1SIDE_INPUT + [
     "target_p_mw",
     "target_q_mvar",
 ]
@@ -160,7 +161,7 @@ ATTR_DCLINE_INPUT = (ATTR_2SIDES_INPUT +
 )
 
 
-ATTR_SVC_INPUT = [
+ATTR_SVC_INPUT = ATTR_1SIDE_INPUT + [
     "regulation_mode",
     "target_vm_pu",
     "target_q_mvar",

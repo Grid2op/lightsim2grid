@@ -293,6 +293,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``consider_only_main_component`` left the angle reference.
 - [FIXED] ``compare_network_input``: a difference on the static generators was dropped when the
   generators had none, and an empty entry added when they had some.
+- [FIXED] ``compare_network_input`` compares the bus, status and substation of loads, generators,
+  static generators, storage units, shunts and SVCs: an element moved or disconnected went unreported.
 
 
 [1.3.1] 2026-11-13
