@@ -107,6 +107,23 @@ off, an element whose status changes still gets its busbar, a reconnection needi
 status off and the busbar on, an element stays connected or disconnected as it was, and gets the
 busbar.
 
+Saving it
+---------
+
+A delta pickles, and :func:`GridDelta.save_binary` / :func:`GridDelta.load_binary` write and read
+it in the binary format of the grids (see :doc:`binary_serialization`): the same header, format
+version and checks, under its own type, so that a delta is never read as a grid nor a grid as a
+delta. The suggested extension is ``.lsd``.
+
+.. code-block:: python
+
+    delta.save_binary("snapshot_0042.lsd")
+    delta = GridDelta.load_binary("snapshot_0042.lsd")
+
+Each section of the file carries the type of its values, and that of the encoding of its real
+values (only 64-bit floats for now), so that a lossy encoding can come later without changing
+the layout.
+
 Not supported yet
 -----------------
 

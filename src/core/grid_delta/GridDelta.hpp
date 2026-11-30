@@ -173,6 +173,12 @@ class LS2G_API GridDelta
         /// ids in range): a pickle or a file is not trusted input
         void set_state(StateRes & state);
 
+        // the binary format of the grids (BinaryArchive): the same header, format version,
+        // size checks and atomic write, under its own type tag. Suggested extension: .lsd
+        void save_binary(const std::string & path, bool atomic = true) const;
+        static GridDelta load_binary(const std::string & path);
+        static const char * binary_type_tag() { return "GridDelta"; }
+
     private:
         Header header_;
         std::vector<Section> sections_;

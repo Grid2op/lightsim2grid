@@ -18,6 +18,7 @@
 #include <stdexcept>
 
 #include "LSGrid.hpp"
+#include "BinaryArchive.hpp"
 
 namespace ls2g {
 
@@ -1375,6 +1376,16 @@ void GridDelta::set_state(StateRes & state)
     has_names_ = has_names;
     name_ids_ = res_name_ids;
     names_ = res_names;
+}
+
+void GridDelta::save_binary(const std::string & path, bool atomic) const
+{
+    save_binary_generic(*this, path, VERSION_MAJOR, VERSION_MEDIUM, VERSION_MINOR, atomic);
+}
+
+GridDelta GridDelta::load_binary(const std::string & path)
+{
+    return load_binary_generic<GridDelta>(path, VERSION_MAJOR, VERSION_MEDIUM, VERSION_MINOR);
 }
 
 // ---- switches ------------------------------------------------------------------------------

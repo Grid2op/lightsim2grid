@@ -8,6 +8,7 @@
 
 #include "binding_declarations.hpp"
 #include "pickle_helpers.hpp"
+#include "binary_helpers.hpp"
 
 #include "LSGrid.hpp"
 #include "grid_delta/GridDelta.hpp"
@@ -46,4 +47,5 @@ void bind_grid_delta(py::module_& m)
                 return res;
             }, py::arg("state"), "A delta from a state of `_get_state`, checked.");
     add_pickle(cls, "GridDeltaCPP");
+    add_binary_serialization(cls);
 }

@@ -154,6 +154,27 @@ class GridDelta:
     def __repr__(self) -> str:
         return f"GridDelta({len(self)} values in {len(self.fields())} fields)"
 
+    # ---- files -----------------------------------------------------------------------
+    def save_binary(self, path: str, atomic: bool = True) -> None:
+        """
+        Save the delta to a binary file, the format of :func:`LSGrid.save_binary` (the same
+        header, format version and checks) under its own type, so a delta is never read as a
+        grid. The suggested extension is ``.lsd``.
+
+        By default the write is atomic: an existing file is only replaced once the new one is
+        complete. See :doc:`/binary_serialization` for what such a file can and cannot travel
+        across (other machines, other lightsim2grid versions).
+        """
+        self._cpp.save_binary(path, atomic)
+
+    @classmethod
+    def load_binary(cls, path: str) -> "GridDelta":
+        """
+        A delta saved with :func:`save_binary`. Raises ``RuntimeError`` on a file of another
+        type or of an unsupported format, and on a corrupted or truncated one.
+        """
+        return cls(GridDeltaCPP.load_binary(path))
+
     # ---- pickle ----------------------------------------------------------------------
     def __getstate__(self):
         return self._cpp._get_state()

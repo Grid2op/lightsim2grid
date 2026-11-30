@@ -144,7 +144,8 @@ namespace ls2g {
 // v23: LSGrid::StateRes carries the grid-level real settings (see
 //     LSGrid::set_setpoint_change_tol). Appended. A file of format 22 still loads: its
 //     LSGrid state is this one without the last field (see LSGrid::read_binary_state), and
-//     every other type has the same layout in both.
+//     every other type has the same layout in both. Introduces the GridDelta type
+//     (GridDelta::StateRes), which no file of format 22 holds.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 23;
 
 class LS2G_API BinaryArchive
