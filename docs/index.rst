@@ -74,6 +74,7 @@ This is a work in progress at the moment
    solver_plugin
    add_linear_solver
    binary_serialization
+   grid_delta
    security
 
 

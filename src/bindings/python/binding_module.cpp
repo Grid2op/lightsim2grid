@@ -182,4 +182,5 @@ PYBIND11_MODULE(lightsim2grid_cpp, m)
     bind_gridmodel(m);
     bind_batch(m);
     bind_light_env(m);
+    bind_grid_delta(m);
 }

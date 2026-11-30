@@ -1262,6 +1262,121 @@ std::size_t GridDelta::nb_entries() const
     return res;
 }
 
+// ---- state ---------------------------------------------------------------------------------
+
+GridDelta::StateRes GridDelta::get_state() const
+{
+    std::vector<int> header(header_.counts.begin(), header_.counts.end());
+    header.push_back(header_.n_sub);
+    header.push_back(header_.n_busbar_per_sub);
+    header.push_back(header_.ignore_status_global_1 ? 1 : 0);
+    header.push_back(header_.synch_status_both_side_1 ? 1 : 0);
+    header.push_back(header_.ignore_status_global_2 ? 1 : 0);
+    header.push_back(header_.synch_status_both_side_2 ? 1 : 0);
+    header.push_back(has_names_ ? 1 : 0);
+    std::vector<std::uint8_t> vtypes, encodings;
+    std::vector<int> meta;
+    std::vector<std::vector<int> > ids, ints;
+    std::vector<std::vector<real_type> > reals;
+    for(const Section & s : sections_){
+        vtypes.push_back(static_cast<std::uint8_t>(s.vtype));
+        encodings.push_back(static_cast<std::uint8_t>(RealEncoding::F64));
+        meta.push_back(s.kind);
+        meta.push_back(s.field);
+        meta.push_back(s.dense ? 1 : 0);
+        ids.push_back(s.ids);
+        ints.push_back(s.ints);
+        reals.push_back(s.reals);
+    }
+    std::vector<std::vector<int> > name_ids(name_ids_.begin(), name_ids_.end());
+    std::vector<std::vector<std::string> > names(names_.begin(), names_.end());
+    return StateRes(1, header, vtypes, encodings, meta, ids, ints, reals, name_ids, names);
+}
+
+void GridDelta::set_state(StateRes & state)
+{
+    auto bad = [](const std::string & what){ throw_delta("set_state: " + what); };
+    if(std::get<0>(state) != 1) bad("unknown layout " + std::to_string(std::get<0>(state)) + ".");
+    const std::vector<int> & h = std::get<1>(state);
+    if(h.size() != static_cast<std::size_t>(NB_KINDS + 7)) bad("the header has the wrong size.");
+    Header header;
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        if(h[static_cast<std::size_t>(kind)] < 0) bad("a negative element count.");
+        header.counts[static_cast<std::size_t>(kind)] = h[static_cast<std::size_t>(kind)];
+    }
+    header.n_sub = h[NB_KINDS];
+    header.n_busbar_per_sub = h[NB_KINDS + 1];
+    if(header.n_sub < 0 || header.n_busbar_per_sub < 0 || header.counts[GRID] != 1 ||
+       static_cast<long long>(header.counts[BUS]) != static_cast<long long>(header.n_sub) * header.n_busbar_per_sub){
+        bad("the substations, the buses and the grid count are inconsistent.");
+    }
+    header.ignore_status_global_1 = h[NB_KINDS + 2] != 0;
+    header.synch_status_both_side_1 = h[NB_KINDS + 3] != 0;
+    header.ignore_status_global_2 = h[NB_KINDS + 4] != 0;
+    header.synch_status_both_side_2 = h[NB_KINDS + 5] != 0;
+    const bool has_names = h[NB_KINDS + 6] != 0;
+
+    const auto & vtypes = std::get<2>(state);
+    const auto & encodings = std::get<3>(state);
+    const auto & meta = std::get<4>(state);
+    const auto & ids = std::get<5>(state);
+    const auto & ints = std::get<6>(state);
+    const auto & reals = std::get<7>(state);
+    const std::size_t nb_sections = vtypes.size();
+    if(encodings.size() != nb_sections || meta.size() != 3 * nb_sections || ids.size() != nb_sections ||
+       ints.size() != nb_sections || reals.size() != nb_sections){
+        bad("the sections are inconsistent.");
+    }
+    std::vector<Section> sections(nb_sections);
+    for(std::size_t i = 0; i < nb_sections; ++i){
+        Section & s = sections[i];
+        s.kind = meta[3 * i];
+        s.field = meta[3 * i + 1];
+        s.dense = meta[3 * i + 2] != 0;
+        if(s.kind < 0 || s.kind >= NB_KINDS) bad("a section of an unknown kind.");
+        const KindDef & def = *kinds()[static_cast<std::size_t>(s.kind)];
+        if(s.field < 0 || s.field >= static_cast<int>(def.fields.size())) bad("a section of an unknown field.");
+        const FieldMeta & field = def.fields[static_cast<std::size_t>(s.field)];
+        if(vtypes[i] != static_cast<std::uint8_t>(field.vtype)) bad("the value type of " + def.name + "_" + field.name + " is wrong.");
+        if(encodings[i] != static_cast<std::uint8_t>(RealEncoding::F64)) bad("an unknown encoding (only f64 is supported).");
+        s.vtype = field.vtype;
+        s.ids = ids[i];
+        s.ints = ints[i];
+        s.reals = reals[i];
+        const std::size_t per_entry = s.vtype == VT::BUS ? 2 : 1;
+        const std::size_t n = s.vtype == VT::REAL ? s.reals.size() : s.ints.size() / per_entry;
+        if(s.vtype == VT::REAL ? !s.ints.empty() : (!s.reals.empty() || s.ints.size() % per_entry != 0)){
+            bad("the values of " + def.name + "_" + field.name + " do not match its value type.");
+        }
+        const int nb = header.counts[static_cast<std::size_t>(s.kind)];
+        if(s.dense){
+            if(!s.ids.empty() || n != static_cast<std::size_t>(nb)) bad("a dense section of the wrong size.");
+        }else{
+            if(n != s.ids.size() || n == 0) bad("a sparse section of the wrong size.");
+            for(std::size_t e = 0; e < n; ++e){
+                if(s.ids[e] < 0 || s.ids[e] >= nb || (e > 0 && s.ids[e] <= s.ids[e - 1])) bad("a sparse section with invalid ids.");
+            }
+        }
+    }
+    const auto & name_ids = std::get<8>(state);
+    const auto & names = std::get<9>(state);
+    if(name_ids.size() != static_cast<std::size_t>(NB_KINDS) || names.size() != static_cast<std::size_t>(NB_KINDS)) bad("the names are inconsistent.");
+    std::array<std::vector<int>, NB_KINDS> res_name_ids;
+    std::array<std::vector<std::string>, NB_KINDS> res_names;
+    for(std::size_t kind = 0; kind < static_cast<std::size_t>(NB_KINDS); ++kind){
+        if(name_ids[kind].size() != names[kind].size()) bad("the names are inconsistent.");
+        for(int id : name_ids[kind]) if(id < 0 || id >= header.counts[kind]) bad("a name of an element that does not exist.");
+        if(!has_names && !name_ids[kind].empty()) bad("names in a delta without names.");
+        res_name_ids[kind] = name_ids[kind];
+        res_names[kind] = names[kind];
+    }
+    header_ = header;
+    sections_ = std::move(sections);
+    has_names_ = has_names;
+    name_ids_ = res_name_ids;
+    names_ = res_names;
+}
+
 // ---- switches ------------------------------------------------------------------------------
 
 std::vector<std::string> GridDelta::switch_names()

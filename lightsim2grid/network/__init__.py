@@ -61,6 +61,9 @@ from lightsim2grid.network.from_powermodels import init_from_pfdelta as init_fro
 __all__.append("init_from_powermodels")
 __all__.append("init_from_pf_delta")
 
+from lightsim2grid.network.grid_delta import GridDelta  # noqa
+__all__.append("GridDelta")
+
 try:
     from lightsim2grid.network.compare_lsgrid import compare_lsgrid  # noqa
     __all__.append("compare_lsgrid")

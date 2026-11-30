@@ -153,6 +153,26 @@ class LS2G_API GridDelta
         bool operator==(const GridDelta & other) const;
         bool operator!=(const GridDelta & other) const { return !(*this == other); }
 
+        // ---- state, for pickle and the binary format -----------------------------------
+        // /!\ if you change this layout, bump BINARY_FORMAT_VERSION (BinaryArchive.hpp)
+        using StateRes = std::tuple<
+            int,                                     // layout of this state (1)
+            std::vector<int>,                        // header: the counts, n_sub, busbars per substation,
+                                                     // the four line-status flags, has_names
+            std::vector<std::uint8_t>,               // per section: its ValueType
+            std::vector<std::uint8_t>,               // per section: the RealEncoding of its reals (F64)
+            std::vector<int>,                        // per section: kind, field, dense
+            std::vector<std::vector<int> >,          // per section: its ids
+            std::vector<std::vector<int> >,          // per section: its ints
+            std::vector<std::vector<real_type> >,    // per section: its reals
+            std::vector<std::vector<int> >,          // per kind: the elements named
+            std::vector<std::vector<std::string> >   // per kind: their names
+            >;
+        [[nodiscard]] StateRes get_state() const;
+        /// checks the state is consistent (kinds, fields and value types of the table, sizes,
+        /// ids in range): a pickle or a file is not trusted input
+        void set_state(StateRes & state);
+
     private:
         Header header_;
         std::vector<Section> sections_;

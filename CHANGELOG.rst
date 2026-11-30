@@ -319,6 +319,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   to the first to give the second exactly.
 - [ADDED] (C++) ``GridDelta::filtered``: a delta without the fields switched off (per field, per element kind, or
   by group: ``topology``, ``status``, ``injections``, ``slack``, ``limits``).
+- [ADDED] ``lightsim2grid.network.GridDelta``: ``GridDelta.from_grids(g1, g2).apply(g1)`` gives ``g2``, with per-field
+  switches, ``copy=True``, name checks, ``==`` and pickle (doc page ``docs/grid_delta.rst``).
 
 
 [1.3.1] 2026-11-13

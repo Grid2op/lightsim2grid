@@ -1,0 +1,123 @@
+.. currentmodule:: lightsim2grid.network
+
+.. _grid_delta:
+
+GridDelta: the difference between two grids
+============================================
+
+Goal
+----
+
+Two grids with the same elements and the same physical parameters differ by their set-points,
+their topology and a few grid-level settings. A :class:`GridDelta` holds that difference, so that
+applying it to the first grid gives the second, field for field:
+
+.. code-block:: python
+
+    from lightsim2grid.network import GridDelta
+
+    delta = GridDelta.from_grids(g1, g2)
+    delta.apply(g1)                      # g1 now equals g2
+
+    g = delta.apply(g1, copy=True)       # g1 untouched, g a modified copy
+    g = delta.apply(g1, copy=True, load_p=False, topology=False)   # only part of it
+
+It is a way to keep many snapshots of one grid as one grid plus small deltas, or to describe a
+remedial action or a scenario as data that can be saved, compared and replayed.
+
+What a delta holds
+------------------
+
+A grid is split in two:
+
+- its **structure**: the elements, their ids and names, the substation each end belongs to, its
+  position in the grid2op topology vector, and the physical parameters (impedances, a
+  transformer's neutral values and tap tables, a shunt's section table, an HVDC line's losses,
+  a converter station's type, a generator's capability curve, the nominal voltages, ``sn_mva``).
+  :func:`GridDelta.from_grids` requires it to be the same in both grids, up to its ``tol``
+  argument, and names exactly;
+- everything else it is given, its **set-points**: the status and the busbar of every element
+  (of each end for a branch, including the busbar a disconnected element keeps), the active,
+  reactive and voltage set-points, the limits (reactive, active, current, bus voltage), the
+  control modes and the regulated buses, the tap positions and what they regulate, the slack
+  and its weights, the reference slack bus. A delta holds the ones that differ, compared
+  **exactly**: two NaN are equal, a NaN and a number are not.
+
+The two lists are those of :mod:`lightsim2grid.network.compare_lsgrid`, ``ATTR_*_STRUCTURE``
+and ``ATTR_*_SETPOINTS``, and ``compare_network_input(g1, g2, what="setpoints")`` reports what a
+delta between ``g1`` and ``g2`` holds. A delta never holds a result of a powerflow (``res_p_mw``
+and the like), nor the solver settings (the algorithm, the outer loops, the initial voltage,
+:func:`LSGrid.set_setpoint_change_tol`...): applying it leaves those of the target grid.
+
+A disconnected element's set-points are part of it: after ``delta.apply(g1)``, reconnecting an
+element gives the same grid as reconnecting it in ``g2``.
+
+Every element needs a substation id, the busbar of an element being stored as "busbar ``k`` of
+its substation". Every converter sets them; :func:`GridDelta.from_grids` refuses a grid that has
+an element without one.
+
+Applying it
+-----------
+
+:func:`GridDelta.apply` writes through the grid's own setters, so a solver that was warm before
+stays warm where it can, and is told what changed as for any other change. The grid's set-point
+tolerance (:func:`LSGrid.set_setpoint_change_tol`) is ``0`` while it applies, so even a change
+the setters would otherwise ignore is written.
+
+It checks, before writing anything:
+
+- that the grid has the element counts, substations and busbars per substation of the grids the
+  delta was made from, and that every element and bus the delta names exists;
+- that the grid's line-status flags (:func:`LSGrid.set_ignore_status_global`,
+  :func:`LSGrid.set_synch_status_both_side`) are those of the first grid, the two grids having
+  the same. A delta between grids with different flags is refused: what it should do is not
+  decided yet;
+- with ``names_robust=True``, that every element it writes has the name it had when the delta
+  was made (which needs a delta made with ``store_names=True``).
+
+Anything else is trusted: the delta stores no structure, which would cost much of its size and
+of its load and apply time. Applied to a grid with another structure than the one it was made
+for, it gives a grid that is neither.
+
+The fields the delta holds take its values, the others keep the grid's own: a field one setter
+changes as a side effect of another (opening a converter station disables the angle droop of
+its line, moving a branch end can change its global status) is written back.
+
+Part of a delta
+---------------
+
+:func:`GridDelta.filtered`, and the keyword arguments of :func:`GridDelta.apply`, switch some
+fields off:
+
+.. code-block:: python
+
+    delta.apply(g, load_p=False)                 # one field
+    delta.apply(g, gen=False)                    # every field of the generators
+    delta.apply(g, injections=False)             # a group
+    delta.apply(g, load=False, load_q=True)      # the most specific switch wins
+
+A switch is a field (:func:`GridDelta.all_fields`: ``load_p``, ``gen_v``, ``line_status``,
+``trafo_ratio``, ...), an element kind (``load``, ``gen``, ``sgen``, ``storage``, ``shunt``,
+``svc``, ``line``, ``trafo``, ``dcline``, ``bus``, ``grid``) or a group: ``topology`` (the busbar
+of the elements' own ends), ``status``, ``injections``, ``slack``, ``limits``
+(:func:`GridDelta.switch_fields` lists what each stands for).
+
+The status and the busbar of an element go together. With the status switched on and the busbar
+off, an element whose status changes still gets its busbar, a reconnection needing one. With the
+status off and the busbar on, an element stays connected or disconnected as it was, and gets the
+busbar.
+
+Not supported yet
+-----------------
+
+- a delta between grids with different line-status flags (``apply`` refuses it);
+- generators whose capability curves differ: a curve is structure, ``from_grids`` refuses them;
+- addressing the elements by name rather than by id (``names_robust`` only checks them).
+
+Detailed usage
+--------------
+
+.. autoclass:: lightsim2grid.network.GridDelta
+    :members:
+    :special-members: __len__
+    :no-index:
