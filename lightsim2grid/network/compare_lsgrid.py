@@ -195,6 +195,11 @@ ATTR_STATION_INPUT = [
 
 
 def __are_float_different(attr1, attr2, tol) -> bool:
+    # NaN marks a value never set: two NaN are equal, a NaN and a number are not
+    # (`abs(nan - x) > tol` alone is False, which hid the difference)
+    nan1, nan2 = np.isnan(attr1), np.isnan(attr2)
+    if nan1 or nan2:
+        return nan1 != nan2
     return np.abs(attr1 - attr2) > tol
 
 

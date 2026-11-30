@@ -82,6 +82,26 @@ class TestCompareNetworkInput(unittest.TestCase):
         assert "generators" in res
         assert "static_generators" not in res
 
+    def test_nan_against_number(self):
+        """A value left unset (NaN) in one grid and set in the other was reported as no
+        difference: `abs(nan - x) > tol` is False. Two NaN must still compare equal."""
+        # storage p limits are NaN unless set
+        assert np.isnan(self.grid1.get_storages()[0].min_p_mw)
+        assert compare_network_input(self.grid1, self.grid1.copy()) == {}  # NaN == NaN
+        self.grid2.set_storage_p_limits(np.array([-2.]), np.array([2.]))
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "storages" in res
+        assert "min_p_mw" in res["storages"]["0"]
+        assert "max_p_mw" in res["storages"]["0"]
+
+    def test_tol_zero(self):
+        """A difference below `tol` is not reported, and `tol=0.` reports any difference."""
+        # (above the setters' own threshold, below which they keep the old value)
+        self.grid2.change_p_sgen(0, 1. + 1e-6)
+        assert compare_network_input(self.grid1, self.grid2, tol=1e-5) == {}
+        res = compare_network_input(self.grid1, self.grid2, tol=0.)
+        assert "static_generators" in res
+
 
 if __name__ == "__main__":
     unittest.main()

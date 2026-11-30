@@ -295,6 +295,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   generators had none, and an empty entry added when they had some.
 - [FIXED] ``compare_network_input`` compares the bus, status and substation of loads, generators,
   static generators, storage units, shunts and SVCs: an element moved or disconnected went unreported.
+- [FIXED] ``compare_network_input``: a value left unset (NaN) in one grid and set in the other was
+  reported as equal.
 
 
 [1.3.1] 2026-11-13
