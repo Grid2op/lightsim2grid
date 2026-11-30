@@ -254,3 +254,60 @@ TEST_CASE("GridDelta: the refusals", "[grid_delta]")
         CHECK_THROWS_WITH(delta.apply(g), ContainsSubstring("line-status flags"));
     }
 }
+
+TEST_CASE("GridDelta: switches, as a filter", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.change_p_load(0, 11.);
+    g2.change_q_load(0, 3.);
+    g2.change_v_gen(2, 1.03);
+    g2.deactivate_powerline(2);
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+
+    SECTION("one field off"){
+        LSGrid g = g1;
+        delta.filtered({{"load_p", false}}).apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_loads()[0].target_q_mvar == 3.);
+        CHECK(g.get_generators()[2].target_vm_pu == 1.03);
+        CHECK_FALSE(g.get_lines()[2].connected_global);
+    }
+    SECTION("a group off"){
+        LSGrid g = g1;
+        const GridDelta part = delta.filtered({{"injections", false}});
+        part.apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_generators()[2].target_vm_pu == g1.get_generators()[2].target_vm_pu);
+        CHECK_FALSE(g.get_lines()[2].connected_global);
+        const std::vector<std::string> fields = part.fields();
+        CHECK(std::find(fields.begin(), fields.end(), "line_status") != fields.end());
+        CHECK(std::find(fields.begin(), fields.end(), "load_p") == fields.end());
+    }
+    SECTION("a field's own switch over its kind's"){
+        LSGrid g = g1;
+        delta.filtered({{"load", false}, {"load_q", true}}).apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_loads()[0].target_q_mvar == 3.);
+    }
+    SECTION("between two groups, false wins"){
+        // gen_v is an injection only: no conflict, kept off
+        const GridDelta part = delta.filtered({{"injections", false}, {"status", true}});
+        const std::vector<std::string> fields = part.fields();
+        CHECK(std::find(fields.begin(), fields.end(), "gen_v") == fields.end());
+    }
+    SECTION("everything on: the same delta"){
+        CHECK(delta.filtered({}) == delta);
+        CHECK(delta.filtered({{"topology", true}, {"load", true}}) == delta);
+    }
+    SECTION("an unknown switch"){
+        CHECK_THROWS_WITH(delta.filtered({{"load_x", false}}), ContainsSubstring("unknown switch"));
+    }
+    SECTION("the switch names"){
+        const std::vector<std::string> names = GridDelta::switch_names();
+        for(const char * name : {"load_p", "gen", "topology", "status", "injections", "slack", "limits"}){
+            CHECK(std::find(names.begin(), names.end(), name) != names.end());
+        }
+        CHECK(GridDelta::switch_fields("line").size() == 7);
+    }
+}

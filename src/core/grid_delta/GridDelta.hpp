@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -114,6 +115,27 @@ class LS2G_API GridDelta
          * status) is written back. The grid's set-point tolerance is 0 for the duration.
          */
         void apply(LSGrid & grid, bool names_robust = false) const;
+
+        // ---- partial application --------------------------------------------------------
+        /**
+         * The names a switch can take: every field (`load_p`, `line_status`, ...), every kind
+         * (`load`, `gen`, ...), and the groups `topology` (the busbars of the elements' own
+         * ends), `status` (every status), `injections`, `slack` and `limits`.
+         */
+        static std::vector<std::string> switch_names();
+        /// the fields a switch name stands for
+        static std::vector<std::string> switch_fields(const std::string & switch_name);
+        /**
+         * A copy holding only the sections whose field is switched on: every field is, unless a
+         * switch covering it says false. The most specific switch wins (a field's own over its
+         * kind's over a group's); between two groups, false wins. An unknown name throws.
+         *
+         * A status and its element's busbar are coupled: with the status on and the busbar
+         * off, the busbar of an element whose status changes is kept, a reconnection needing
+         * one. With the status off and the busbar on, an element stays as it is, connected or
+         * not, and gets the busbar (apply keeps the fields the delta does not hold).
+         */
+        GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
         // ---- what it holds ------------------------------------------------------------
         /// "<kind>_<field>" of every field a delta can hold, in their order

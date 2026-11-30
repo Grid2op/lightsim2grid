@@ -317,6 +317,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
 - [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
   to the first to give the second exactly.
+- [ADDED] (C++) ``GridDelta::filtered``: a delta without the fields switched off (per field, per element kind, or
+  by group: ``topology``, ``status``, ``injections``, ``slack``, ``limits``).
 
 
 [1.3.1] 2026-11-13

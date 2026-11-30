@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -1111,6 +1112,53 @@ int element_of(const GridDelta::Section & s, std::size_t entry)
     return s.dense ? static_cast<int>(entry) : s.ids[entry];
 }
 
+bool is_status(const FieldMeta & field)
+{
+    return field.name == "status" || field.name == "status1" || field.name == "status2";
+}
+
+// the groups of switches, and the fields ("<kind>_<field>") each covers
+const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_groups()
+{
+    static const std::vector<std::pair<std::string, std::vector<std::string> > > res = [](){
+        std::vector<std::string> topology, status;
+        for(const auto & kind : kinds()){
+            for(const auto & field : kind->fields){
+                if(field.vtype == VT::BUSBAR) topology.push_back(kind->name + "_" + field.name);
+                if(is_status(field)) status.push_back(kind->name + "_" + field.name);
+            }
+        }
+        const std::vector<std::string> injections = {
+            "load_p", "load_q", "sgen_p", "sgen_q", "gen_p", "gen_q", "gen_v", "storage_p", "storage_q", "storage_v",
+            "shunt_p", "shunt_q", "shunt_section_count", "svc_v", "svc_q", "dcline_converters_mode", "dcline_p_setpoint",
+            "dcline_v1", "dcline_v2", "dcline_station1_p", "dcline_station2_p", "dcline_station1_q", "dcline_station2_q"};
+        const std::vector<std::string> slack = {
+            "gen_is_slack", "gen_slack_weight", "gen_can_participate_slack_weight", "gen_can_participate_slack_overshoot",
+            "storage_is_slack", "storage_slack_weight", "storage_can_participate_slack_weight",
+            "storage_can_participate_slack_overshoot", "grid_reference_slack_bus"};
+        const std::vector<std::string> limits = {
+            "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
+            "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",
+            "shunt_min_section_count", "svc_b_min", "svc_b_max", "line_limit1", "line_limit2", "trafo_limit1", "trafo_limit2",
+            "dcline_pmax_1to2", "dcline_pmax_2to1", "dcline_station1_min_q", "dcline_station1_max_q", "dcline_station2_min_q",
+            "dcline_station2_max_q", "dcline_station1_reactive_range_max", "dcline_station2_reactive_range_max",
+            "bus_vmin", "bus_vmax"};
+        std::vector<std::pair<std::string, std::vector<std::string> > > tmp = {
+            {"topology", topology}, {"status", status}, {"injections", injections}, {"slack", slack}, {"limits", limits}};
+        // a group names fields that exist
+        const std::vector<std::string> fields = GridDelta::all_fields();
+        for(const auto & group : tmp){
+            for(const auto & name : group.second){
+                if(std::find(fields.begin(), fields.end(), name) == fields.end()){
+                    throw std::logic_error("GridDelta: the group '" + group.first + "' names an unknown field '" + name + "'");
+                }
+            }
+        }
+        return tmp;
+    }();
+    return res;
+}
+
 [[noreturn]] void throw_delta(const std::string & what)
 {
     throw std::runtime_error("GridDelta: " + what);
@@ -1214,6 +1262,108 @@ std::size_t GridDelta::nb_entries() const
     return res;
 }
 
+// ---- switches ------------------------------------------------------------------------------
+
+std::vector<std::string> GridDelta::switch_names()
+{
+    std::vector<std::string> res = all_fields();
+    for(const auto & kind : kinds()) res.push_back(kind->name);
+    for(const auto & group : switch_groups()) res.push_back(group.first);
+    return res;
+}
+
+std::vector<std::string> GridDelta::switch_fields(const std::string & switch_name)
+{
+    for(const auto & kind : kinds()){
+        if(kind->name == switch_name){
+            std::vector<std::string> res;
+            for(const auto & field : kind->fields) res.push_back(kind->name + "_" + field.name);
+            return res;
+        }
+        for(const auto & field : kind->fields){
+            if(kind->name + "_" + field.name == switch_name) return {switch_name};
+        }
+    }
+    for(const auto & group : switch_groups()){
+        if(group.first == switch_name) return group.second;
+    }
+    throw std::invalid_argument("GridDelta: unknown switch '" + switch_name + "' (see GridDelta.switch_names()).");
+}
+
+GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) const
+{
+    const std::vector<std::string> fields = all_fields();
+    // the field index of the first field of each kind, in all_fields()
+    std::array<int, NB_KINDS> offset{};
+    {
+        int count = 0;
+        for(std::size_t kind = 0; kind < kinds().size(); ++kind){
+            offset[kind] = count;
+            count += static_cast<int>(kinds()[kind]->fields.size());
+        }
+    }
+    // each field's state, and how specific the switch that set it was (0: none, on)
+    std::vector<bool> on(fields.size(), true);
+    std::vector<int> level(fields.size(), 0);
+    for(const auto & sw : switches){
+        int sw_level = 1;  // a group
+        if(std::find(fields.begin(), fields.end(), sw.first) != fields.end()) sw_level = 3;
+        else if(std::find(kind_names().begin(), kind_names().end(), sw.first) != kind_names().end()) sw_level = 2;
+        for(const auto & name : switch_fields(sw.first)){
+            const std::size_t f = static_cast<std::size_t>(std::find(fields.begin(), fields.end(), name) - fields.begin());
+            if(sw_level > level[f]){ level[f] = sw_level; on[f] = sw.second; }
+            else if(sw_level == level[f]) on[f] = on[f] && sw.second;
+        }
+    }
+    auto is_on = [&](const Section & s){ return on[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)]; };
+
+    // the elements whose status changes and is kept, per kind
+    std::array<std::set<int>, NB_KINDS> status_ids;
+    for(const Section & s : sections_){
+        const KindDef & def = *kinds()[static_cast<std::size_t>(s.kind)];
+        if(!is_status(def.fields[static_cast<std::size_t>(s.field)]) || !is_on(s)) continue;
+        status_ids[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
+    }
+
+    GridDelta res;
+    res.header_ = header_;
+    res.has_names_ = has_names_;
+    for(const Section & s : sections_){
+        if(is_on(s)){
+            res.sections_.push_back(s);
+            continue;
+        }
+        // a busbar switched off: kept for the elements whose status changes
+        const std::set<int> & keep = status_ids[static_cast<std::size_t>(s.kind)];
+        if(s.vtype != VT::BUSBAR || keep.empty()) continue;
+        Section part;
+        part.kind = s.kind;
+        part.field = s.field;
+        part.vtype = s.vtype;
+        for(std::size_t e = 0; e < s.ids.size(); ++e){
+            if(keep.count(s.ids[e]) == 0) continue;
+            part.ids.push_back(s.ids[e]);
+            part.ints.push_back(s.ints[e]);
+        }
+        if(!part.ids.empty()) res.sections_.push_back(std::move(part));
+    }
+    // the names of the elements it still writes
+    if(has_names_){
+        std::array<std::set<int>, NB_KINDS> touched;
+        for(const Section & s : res.sections_){
+            for(std::size_t e = 0; e < s.nb_entries(); ++e) touched[static_cast<std::size_t>(s.kind)].insert(element_of(s, e));
+        }
+        for(std::size_t kind = 0; kind < kinds().size(); ++kind){
+            for(std::size_t k = 0; k < name_ids_[kind].size(); ++k){
+                if(touched[kind].count(name_ids_[kind][k]) == 0) continue;
+                res.name_ids_[kind].push_back(name_ids_[kind][k]);
+                res.names_[kind].push_back(names_[kind][k]);
+            }
+        }
+    }
+    return res;
+}
+
 // ---- from_grids ----------------------------------------------------------------------------
 
 GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type tol, bool store_names)
@@ -1303,7 +1453,10 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
             s.field = static_cast<int>(f);
             s.vtype = vtype;
             const std::size_t vsize = value_size(vtype);
-            s.dense = ids.size() * (sizeof(std::int32_t) + vsize) >= static_cast<std::size_t>(nb) * vsize;
+            // a status or an own busbar is always sparse: filtered() needs to know which
+            // elements change (see the coupling of the two there)
+            const bool keep_sparse = vtype == VT::BUSBAR || is_status(def.fields[f]);
+            s.dense = !keep_sparse && ids.size() * (sizeof(std::int32_t) + vsize) >= static_cast<std::size_t>(nb) * vsize;
             if(s.dense){
                 for(int id = 0; id < nb; ++id) push_cell(s, rows2[static_cast<std::size_t>(id)][f]);
                 std::fill(touched.begin(), touched.end(), true);
