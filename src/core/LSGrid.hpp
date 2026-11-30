@@ -310,7 +310,8 @@ class LS2G_API LSGrid final
          * the stranded generators / static generators, minus the stranded loads /
          * storage units / shunts) is shared on the remaining slack units OLF-style,
          * with their [min_p, max_p] bounds: see redistribute_active_power. The report
-         * says what was lost and what was done with it.
+         * says what was lost and what was done with it, and which bus holds the angle
+         * reference afterwards (ref_slack_bus, ref_slack_moved).
          */
         slack_redistribution::Report consider_only_main_component(bool redistribute_slack = true);
         /**
@@ -1112,11 +1113,16 @@ class LS2G_API LSGrid final
          * the two can never drift apart. Returns an ALL-ZERO vector when no participant
          * is left -- there is no meaningful normalisation then, and it is the caller's
          * business to decide what to do about it.
+         *
+         * `gen_weights` / `storage_weights` (nullable): the raw weights that state gives
+         * some units instead of their own (a ScenarioSweep row, see SlackWeightOverride).
          */
         [[nodiscard]] RealVect get_slack_weights_solver_without(size_t nb_bus_solver,
                                                                 const SolverBusIdVect & id_me_to_solver,
                                                                 const std::vector<bool> & gen_off,
-                                                                const std::vector<bool> & storage_off = std::vector<bool>()) const;
+                                                                const std::vector<bool> & storage_off = std::vector<bool>(),
+                                                                const SlackWeightOverride * gen_weights = nullptr,
+                                                                const SlackWeightOverride * storage_weights = nullptr) const;
 
         /**
          * The active and reactive output of every generator (MW, MVAr) at a state the
@@ -1149,6 +1155,10 @@ class LS2G_API LSGrid final
          * targets the state's outer loops moved (an NROuter_* algorithm's
          * get_outer_target_p), which a unit's reactive limits and a non-regulating unit's
          * target Q follow, as compute_results reads them.
+         *
+         * `gen_weights` / `storage_weights` (nullable): the raw slack weights that state
+         * gives some units instead of their own (see get_slack_weights_solver_without):
+         * a bus' share is split with them.
          */
         /**
          * Each generator's share of the distributed slack (one per generator, summing to 1
@@ -1175,7 +1185,9 @@ class LS2G_API LSGrid final
                                RealVect & p_mw,
                                RealVect & q_mvar,
                                const std::vector<std::pair<int, int> > & gen_placed = std::vector<std::pair<int, int> >(),
-                               const std::vector<real_type> & outer_gen_target_p = std::vector<real_type>()) const;
+                               const std::vector<real_type> & outer_gen_target_p = std::vector<real_type>(),
+                               const SlackWeightOverride * gen_weights = nullptr,
+                               const SlackWeightOverride * storage_weights = nullptr) const;
 
         //pickle
         LSGrid::StateRes get_state() const ;
@@ -2018,8 +2030,9 @@ class LS2G_API LSGrid final
         /// the sections of shunt `shunt_id`, see ShuntContainer::set_sections
         void set_shunt_sections(int shunt_id, int section_count,
                                 const std::vector<real_type> & p_mw,
-                                const std::vector<real_type> & q_mvar){
-            shunts_.set_sections(shunt_id, section_count, p_mw, q_mvar, algo_controler_);
+                                const std::vector<real_type> & q_mvar,
+                                int min_section_count = 0){
+            shunts_.set_sections(shunt_id, section_count, p_mw, q_mvar, algo_controler_, min_section_count);
         }
         /// the voltage they regulate, see ShuntContainer::set_section_regulation. Read by the
         /// ShuntVoltageControl outer loop.
@@ -3192,15 +3205,22 @@ class LS2G_API LSGrid final
         // units' not already in
         [[nodiscard]] GlobalBusIdVect _slack_bus_id_me() const;
         // the raw (un-normalised) slack weight per solver bus, every participant of both
-        // families summed; `gen_off` / `storage_off` (nullable) take units out as if disconnected
+        // families summed; `gen_off` / `storage_off` (nullable) take units out as if
+        // disconnected, `gen_weights` / `storage_weights` (nullable) give some theirs
         [[nodiscard]] RealVect _raw_slack_weights_solver(size_t nb_bus_solver,
                                                          const SolverBusIdVect & id_me_to_solver,
                                                          const std::vector<bool> * gen_off,
                                                          const std::vector<bool> * storage_off = nullptr,
-                                                         bool can_participate = false) const;
+                                                         bool can_participate = false,
+                                                         const SlackWeightOverride * gen_weights = nullptr,
+                                                         const SlackWeightOverride * storage_weights = nullptr) const;
         // the active power (MW, generator convention) the elements on the buses NOT in
         // `bus_in_main_cc` inject, from their setpoints (see consider_only_main_component)
         [[nodiscard]] real_type _lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) const;
+        // the bus (gridmodel id) an AC solve takes as the angle reference among the slack
+        // buses `slack_buses_me` (as _slack_bus_id_me lists them): the forced one if it is
+        // among them, else the first (see build_solver_input)
+        [[nodiscard]] int _reference_among(const GlobalBusIdVect & slack_buses_me) const;
         // whether a connected generator or storage unit stands on a bus of `bus_in_main_cc`:
         // what _assign_slack_most_connected needs to give that component a slack
         [[nodiscard]] bool _main_component_has_unit(const std::vector<bool> & bus_in_main_cc) const;

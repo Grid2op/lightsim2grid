@@ -51,6 +51,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
         return;
     }
 
+    // a row whose outer loops restart from the grid's targets starts from its set-points too,
+    // as without init_from_n_powerflow; the row's own gen_v and topology seeds come after it
+    if(row_view != nullptr && _row_restarts_outer_loops_from_solved_v(i)) _seed_vm_at_set_points(V);
     _apply_step_gen_v(i, V);
     _apply_step_topo_seed(i, V);
     _apply_step_dc_vm_reset(i, V);
@@ -567,6 +570,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // next to it. Rows never reached this compute() (eg a TimeSeries chain that
     // aborts, or the diverging-"n"-case early return below) stay 0.
     _converged_mask_.assign(nb_steps, 0);
+    _ref_slack_bus_ = -1;
+    _row_ref_slack_bus_.assign(nb_steps, -1);
     _row_solve_time_.assign(nb_steps, 0.);
     _row_nb_iter_.assign(nb_steps, 0);
     _row_lin_stats_.assign(nb_steps, LinearSolverStats());
@@ -654,6 +659,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // a regulating shunt a row trips is not supported under the outer loops: that row
         // is left out of the batch (after the two above, which say which rows are skipped anyway)
         _check_shunt_trips(nb_steps);
+        // ... nor a transformer a row gives parameters of its own while a loop moves its taps
+        _check_trafo_param_rows(nb_steps);
         // the storage units the contingencies trip (ContingencyAnalysis)
         _prepare_storage_trips(nb_steps);
         _check_svc_trips(nb_steps);
@@ -680,6 +687,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // ... and, where asked, the OLF-style redistribution of what each row loses (it
     // reads the per-row injections above, the masks and the generator contingencies:
     // after all of them, before the "n" solve it leaves untouched)
+    // the slack weights rows give units of their own: checked against the layout, the
+    // rows' actions and contingencies above, and the slack options
+    _check_slack_weight_rows(nb_steps);
     _prepare_slack_redistribution(nb_steps);
     // A row whose slack weights differ from the base case's (a participant it disconnects,
     // one its pre-pass saturates) zeroes a value of the Jacobian's slack column that the
@@ -797,9 +807,15 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _batch_inputs_valid_ = true;
     _prepared_nb_steps_ = nb_steps;
 
+    // the reference every row the batch solves measures its angles from; the rows a previous
+    // compute() handed to the fallback for stranding it are plain skipped rows again
+    _ref_slack_bus_ = _batch_ref_slack_bus();
+    _reset_ref_row_reasons();
     // compute the powerflows, possibly split across several threads
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
-    // ... and, where asked, the rows the batch does not support, one at a time (ContingencyAnalysis)
+    _record_rows_ref_slack_bus();
+    // ... and, where asked, the rows the batch does not support -- and the ones that strand its
+    // reference slack -- one at a time (ContingencyAnalysis)
     _maybe_solve_batch_unsupported_rows(Vinit, Vinit_solver, max_iter, tol);
 
     // each row's outcome next to what its loops did, once every worker is done
