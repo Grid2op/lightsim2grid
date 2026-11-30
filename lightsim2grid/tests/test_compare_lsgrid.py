@@ -102,6 +102,37 @@ class TestCompareNetworkInput(unittest.TestCase):
         res = compare_network_input(self.grid1, self.grid2, tol=0.)
         assert "static_generators" in res
 
+    def test_stored_bus_of_disconnected_load(self):
+        """A disconnected element keeps the bus it is reconnected on, but the element
+        info reports `bus_id` only while connected: two grids whose disconnected load
+        would be reconnected on different buses were reported as identical."""
+        self.grid1.deactivate_load(0)
+        self.grid2.deactivate_load(0)
+        assert compare_network_input(self.grid1, self.grid2) == {}
+        bus1 = int(self.grid1.get_loads().get_bus_id()[0])
+        bus2 = self._other_bus(bus1)
+        self.grid2.change_bus_load(0, bus2)
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "loads" in res
+        assert res["loads"]["0"]["stored_bus_id"] == (bus1, bus2)
+        # and once reconnected, it is on that bus
+        self.grid2.reactivate_load(0)
+        assert self.grid2.get_loads()[0].bus_id == bus2
+
+    def test_stored_bus_of_disconnected_line(self):
+        """Same for the end of a disconnected powerline."""
+        self.grid1.deactivate_powerline(0)
+        self.grid2.deactivate_powerline(0)
+        assert compare_network_input(self.grid1, self.grid2) == {}
+        bus1 = int(self.grid1.get_lines().get_bus_id_side_1()[0])
+        bus2 = self._other_bus(bus1)
+        self.grid2.change_bus1_powerline(0, bus2)
+        self.assertFalse(self.grid2.get_lines()[0].connected_global)
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "lines" in res
+        assert res["lines"]["0"]["stored_bus1_id"] == (bus1, bus2)
+        assert "stored_bus2_id" not in res["lines"]["0"]
+
 
 if __name__ == "__main__":
     unittest.main()

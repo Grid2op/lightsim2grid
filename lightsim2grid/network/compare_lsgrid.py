@@ -194,6 +194,15 @@ ATTR_STATION_INPUT = [
 ]
 
 
+# A disconnected element keeps the bus it is reconnected on, but its info reports
+# `bus_id` only while it is connected. These read that bus off the container instead:
+# (container method returning the bus of every element, the info attribute telling
+# whether that end is connected, the key the difference is reported under).
+STORED_BUS_1SIDE = [("get_bus_id", "connected", "stored_bus_id")]
+STORED_BUS_2SIDES = [("get_bus_id_side_1", "connected1", "stored_bus1_id"),
+                     ("get_bus_id_side_2", "connected2", "stored_bus2_id")]
+
+
 def __are_float_different(attr1, attr2, tol) -> bool:
     # NaN marks a value never set: two NaN are equal, a NaN and a number are not
     # (`abs(nan - x) > tol` alone is False, which hid the difference)
@@ -219,22 +228,39 @@ def _aux_compare_one_el(tmp, li_attrs, el1, el2, tol):
             tmp[attr_nm] = attr1, attr2
     
     
+def _aux_compare_stored_bus(res, container1, container2, stored_bus):
+    """The bus an end is reconnected on, for the ends disconnected in both grids (an end
+    connected in either one is already compared through its info's bus and status)."""
+    for bus_getter, connected_attr, key in stored_bus:
+        bus1 = getattr(container1, bus_getter)()
+        bus2 = getattr(container2, bus_getter)()
+        for num, (el1, el2) in enumerate(zip(container1, container2)):
+            if getattr(el1, connected_attr) or getattr(el2, connected_attr):
+                continue
+            if bus1[num] != bus2[num]:
+                res.setdefault(f"{num}", {})[key] = int(bus1[num]), int(bus2[num])
+
+
 def _aux_compare(
     network1: LSGrid,
     network2: LSGrid,
     meth_nm,
     li_attrs,
-    tol):
+    tol,
+    stored_bus=()):
     res = {}
-    if len(getattr(network1, meth_nm)()) != len(getattr(network2, meth_nm)()):
-        res["size"] = len(getattr(network1, meth_nm)()), len(getattr(network2, meth_nm)())
+    container1 = getattr(network1, meth_nm)()
+    container2 = getattr(network2, meth_nm)()
+    if len(container1) != len(container2):
+        res["size"] = len(container1), len(container2)
         return res
     
-    for num, (el1, el2) in enumerate(zip(getattr(network1, meth_nm)(), getattr(network2, meth_nm)())):
+    for num, (el1, el2) in enumerate(zip(container1, container2)):
         tmp = {}
         _aux_compare_one_el(tmp, li_attrs, el1, el2, tol)
         if len(tmp) > 0: 
             res[f"{num}"] = tmp
+    _aux_compare_stored_bus(res, container1, container2, stored_bus)
     return res
     
         
@@ -256,6 +282,7 @@ def _compare_lines(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_lines",
         ATTR_LINES_INPUT,
         tol,
+        STORED_BUS_2SIDES,
     )
     return res_lines
     
@@ -266,7 +293,8 @@ def _compare_trafos(network1: LSGrid, network2: LSGrid, tol=1e-8):
         network2,
         "get_trafos",
         ATTR_TAFO_INPUT,
-        tol
+        tol,
+        STORED_BUS_2SIDES,
     )
     return res_trafos
 
@@ -279,6 +307,7 @@ def _compare_dclines(network1: LSGrid, network2: LSGrid, tol=1e-8):
         meth_nm,
         ATTR_DCLINE_INPUT,
         tol,
+        STORED_BUS_2SIDES,
     )
     if "size" in res_dclines:
         return res_dclines
@@ -307,7 +336,8 @@ def _compare_generators(network1: LSGrid, network2: LSGrid, tol=1e-8):
         network2,
         "get_generators",
         ATTR_GENS_INPUT,
-        tol
+        tol,
+        STORED_BUS_1SIDE,
     )
     return res_gens
 
@@ -319,6 +349,7 @@ def _compare_static_generators(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_static_generators",
         ATTR_SGENS_INPUT,
         tol,
+        STORED_BUS_1SIDE,
     )
     return res_sgens
 
@@ -341,6 +372,7 @@ def _compare_loads(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_loads",
         ATTR_LOADS_INPUT,
         tol,
+        STORED_BUS_1SIDE,
     )
     return res_loads
 
@@ -352,6 +384,7 @@ def _compare_storages(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_storages",
         ATTR_STORAGES_INPUT,
         tol,
+        STORED_BUS_1SIDE,
     )
     return res_sto
 
@@ -363,6 +396,7 @@ def _compare_shunts(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_shunts",
         ATTR_SHUNTS_INPUT,
         tol,
+        STORED_BUS_1SIDE,
     )
     return res_sto
 
@@ -375,6 +409,11 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8):
     physical properties) and also the same "setpoints" (*eg* same target active and reactive power 
     for every loads, same voltage setpoints for each generators etc.)
     
+    A disconnected element still holds the bus it is reconnected on, which its ``bus_id``
+    does not show: when an element (or a branch end) is disconnected in both grids, that bus
+    is compared too, reported as ``stored_bus_id`` (``stored_bus1_id`` / ``stored_bus2_id``
+    for a branch). SVCs are not covered: their container does not expose it.
+
     .. warning::
         It does not compare the output of a powerflows: no check is done for the "results" of powerflow,
         such as "res_p_mw" for generators.

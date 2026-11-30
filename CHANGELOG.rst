@@ -297,6 +297,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   static generators, storage units, shunts and SVCs: an element moved or disconnected went unreported.
 - [FIXED] ``compare_network_input``: a value left unset (NaN) in one grid and set in the other was
   reported as equal.
+- [FIXED] ``compare_network_input`` compares the bus a disconnected element (or branch end) is
+  reconnected on, which its ``bus_id`` does not show.
 
 
 [1.3.1] 2026-11-13
