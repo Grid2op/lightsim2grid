@@ -107,6 +107,28 @@ off, an element whose status changes still gets its busbar, a reconnection needi
 status off and the busbar on, an element stays connected or disconnected as it was, and gets the
 busbar.
 
+Its topology as a TopoAction
+----------------------------
+
+:func:`GridDelta.to_topo_action` gives the topology part of a delta, the statuses and busbars of
+the loads, generators, storage units, lines and transformers, as a
+:class:`lightsim2grid.lightEnv.TopoAction`: a row of
+:func:`lightsim2grid.scenarioSweep.ScenarioSweepCPP.set_topo_actions`, or an action of a
+:class:`lightsim2grid.lightEnv.LightEnv`. The set-points are not part of it.
+
+.. code-block:: python
+
+    actions = [GridDelta.from_grids(g_ref, g).to_topo_action(g_ref) for g in snapshots]
+    sweep = ScenarioSweepCPP(g_ref)
+    sweep.set_topo_actions(actions)
+
+It takes the grid the delta is meant for: a delta holds only what differs, so the grid says
+the busbar an element is reconnected on when the delta does not move it, and the status of an
+element the delta only moves. A branch is written with both its ends, so that it ends on the
+buses of the delta whatever its state before. What a ``TopoAction`` cannot express raises a
+``ValueError`` naming the element: a static generator, shunt, SVC or HVDC line moved or switched,
+one end of a branch opened alone, a busbar changed on an element that is disconnected in the end.
+
 Saving it
 ---------
 

@@ -154,6 +154,107 @@ class GridDelta:
     def __repr__(self) -> str:
         return f"GridDelta({len(self)} values in {len(self.fields())} fields)"
 
+    # ---- its topology, as a TopoAction ----------------------------------------------
+    def to_topo_action(self, grid: LSGrid):
+        """
+        The topology part of the delta, the statuses and busbars of the loads, generators,
+        storage units, lines and transformers, as a :class:`lightsim2grid.lightEnv.TopoAction`
+        (grid2op semantics), to play it as a row of
+        :func:`lightsim2grid.scenarioSweep.ScenarioSweepCPP.set_topo_actions` or in a
+        :class:`lightsim2grid.lightEnv.LightEnv`. The set-points are not part of it.
+
+        Parameters
+        ----------
+        grid: :class:`~lightsim2grid.network.LSGrid`
+            The grid the delta is meant for. A delta holds only what differs: the grid says
+            the busbar an element is reconnected on when the delta does not move it, and the
+            status of an element the delta only moves.
+
+        Returns
+        -------
+        :class:`lightsim2grid.lightEnv.TopoAction`
+            Not checked yet (see its ``check_validity``). Every element of the delta's topology
+            is in it: a branch with both its ends (``set_bus`` ``-1`` on both to disconnect it,
+            its two busbars otherwise), so that every branch ends on the buses the delta gives
+            it whatever its state before.
+
+        Raises
+        ------
+        ValueError
+            On what a ``TopoAction`` cannot express, naming the element: a static generator,
+            shunt, SVC or HVDC line moved or switched; one end of a branch opened alone; a busbar
+            changed on an element that is disconnected in the end (it does not change the
+            powerflow, only a later reconnection, and is not dropped silently).
+        """
+        from lightsim2grid.lightEnv import TopoAction, ElementType
+        state = self._cpp._get_state()
+        _, header, vtypes, _, meta, ids, ints, _, _, _ = state
+        kinds = list(GridDeltaCPP.kind_names())
+        counts = header[:len(kinds)]
+        n_sub = header[len(kinds)]
+        topo_fields = ("status", "status1", "status2", "bus", "bus1", "bus2")
+        # per kind, per topology field: element id -> value
+        values = {}
+        for sec in range(len(vtypes)):
+            kind_id, field_id, dense = meta[3 * sec], meta[3 * sec + 1], meta[3 * sec + 2]
+            kind = kinds[kind_id]
+            field = GridDeltaCPP.kind_fields(kind)[field_id]
+            if field not in topo_fields:
+                continue
+            sec_ids = range(counts[kind_id]) if dense else ids[sec]
+            values.setdefault(kind, {}).setdefault(field, {}).update(zip(sec_ids, ints[sec]))
+        for kind, name in (("sgen", "static generator"), ("shunt", "shunt"), ("svc", "SVC"), ("dcline", "HVDC line")):
+            if kind in values:
+                el_id = min(min(vals) for vals in values[kind].values())
+                raise ValueError(f"GridDelta.to_topo_action: {name} {el_id} is moved or switched, which a "
+                                 f"TopoAction cannot express.")
+
+        def busbar_of(bus):
+            return -1 if bus < 0 else int(bus) // n_sub + 1
+
+        act = TopoAction()
+        for kind, el_type, container in (("load", ElementType.load, grid.get_loads()),
+                                         ("gen", ElementType.gen, grid.get_generators()),
+                                         ("storage", ElementType.storage, grid.get_storages())):
+            status = values.get(kind, {}).get("status", {})
+            bus = values.get(kind, {}).get("bus", {})
+            stored = container.get_bus_id()
+            for el_id in sorted(set(status) | set(bus)):
+                connected = bool(status[el_id]) if el_id in status else container[el_id].connected
+                if not connected:
+                    if el_id in bus:
+                        raise ValueError(f"GridDelta.to_topo_action: {kind} {el_id} changes busbar but is "
+                                         f"disconnected in the end, which a TopoAction cannot express.")
+                    act.add_element(el_type, el_id, -1)
+                else:
+                    busbar = bus[el_id] if el_id in bus else busbar_of(stored[el_id])
+                    act.add_element(el_type, el_id, int(busbar))
+        for kind, side1, side2, container in (("line", ElementType.line_or, ElementType.line_ex, grid.get_lines()),
+                                              ("trafo", ElementType.trafo_hv, ElementType.trafo_lv, grid.get_trafos())):
+            vals = values.get(kind, {})
+            touched = set().union(*[set(vals.get(nm, {})) for nm in topo_fields])
+            stored1, stored2 = container.get_bus_id_side_1(), container.get_bus_id_side_2()
+            for el_id in sorted(touched):
+                el = container[el_id]
+                status = vals.get("status", {}).get(el_id, el.connected_global)
+                status1 = vals.get("status1", {}).get(el_id, el.connected1)
+                status2 = vals.get("status2", {}).get(el_id, el.connected2)
+                if not (bool(status) == bool(status1) == bool(status2)):
+                    raise ValueError(f"GridDelta.to_topo_action: {kind} {el_id} has one end opened alone, "
+                                     f"which a TopoAction cannot express.")
+                bus1 = vals.get("bus1", {})
+                bus2 = vals.get("bus2", {})
+                if not status:
+                    if el_id in bus1 or el_id in bus2:
+                        raise ValueError(f"GridDelta.to_topo_action: {kind} {el_id} changes busbar but is "
+                                         f"disconnected in the end, which a TopoAction cannot express.")
+                    act.add_element(side1, el_id, -1)
+                    act.add_element(side2, el_id, -1)
+                else:
+                    act.add_element(side1, el_id, int(bus1.get(el_id, busbar_of(stored1[el_id]))))
+                    act.add_element(side2, el_id, int(bus2.get(el_id, busbar_of(stored2[el_id]))))
+        return act
+
     # ---- files -----------------------------------------------------------------------
     def save_binary(self, path: str, atomic: bool = True) -> None:
         """

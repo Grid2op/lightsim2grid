@@ -1237,6 +1237,17 @@ const std::vector<std::string> & GridDelta::kind_names()
     return res;
 }
 
+std::vector<std::string> GridDelta::kind_fields(const std::string & kind_name)
+{
+    for(const auto & kind : kinds()){
+        if(kind->name != kind_name) continue;
+        std::vector<std::string> res;
+        for(const auto & field : kind->fields) res.push_back(field.name);
+        return res;
+    }
+    throw std::invalid_argument("GridDelta: unknown element kind '" + kind_name + "'.");
+}
+
 std::vector<std::string> GridDelta::all_fields()
 {
     std::vector<std::string> res;

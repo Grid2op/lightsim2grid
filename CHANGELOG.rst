@@ -322,6 +322,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``lightsim2grid.network.GridDelta``: ``GridDelta.from_grids(g1, g2).apply(g1)`` gives ``g2``, with per-field
   switches, ``copy=True``, name checks, ``==`` and pickle (doc page ``docs/grid_delta.rst``).
 - [ADDED] ``GridDelta.save_binary`` / ``load_binary``: a delta in the binary format of the grids, its own type (``.lsd``).
+- [ADDED] ``GridDelta.to_topo_action(grid)``: the topology part of a delta as a ``TopoAction``, for
+  ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
 
 
 [1.3.1] 2026-11-13

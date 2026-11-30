@@ -142,6 +142,8 @@ class LS2G_API GridDelta
         static std::vector<std::string> all_fields();
         /// the kind names ("load", "gen", ...), by Kind
         static const std::vector<std::string> & kind_names();
+        /// the field names of a kind ("p", "q", ...), in the order of Section::field
+        static std::vector<std::string> kind_fields(const std::string & kind_name);
         /// "<kind>_<field>" of each section, in their order
         [[nodiscard]] std::vector<std::string> fields() const;
         /// the number of values it holds, over all its sections

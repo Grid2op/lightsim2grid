@@ -33,6 +33,8 @@ void bind_grid_delta(py::module_& m)
         .def_static("switch_names", &GridDelta::switch_names, "Every name a switch can take.")
         .def_static("switch_fields", &GridDelta::switch_fields, py::arg("switch_name"), "The fields a switch stands for.")
         .def_static("kind_names", &GridDelta::kind_names, "The element kinds.")
+        .def_static("kind_fields", &GridDelta::kind_fields, py::arg("kind_name"),
+                    "The fields of a kind, in the order the state numbers them.")
         .def("fields", &GridDelta::fields, "The field of each section it holds.")
         .def("nb_entries", &GridDelta::nb_entries, "The number of values it holds.")
         .def("has_names", &GridDelta::has_names, "Whether it was made with `store_names`.")
