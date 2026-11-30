@@ -1,8 +1,9 @@
 # GridDelta: the difference between two grids, applied to another
 
-**Design note, not documentation.** Nothing here is implemented yet. It records the
-decisions taken so far, the plan for the pull request, commit by commit, and the questions
-left open. It is not part of the built documentation (`docs/*.rst`).
+**Design note, not documentation.** It records the decisions taken, the plan the pull request
+followed, commit by commit, what the implementation changed of it ("As implemented" at the
+end), and the questions left open. It is not part of the built documentation (`docs/*.rst`,
+the user page being `docs/grid_delta.rst`).
 
 ## Goal
 
@@ -240,7 +241,7 @@ g2, tol=0.)` reports exactly the fields switched off, and nothing switched on.
   or corrupted file, wrong type, unsupported format version), and a committed reference
   file guarding the layout.
 
-### Step 7: `delta.to_topo_action()`
+### Step 7: `delta.to_topo_action()` (as implemented: `to_topo_action(grid)`)
 
 The topology part of a delta as a `TopoAction`, for `ScenarioSweep.set_topo_actions` and
 `LightEnv`. `TopoAction` itself does not change (the rest of #301 is separate).
@@ -292,6 +293,44 @@ Questions 1 to 5 of the first draft are answered (see "Decisions taken"). Left:
 2. **The bus voltage limits** (`set_bus_voltage_limits`) and **the generator reactive key**
    (`set_gen_reactive_key`): not placed yet. By the rule "limits are delta", both go in the
    delta unless step 2 shows otherwise.
+
+## As implemented
+
+Where the implementation departs from the plan above, and why:
+
+- **Step 1, old binary files.** `BINARY_FORMAT_VERSION` is 23. A file of format 22 still
+  loads: the archive now knows the format of the file it reads, and `LSGrid::read_binary_state`
+  reads a format-22 state without its last field (the tolerance then takes its default). The
+  format-22 fixture is kept to guard that path.
+- **Step 1, NaN.** A setter now treats a change from or to NaN as a change, whatever the
+  tolerance: `abs(old - new) > tol` was false whenever one side was NaN.
+- **Step 2.** A few fields needed a C++ entry point: `set_sgen_limits`, `set_svc_regulated_bus`,
+  `reactivate_dcline_side1/2` (one station could be opened, not reconnected),
+  `get_gen_capability_curves`, and the binding of `change_q_gen`. The storage regulated bus
+  and the transformer ratio regulation mode are derived (local only; VOLTAGE whenever there is
+  a ratio tap changer).
+- **Step 3, derived values held all the same.** A converter station's active target and an
+  LCC station's reactive power follow the line's set-point (and power factor), but a change
+  below the grid's set-point tolerance leaves them where they were: an exact copy has to write
+  them as stored. They are delta fields (`dcline_station1_p`, `dcline_station1_q`, ...), and a
+  station's `target_p_mw` moved from the derived list of `compare_lsgrid.py` to its set-points.
+- **Step 3, apply.** For each element the delta touches, apply takes the element's own values
+  with the delta's on top, and writes what differs phase by phase (busbars, statuses, tap
+  positions, set-points and limits, control modes, the slack, then what joining the slack or
+  moving a set-point resets). A field another setter changed as a side effect is written back,
+  and a final check throws if a field could not be reached. So "the fields the delta does not
+  hold keep the target's values" holds even through coupled setters.
+- **Step 3, structure.** A transformer is compared on its neutral values (the ones its taps
+  and the shift-dependent impedance apply to) and its tap tables, not on its impedance at its
+  taps, which follows the tap position (a delta field).
+- **Step 4.** Status and own-busbar sections are always sparse: the coupling of the two needs
+  to know which elements change status, which a dense section does not say.
+- **Step 7.** `to_topo_action(grid)` takes the grid the delta is meant for: the delta knows
+  neither the busbar an element is reconnected on when it does not move it, nor whether an
+  element it only moves is connected.
+- **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
+  row with a topological action changes the result of the other rows (reproduced with a plain
+  `TopoAction`, no delta involved).
 
 ## Later
 
