@@ -7778,6 +7778,31 @@ const std::string DocLSGrid::set_storage_to_subid = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_sgen_to_subid = R"mydelimiter(
+    Set, for every static generator at once, the substation it belongs to, see
+    :func:`set_load_to_subid` and :class:`~lightsim2grid.elements.SGenInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_svc_to_subid = R"mydelimiter(
+    Set, for every static var compensator at once, the substation it belongs to, see
+    :func:`set_load_to_subid` and :class:`~lightsim2grid.elements.SvcInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_dcline_to_sub1_id = R"mydelimiter(
+    Set, for every HVDC line at once, the substation its side 1 belongs to, see
+    :func:`set_line_to_sub1_id`. The sides of an HVDC line are its converter stations, so this
+    is also the substation of each side 1 :class:`~lightsim2grid.elements.ConverterStationInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_dcline_to_sub2_id = R"mydelimiter(
+    Set, for every HVDC line at once, the substation its side 2 belongs to, see
+    :func:`set_dcline_to_sub1_id`.
+
+)mydelimiter";
+
 // ---------------------------------------------------------------------------
 // bulk container constructors
 // ---------------------------------------------------------------------------

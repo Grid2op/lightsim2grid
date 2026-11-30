@@ -73,7 +73,8 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
         only here. Its pandapower path is built on grid2op's own pandapower backend, which
         has been the one deciding what a substation is for as long as it has existed; the
         `LSGrid` gets its substation ids from there, and this flag is what keeps that true.
-        Nothing else should need it.
+        Nothing else should need it. The static generators and HVDC lines, which grid2op
+        does not know, get theirs from this loader either way.
 
         .. versionadded:: 1.0.1
 
@@ -216,6 +217,9 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
         # pandapower declares out of service reads back as `bus_id == -1` while the
         # substation it belongs to is a property of the grid, not of its status.
         _aux_set_subid(model, pp_net, pp_to_ls, n_sub, added_gen_bus)
+    # Static generators and HVDC lines are not grid2op elements, so grid2op has no
+    # substation ids for them: they are set here even with `init_subid=False`.
+    _aux_set_subid_not_in_grid2op(model, pp_net, pp_to_ls, n_sub)
 
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs)
@@ -226,13 +230,24 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
     return model
 
 
+def _aux_sub_of(pp_bus_ids, pp_to_ls, n_sub):
+    """pandapower bus ids -> substation ids"""
+    if len(pp_bus_ids) == 0:
+        return np.array([], dtype=int)
+    return np.asarray(pp_bus_to_ls(np.asarray(pp_bus_ids), pp_to_ls), dtype=int) % n_sub
+
+
+def _aux_set_subid_not_in_grid2op(model, pp_net, pp_to_ls, n_sub):
+    """Substation ids of the static generators and HVDC lines, see the call site above."""
+    model.set_sgen_to_subid(_aux_sub_of(pp_net.sgen["bus"].to_numpy(), pp_to_ls, n_sub))
+    model.set_dcline_to_sub1_id(_aux_sub_of(pp_net.dcline["from_bus"].to_numpy(), pp_to_ls, n_sub))
+    model.set_dcline_to_sub2_id(_aux_sub_of(pp_net.dcline["to_bus"].to_numpy(), pp_to_ls, n_sub))
+
+
 def _aux_set_subid(model, pp_net, pp_to_ls, n_sub, added_gen_bus):
     """Assign every element's substation id, see the call site above."""
     def sub_of(pp_bus_ids):
-        """pandapower bus ids -> substation ids"""
-        if len(pp_bus_ids) == 0:
-            return np.array([], dtype=int)
-        return np.asarray(pp_bus_to_ls(np.asarray(pp_bus_ids), pp_to_ls), dtype=int) % n_sub
+        return _aux_sub_of(pp_bus_ids, pp_to_ls, n_sub)
 
     # `_aux_add_slack` appends one generator per ext_grid when no generator stands on
     # the slack bus, so the generator container is not always as long as `pp_net.gen`.

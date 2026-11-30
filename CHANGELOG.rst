@@ -303,6 +303,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   under ``grid_settings``.
 - [ADDED] ``SvcContainer.get_bus_id``, as the other one-sided containers have; ``compare_network_input``
   uses it to compare the bus of a disconnected SVC.
+- [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
+  every converter now sets the substation of static generators, SVCs and HVDC lines.
 
 
 [1.3.1] 2026-11-13

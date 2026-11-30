@@ -2998,6 +2998,23 @@ class LS2G_API LSGrid final
         {
             trafos_.set_subid_side_2(trafo_lv_to_subid);
         }
+        void set_sgen_to_subid(const Eigen::Ref<const IntVect> & sgen_to_subid)
+        {
+            sgens_.set_subid(sgen_to_subid);
+        }
+        void set_svc_to_subid(const Eigen::Ref<const IntVect> & svc_to_subid)
+        {
+            svcs_.set_subid(svc_to_subid);
+        }
+        // An HVDC line's sides are its converter stations: these set the stations' substations.
+        void set_dcline_to_sub1_id(const Eigen::Ref<const IntVect> & dcline_to_sub1_id)
+        {
+            hvdc_lines_.set_subid_side_1(dcline_to_sub1_id);
+        }
+        void set_dcline_to_sub2_id(const Eigen::Ref<const IntVect> & dcline_to_sub2_id)
+        {
+            hvdc_lines_.set_subid_side_2(dcline_to_sub2_id);
+        }
         void set_n_sub(int n_sub)
         {
             n_sub_ = n_sub;

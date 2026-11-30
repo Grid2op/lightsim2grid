@@ -822,6 +822,10 @@ struct LS2G_API DocLSGrid
     static const std::string set_trafo_to_sub1_id;
     static const std::string set_trafo_to_sub2_id;
     static const std::string set_storage_to_subid;
+    static const std::string set_sgen_to_subid;
+    static const std::string set_svc_to_subid;
+    static const std::string set_dcline_to_sub1_id;
+    static const std::string set_dcline_to_sub2_id;
 
     // bulk container constructors
     static const std::string init_powerlines;

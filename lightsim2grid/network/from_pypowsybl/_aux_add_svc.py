@@ -59,8 +59,7 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
     (local/remote, optional slope), REACTIVE_POWER (fixed Q) or OFF, all solved
     through the bordered VoltageControl NR extension. A grid with no SVC declares
     no controller and stays byte-identical to before this feature. Returns
-    ``df_svc`` (its per-substation ids are not needed downstream, unlike every
-    other element type here).
+    ``df_svc`` and the substation id of each SVC.
 
     The SVCs ``can_be_pv`` flags (see `_aux_svc_can_be_pv_flags`) are the ones an
     outer loop froze out of voltage control (what `bake_outer_loops` returns). One
@@ -263,4 +262,4 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
     if release.any():
         model.set_svc_can_be_pv(release)
 
-    return df_svc
+    return df_svc, svc_sub
