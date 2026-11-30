@@ -2252,14 +2252,16 @@ class LS2G_API LSGrid final
         /**
          * Set the grid bus whose voltage generator `gen_id` regulates (remote
          * voltage control). `bus_id` == the generator's own bus restores ordinary
-         * local PV control.
+         * local PV control, -1 regulates no bus (what a converter gives a disconnected
+         * generator; a connected one regulating no bus sets no voltage).
          */
         void set_gen_regulated_bus(int gen_id, int bus_id) {
             // bus_id is stored verbatim and later dereferenced during solve, so reject
             // an out-of-range bus here (gen_id is validated inside set_regulated_bus).
-            if(bus_id < 0 || bus_id >= static_cast<int>(total_bus())){
+            // -1 is never dereferenced: every reader skips it, as check_grid accepts it.
+            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
                 std::ostringstream exc_;
-                exc_ << "LSGrid::set_gen_regulated_bus: regulated bus id should be >= 0 and < ";
+                exc_ << "LSGrid::set_gen_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
                 exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
                 throw std::out_of_range(exc_.str());
             }
@@ -2271,14 +2273,22 @@ class LS2G_API LSGrid final
          */
         /**
          * The grid bus whose voltage SVC `svc_id` regulates in VOLTAGE mode (remote voltage
-         * control); its own bus for local control.
+         * control); its own bus for local control, -1 for none (refused for a connected SVC
+         * in VOLTAGE mode, see SvcContainer::set_regulation_mode).
          */
         void set_svc_regulated_bus(int svc_id, int bus_id) {
-            if(bus_id < 0 || bus_id >= static_cast<int>(total_bus())){
+            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
                 std::ostringstream exc_;
-                exc_ << "LSGrid::set_svc_regulated_bus: regulated bus id should be >= 0 and < ";
+                exc_ << "LSGrid::set_svc_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
                 exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
                 throw std::out_of_range(exc_.str());
+            }
+            if(bus_id == GenericContainer::_deactivated_bus_id && svcs_.get_status(svc_id)
+               && svcs_.get_regulation_mode(svc_id) == SvcContainer::RegulationMode::VOLTAGE){
+                std::ostringstream exc_;
+                exc_ << "LSGrid::set_svc_regulated_bus: svc " << svc_id << " is connected and in VOLTAGE mode, "
+                     << "it cannot regulate no bus.";
+                throw std::runtime_error(exc_.str());
             }
             svcs_.set_regulated_bus(svc_id, bus_id, algo_controler_);
             // an SVC in VOLTAGE mode is always the controller of a group, at its regulated bus

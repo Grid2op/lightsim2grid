@@ -496,6 +496,26 @@ class TwoSidesContainer : public GenericContainer
             });
             if(one_changed) _on_connectivity_changed(el_id, solver_control);
         }
+        /**
+         * The stored bus of a DISCONNECTED end set to -1 (no bus), as
+         * OneSideContainer::forget_bus. Throws if that end is connected.
+         */
+        void forget_bus_side(int el_id, bool side_1, DualAlgoControl & solver_control, SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "forget_bus_side");
+            OneSideType & side = side_1 ? side_1_ : side_2_;
+            if(side.get_status(el_id)){
+                std::ostringstream exc_;
+                exc_ << "forget_bus_side: side " << (side_1 ? 1 : 2) << " of element " << el_id
+                     << " is connected, it needs a bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            bool one_changed = false;
+            _apply_and_track_buses(el_id, substation, solver_control, [&]{
+                one_changed = side.change_bus_no_bus_tracking(el_id, GridModelBusId(_deactivated_bus_id), solver_control);
+                one_changed = resolve_status(el_id, side_1, solver_control) || one_changed;
+            });
+            if(one_changed) _on_connectivity_changed(el_id, solver_control);
+        }
 
         // /!\ if you change this layout, bump BINARY_FORMAT_VERSION (BinaryArchive.hpp)
 

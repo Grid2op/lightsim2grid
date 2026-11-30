@@ -324,6 +324,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``GridDelta.save_binary`` / ``load_binary``: a delta in the binary format of the grids, its own type (``.lsd``).
 - [ADDED] ``GridDelta.to_topo_action(grid)``: the topology part of a delta as a ``TopoAction``, for
   ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
+- [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
+  converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
 
 
 [1.3.1] 2026-11-13

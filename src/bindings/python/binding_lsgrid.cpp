@@ -550,7 +550,8 @@ void bind_gridmodel(py::module_& m) {
         .def("change_v_gen", &LSGrid::change_v_gen, DocLSGrid::change_v_gen.c_str())
         .def("set_gen_regulated_bus", &LSGrid::set_gen_regulated_bus, DocLSGrid::set_gen_regulated_bus.c_str())
         .def("set_svc_regulated_bus", &LSGrid::set_svc_regulated_bus, py::arg("svc_id"), py::arg("bus_id"),
-             "The grid bus whose voltage an SVC regulates in VOLTAGE mode (its own bus: local control).")
+             "The grid bus whose voltage an SVC regulates in VOLTAGE mode (its own bus: local control, "
+             "-1: none, refused for a connected SVC in VOLTAGE mode).")
         .def("set_gen_reactive_key", &LSGrid::set_gen_reactive_key, DocLSGrid::set_gen_reactive_key.c_str())
 
         // the remaining non-structural setters: values only `init_*` used to take, which a
@@ -578,7 +579,7 @@ void bind_gridmodel(py::module_& m) {
              "The reactive setpoint of an SVC, MVAr, injected in REACTIVE_POWER mode.")
         .def("set_svc_regulation_mode", &LSGrid::set_svc_regulation_mode, py::arg("svc_id"), py::arg("mode"),
              "The regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (as ``init_svcs``). "
-             "Raises for VOLTAGE on an SVC that regulates no bus.")
+             "Raises for VOLTAGE on a connected SVC that regulates no bus.")
         .def("set_svc_slope", &LSGrid::set_svc_slope, py::arg("svc_id"), py::arg("slope_pu"),
              "The voltage / reactive slope of an SVC (0: none), same unit as ``init_svcs``.")
         .def("set_svc_b_limits", &LSGrid::set_svc_b_limits, py::arg("svc_id"), py::arg("b_min"), py::arg("b_max"),

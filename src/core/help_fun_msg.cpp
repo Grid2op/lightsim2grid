@@ -4316,7 +4316,8 @@ const std::string DocLSGrid::set_trafo_shift_dependent_rx = R"mydelimiter(
 
 const std::string DocLSGrid::set_gen_regulated_bus = R"mydelimiter(
     Set the grid bus whose voltage a generator regulates ("remote voltage control", see
-    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control).
+    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control,
+    ``-1`` for none, which is what a converter gives a disconnected generator).
 
 )mydelimiter";
 

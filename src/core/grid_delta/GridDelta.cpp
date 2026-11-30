@@ -43,6 +43,28 @@ namespace ls2g {
 // (an HVDC line's frozen flag, its droop regime).
 // ---------------------------------------------------------------------------------------
 
+// The few setters LSGrid does not offer in the form apply needs, reached through the
+// friendship LSGrid grants GridDelta (see GridDelta::apply).
+struct GridDeltaAccess {
+    static void set_shunt_min_section_count(LSGrid & g, int id, int min_count){ g.shunts_.set_min_section_count(id, min_count); }
+    static void change_station_v(LSGrid & g, int id, int side, real_type v){ g.hvdc_lines_.change_v_side_nothrow(id, side, v, g.algo_controler_); }
+    static void set_station_q(LSGrid & g, int id, int side, real_type q){ g.hvdc_lines_.set_station_q_as_stored(id, side, q, g.algo_controler_); }
+    static void set_station_p(LSGrid & g, int id, int side, real_type p){ g.hvdc_lines_.set_station_p_as_stored(id, side, p, g.algo_controler_); }
+    static void set_droop_parameters_rad(LSGrid & g, int id, real_type p0, real_type k_rad){
+        g.hvdc_lines_.set_droop_parameters_rad(id, p0, k_rad, g.algo_controler_);
+    }
+    // the stored bus of a disconnected element (or end) set to -1, which no setter writes
+    static void forget_bus_load(LSGrid & g, int id){ g.loads_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_gen(LSGrid & g, int id){ g.generators_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_sgen(LSGrid & g, int id){ g.sgens_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_storage(LSGrid & g, int id){ g.storages_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_shunt(LSGrid & g, int id){ g.shunts_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_svc(LSGrid & g, int id){ g.svcs_.forget_bus(id, g.algo_controler_, g.substations_); }
+    static void forget_bus_line(LSGrid & g, int id, bool side_1){ g.powerlines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
+    static void forget_bus_trafo(LSGrid & g, int id, bool side_1){ g.trafos_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
+    static void forget_bus_dcline(LSGrid & g, int id, bool side_1){ g.hvdc_lines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
+};
+
 namespace {
 
 using VT = GridDelta::ValueType;
@@ -263,7 +285,8 @@ std::unique_ptr<KindDef> make_load()
     k->structure_fun = [](const LoadInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const LoadInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_load(ids[n]); else g.deactivate_load(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_load(ids[n]);
+                   else{ g.deactivate_load(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_load(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const LoadInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_loads().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -271,6 +294,7 @@ std::unique_ptr<KindDef> make_load()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_loads().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_load(ids[n], GridModelBusId(bus));
+                   else if(!g.get_loads().get_status(ids[n])) GridDeltaAccess::forget_bus_load(g, ids[n]);  // else: by the status, once off
                }
            });
     k->add(F_P, "p", VT::REAL, PH_SETPOINT, [](const LoadInfo & i, const LSGrid &, int){ return R(i.target_p_mw); },
@@ -293,7 +317,8 @@ std::unique_ptr<KindDef> make_sgen()
     k->structure_fun = [](const SGenInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SGenInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_sgen(ids[n]); else g.deactivate_sgen(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_sgen(ids[n]);
+                   else{ g.deactivate_sgen(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_sgen(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const SGenInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_static_generators().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -301,6 +326,7 @@ std::unique_ptr<KindDef> make_sgen()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_static_generators().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_sgen(ids[n], GridModelBusId(bus));
+                   else if(!g.get_static_generators().get_status(ids[n])) GridDeltaAccess::forget_bus_sgen(g, ids[n]);  // else: by the status, once off
                }
            });
     k->add(F_P, "p", VT::REAL, PH_SETPOINT, [](const SGenInfo & i, const LSGrid &, int){ return R(i.target_p_mw); },
@@ -346,7 +372,8 @@ std::unique_ptr<KindDef> make_gen()
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const GenInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                // the slack is written on its own, later: a reconnection keeps it as it is
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_gen_keep_slack(ids[n]); else g.deactivate_gen(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_gen_keep_slack(ids[n]);
+                   else{ g.deactivate_gen(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_gen(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const GenInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_generators().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -354,6 +381,7 @@ std::unique_ptr<KindDef> make_gen()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_generators().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_gen(ids[n], GridModelBusId(bus));
+                   else if(!g.get_generators().get_status(ids[n])) GridDeltaAccess::forget_bus_gen(g, ids[n]);  // else: by the status, once off
                }
            });
     k->add(F_P, "p", VT::REAL, PH_SETPOINT, [](const GenInfo & i, const LSGrid &, int){ return R(i.target_p_mw); },
@@ -456,7 +484,8 @@ std::unique_ptr<KindDef> make_storage()
     k->structure_fun = [](const StorageInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const StorageInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_storage_keep_slack(ids[n]); else g.deactivate_storage(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_storage_keep_slack(ids[n]);
+                   else{ g.deactivate_storage(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_storage(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const StorageInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_storages().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -464,6 +493,7 @@ std::unique_ptr<KindDef> make_storage()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_storages().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_storage(ids[n], GridModelBusId(bus));
+                   else if(!g.get_storages().get_status(ids[n])) GridDeltaAccess::forget_bus_storage(g, ids[n]);  // else: by the status, once off
                }
            });
     k->add(F_P, "p", VT::REAL, PH_SETPOINT, [](const StorageInfo & i, const LSGrid &, int){ return R(i.target_p_mw); },
@@ -528,17 +558,6 @@ std::unique_ptr<KindDef> make_storage()
 
 }  // namespace
 
-// The few setters LSGrid does not offer in the form apply needs, reached through the
-// friendship LSGrid grants GridDelta (see GridDelta::apply).
-struct GridDeltaAccess {
-    static void set_shunt_min_section_count(LSGrid & g, int id, int min_count){ g.shunts_.set_min_section_count(id, min_count); }
-    static void change_station_v(LSGrid & g, int id, int side, real_type v){ g.hvdc_lines_.change_v_side_nothrow(id, side, v, g.algo_controler_); }
-    static void set_station_q(LSGrid & g, int id, int side, real_type q){ g.hvdc_lines_.set_station_q_as_stored(id, side, q, g.algo_controler_); }
-    static void set_station_p(LSGrid & g, int id, int side, real_type p){ g.hvdc_lines_.set_station_p_as_stored(id, side, p, g.algo_controler_); }
-    static void set_droop_parameters_rad(LSGrid & g, int id, real_type p0, real_type k_rad){
-        g.hvdc_lines_.set_droop_parameters_rad(id, p0, k_rad, g.algo_controler_);
-    }
-};
 
 namespace {
 
@@ -564,7 +583,8 @@ std::unique_ptr<KindDef> make_shunt()
     };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const ShuntInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_shunt(ids[n]); else g.deactivate_shunt(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_shunt(ids[n]);
+                   else{ g.deactivate_shunt(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_shunt(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const ShuntInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_shunts().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -572,6 +592,7 @@ std::unique_ptr<KindDef> make_shunt()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_shunts().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_shunt(ids[n], GridModelBusId(bus));
+                   else if(!g.get_shunts().get_status(ids[n])) GridDeltaAccess::forget_bus_shunt(g, ids[n]);  // else: by the status, once off
                }
            });
     // the count sets p and q from the table: before them
@@ -614,7 +635,8 @@ std::unique_ptr<KindDef> make_svc()
     k->structure_fun = [](const SvcInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SvcInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_svc(ids[n]); else g.deactivate_svc(ids[n]); }
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_svc(ids[n]);
+                   else{ g.deactivate_svc(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_svc(g, ids[n]); } }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const SvcInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_svcs().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -622,6 +644,7 @@ std::unique_ptr<KindDef> make_svc()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const int bus = bus_of(g.get_svcs().get_subid()(ids[n]), (*rows[n])[F_BUS].a, g.get_n_sub());
                    if(bus >= 0) g.change_bus_svc(ids[n], GridModelBusId(bus));
+                   else if(!g.get_svcs().get_status(ids[n])) GridDeltaAccess::forget_bus_svc(g, ids[n]);  // else: by the status, once off
                }
            });
     k->add(F_V, "v", VT::REAL, PH_SETPOINT, [](const SvcInfo & i, const LSGrid &, int){ return R(i.target_vm_pu); },
@@ -677,13 +700,24 @@ std::unique_ptr<KindDef> make_svc()
                for(std::size_t n = 0; n < ids.size(); ++n) flags[static_cast<std::size_t>(ids[n])] = (*rows[n])[F_CAN_BE_PV].a != 0;
                g.set_svc_can_be_pv(flags);
            });
+    // the mode and the regulated bus in one group: a connected SVC in VOLTAGE mode needs a
+    // regulated bus, so a bus is written before the mode, and "no bus" (-1) after it
     k->add(F_REGULATION_MODE, "regulation_mode", VT::INT, PH_MODE, [](const SvcInfo & i, const LSGrid &, int){ return I(i.regulation_mode); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_svc_regulation_mode(ids[n], (*rows[n])[F_REGULATION_MODE].a); });
-    k->add(F_REGULATED_BUS, "regulated_bus", VT::BUS, PH_MODE,
-           [](const SvcInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus_id, g.get_n_sub()); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n) g.set_svc_regulated_bus(ids[n], bus_of((*rows[n])[F_REGULATED_BUS], g.get_n_sub()));
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const int mode = (*rows[n])[F_REGULATION_MODE].a;
+                   const int bus = bus_of((*rows[n])[F_REGULATED_BUS], g.get_n_sub());
+                   if(bus != GenericContainer::_deactivated_bus_id){
+                       g.set_svc_regulated_bus(ids[n], bus);
+                       g.set_svc_regulation_mode(ids[n], mode);
+                   }else{
+                       g.set_svc_regulation_mode(ids[n], mode);
+                       g.set_svc_regulated_bus(ids[n], bus);
+                   }
+               }
            });
+    k->follow(F_REGULATED_BUS, "regulated_bus", VT::BUS, F_REGULATION_MODE,
+              [](const SvcInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus_id, g.get_n_sub()); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -694,30 +728,42 @@ template<class Info, class Container>
 void add_branch_fields(KindT<Info> & k,
                        std::function<const Container &(const LSGrid &)> cont,
                        Writer status_writer,
-                       std::function<void(LSGrid &, int, int)> bus1, std::function<void(LSGrid &, int, int)> bus2)
+                       std::function<void(LSGrid &, int, int)> bus1, std::function<void(LSGrid &, int, int)> bus2,
+                       std::function<void(LSGrid &, int, bool)> forget)
 {
+    // the busbar of a disconnected end may be "none" (-1): written once the end is off, by
+    // the busbar writer if it is off already, else right after the status
+    Writer status_then_forget = [cont, status_writer, forget](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+        status_writer(g, ids, rows);
+        for(std::size_t n = 0; n < ids.size(); ++n){
+            if((*rows[n])[BF_BUS1].a < 0 && !cont(g).get_connected_side_1(ids[n])) forget(g, ids[n], true);
+            if((*rows[n])[BF_BUS2].a < 0 && !cont(g).get_connected_side_2(ids[n])) forget(g, ids[n], false);
+        }
+    };
     k.nb_fun = [cont](const LSGrid & g){ return static_cast<int>(cont(g).nb()); };
     k.info_fun = [cont](const LSGrid & g, int id){ return cont(g)[id]; };
     k.names_fun = [cont](const LSGrid & g){ return &cont(g).get_names(); };
     k.missing_subid_fun = [cont](const LSGrid & g){ return missing_two_sides(cont(g)); };
     k.subid_fun = [cont](const LSGrid & g, int id, int side){ return side == 1 ? cont(g).get_subid_side_1()(id) : cont(g).get_subid_side_2()(id); };
-    k.add(BF_STATUS, "status", VT::BOOL, PH_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_global); }, status_writer);
+    k.add(BF_STATUS, "status", VT::BOOL, PH_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_global); }, status_then_forget);
     k.follow(BF_STATUS1, "status1", VT::BOOL, BF_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_1); });
     k.follow(BF_STATUS2, "status2", VT::BOOL, BF_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_2); });
     k.add(BF_BUS1, "bus1", VT::BUSBAR, PH_BUS,
           [cont](const Info &, const LSGrid & g, int id){ return I(busbar_of(cont(g).get_bus_id_side_1()(id).cast_int(), g.get_n_sub())); },
-          [cont, bus1](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+          [cont, bus1, forget](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
               for(std::size_t n = 0; n < ids.size(); ++n){
                   const int bus = bus_of(cont(g).get_subid_side_1()(ids[n]), (*rows[n])[BF_BUS1].a, g.get_n_sub());
                   if(bus >= 0) bus1(g, ids[n], bus);
+                  else if(!cont(g).get_connected_side_1(ids[n])) forget(g, ids[n], true);
               }
           });
     k.add(BF_BUS2, "bus2", VT::BUSBAR, PH_BUS,
           [cont](const Info &, const LSGrid & g, int id){ return I(busbar_of(cont(g).get_bus_id_side_2()(id).cast_int(), g.get_n_sub())); },
-          [cont, bus2](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+          [cont, bus2, forget](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
               for(std::size_t n = 0; n < ids.size(); ++n){
                   const int bus = bus_of(cont(g).get_subid_side_2()(ids[n]), (*rows[n])[BF_BUS2].a, g.get_n_sub());
                   if(bus >= 0) bus2(g, ids[n], bus);
+                  else if(!cont(g).get_connected_side_2(ids[n])) forget(g, ids[n], false);
               }
           });
 }
@@ -762,7 +808,8 @@ std::unique_ptr<KindDef> make_line()
             }
         },
         [](LSGrid & g, int id, int bus){ g.change_bus1_powerline(id, GridModelBusId(bus)); },
-        [](LSGrid & g, int id, int bus){ g.change_bus2_powerline(id, GridModelBusId(bus)); });
+        [](LSGrid & g, int id, int bus){ g.change_bus2_powerline(id, GridModelBusId(bus)); },
+        [](LSGrid & g, int id, bool side_1){ GridDeltaAccess::forget_bus_line(g, id, side_1); });
     add_branch_limits<LineInfo, LineContainer>(*k, cont,
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side1(lim); },
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side2(lim); });
@@ -795,7 +842,8 @@ std::unique_ptr<KindDef> make_trafo()
             }
         },
         [](LSGrid & g, int id, int bus){ g.change_bus1_trafo(id, GridModelBusId(bus)); },
-        [](LSGrid & g, int id, int bus){ g.change_bus2_trafo(id, GridModelBusId(bus)); });
+        [](LSGrid & g, int id, int bus){ g.change_bus2_trafo(id, GridModelBusId(bus)); },
+        [](LSGrid & g, int id, bool side_1){ GridDeltaAccess::forget_bus_trafo(g, id, side_1); });
     add_branch_limits<TrafoInfo, TrafoContainer>(*k, cont,
         [](LSGrid & g, const RealVect & lim){ g.set_trafo_current_limit_side1(lim); },
         [](LSGrid & g, const RealVect & lim){ g.set_trafo_current_limit_side2(lim); });
@@ -893,7 +941,8 @@ std::unique_ptr<KindDef> make_dcline()
             }
         },
         [](LSGrid & g, int id, int bus){ g.change_bus1_dcline(id, GridModelBusId(bus)); },
-        [](LSGrid & g, int id, int bus){ g.change_bus2_dcline(id, GridModelBusId(bus)); });
+        [](LSGrid & g, int id, int bus){ g.change_bus2_dcline(id, GridModelBusId(bus)); },
+        [](LSGrid & g, int id, bool side_1){ GridDeltaAccess::forget_bus_dcline(g, id, side_1); });
     k->structure_fun = [](const HvdcLineInfo & info, const LSGrid &, int, std::vector<real_type> & out){
         two_sides_structure(info, out);
         out.push_back(info.loss_pct);

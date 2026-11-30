@@ -19,6 +19,13 @@ from lightsim2grid.network.compare_lsgrid import compare_network_input
 from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
 from test_compare_lsgrid_fields import SETPOINT_LISTS
 
+try:
+    import pypowsybl.network as pypo_network
+    from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
+    HAS_PYPOWSYBL = True
+except ImportError:
+    HAS_PYPOWSYBL = False
+
 
 def _one_side(kind_key, extra):
     res = {"status": (kind_key, "connected"), "bus": (kind_key, "bus_id")}
@@ -179,6 +186,70 @@ class TestRoundTrip(unittest.TestCase):
         g2.change_p_load(0, np.nextafter(g2.get_loads()[0].target_p_mw, np.inf))
         g2.set_setpoint_change_tol(g1.get_setpoint_change_tol())
         self._check(g1, g2)
+
+
+@unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
+class TestNoRegulatedBus(unittest.TestCase):
+    """A regulated bus of -1 (regulates no bus) is what the pypowsybl converter gives a
+    disconnected generator, and a disconnected SVC, which may still be in VOLTAGE mode.
+    apply could not write it: the setters refused -1, and an SVC's mode and regulated bus,
+    written one after the other, could pass through a state set_regulation_mode refuses.
+    Each case below is a change between such a grid and one where the element is back."""
+
+    def setUp(self):
+        net = pypo_network.create_ieee14()
+        net.update_generators(id="B2-G", connected=False)
+        net.update_lines(id="L4-5-1", connected1=False, connected2=False)
+        net.create_static_var_compensators(id="SVC", voltage_level_id="VL3", bus_id="", connectable_bus_id="B3",
+                                           regulation_mode="VOLTAGE", regulating=True, target_v=135.,
+                                           target_q=0., b_min=-0.01, b_max=0.01)
+        # gen 1 and SVC 0 disconnected, each with -1 as its bus and its regulated bus, and a
+        # line with -1 as the bus of both its ends
+        self.off = init_from_pypowsybl(net, gen_slack_id=None, sort_index=True)
+        self.line = [el.id for el in self.off.get_lines() if el.name == "L4-5-1"][0]
+
+    def _both_ways(self, g1, g2):
+        for a, b in ((g1, g2), (g2, g1)):
+            grid = GridDelta.from_grids(a, b).apply(a, copy=True)
+            self.assertEqual(compare_network_input(grid, b, tol=0.), {})
+
+    def test_generator(self):
+        self.assertEqual(self.off.get_generators()[1].regulated_bus_id, -1)
+        on = self.off.copy()
+        bus = on.get_generators()[1].sub_id   # the first busbar of its substation
+        on.change_bus_gen(1, bus)
+        on.reactivate_gen(1)
+        self.assertEqual(on.get_generators()[1].regulated_bus_id, bus)
+        self._both_ways(on, self.off)
+
+    def test_svc_off_mode_with_a_bus(self):
+        svc = self.off.get_svcs()[0]
+        self.assertEqual((svc.regulated_bus_id, int(svc.regulation_mode)), (-1, 1))
+        on = self.off.copy()
+        on.change_bus_svc(0, on.get_svcs()[0].sub_id)
+        on.reactivate_svc(0)
+        on.set_svc_regulation_mode(0, 0)
+        self._both_ways(on, self.off)
+
+    def test_line(self):
+        el = self.off.get_lines()[self.line]
+        self.assertEqual((el.connected_global, el.bus1_id, el.bus2_id), (False, -1, -1))
+        on = self.off.copy()
+        on.change_bus1_powerline(self.line, el.sub1_id)
+        on.change_bus2_powerline(self.line, el.sub2_id)
+        on.reactivate_powerline(self.line)
+        self.assertTrue(on.get_lines()[self.line].connected_global)
+        self._both_ways(on, self.off)
+        # and with one end only opened in the end
+        half = on.copy()
+        half.deactivate_powerline_side1(self.line)
+        self._both_ways(half, self.off)
+
+    def test_svc_mode_only(self):
+        # disconnected throughout: VOLTAGE with no regulated bus is what the converter gives
+        other = self.off.copy()
+        other.set_svc_regulation_mode(0, 0)
+        self._both_ways(other, self.off)
 
 
 class TestSolve(unittest.TestCase):

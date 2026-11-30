@@ -328,9 +328,16 @@ Where the implementation departs from the plan above, and why:
 - **Step 7.** `to_topo_action(grid)` takes the grid the delta is meant for: the delta knows
   neither the busbar an element is reconnected on when it does not move it, nor whether an
   element it only moves is connected.
+- **No bus (-1).** A converter gives an element disconnected in its source grid `-1` as its
+  stored bus (each end of a branch, each station of an HVDC line) and, for a generator or an
+  SVC, as its regulated bus. No setter wrote that: `change_bus` refuses `-1`. apply sets it
+  through the containers' `forget_bus` (a disconnected element only), right after the status
+  when the element is disconnected by the same delta; the regulated-bus setters accept `-1`,
+  and an SVC's mode and regulated bus are one group, written in the order that never asks a
+  connected SVC in VOLTAGE mode to regulate no bus. Found on consecutive real grid snapshots.
 - **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
-  row with a topological action changes the result of the other rows (reproduced with a plain
-  `TopoAction`, no delta involved).
+  row with a topological action is wrong, and changes the result of the other rows (reproduced
+  with a plain `TopoAction`, no delta involved): issue #326.
 
 ## Later
 
