@@ -30,6 +30,10 @@ class TestCompareNetworkInput(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
             self.grid1 = init_from_pandapower(net)
+        # ... nor an SVC: one in voltage mode, regulating its own bus
+        svc_bus = np.array([5], dtype=np.int32)
+        self.grid1.init_svcs([1], np.array([1.0]), np.array([0.]), np.array([0.]),
+                             np.array([-1.]), np.array([1.]), svc_bus, svc_bus)
         self.grid2 = self.grid1.copy()
         self.nb_bus = len(net.bus)
 
@@ -132,6 +136,21 @@ class TestCompareNetworkInput(unittest.TestCase):
         assert "lines" in res
         assert res["lines"]["0"]["stored_bus1_id"] == (bus1, bus2)
         assert "stored_bus2_id" not in res["lines"]["0"]
+
+    def test_stored_bus_of_disconnected_svc(self):
+        """Same for an SVC, whose container did not expose its buses (`get_bus_id`)."""
+        bus_id = self.grid1.get_svcs().get_bus_id()
+        assert bus_id.shape == (1,)
+        assert bus_id[0] == self.grid1.get_svcs()[0].bus_id
+        self.grid1.deactivate_svc(0)
+        self.grid2.deactivate_svc(0)
+        assert compare_network_input(self.grid1, self.grid2) == {}
+        bus1 = int(self.grid1.get_svcs().get_bus_id()[0])
+        bus2 = self._other_bus(bus1)
+        self.grid2.change_bus_svc(0, bus2)
+        res = compare_network_input(self.grid1, self.grid2)
+        assert "svcs" in res
+        assert res["svcs"]["0"]["stored_bus_id"] == (bus1, bus2)
 
     def test_line_status_flags(self):
         """The two grid-level flags deciding how a branch end's status is handled

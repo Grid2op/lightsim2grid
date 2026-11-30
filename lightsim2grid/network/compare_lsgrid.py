@@ -378,6 +378,7 @@ def _compare_svcs(network1: LSGrid, network2: LSGrid, tol=1e-8):
         "get_svcs",
         ATTR_SVC_INPUT,
         tol,
+        STORED_BUS_1SIDE,
     )
     return res_svcs
 
@@ -429,7 +430,7 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8):
     A disconnected element still holds the bus it is reconnected on, which its ``bus_id``
     does not show: when an element (or a branch end) is disconnected in both grids, that bus
     is compared too, reported as ``stored_bus_id`` (``stored_bus1_id`` / ``stored_bus2_id``
-    for a branch). SVCs are not covered: their container does not expose it.
+    for a branch).
 
     The grid-level settings deciding how a branch end's status is handled
     (``ignore_status_global``, ``synch_status_both_side``) are reported under

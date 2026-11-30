@@ -301,6 +301,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   reconnected on, which its ``bus_id`` does not show.
 - [IMPROVED] ``compare_network_input`` compares ``ignore_status_global`` and ``synch_status_both_side``,
   under ``grid_settings``.
+- [ADDED] ``SvcContainer.get_bus_id``, as the other one-sided containers have; ``compare_network_input``
+  uses it to compare the bus of a disconnected SVC.
 
 
 [1.3.1] 2026-11-13
