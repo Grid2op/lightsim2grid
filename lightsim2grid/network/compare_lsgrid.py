@@ -391,7 +391,7 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8):
     if len(gens) > 0:
         res["generators"] = gens
     sgens = _compare_static_generators(network1, network2, tol)
-    if len(gens) > 0:
+    if len(sgens) > 0:
         res["static_generators"] = sgens
     loads = _compare_loads(network1, network2, tol)
     if len(loads) > 0:

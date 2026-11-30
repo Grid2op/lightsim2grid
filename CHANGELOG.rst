@@ -291,6 +291,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
 - [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
   ``consider_only_main_component`` left the angle reference.
+- [FIXED] ``compare_network_input``: a difference on the static generators was dropped when the
+  generators had none, and an empty entry added when they had some.
 
 
 [1.3.1] 2026-11-13
