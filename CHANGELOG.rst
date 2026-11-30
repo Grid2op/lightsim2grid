@@ -310,6 +310,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``LSGrid.set_setpoint_change_tol``: the smallest change a set-point setter acts on (``1e-7`` as before;
   ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
 - [FIXED] a set-point setter ignored a change from or to NaN.
+- [FIXED] ``change_bus1_dcline`` / ``change_bus2_dcline`` could not be called from Python (bound to the wrong overload).
 
 
 [1.3.1] 2026-11-13

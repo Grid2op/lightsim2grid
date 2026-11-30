@@ -118,5 +118,21 @@ class TestDCLine(unittest.TestCase):
         self._aux_test_ac()
         
         
+class TestDCLineChangeBus(unittest.TestCase):
+    def test_change_bus_from_python(self):
+        """change_bus1_dcline / change_bus2_dcline were bound to their GridModelBusId
+        overloads, which no python value converts to: every call raised a TypeError."""
+        net = pn.case14()
+        pp.create_dcline(net, from_bus=3, to_bus=12, p_mw=5., loss_percent=1., loss_mw=0.5,
+                         vm_from_pu=1.01, vm_to_pu=1.01)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        grid.change_bus1_dcline(0, 4)
+        grid.change_bus2_dcline(0, 11)
+        dcline = grid.get_dclines()[0]
+        self.assertEqual((dcline.bus1_id, dcline.bus2_id), (4, 11))
+
+
 if __name__ == "__main__":
     unittest.main()
