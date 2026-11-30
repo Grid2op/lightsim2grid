@@ -488,7 +488,8 @@ Reading what the loops did
 After a solve, ``grid.get_algo().get_outer_loop_stats()`` returns an :class:`OuterLoopStats`:
 
 - ``status`` (:class:`OuterLoopStatus`: ``STABLE``, ``UNSTABLE`` or ``FAILED``) and ``failed_loop``;
-- ``unrealistic_state``: whether the realistic-voltage check failed;
+- ``unrealistic_state``: whether the realistic-voltage check failed, and ``unrealistic_voltages`` the buses it
+  rejected (bus id, voltage and the bound crossed, in pu);
 - ``nb_outer_iterations``, ``nb_passes``, ``loop_iterations`` (how many times each loop changed something, in list order) and
   ``nr_iterations`` (the Newton iterations of every inner solve, the first one included);
 - ``decisions``: a list of :class:`OuterDecision`, **every** decision the loops took *or declined*, with the

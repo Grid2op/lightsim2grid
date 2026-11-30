@@ -162,7 +162,24 @@ enum class LS2G_API LimitViolationType : int {
     // NOT_SIMULATED, the contingency itself is fine: a one-off solve of it (LSGrid::ac_pf on
     // the grid with the elements out) can be run. The reason is per row (see
     // BaseBatchSweep::get_batch_unsupported_reasons). element_type GRID, ViolationCategory::SOLVER.
-    BATCH_UNSUPPORTED = 21
+    BATCH_UNSUPPORTED = 21,
+    // The solve ran and its Newton converged, but the state was rejected by the outer loops'
+    // realistic-voltage check (OuterLoopDriverParams::min_realistic_voltage /
+    // max_realistic_voltage, ErrorType::UnrealisticState): OpenLoadFlow's UNREALISTIC_STATE.
+    // Not a divergence, the solver found a state. Reported as one GRID entry (value / limit
+    // NaN), followed by one BUS entry per bus outside the band: `element_id` the grid bus,
+    // `value` its voltage and `limit` the bound it crossed, both in kV of that bus.
+    // ViolationCategory::SOLVER.
+    UNREALISTIC_STATE = 22,
+    // An outer loop declared the solve failed (ErrorType::OuterLoopFailed, eg a slack the
+    // DistributedSlack loop could not share with fail_on_residue; OuterRowResult::failed_loop
+    // names it). element_type GRID, ViolationCategory::SOLVER.
+    OUTER_LOOP_FAILED = 23,
+    // The linear solver failed (ErrorType::SingularMatrix, SolverAnalyze, SolverFactor, ...),
+    // or the algorithm could not run at all: OpenLoadFlow's SOLVER_FAILED. DIVERGENCE is left
+    // for a genuine non-convergence (TooManyIterations, InifiniteValue). element_type GRID,
+    // ViolationCategory::SOLVER.
+    SOLVER_FAILED = 24
 };
 
 /**
@@ -190,7 +207,8 @@ enum class LS2G_API ViolationCategory : int {
     /// Not a limit at all: what the solver did. A divergence in particular says nothing
     /// about the grid -- the state may be perfectly feasible and the algorithm simply
     /// failed to find it, or there may be no solution; this does not distinguish the two.
-    /// NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED.
+    /// NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED, UNREALISTIC_STATE, OUTER_LOOP_FAILED,
+    /// SOLVER_FAILED.
     SOLVER = 2,
     /// Not a limit either: a control or an automaton whose action the solution did not apply,
     /// so a set-point is not followed. The equipment could do it -- an idle standby SVC its
@@ -230,8 +248,32 @@ inline ViolationCategory violation_category(LimitViolationType violation_type) n
         case LimitViolationType::TRANSFORMER_VOLTAGE_DEADBAND:
         case LimitViolationType::SHUNT_VOLTAGE_CONTROL:
             return ViolationCategory::CONTROL;
-        default:  // NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED
+        default:  // NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED, UNREALISTIC_STATE, OUTER_LOOP_FAILED, SOLVER_FAILED
             return ViolationCategory::SOLVER;
+    }
+}
+
+/// Why a solve that ran did not converge, as a violation type: what the GRID entry of a row
+/// (or of LSGrid::get_violations) that failed says. DIVERGENCE for a genuine non-convergence,
+/// and as the fallback of an error that names no other cause.
+inline LimitViolationType violation_type_of_error(ErrorType error) noexcept
+{
+    switch(error){
+        case ErrorType::UnrealisticState:
+            return LimitViolationType::UNREALISTIC_STATE;
+        case ErrorType::OuterLoopFailed:
+            return LimitViolationType::OUTER_LOOP_FAILED;
+        case ErrorType::SingularMatrix:
+        case ErrorType::SolverAnalyze:
+        case ErrorType::SolverFactor:
+        case ErrorType::SolverReFactor:
+        case ErrorType::SolverSolve:
+        case ErrorType::NotInitError:
+        case ErrorType::LicenseError:
+        case ErrorType::NotImplemented:
+            return LimitViolationType::SOLVER_FAILED;
+        default:  // TooManyIterations, InifiniteValue, NoError
+            return LimitViolationType::DIVERGENCE;
     }
 }
 
@@ -264,8 +306,9 @@ struct LS2G_API LimitViolation {
     // HIGH_VOLTAGE_SVC_STANDBY (the voltage of the bus the standby SVC regulates) and for
     // LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL (the voltage of the remote
     // controller's own bus), MW for HVDC_AC_EMULATION_RELEASE (the flow the frozen line's
-    // droop asks for in the direction `side` names) ; unused
-    // (NaN) for NOT_SIMULATED / DIVERGENCE / BATCH_UNSUPPORTED
+    // droop asks for in the direction `side` names), kV for a BUS UNREALISTIC_STATE (the
+    // bus' voltage) ; unused (NaN) for the GRID entries (NOT_SIMULATED / DIVERGENCE /
+    // BATCH_UNSUPPORTED / UNREALISTIC_STATE / OUTER_LOOP_FAILED / SOLVER_FAILED)
     real_type value;
     // limit that was violated. For LOW_Q / HIGH_Q the SUMMED capability of the machines
     // holding that bus, not one machine's: min_q_mvar / max_q_mvar for a generator or an
@@ -276,8 +319,8 @@ struct LS2G_API LimitViolation {
     // / HIGH_VOLTAGE_SVC_STANDBY the automaton's low / high threshold, in kV of the
     // regulated bus; for LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL the realistic
     // voltage bound, in kV of the controller's own bus; for HVDC_AC_EMULATION_RELEASE the pmax
-    // of the direction the line is frozen in. Unused (NaN) for NOT_SIMULATED / DIVERGENCE /
-    // BATCH_UNSUPPORTED
+    // of the direction the line is frozen in; for a BUS UNREALISTIC_STATE the realistic bound
+    // it crossed, in kV of that bus. Unused (NaN) for the GRID entries
     real_type limit;
     // element name: LINE / TRAFO / HVDC / GENERATOR / STORAGE / SVC (from
     // LSGrid::set_line_names / set_trafo_names / set_dcline_names / set_gen_names /

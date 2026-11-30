@@ -285,6 +285,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the solve ignores, still made the active-power check treat the unit as sharing the slack (#317).
 - [FIXED] ``ScenarioSweep`` under outer loops: a row weighting a unit it disconnects made ``compute()``
   refuse the whole batch, and stopped that row resuming the "n" solve's loops; the weight is ignored (#318).
+- [BREAKING] batch algorithms and ``LSGrid.get_violations``: a solve that ran and failed is no longer always
+  ``DIVERGENCE``; new ``UNREALISTIC_STATE`` (with the offending buses), ``OUTER_LOOP_FAILED`` and
+  ``SOLVER_FAILED`` violation types. Code filtering on ``DIVERGENCE`` should check them too (#314).
+- [ADDED] ``get_row_errors()`` on the batch classes: the ``ErrorType`` of each row's solve (#314).
+- [ADDED] ``OuterLoopStats.unrealistic_voltages`` / ``OuterRowResult.unrealistic_voltages``: the buses the
+  realistic-voltage check rejected (#314).
 - [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
   reference slack (forced or picked), on their main component with another reference.
 - [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``

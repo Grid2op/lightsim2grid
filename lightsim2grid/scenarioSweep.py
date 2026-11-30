@@ -960,6 +960,14 @@ class ScenarioSweep:
         row whose Newton diverged, or that was never solved)."""
         return self.computer.get_outer_results()
 
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
+
     @staticmethod
     def _row_converged(limit_violations) -> bool:
         """No ``converged()`` / ``converged_n()`` on ScenarioSweep by design (see

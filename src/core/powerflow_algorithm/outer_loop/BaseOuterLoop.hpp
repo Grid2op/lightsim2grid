@@ -26,6 +26,7 @@
 #include "batch_algorithm/BusQPlan.hpp"
 #include "OuterControls.hpp"
 #include "OuterRowView.hpp"
+#include "OuterLoopDriver.hpp"
 
 #include "Eigen/Core"
 
@@ -263,6 +264,9 @@ struct LS2G_API OuterLoopStats
     std::string failed_loop;
     /// whether the unrealistic-voltage check failed (status is then FAILED)
     bool unrealistic_state = false;
+    /// the buses that check rejected, with their voltage and the bound crossed (empty
+    /// unless unrealistic_state)
+    std::vector<UnrealisticVoltage> unrealistic_voltages;
     int nb_outer_iterations = 0;   ///< over every loop, capped by max_outer_iterations
     int nb_passes = 0;
     /// (loop name, number of UNSTABLE results), in the order of the loop list
@@ -276,6 +280,7 @@ struct LS2G_API OuterLoopStats
         status = OuterLoopStatus::STABLE;
         failed_loop.clear();
         unrealistic_state = false;
+        unrealistic_voltages.clear();
         nb_outer_iterations = 0;
         nb_passes = 0;
         loop_iterations.clear();

@@ -505,7 +505,10 @@ class LS2G_API LSGrid final
          * limit, as the batch's `violation_threshold`); `rel_tol` (>= 0) is the relative
          * margin a value must clear on top of it, as the batch's `violation_rel_tol` (0:
          * strictly beyond; the default ignores a value on its limit up to rounding). A powerflow that did not
-         * converge yields the batch's own sentinel: one GRID / DIVERGENCE entry.
+         * converge yields the batch's own sentinel: one GRID entry saying why
+         * (DIVERGENCE, UNREALISTIC_STATE, OUTER_LOOP_FAILED or SOLVER_FAILED, see
+         * violation_type_of_error), followed for UNREALISTIC_STATE by one BUS entry per
+         * bus outside the realistic band.
          * Throws if no such powerflow ran.
          */
         [[nodiscard]] std::vector<LimitViolation> get_violations(real_type threshold = 1.,
