@@ -491,8 +491,8 @@ class TestSelectDrop(unittest.TestCase):
                     self._check(grid, g2)
 
     def test_one_end_of_a_branch(self):
-        """line 2 opened in g2: its statuses at substation 1 only are those of opening its side 1
-        with the grid's setters, whatever the line-status flags say"""
+        """line 2 opened in g2, split: its statuses at substation 1 only are those of opening its
+        side 1 with the grid's setters, whatever the line-status flags say"""
         for synch in (True, False):
             with self.subTest(synch_status_both_side=synch):
                 g1 = self.g1.copy()
@@ -502,11 +502,74 @@ class TestSelectDrop(unittest.TestCase):
                 delta = GridDelta.from_grids(g1, g2)
                 expected = g1.copy()
                 expected.deactivate_powerline_side1(self.LINE)
-                self._check(delta.select(["status"], substations=[self.SUB1], grid=g1).apply(g1, copy=True), expected)
+                part = delta.select(["status"], substations=[self.SUB1], grid=g1, cut_branches="split")
+                self._check(part.apply(g1, copy=True), expected)
                 # dropping substation 1 keeps its side 2
                 expected = g1.copy()
                 expected.deactivate_powerline_side2(self.LINE)
-                self._check(delta.drop(["status"], substations=[self.SUB1], grid=g1).apply(g1, copy=True), expected)
+                part = delta.drop(["status"], substations=[self.SUB1], grid=g1, cut_branches="split")
+                self._check(part.apply(g1, copy=True), expected)
+
+    def _a_b(self, synch):
+        """grid_a: line 2 closed, both its ends on busbar 2; grid_b: line 2 open at both ends"""
+        grid_a = self.g1.copy()
+        grid_a.set_synch_status_both_side(synch)
+        grid_a.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        grid_a.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+        grid_b = grid_a.copy()
+        grid_b.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side2(self.LINE)
+        line = grid_b.get_lines()[self.LINE]
+        self.assertEqual((line.connected1, line.connected2, line.connected_global), (False, False, False))
+        return grid_a, grid_b
+
+    def test_line_opened_as_a_whole(self):
+        """a line opened at both ends from grid_a to grid_b, cut by a substation: switched as in
+        the delta ("delta") or left as in the grid ("grid"), never half open"""
+        topo = ["topology", "status"]
+        for synch in (True, False):
+            with self.subTest(synch_status_both_side=synch):
+                grid_a, grid_b = self._a_b(synch)
+                a_to_b, b_to_a = GridDelta.from_grids(grid_a, grid_b), GridDelta.from_grids(grid_b, grid_a)
+                for sub in (self.SUB1, self.SUB2):
+                    # every change but those at sub: the line opened, or left closed
+                    self._check(a_to_b.drop(topo, substations=[sub], grid=grid_a).apply(grid_a, copy=True), grid_b)
+                    part = a_to_b.drop(topo, substations=[sub], grid=grid_a, cut_branches="grid")
+                    self.assertEqual(len(part), 0)
+                    # the changes at sub only: the line closed on the busbars of grid_a, or left open
+                    self._check(b_to_a.select(topo, substations=[sub], grid=grid_b).apply(grid_b, copy=True), grid_a)
+                    part = b_to_a.select(topo, substations=[sub], grid=grid_b, cut_branches="grid")
+                    self.assertEqual(len(part), 0)
+                    # the same with the line-status fields named one by one, or a kind
+                    for fields in (["line"], ["line_status", "line_status1", "line_status2", "topology"], None):
+                        part = b_to_a.select(fields, substations=[sub], grid=grid_b)
+                        self._check(part.apply(grid_b, copy=True), grid_a)
+                    # the line counted with the changes at sub: both constructions agree
+                    g1 = a_to_b.drop(topo, substations=[sub], grid=grid_a, cut_branches="grid").apply(grid_a, copy=True)
+                    g2 = b_to_a.select(topo, substations=[sub], grid=grid_b, cut_branches="delta").apply(grid_b, copy=True)
+                    self._check(g1, g2)
+                    # a part and its complement both switch it: one after the other, the whole delta
+                    for cut in ("delta", "split"):
+                        grid = a_to_b.select(topo, substations=[sub], grid=grid_a, cut_branches=cut).apply(grid_a, copy=True)
+                        a_to_b.drop(topo, substations=[sub], grid=grid, cut_branches=cut).apply(grid)
+                        self._check(grid, grid_b)
+
+    def test_line_split_on_request(self):
+        """cut_branches="split", or a field naming one end alone: one end only, the global status
+        following the grid's setters (synch_status_both_side off: closed at substation 1 only)"""
+        grid_a, grid_b = self._a_b(False)
+        b_to_a = GridDelta.from_grids(grid_b, grid_a)
+        expected = grid_b.copy()
+        expected.reactivate_powerline_side1(self.LINE)
+        expected.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        line = expected.get_lines()[self.LINE]
+        self.assertEqual((line.connected1, line.connected2), (True, False))
+        part = b_to_a.select(["topology", "status"], substations=[self.SUB1], grid=grid_b, cut_branches="split")
+        self._check(part.apply(grid_b, copy=True), expected)
+        part = b_to_a.select(["line_status1", "line_bus1"], substations=[self.SUB1], grid=grid_b)
+        self._check(part.apply(grid_b, copy=True), expected)
+        with self.assertRaisesRegex(ValueError, "cut_branches"):
+            b_to_a.select(["status"], substations=[self.SUB1], grid=grid_b, cut_branches="whole")
 
     def test_drop_forward_or_select_backward(self):
         """g_t + (delta(t -> t+h) but the topology at a substation) equals g_t+h + (the topology

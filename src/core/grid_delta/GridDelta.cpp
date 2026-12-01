@@ -1622,21 +1622,24 @@ void set_branch_status(LSGrid & g, int kind, int id, int which, bool on)
 
 GridDelta GridDelta::select(const std::vector<std::string> & fields,
                             const std::map<std::string, std::vector<int> > & elements,
-                            const std::vector<int> & substations, const LSGrid * grid) const
+                            const std::vector<int> & substations, const LSGrid * grid,
+                            CutBranches cut_branches) const
 {
-    return _masked(fields, elements, substations, grid, true);
+    return _masked(fields, elements, substations, grid, true, cut_branches);
 }
 
 GridDelta GridDelta::drop(const std::vector<std::string> & fields,
                           const std::map<std::string, std::vector<int> > & elements,
-                          const std::vector<int> & substations, const LSGrid * grid) const
+                          const std::vector<int> & substations, const LSGrid * grid,
+                          CutBranches cut_branches) const
 {
-    return _masked(fields, elements, substations, grid, false);
+    return _masked(fields, elements, substations, grid, false, cut_branches);
 }
 
 GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
                              const std::map<std::string, std::vector<int> > & elements,
-                             const std::vector<int> & substations, const LSGrid * grid, bool keep) const
+                             const std::vector<int> & substations, const LSGrid * grid, bool keep,
+                             CutBranches cut_branches) const
 {
     const std::string what = keep ? "select" : "drop";
     const auto & all = kinds();
@@ -1737,6 +1740,44 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
     }
 
+    // a branch whose two end statuses both change, with one end matching and the other not, is
+    // not split: its statuses are all kept (DELTA) or none (GRID), and so are its busbars (by
+    // the coupling below for DELTA, erased after it for GRID). Only when `fields` cover its
+    // three statuses: a field naming one end alone asks for a split.
+    std::array<std::set<int>, NB_KINDS> as_in_grid;
+    if(cut_branches != CutBranches::SPLIT && !every_element){
+        for(int kind : {static_cast<int>(LINE), static_cast<int>(TRAFO), static_cast<int>(DCLINE)}){
+            const auto k = static_cast<std::size_t>(kind);
+            const KindDef & def = *all[k];
+            const int f_status[3] = {def.index("status"), def.index("status1"), def.index("status2")};
+            bool covered = true;
+            for(int f : f_status) covered = covered && field_on[static_cast<std::size_t>(offset[k] + f)];
+            if(!covered) continue;
+            std::map<int, int> ends;  // per element: the end statuses the delta changes (bit 0: side 1, 1: side 2)
+            for(const Section & s : sections_){
+                if(s.kind != kind || (s.field != f_status[1] && s.field != f_status[2])) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    ends[element_of(s, e)] |= s.field == f_status[1] ? 1 : 2;
+                }
+            }
+            std::set<int> cut;
+            for(const auto & p : ends){
+                const auto e = static_cast<std::size_t>(p.first);
+                if(p.second == 3 && end1[k][e] != end2[k][e]) cut.insert(p.first);
+            }
+            if(cut.empty()) continue;
+            const bool take = cut_branches == CutBranches::DELTA;
+            for(std::size_t i = 0; i < sections_.size(); ++i){
+                const Section & s = sections_[i];
+                if(s.kind != kind || (s.field != f_status[0] && s.field != f_status[1] && s.field != f_status[2])) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    if(cut.count(element_of(s, e)) != 0) kept[i][e] = take;
+                }
+            }
+            if(!take) as_in_grid[k] = std::move(cut);
+        }
+    }
+
     // the entries kept, per kind and field, by element
     std::vector<std::map<int, Cell> > entries(names.size());
     for(std::size_t i = 0; i < sections_.size(); ++i){
@@ -1830,6 +1871,10 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
                 if(held[end].count(el) != 0) dest[el] = cell_of(s, e);
                 else if(present[end].count(el) != 0 && s.ints[e] < 0) dest.erase(el);
             }
+        }
+        // a branch cut and left as in the grid: neither of its busbars either
+        for(int el : as_in_grid[static_cast<std::size_t>(kind)]){
+            for(int f : f_bus) if(f >= 0) field_entries(f).erase(el);
         }
     }
 

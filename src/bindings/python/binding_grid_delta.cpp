@@ -13,7 +13,20 @@
 #include "LSGrid.hpp"
 #include "grid_delta/GridDelta.hpp"
 
+#include <stdexcept>
+#include <string>
+
 using namespace ls2g;
+
+namespace {
+GridDelta::CutBranches cut_branches_from_name(const std::string & name)
+{
+    if(name == "delta") return GridDelta::CutBranches::DELTA;
+    if(name == "grid") return GridDelta::CutBranches::GRID;
+    if(name == "split") return GridDelta::CutBranches::SPLIT;
+    throw std::invalid_argument("GridDelta: cut_branches is 'delta', 'grid' or 'split', not '" + name + "'.");
+}
+}  // namespace
 
 // The C++ class. lightsim2grid.network.GridDelta wraps it (the switches as keyword
 // arguments, apply on a copy, the topology part as a TopoAction): use that one.
@@ -31,15 +44,21 @@ void bind_grid_delta(py::module_& m)
              "A copy without the fields switched off, see :func:`lightsim2grid.network.GridDelta.filtered`.")
         .def("select", [](const GridDelta & self, const std::vector<std::string> & fields,
                           const std::map<std::string, std::vector<int> > & elements,
-                          const std::vector<int> & substations, py::object grid){
-                 return self.select(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>());
+                          const std::vector<int> & substations, py::object grid,
+                          const std::string & cut_branches){
+                 return self.select(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>(),
+                                    cut_branches_from_name(cut_branches));
              }, py::arg("fields"), py::arg("elements"), py::arg("substations"), py::arg("grid") = py::none(),
+             py::arg("cut_branches") = "delta",
              "The entries matching the fields and elements, see :func:`lightsim2grid.network.GridDelta.select`.")
         .def("drop", [](const GridDelta & self, const std::vector<std::string> & fields,
                         const std::map<std::string, std::vector<int> > & elements,
-                        const std::vector<int> & substations, py::object grid){
-                 return self.drop(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>());
+                        const std::vector<int> & substations, py::object grid,
+                        const std::string & cut_branches){
+                 return self.drop(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>(),
+                                  cut_branches_from_name(cut_branches));
              }, py::arg("fields"), py::arg("elements"), py::arg("substations"), py::arg("grid") = py::none(),
+             py::arg("cut_branches") = "delta",
              "The entries not matching the fields and elements, see :func:`lightsim2grid.network.GridDelta.drop`.")
         .def_static("all_fields", &GridDelta::all_fields, "Every field a delta can hold, as `<kind>_<field>`.")
         .def_static("switch_names", &GridDelta::switch_names, "Every name a switch can take.")

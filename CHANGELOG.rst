@@ -328,7 +328,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
   converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
 - [ADDED] ``GridDelta.select`` / ``drop``: part of a delta by field and by element (``elements=``, or ``substations=``
-  with the grid), for counterfactual studies of topological actions.
+  with the grid), for counterfactual studies of topological actions. A line opened or closed as a whole is not
+  split by a substation: ``cut_branches`` switches it as in the delta or leaves it as in the grid.
 - [FIXED] ``deactivate_powerline_side1`` / ``reactivate_*_side2`` (lines, transformers, HVDC lines) changed one end
   alone: the other end now follows with ``synch_status_both_side``, as documented, and the global status follows the ends.
 - [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,

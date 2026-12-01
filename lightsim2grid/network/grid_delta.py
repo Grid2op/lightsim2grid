@@ -127,7 +127,10 @@ class GridDelta:
         substations = [] if substations is None else [int(sub) for sub in substations]
         return [str(nm) for nm in fields], elements, substations
 
-    def select(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None) -> "GridDelta":
+    _CUT_BRANCHES = ("delta", "grid", "split")
+
+    def select(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None,
+               cut_branches: str = "delta") -> "GridDelta":
         """
         A copy holding only the entries that match: their field is one of ``fields`` and their
         element one of ``elements`` or has an end at one of ``substations``.
@@ -144,6 +147,11 @@ class GridDelta:
         grid: :class:`LSGrid`
             The grid the result will be applied to: needed for ``substations`` (a delta holds
             no substation ids), and for a branch keeping some of its statuses only.
+        cut_branches: ``str``
+            What to do with a branch whose two ends both change status (it is opened or closed
+            as a whole) when only one of its ends matches: ``"delta"`` (the default) switches
+            it as in the delta, both ends; ``"grid"`` leaves it as it is in the grid the result
+            is applied to; ``"split"`` takes each end on its own. See the notes.
 
         Notes
         -----
@@ -153,15 +161,20 @@ class GridDelta:
         A branch is matched end by end: its ``status1``, ``bus1``, ``limit1``, ``v1`` and
         ``station1_*`` fields at the substation of its side 1, those of side 2 at side 2, and
         its other fields (its global status, its taps...) when either end matches.
-        ``elements`` takes a branch whole.
+        ``elements`` takes a branch whole. The status and the busbar of an end go together as
+        in :func:`filtered`.
 
-        The status and the busbar of an end go together as in :func:`filtered`. When a branch
-        keeps some of its statuses and not the others (one end selected by substation), the
-        statuses it ends with are those the grid's own setters give under its line-status
-        flags (see :func:`LSGrid.set_synch_status_both_side`), worked out on a copy of
-        ``grid``. Such a branch is resolved in the grid each part is applied to, so
-        ``g1 + d.drop(f, substations=s)`` and ``g2 + reverse_d.select(f, substations=s)`` may
-        differ on it (its global status, when its ends end up apart); they agree elsewhere.
+        A branch opened or closed as a whole (its two ends change status) and matched at one
+        end only is never split, unless asked: with ``cut_branches="delta"`` it is switched
+        as in the delta, its three statuses and the busbars of both ends; with ``"grid"`` it
+        keeps its statuses and busbars. This holds when ``fields`` cover the three statuses of
+        the branch (``"status"``, the kind name or every field); a field naming one end alone
+        (``"line_status1"``) asks for that end only.
+
+        With ``cut_branches="split"``, or when a field names one end alone, each end is taken
+        on its own: the statuses the branch ends with are those the grid's own setters give
+        under its line-status flags (see :func:`LSGrid.set_synch_status_both_side`), worked
+        out on a copy of ``grid``. One end can then be closed and the other open.
 
         Examples
         --------
@@ -170,16 +183,54 @@ class GridDelta:
             back = GridDelta.from_grids(g_th, g_t)
             # only the injections of g_t, then the topology of one substation of g_t
             g = back.select(["load_p", "load_q", "gen_p", "storage_p"]).apply(g_th, copy=True)
-            back.select(["topology", "status"], substations=[sub], grid=g_th).apply(g)
+            back.select(["topology", "status"], substations=[sub], grid=g).apply(g)
             # one line opened or closed as in g_t
             back.select(["status", "topology"], elements={"line": [line_id]}).apply(g)
-        """
-        return GridDelta(self._cpp.select(*self._mask_args(fields, elements, substations), grid))
 
-    def drop(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None) -> "GridDelta":
+        A line between substations ``s1`` and ``s2`` is closed in a grid ``grid_a`` and open at
+        both ends in a grid ``grid_b``:
+
+        .. code-block:: python
+
+            a_to_b = GridDelta.from_grids(grid_a, grid_b)  # opens the line
+            b_to_a = GridDelta.from_grids(grid_b, grid_a)  # closes it, on the busbars of grid_a
+            topo = ["topology", "status"]
+
+            # every change but those at s1: the line is open at both ends
+            g = a_to_b.drop(topo, substations=[s1], grid=grid_a).apply(grid_a, copy=True)
+            # the same, keeping the line as in grid_a: closed
+            g = a_to_b.drop(topo, substations=[s1], grid=grid_a, cut_branches="grid").apply(grid_a, copy=True)
+
+            # the changes at s1 only: the line is closed at both ends, on the busbars of grid_a
+            g = b_to_a.select(topo, substations=[s1], grid=grid_b).apply(grid_b, copy=True)
+            # the same, keeping the line as in grid_b: open
+            g = b_to_a.select(topo, substations=[s1], grid=grid_b, cut_branches="grid").apply(grid_b, copy=True)
+
+            # one end only: closed at s1, open at s2
+            g = b_to_a.select(topo, substations=[s1], grid=grid_b, cut_branches="split").apply(grid_b, copy=True)
+
+        With ``"delta"``, a part and its complement both switch the line, so applying one after
+        the other still gives the whole delta. To count the line with the changes at ``s1``
+        (for instance to check that "every change but those at s1" and "the changes at s1,
+        undone" give the same grid), take ``"grid"`` in the part that leaves ``s1`` and
+        ``"delta"`` in the part that keeps it: the line is closed in both.
+
+        .. code-block:: python
+
+            g1 = a_to_b.drop(topo, substations=[s1], grid=grid_a, cut_branches="grid").apply(grid_a, copy=True)
+            g2 = b_to_a.select(topo, substations=[s1], grid=grid_b, cut_branches="delta").apply(grid_b, copy=True)
+            # g1 and g2 agree
+        """
+        return GridDelta(self._cpp.select(*self._mask_args(fields, elements, substations), grid,
+                                          self._check_cut(cut_branches)))
+
+    def drop(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None,
+             cut_branches: str = "delta") -> "GridDelta":
         """
         A copy without the entries that match: the complement of :func:`select`, with the same
-        arguments and the same rules.
+        arguments and the same rules. A branch opened or closed as a whole and matched at one
+        end only is taken as ``cut_branches`` says, not as its complement: with ``"delta"``,
+        ``select`` and ``drop`` both switch it.
 
         Examples
         --------
@@ -189,7 +240,14 @@ class GridDelta:
             fwd = GridDelta.from_grids(g_t, g_th)
             g = fwd.drop(["topology", "status"], substations=[sub], grid=g_t).apply(g_t, copy=True)
         """
-        return GridDelta(self._cpp.drop(*self._mask_args(fields, elements, substations), grid))
+        return GridDelta(self._cpp.drop(*self._mask_args(fields, elements, substations), grid,
+                                        self._check_cut(cut_branches)))
+
+    @classmethod
+    def _check_cut(cls, cut_branches):
+        if cut_branches not in cls._CUT_BRANCHES:
+            raise ValueError(f"cut_branches is one of {cls._CUT_BRANCHES}, not {cut_branches!r}")
+        return str(cut_branches)
 
     # ---- what it holds ---------------------------------------------------------------
     def fields(self) -> list:

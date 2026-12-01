@@ -138,6 +138,16 @@ class LS2G_API GridDelta
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
         /**
+         * What select and drop do with a branch whose two end statuses both change, when only
+         * one of its ends matches (a substation at one end): such a branch is never split.
+         * DELTA: it switches as in the delta, its three statuses and both busbars. GRID: it
+         * keeps the statuses and busbars of the grid the result is applied to. SPLIT: each end
+         * is taken on its own, and the statuses it ends with are those the grid's setters give
+         * under its line-status flags (one end can then be closed and the other open).
+         */
+        enum class CutBranches : int {DELTA = 0, GRID = 1, SPLIT = 2};
+
+        /**
          * Part of the delta by field and by element. An entry matches when its field is one
          * of `fields` (switch names: a field, a kind or a group; none: every field) and its
          * element is one of `elements` (element ids per kind name) or has an end at one of
@@ -149,10 +159,12 @@ class LS2G_API GridDelta
          * other fields when either end is. `elements` takes a branch whole. The grid-level
          * fields match only when neither `elements` nor `substations` is given.
          *
-         * The status and the busbar of an end are coupled as in `filtered`. When a branch
-         * keeps some of its statuses and not others, the statuses it ends with are those the
-         * grid's own setters give, under its line-status flags: they are worked out on a copy
-         * of `grid` and held as such.
+         * A branch whose two end statuses both change, with one end matching and the other
+         * not, is taken as `cut_branches` says (when `fields` cover its three statuses; a
+         * field naming one end alone splits it). The status and the busbar of an end are
+         * coupled as in `filtered`. When a branch keeps some of its statuses and not others,
+         * the statuses it ends with are those the grid's own setters give, under its
+         * line-status flags: they are worked out on a copy of `grid` and held as such.
          *
          * `grid` is the grid the result will be applied to: needed for `substations` (a delta
          * holds no substation ids) and for a branch whose statuses are split, and checked
@@ -161,12 +173,15 @@ class LS2G_API GridDelta
         GridDelta select(const std::vector<std::string> & fields,
                          const std::map<std::string, std::vector<int> > & elements,
                          const std::vector<int> & substations,
-                         const LSGrid * grid = nullptr) const;
-        /// the complement of `select`, see there
+                         const LSGrid * grid = nullptr,
+                         CutBranches cut_branches = CutBranches::DELTA) const;
+        /// the complement of `select`, see there (a branch cut is taken as `cut_branches` says, in
+        /// both: with DELTA, select and drop both switch it)
         GridDelta drop(const std::vector<std::string> & fields,
                        const std::map<std::string, std::vector<int> > & elements,
                        const std::vector<int> & substations,
-                       const LSGrid * grid = nullptr) const;
+                       const LSGrid * grid = nullptr,
+                       CutBranches cut_branches = CutBranches::DELTA) const;
 
         // ---- what it holds ------------------------------------------------------------
         /// "<kind>_<field>" of every field a delta can hold, in their order
@@ -226,7 +241,8 @@ class LS2G_API GridDelta
         // select (keep) or drop
         GridDelta _masked(const std::vector<std::string> & fields,
                           const std::map<std::string, std::vector<int> > & elements,
-                          const std::vector<int> & substations, const LSGrid * grid, bool keep) const;
+                          const std::vector<int> & substations, const LSGrid * grid, bool keep,
+                          CutBranches cut_branches) const;
 };
 
 }  // namespace ls2g

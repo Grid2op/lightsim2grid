@@ -134,12 +134,60 @@ A branch is matched end by end: the fields of its side 1 (``status1``, ``bus1``,
 fields (its global status, its taps...) when either end is. ``elements`` takes a branch whole.
 The grid-level fields match only when neither ``elements`` nor ``substations`` is given.
 
-``grid`` is the grid the result will be applied to: a delta holds no substation ids, and a
-branch that keeps the status of one end and not of the other ends with the statuses the grid's
-own setters give under its line-status flags (:func:`LSGrid.set_synch_status_both_side`),
-worked out on a copy of that grid. Because of it, ``g_t + fwd.drop(f, substations=s)`` and
-``g_th + back.select(f, substations=s)`` may differ on such a branch (its global status once
-its two ends are apart), and agree everywhere else.
+``grid`` is the grid the result will be applied to: a delta holds no substation ids.
+
+A line opened or closed as a whole
+++++++++++++++++++++++++++++++++++
+
+Take a line between substations ``s1`` and ``s2``, closed in a grid ``grid_a`` and open at both
+ends in a grid ``grid_b``. Selecting by substation matches one end of it at ``s1``, and the
+other end at ``s2`` does not match. Such a line is not split in two, which would leave it open
+at one end and closed at the other, a state found in neither grid. ``cut_branches`` says what
+happens to it instead:
+
+- ``"delta"`` (the default): it is switched as in the delta, both ends, on the busbars the delta
+  gives them;
+- ``"grid"``: it stays as it is in the grid the result is applied to;
+- ``"split"``: each end is taken on its own (see below).
+
+.. code-block:: python
+
+    a_to_b = GridDelta.from_grids(grid_a, grid_b)  # opens the line
+    b_to_a = GridDelta.from_grids(grid_b, grid_a)  # closes it, on the busbars of grid_a
+    topo = ["topology", "status"]
+
+    # every change but those at s1
+    a_to_b.drop(topo, substations=[s1], grid=grid_a)                        # the line opened
+    a_to_b.drop(topo, substations=[s1], grid=grid_a, cut_branches="grid")   # the line left closed
+
+    # the changes at s1 only
+    b_to_a.select(topo, substations=[s1], grid=grid_b)                      # the line closed
+    b_to_a.select(topo, substations=[s1], grid=grid_b, cut_branches="grid") # the line left open
+
+The choice is the same for ``select`` and ``drop``, not the complement: with ``"delta"`` both
+the part and its complement switch the line, so applying one after the other still gives the
+whole delta. With ``"grid"`` in both, neither does, and the line is only switched by selecting
+it as an element (``elements={"line": [line_id]}``): the changes at a substation then hold no
+line opened or closed as a whole. To count the line with the changes at ``s1``, take ``"grid"``
+where ``s1`` is left out and ``"delta"`` where it is kept. "Every change but those at ``s1``" and
+"the changes at ``s1``, undone" then give the same grid, the line closed in both:
+
+.. code-block:: python
+
+    g1 = a_to_b.drop(topo, substations=[s1], grid=grid_a, cut_branches="grid").apply(grid_a, copy=True)
+    g2 = b_to_a.select(topo, substations=[s1], grid=grid_b, cut_branches="delta").apply(grid_b, copy=True)
+
+This applies to a branch (line, transformer, HVDC line) whose two ends both change status, when
+``fields`` cover its three statuses (``"status"``, the kind name, or every field). A branch with
+one end changing status is taken end by end, as is everything else: the change sits at one
+substation.
+
+With ``cut_branches="split"``, or when a field names one end alone (``"line_status1"``), a branch
+that keeps the status of one end and not of the other ends with the statuses the grid's own
+setters give under its line-status flags (:func:`LSGrid.set_synch_status_both_side`), worked
+out on a copy of ``grid``. With ``synch_status_both_side`` off, the line above is then closed at
+``s1`` and open at ``s2``, and its global status (whether it is in the grid at all) is the one
+it had in the grid it is applied to: the two constructions above no longer agree on it.
 
 Its topology as a TopoAction
 ----------------------------

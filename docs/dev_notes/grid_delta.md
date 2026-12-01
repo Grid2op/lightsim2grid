@@ -342,6 +342,14 @@ Where the implementation departs from the plan above, and why:
   substations (with the grid). A branch is matched end by end; one keeping the status of one
   end only is resolved with the grid's per-end setters, which now follow the line-status flags
   (they used to change the end alone).
+- **A branch opened or closed as a whole is not split by a substation** (`cut_branches`, the
+  user's decision): splitting it gave a half-open branch found in neither grid, and its
+  global status (whether it is in the grid at all) depended on the grid each part was applied
+  to, so "every change but S" and "the changes at S, undone" disagreed on it. `"delta"`
+  (default) switches it whole as in the delta, in a part and in its complement alike, so
+  select then drop is still the whole; `"grid"` leaves it untouched; `"split"` is the
+  setter-based resolution above. It applies when the delta changes both end statuses and
+  `fields` cover the three statuses; a field naming one end alone still splits.
 - **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
   row with a topological action is wrong, and changes the result of the other rows (reproduced
   with a plain `TopoAction`, no delta involved): issue #326.
