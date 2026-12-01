@@ -200,6 +200,8 @@ bool OuterLoopAlgo<Inner>::compute_pf(
                     if (is_state_unrealistic(*lsgrid_ptr_, V_, inner_.vm_unknown(), params_)) {
                         unrealistic_ = true;
                         solver_ok = false;
+                        find_unrealistic_voltages(*lsgrid_ptr_, V_, inner_.vm_unknown(), params_,
+                                                  stats_.unrealistic_voltages);
                     }
                 }
                 if (static_cast<int>(i) == last_fixing) check_unrealistic = true;
@@ -287,6 +289,8 @@ bool OuterLoopAlgo<Inner>::_solve(int max_iter, real_type tol, bool & need_init,
         is_state_unrealistic(*lsgrid_ptr_, V_, inner_.vm_unknown(), params_)) {
         unrealistic_ = true;
         converged = false;
+        // the rejected state's buses, for the report (only on this failure path)
+        find_unrealistic_voltages(*lsgrid_ptr_, V_, inner_.vm_unknown(), params_, stats_.unrealistic_voltages);
     }
     return converged;
 }

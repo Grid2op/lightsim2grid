@@ -570,8 +570,11 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // next to it. Rows never reached this compute() (eg a TimeSeries chain that
     // aborts, or the diverging-"n"-case early return below) stay 0.
     _converged_mask_.assign(nb_steps, 0);
+    _ref_slack_bus_ = -1;
+    _row_ref_slack_bus_.assign(nb_steps, -1);
     _row_solve_time_.assign(nb_steps, 0.);
     _row_nb_iter_.assign(nb_steps, 0);
+    _row_errors_.assign(nb_steps, ErrorType::NoError);
     _row_lin_stats_.assign(nb_steps, LinearSolverStats());
     _row_J_dim_.assign(nb_steps, 0);
     _row_J_nnz_.assign(nb_steps, 0);
@@ -739,15 +742,15 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
             // that reads as "converged, nothing found" (ScenarioSweep has no
             // converged()/converged_n() escape hatch; a violation list is meant to
             // fully encode row status by itself, see BaseBatchSweep.hpp's note next
-            // to get_compute_limit_violations()). Stamp the same GRID/DIVERGENCE
-            // sentinel _store_row_status() already uses for a per-row divergence.
+            // to get_compute_limit_violations()). Stamp the same GRID sentinel
+            // _store_row_status() already uses for a row that did not converge.
+            // The sentinel names the cause, as a row's does (see _append_row_failure).
             if(_compute_limit_violations_){
-                const LimitViolation sentinel{
-                    ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                    std::numeric_limits<real_type>::quiet_NaN(),
-                    std::numeric_limits<real_type>::quiet_NaN()};
-                _violations_n_.push_back(sentinel);
-                for(auto & row : _violations) row.push_back(sentinel);
+                const OuterLoopStats n_stats = _algo.get_outer_loop_stats();
+                batch_sweep_detail::append_solver_failure_violations(
+                    _algo.get_error(), &n_stats.unrealistic_voltages, _grid_model.get_bus_vn_kv(),
+                    _grid_model.get_substations(), _violations_n_);
+                for(auto & row : _violations) row.insert(row.end(), _violations_n_.begin(), _violations_n_.end());
             }
             _results_stale_ = false;
             _timer_total = timer.duration();
@@ -805,9 +808,15 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _batch_inputs_valid_ = true;
     _prepared_nb_steps_ = nb_steps;
 
+    // the reference every row the batch solves measures its angles from; the rows a previous
+    // compute() handed to the fallback for stranding it are plain skipped rows again
+    _ref_slack_bus_ = _batch_ref_slack_bus();
+    _reset_ref_row_reasons();
     // compute the powerflows, possibly split across several threads
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
-    // ... and, where asked, the rows the batch does not support, one at a time (ContingencyAnalysis)
+    _record_rows_ref_slack_bus();
+    // ... and, where asked, the rows the batch does not support -- and the ones that strand its
+    // reference slack -- one at a time (ContingencyAnalysis)
     _maybe_solve_batch_unsupported_rows(Vinit, Vinit_solver, max_iter, tol);
 
     // each row's outcome next to what its loops did, once every worker is done

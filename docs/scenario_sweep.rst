@@ -665,8 +665,11 @@ description of what each does. Same names, same semantics, and both classes'
     a single `LimitViolation` with `element_type == ViolationElementType.GRID` and
     `violation_type` `NOT_SIMULATED` (skipped before the solver ran, eg it splits the
     grid and `handle_disconnected_grid` is off), `BATCH_UNSUPPORTED` (the batch does not support what
-    the row trips, see `get_batch_unsupported_reasons()`) or `DIVERGENCE` (the solver ran but did not
-    converge) -- a separate convergence flag would be redundant. If the shared pre-batch "n"
+    the row trips, see `get_batch_unsupported_reasons()`), `DIVERGENCE` (the solver ran but did not
+    converge), or `UNREALISTIC_STATE` / `OUTER_LOOP_FAILED` / `SOLVER_FAILED` (it ran and failed
+    for that reason, see :doc:`security_analysis`; an `UNREALISTIC_STATE` entry is followed by
+    one `BUS` entry per bus outside the realistic band) -- a separate convergence flag would be
+    redundant. If the shared pre-batch "n"
     powerflow itself diverges, that same sentinel is stamped into `get_violations_n()` and
     into every row of `get_violations()`, rather than leaving them as empty lists
     indistinguishable from "converged, nothing found".

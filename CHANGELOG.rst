@@ -248,6 +248,20 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   grid can be updated in place instead of rebuilt (#299).
 - [ADDED] ``update_one_powerline_parameters`` / ``update_one_trafo_parameters_full``: one branch's
   r, x and shunt admittances, without re-sending the whole vectors (#299).
+- [FIXED] batches with outer loops: a row tripping a transformer of a voltage-control group left it in
+  the group's ratio mean, so the others took uneven ratios. It now leaves the mean, as in OpenLoadFlow.
+- [FIXED] example plugin ``NROuterRebuild_*``: a rebuild keeps the continuous ratio, shift and susceptance
+  of the controls that stay on, as OpenLoadFlow does, instead of restarting them from their taps.
+- [ADDED] (C++) ``BranchControl::set_shift`` / ``set_ratio`` and ``ShuntControl::set_b``.
+- [FIXED] ``NROuterDist_*`` batches seeded from the "n" solve: a row whose imbalance was below the slack
+  threshold put the units parked at a limit back in the share, which could cycle until the outer-iteration cap.
+- [FIXED] ``NROuter_*``: a bus switched back to PV now reaches its set-point within the next Newton's
+  first step, as in OpenLoadFlow, instead of being reset to it by value; next to a nearly zero
+  impedance branch, the reset could send the Newton to a low-voltage solution.
+- [BREAKING] (C++ / plugins) ``OuterControls::take_pending_vm`` takes a third vector, the buses to
+  reach their magnitude within the first step (``NRSystem::set_vm_lift_at``).
+- [FIXED] ``set_gen_reactive_key`` on a generator that does not regulate was not seen by a kept
+  grid: such a unit on a controller bus counts in that bus' reactive share too.
 - [FIXED] pypowsybl 1.17: the converter crashed on a ratio tap changer with no regulating terminal
   (``terminal not found for per unit V``), and could have dropped every ratio tap changer silently.
 - [FIXED] pypowsybl 1.17: an SVC's slope is read from the SVC table's new ``slope`` column; it was
@@ -257,6 +271,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``voltageRegulation`` extension.
 - [FIXED] pypowsybl 1.17: ``bake_outer_loops(bake_remote_voltage_control=True)`` kept the remote
   target voltage instead of the solved terminal one.
+- [FIXED] pandapower converter: out of service generators were reconnected when a generator was
+  appended for the ``ext_grid`` (#239).
 - [FIXED] ``LSGrid.set_shunt_sections`` forwards ``min_section_count`` (default 0), as ``ShuntContainer``
   already took it, and ``ShuntInfo.min_section_count`` exposes it (#270).
 - [FIXED] ``init_from_pandapower``: a pandapower grid whose ``sgen`` limit columns (``min_p_mw``, ``max_p_mw``,
@@ -273,6 +289,18 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   (``stateVectorScalingMode`` and its parameters, OpenLoadFlow's default when unset) onto the AC
   algorithm; ``olf_step_scaling`` / ``set_olf_algo_config`` (and ``LightSimBackend.set_olf_algo_config``)
   re-apply it after ``change_algorithm`` (#315).
+- [BREAKING] batch algorithms and ``LSGrid.get_violations``: a solve that ran and failed is no longer always
+  ``DIVERGENCE``; new ``UNREALISTIC_STATE`` (with the offending buses), ``OUTER_LOOP_FAILED`` and
+  ``SOLVER_FAILED`` violation types. Code filtering on ``DIVERGENCE`` should check them too (#314).
+- [ADDED] ``get_row_errors()`` on the batch classes: the ``ErrorType`` of each row's solve (#314).
+- [ADDED] ``OuterLoopStats.unrealistic_voltages`` / ``OuterRowResult.unrealistic_voltages``: the buses the
+  realistic-voltage check rejected (#314).
+- [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
+  reference slack (forced or picked), on their main component with another reference.
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``
+  in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
+- [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
+  ``consider_only_main_component`` left the angle reference.
 
 
 [1.3.1] 2026-11-13
