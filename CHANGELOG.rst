@@ -312,7 +312,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] a set-point setter ignored a change from or to NaN.
 - [FIXED] ``change_bus1_dcline`` / ``change_bus2_dcline`` could not be called from Python (bound to the wrong overload).
 - [IMPROVED] ``compare_network_input(..., what="structure" | "setpoints")``; it now also compares current limits, tap
-  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits.
+  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits;
+  a transformer's structure is its neutral impedance and tap tables, its impedance at the taps is derived.
 - [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
   ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
 - [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
@@ -326,6 +327,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
 - [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
   converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
+- [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,
+  ``get_rx_correction``, ``shift_dependent_rx``: a transformer's values before its taps.
 
 
 [1.3.1] 2026-11-13

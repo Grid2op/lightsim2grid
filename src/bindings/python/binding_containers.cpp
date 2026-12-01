@@ -279,7 +279,49 @@ void bind_containers(py::module_& m) {
         .def("get_yac_eff_11", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_11(); }, DocIterator::get_yac_eff_11.c_str(), py::return_value_policy::reference_internal)
         .def("get_yac_eff_12", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_12(); }, DocIterator::get_yac_eff_12.c_str(), py::return_value_policy::reference_internal)
         .def("get_yac_eff_21", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_21(); }, DocIterator::get_yac_eff_21.c_str(), py::return_value_policy::reference_internal)
-        .def("get_yac_eff_22", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::return_value_policy::reference_internal);
+        .def("get_yac_eff_22", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::return_value_policy::reference_internal)
+        // the neutral values the tap changers and the shift-dependent impedance apply to: what
+        // makes two transformers the same, whatever their taps (r_pu, x_pu... are at the taps)
+        .def("get_neutral_r_pu", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_r(); },
+             "The neutral resistance of each transformer, pu: before its tap changers and its shift-dependent correction (``r_pu`` is at its taps).",
+             py::return_value_policy::reference_internal)
+        .def("get_neutral_x_pu", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_x(); },
+             "The neutral reactance of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_h1_pu", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.get_base_h1(); },
+             "The neutral shunt admittance on side 1 of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_h2_pu", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.get_base_h2(); },
+             "The neutral shunt admittance on side 2 of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_ratio", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_ratio(); },
+             "The ratio of each transformer with no tap changer step (``ratio`` is at its taps).", py::return_value_policy::reference_internal)
+        .def_property_readonly("shift_dependent_rx", &TrafoContainer::get_shift_dependent_rx,
+             "Whether the impedance of a phase shifter follows its shift (see ``LSGrid.set_shift_dependent_rx``).")
+        .def("get_rx_correction", [](const TrafoContainer & t, int trafo_id) {
+                if(trafo_id < 0 || trafo_id >= static_cast<int>(t.nb())) throw std::out_of_range("TrafoContainer.get_rx_correction: no such transformer.");
+                const auto & a = t.get_rx_corr_alpha(trafo_id);
+                const auto & p = t.get_rx_corr_pct(trafo_id);
+                return py::make_tuple(RealVect(Eigen::Map<const RealVect>(a.data(), static_cast<Eigen::Index>(a.size()))),
+                                      RealVect(Eigen::Map<const RealVect>(p.data(), static_cast<Eigen::Index>(p.size()))));
+             }, py::arg("trafo_id"),
+             "The shift-dependent correction of a transformer's impedance: (shift points in rad, correction in percent), empty when it has none.")
+        .def("get_tap_table", [](const TrafoContainer & t, int trafo_id, bool phase) -> py::object {
+                if(trafo_id < 0 || trafo_id >= static_cast<int>(t.nb())) throw std::out_of_range("TrafoContainer.get_tap_table: no such transformer.");
+                const TapChangers & taps = t.get_tap_changers(phase);
+                if(!taps.has(trafo_id)) return py::none();
+                const int low = taps.low_tap(trafo_id), high = taps.high_tap(trafo_id);
+                RealMat table(high - low + 1, 6);
+                for(int pos = low; pos <= high; ++pos){
+                    const int row = pos - low;
+                    table(row, 0) = taps.rho_at(trafo_id, pos);
+                    table(row, 1) = taps.alpha_at(trafo_id, pos);
+                    table(row, 2) = taps.r_factor_at(trafo_id, pos);
+                    table(row, 3) = taps.x_factor_at(trafo_id, pos);
+                    table(row, 4) = taps.g_factor_at(trafo_id, pos);
+                    table(row, 5) = taps.b_factor_at(trafo_id, pos);
+                }
+                return py::make_tuple(low, table);
+             }, py::arg("trafo_id"), py::arg("phase"),
+             "The ratio (``phase=False``) or phase (``phase=True``) tap table of a transformer: ``None`` when it has none, "
+             "else (its lowest position, one row per position: ratio, shift in rad, then the factors on r, x, g and b).");
     add_pickle(trafo_cls, "TrafoContainer");
     add_binary_serialization(trafo_cls);
 

@@ -114,7 +114,8 @@ class TestStructureReported(unittest.TestCase):
         def mutate(grid):
             el = grid.get_trafos()[2]
             grid.update_one_trafo_parameters_full(2, el.r_pu, el.x_pu * 1.1, el.h1_pu, el.h2_pu)
-        self.assertIn("x_pu", self._check(mutate, "trafos")["2"])
+        # compared on its neutral value (x_pu, at the taps, is derived: reported under "all")
+        self.assertIn("neutral_x_pu", self._check(mutate, "trafos")["2"])
 
     def test_names(self):
         def mutate(grid):
@@ -150,6 +151,41 @@ class TestStructureReported(unittest.TestCase):
         def mutate(grid):
             grid.set_sn_mva(2. * grid.get_sn_mva())
         self.assertIn("sn_mva", self._check(mutate, "grid_structure"))
+
+
+class TestTapDependentImpedance(unittest.TestCase):
+    """A transformer whose tap table scales its impedance: r_pu and x_pu follow the tap position,
+    a set-point, so moving the tap is no structure change (and a GridDelta between the two grids
+    exists); changing the table is one. Found on real grid snapshots, where a phase shifter's tap
+    moved and compare_network_input(what="structure") reported its r and x."""
+
+    def setUp(self):
+        from _grid_delta_fixture import PHASE_TAP_TRAFO
+        self.trafo = PHASE_TAP_TRAFO
+        self.base = build_case14_full()
+        self._table(self.base, [-5., 0., 5.])
+
+    def _table(self, grid, pct):
+        grid.set_trafo_phase_tap_changer(self.trafo, -1, 0, [1., 1., 1.], [-2., 0., 2.], pct, pct, [0.] * 3, [0.] * 3)
+
+    def test_tap_moved(self):
+        from lightsim2grid.network import GridDelta
+        grid = self.base.copy()
+        grid.change_trafo_phase_tap(self.trafo, 1)
+        self.assertNotEqual(grid.get_trafos()[self.trafo].x_pu, self.base.get_trafos()[self.trafo].x_pu)
+        self.assertEqual(compare_network_input(self.base, grid, tol=0., what="structure"), {})
+        setpoints = compare_network_input(self.base, grid, tol=0., what="setpoints")["trafos"][f"{self.trafo}"]
+        self.assertIn("phase_tap_position", setpoints)
+        self.assertNotIn("x_pu", setpoints)
+        self.assertIn("x_pu", compare_network_input(self.base, grid, tol=0.)["trafos"][f"{self.trafo}"])
+        applied = GridDelta.from_grids(self.base, grid).apply(self.base, copy=True)
+        self.assertEqual(compare_network_input(applied, grid, tol=0.), {})
+
+    def test_table_changed(self):
+        grid = self.base.copy()
+        self._table(grid, [-4., 0., 4.])
+        res = compare_network_input(self.base, grid, tol=0., what="structure")
+        self.assertIn("phase_tap_table", res["trafos"][f"{self.trafo}"])
 
 
 class TestDerived(unittest.TestCase):

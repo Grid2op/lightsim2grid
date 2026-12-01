@@ -204,10 +204,8 @@ ATTR_LINES_INPUT = ATTR_LINES_STRUCTURE + ATTR_LINES_SETPOINTS
 
 
 ATTR_TRAFOS_STRUCTURE = ATTR_2SIDES_STRUCTURE + [
-    "r_pu",
-    "x_pu",
-    "h1_pu",
-    "h2_pu",
+    # the impedance is compared on its neutral values and the tap tables, see
+    # _compare_trafo_structure: r_pu, x_pu, h1_pu and h2_pu are at the taps (derived)
     "is_tap_side_1",
     # the tap tables (see LSGrid.set_trafo_ratio_tap_changer)
     "has_ratio_tap_changer",
@@ -237,7 +235,11 @@ ATTR_TRAFOS_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
     "phase_regulated",
 ]
 ATTR_TRAFOS_DERIVED = [
-    # follow the ratio and the shift
+    # follow the tap positions (a tap table may scale them) and the shift
+    "r_pu",
+    "x_pu",
+    "h1_pu",
+    "h2_pu",
     "yac_11",
     "yac_12",
     "yac_21",
@@ -514,6 +516,37 @@ def _compare_capability_curves(res, network1: LSGrid, network2: LSGrid, nb_gen, 
             res.setdefault(f"{num}", {})["capability_curve"] = pts1.tolist(), pts2.tolist()
 
 
+def _compare_trafo_structure(res, network1: LSGrid, network2: LSGrid, nb_trafo, tol):
+    """the neutral impedance, ratio and admittances of each transformer, its tap tables and its
+    shift-dependent correction: the same transformer whatever its taps"""
+    trafos1, trafos2 = network1.get_trafos(), network2.get_trafos()
+    if not (hasattr(trafos1, "get_neutral_r_pu") and hasattr(trafos2, "get_neutral_r_pu")):
+        return
+    for key in ("ignore_tap_side_for_shift", "shift_dependent_rx"):
+        if getattr(trafos1, key) != getattr(trafos2, key):
+            res.setdefault("all", {})[key] = getattr(trafos1, key), getattr(trafos2, key)
+    for key in ("neutral_r_pu", "neutral_x_pu", "neutral_h1_pu", "neutral_h2_pu", "neutral_ratio"):
+        vect1, vect2 = getattr(trafos1, f"get_{key}")(), getattr(trafos2, f"get_{key}")()
+        for num in range(nb_trafo):
+            if __are_float_different(vect1[num], vect2[num], tol):
+                res.setdefault(f"{num}", {})[key] = vect1[num], vect2[num]
+
+    def differ(arr1, arr2):
+        arr1, arr2 = np.asarray(arr1), np.asarray(arr2)
+        return arr1.shape != arr2.shape or any(__are_float_different(a, b, tol)
+                                               for a, b in zip(arr1.ravel(), arr2.ravel()))
+
+    for num in range(nb_trafo):
+        for phase, key in ((False, "ratio_tap_table"), (True, "phase_tap_table")):
+            tab1, tab2 = trafos1.get_tap_table(num, phase), trafos2.get_tap_table(num, phase)
+            if (tab1 is None) != (tab2 is None) or (tab1 is not None and (tab1[0] != tab2[0] or differ(tab1[1], tab2[1]))):
+                res.setdefault(f"{num}", {})[key] = (None if tab1 is None else (tab1[0], np.asarray(tab1[1]).tolist()),
+                                                     None if tab2 is None else (tab2[0], np.asarray(tab2[1]).tolist()))
+        corr1, corr2 = trafos1.get_rx_correction(num), trafos2.get_rx_correction(num)
+        if differ(corr1[0], corr2[0]) or differ(corr1[1], corr2[1]):
+            res.setdefault(f"{num}", {})["rx_correction"] = ([c.tolist() for c in corr1], [c.tolist() for c in corr2])
+
+
 def _compare_kind(network1, network2, key, what, tol):
     meth_nm, structure, setpoints, derived, stored_bus = _KINDS[key]
     res = _aux_compare(network1, network2, meth_nm, _attrs(what, structure, setpoints, derived), tol,
@@ -526,6 +559,9 @@ def _compare_kind(network1, network2, key, what, tol):
             _aux_compare_grid_vectors(res, network1, network2, nb_el, GRID_VECTORS_GENS, tol)
         if what != "setpoints":
             _compare_capability_curves(res, network1, network2, nb_el, tol)
+    elif key == "trafos":
+        if what != "setpoints":
+            _compare_trafo_structure(res, network1, network2, nb_el, tol)
     elif key == "dclines":
         stations = _attrs(what, ATTR_STATION_STRUCTURE, ATTR_STATION_SETPOINTS, ATTR_STATION_DERIVED)
         for num, (el1, el2) in enumerate(zip(getattr(network1, meth_nm)(), getattr(network2, meth_nm)())):

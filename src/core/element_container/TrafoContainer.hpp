@@ -217,6 +217,11 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
         cplx_type get_base_h1(int el) const { return base_h1_.coeff(el); }
         cplx_type get_base_h2(int el) const { return base_h2_.coeff(el); }
         real_type get_base_ratio(int el) const { return base_ratio_.coeff(el); }
+        const RealVect & get_base_r() const { return base_r_; }
+        const RealVect & get_base_x() const { return base_x_; }
+        const CplxVect & get_base_h1() const { return base_h1_; }
+        const CplxVect & get_base_h2() const { return base_h2_; }
+        const RealVect & get_base_ratio() const { return base_ratio_; }
         // the shift-dependent impedance of set_shift_dependent_rx (empty: none)
         bool get_shift_dependent_rx() const { return shift_dependent_rx_; }
         const std::vector<real_type> & get_rx_corr_alpha(int el) const { return rx_corr_alpha_[static_cast<std::size_t>(el)]; }
