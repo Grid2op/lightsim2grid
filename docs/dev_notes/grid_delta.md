@@ -337,6 +337,11 @@ Where the implementation departs from the plan above, and why:
   connected SVC in VOLTAGE mode to regulate no bus. Found on consecutive real grid snapshots.
   With the status switched off, `filtered()` drops a "no bus" busbar of an element whose status
   change it drops: that element stays connected, and keeps its bus.
+- **Part of a delta by element** (added after the plan, for counterfactual studies of
+  topological actions): `select` / `drop` take switch names, element ids per kind and
+  substations (with the grid). A branch is matched end by end; one keeping the status of one
+  end only is resolved with the grid's per-end setters, which now follow the line-status flags
+  (they used to change the end alone).
 - **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
   row with a topological action is wrong, and changes the result of the other rows (reproduced
   with a plain `TopoAction`, no delta involved): issue #326.

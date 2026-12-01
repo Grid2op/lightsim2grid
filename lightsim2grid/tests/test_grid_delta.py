@@ -424,6 +424,137 @@ class TestRefusals(unittest.TestCase):
         self.assertEqual(renamed.get_loads()[2].target_p_mw, self.g1.get_loads()[2].target_p_mw)
 
 
+class TestSelectDrop(unittest.TestCase):
+    """GridDelta.select / drop: part of a delta by field and by element, for counterfactual
+    studies of topological actions (some changes of g2 applied to g1, or all but some).
+    Line 2 goes from substation 1 to substation 2; load 0 is at substation 1, load 1 at 2."""
+    LINE, SUB1, SUB2 = 2, 1, 2
+
+    def setUp(self):
+        self.g1 = build_case14_full()
+        self.n_sub = self.g1.get_n_sub()
+
+    def _check(self, grid, expected):
+        self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
+    def _g2(self, g1):
+        """injections changed, load 0 (at substation 1) and load 1 (at 2) on busbar 2, both
+        ends of line 2 on busbar 2, line 5 opened"""
+        g2 = g1.copy()
+        g2.change_p_load(0, 11.)
+        g2.change_q_load(1, 3.)
+        g2.change_p_gen(1, g2.get_generators()[1].target_p_mw + 5.)
+        g2.change_bus_load(0, self.SUB1 + self.n_sub)
+        g2.change_bus_load(1, self.SUB2 + self.n_sub)
+        g2.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        g2.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+        g2.deactivate_powerline(5)
+        return g2
+
+    def test_fields_alone_as_filtered(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1))
+        for fields in (["load_p"], ["gen", "load_q"], ["topology"], ["status"], ["injections"]):
+            with self.subTest(fields=fields):
+                chosen = {f for name in fields for f in GridDelta.switch_fields(name)}
+                self.assertEqual(delta.select(fields), delta.filtered(**{f: f in chosen for f in GridDelta.all_fields()}))
+                self.assertEqual(delta.drop(fields), delta.filtered(**{f: False for f in chosen}))
+
+    def test_one_line(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        expected = self.g1.copy()
+        expected.deactivate_powerline(5)
+        self._check(delta.select(elements={"line": [5]}).apply(self.g1, copy=True), expected)
+        # the topology only, of one line: the same here
+        self._check(delta.select(["topology", "status"], elements={"line": [5]}).apply(self.g1, copy=True), expected)
+
+    def test_one_substation(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        part = delta.select(["topology", "status"], substations=[self.SUB1], grid=self.g1)
+        expected = self.g1.copy()
+        expected.change_bus_load(0, self.SUB1 + self.n_sub)
+        expected.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)  # its end at substation 1 only
+        self._check(part.apply(self.g1, copy=True), expected)
+
+    def test_select_then_drop_is_the_whole(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        for kw in ({"fields": ["topology"]}, {"elements": {"line": [5], "load": [1]}},
+                   {"fields": ["topology", "status"], "substations": [self.SUB1, self.SUB2], "grid": self.g1},
+                   {"fields": ["injections"], "substations": [self.SUB2], "grid": self.g1}):
+            with self.subTest(kw=list(kw)):
+                for first, second in (("select", "drop"), ("drop", "select")):
+                    grid = getattr(delta, first)(**kw).apply(self.g1, copy=True)
+                    # the grid given is the one the part is applied to
+                    getattr(delta, second)(**(dict(kw, grid=grid) if "grid" in kw else kw)).apply(grid)
+                    self._check(grid, g2)
+
+    def test_one_end_of_a_branch(self):
+        """line 2 opened in g2: its statuses at substation 1 only are those of opening its side 1
+        with the grid's setters, whatever the line-status flags say"""
+        for synch in (True, False):
+            with self.subTest(synch_status_both_side=synch):
+                g1 = self.g1.copy()
+                g1.set_synch_status_both_side(synch)
+                g2 = g1.copy()
+                g2.deactivate_powerline(self.LINE)
+                delta = GridDelta.from_grids(g1, g2)
+                expected = g1.copy()
+                expected.deactivate_powerline_side1(self.LINE)
+                self._check(delta.select(["status"], substations=[self.SUB1], grid=g1).apply(g1, copy=True), expected)
+                # dropping substation 1 keeps its side 2
+                expected = g1.copy()
+                expected.deactivate_powerline_side2(self.LINE)
+                self._check(delta.drop(["status"], substations=[self.SUB1], grid=g1).apply(g1, copy=True), expected)
+
+    def test_drop_forward_or_select_backward(self):
+        """g_t + (delta(t -> t+h) but the topology at a substation) equals g_t+h + (the topology
+        at that substation of delta(t+h -> t)), when no branch has its statuses split"""
+        g_t = self.g1
+        g_th = g_t.copy()
+        g_th.change_p_load(0, 11.)
+        g_th.change_bus_load(0, self.SUB1 + self.n_sub)
+        g_th.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        # a line opened away from both substations: its statuses are not split
+        far = [el.id for el in g_t.get_lines() if {el.sub1_id, el.sub2_id}.isdisjoint({self.SUB1, self.SUB2})][0]
+        g_th.deactivate_powerline(far)
+        fwd, back = GridDelta.from_grids(g_t, g_th), GridDelta.from_grids(g_th, g_t)
+        for sub in (self.SUB1, self.SUB2):
+            with self.subTest(sub=sub):
+                a = fwd.drop(["topology", "status"], substations=[sub], grid=g_t).apply(g_t, copy=True)
+                b = back.select(["topology", "status"], substations=[sub], grid=g_th).apply(g_th, copy=True)
+                self._check(a, b)
+
+    def test_refusals(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1))
+        with self.assertRaisesRegex(RuntimeError, "needs the grid"):
+            delta.select(substations=[self.SUB1])
+        with self.assertRaisesRegex(RuntimeError, "unknown element kind"):
+            delta.select(elements={"lines": [0]})
+        with self.assertRaisesRegex(RuntimeError, "does not exist"):
+            delta.select(elements={"line": [10 ** 6]})
+        with self.assertRaisesRegex(RuntimeError, "substation 99 does not exist"):
+            delta.select(substations=[99], grid=self.g1)
+        with self.assertRaisesRegex(ValueError, "unknown switch"):
+            delta.select(["no_such_field"])
+        # one end's status alone, without the grid
+        g2 = self.g1.copy()
+        g2.deactivate_powerline(self.LINE)
+        with self.assertRaisesRegex(RuntimeError, "keeps some of its statuses"):
+            GridDelta.from_grids(self.g1, g2).select(["line_status1"])
+        # a grid of another size
+        other = build_exotic_full()
+        with self.assertRaises(RuntimeError):
+            delta.select(substations=[0], grid=other)
+
+    def test_names_kept_for_what_it_writes(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1), store_names=True)
+        part = delta.select(elements={"line": [5]})
+        self.assertTrue(part.has_names)
+        self._check(part.apply(self.g1, copy=True, names_robust=True), part.apply(self.g1, copy=True))
+
+
 class TestSwitches(unittest.TestCase):
     def test_switched_off_fields_are_what_is_left(self):
         """compare_network_input(apply(g1, d.filtered(S)), g2) reports the fields switched

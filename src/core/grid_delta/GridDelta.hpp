@@ -137,6 +137,37 @@ class LS2G_API GridDelta
          */
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
+        /**
+         * Part of the delta by field and by element. An entry matches when its field is one
+         * of `fields` (switch names: a field, a kind or a group; none: every field) and its
+         * element is one of `elements` (element ids per kind name) or has an end at one of
+         * `substations` (none of either: every element). `select` keeps the entries that
+         * match, `drop` the others.
+         *
+         * A branch is matched end by end: its `status1`, `bus1`, `limit1`, `v1` and
+         * `station1_*` fields at the substation of its side 1, those of side 2 at side 2, its
+         * other fields when either end is. `elements` takes a branch whole. The grid-level
+         * fields match only when neither `elements` nor `substations` is given.
+         *
+         * The status and the busbar of an end are coupled as in `filtered`. When a branch
+         * keeps some of its statuses and not others, the statuses it ends with are those the
+         * grid's own setters give, under its line-status flags: they are worked out on a copy
+         * of `grid` and held as such.
+         *
+         * `grid` is the grid the result will be applied to: needed for `substations` (a delta
+         * holds no substation ids) and for a branch whose statuses are split, and checked
+         * against the header as `apply` does. An unknown name, kind, id or substation throws.
+         */
+        GridDelta select(const std::vector<std::string> & fields,
+                         const std::map<std::string, std::vector<int> > & elements,
+                         const std::vector<int> & substations,
+                         const LSGrid * grid = nullptr) const;
+        /// the complement of `select`, see there
+        GridDelta drop(const std::vector<std::string> & fields,
+                       const std::map<std::string, std::vector<int> > & elements,
+                       const std::vector<int> & substations,
+                       const LSGrid * grid = nullptr) const;
+
         // ---- what it holds ------------------------------------------------------------
         /// "<kind>_<field>" of every field a delta can hold, in their order
         static std::vector<std::string> all_fields();
@@ -190,6 +221,12 @@ class LS2G_API GridDelta
         std::array<std::vector<std::string>, NB_KINDS> names_;
 
         void _check_target(const LSGrid & grid, bool names_robust) const;
+        // the names of the elements `res` still writes
+        void _keep_names_of(GridDelta & res) const;
+        // select (keep) or drop
+        GridDelta _masked(const std::vector<std::string> & fields,
+                          const std::map<std::string, std::vector<int> > & elements,
+                          const std::vector<int> & substations, const LSGrid * grid, bool keep) const;
 };
 
 }  // namespace ls2g

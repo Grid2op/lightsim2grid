@@ -108,6 +108,39 @@ status off and the busbar on, an element stays connected or disconnected as it w
 busbar, except "no bus": what a converter gives an element disconnected in its source grid, which
 an element that stays connected cannot take (it keeps its own).
 
+Part of a delta, by element
+---------------------------
+
+:func:`GridDelta.select` keeps the entries whose field is one of ``fields`` (switch names, as
+above) and whose element is one of ``elements`` or has an end at one of ``substations``;
+:func:`GridDelta.drop` keeps the others. This is what a counterfactual study of topological
+actions needs: some changes of a grid applied to another, or all of them but some.
+
+.. code-block:: python
+
+    back = GridDelta.from_grids(g_th, g_t)
+    # the injections of g_t on the grid of t+h ...
+    g = back.select(["load_p", "load_q", "gen_p", "storage_p"]).apply(g_th, copy=True)
+    # ... and the topology of g_t at one substation, or for one line
+    back.select(["topology", "status"], substations=[sub], grid=g).apply(g)
+    back.select(["topology", "status"], elements={"line": [line_id]}).apply(g)
+
+    # every change from g_t to g_th, but those at one substation
+    fwd = GridDelta.from_grids(g_t, g_th)
+    g = fwd.drop(["topology", "status"], substations=[sub], grid=g_t).apply(g_t, copy=True)
+
+A branch is matched end by end: the fields of its side 1 (``status1``, ``bus1``, ``limit1``,
+``v1``, ``station1_*``) at the substation of that side, those of side 2 at side 2, its other
+fields (its global status, its taps...) when either end is. ``elements`` takes a branch whole.
+The grid-level fields match only when neither ``elements`` nor ``substations`` is given.
+
+``grid`` is the grid the result will be applied to: a delta holds no substation ids, and a
+branch that keeps the status of one end and not of the other ends with the statuses the grid's
+own setters give under its line-status flags (:func:`LSGrid.set_synch_status_both_side`),
+worked out on a copy of that grid. Because of it, ``g_t + fwd.drop(f, substations=s)`` and
+``g_th + back.select(f, substations=s)`` may differ on such a branch (its global status once
+its two ends are apart), and agree everywhere else.
+
 Its topology as a TopoAction
 ----------------------------
 
@@ -152,7 +185,10 @@ Not supported yet
 
 - a delta between grids with different line-status flags (``apply`` refuses it);
 - generators whose capability curves differ: a curve is structure, ``from_grids`` refuses them;
-- addressing the elements by name rather than by id (``names_robust`` only checks them).
+- addressing the elements by name rather than by id (``names_robust`` only checks them);
+- switching off some of a branch's statuses with :func:`GridDelta.filtered` may ask for a state
+  its line-status flags forbid (with ``synch_status_both_side``, both ends closed and the
+  branch off): ``apply`` then raises. :func:`GridDelta.select` resolves it with the grid.
 
 Detailed usage
 --------------

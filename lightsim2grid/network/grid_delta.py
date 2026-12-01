@@ -6,6 +6,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
+from typing import Optional
+
 from ..lightsim2grid_cpp import GridDeltaCPP, LSGrid  # type: ignore
 
 
@@ -114,6 +116,80 @@ class GridDelta:
         as it was, and gets the busbar.
         """
         return GridDelta(self._cpp.filtered({str(nm): bool(val) for nm, val in switches.items()}))
+
+    @staticmethod
+    def _mask_args(fields, elements, substations):
+        if fields is None:
+            fields = []
+        elif isinstance(fields, str):
+            fields = [fields]
+        elements = {} if elements is None else {str(kind): [int(i) for i in ids] for kind, ids in elements.items()}
+        substations = [] if substations is None else [int(sub) for sub in substations]
+        return [str(nm) for nm in fields], elements, substations
+
+    def select(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None) -> "GridDelta":
+        """
+        A copy holding only the entries that match: their field is one of ``fields`` and their
+        element one of ``elements`` or has an end at one of ``substations``.
+
+        Parameters
+        ----------
+        fields: ``list``
+            Switch names (a field, an element kind or a group, see :func:`switch_names`).
+            ``None``: every field.
+        elements: ``dict``
+            Element ids per kind name, *eg* ``{"line": [3], "load": [0, 5]}``.
+        substations: ``list``
+            Substation ids; an element matches when one of its ends is there.
+        grid: :class:`LSGrid`
+            The grid the result will be applied to: needed for ``substations`` (a delta holds
+            no substation ids), and for a branch keeping some of its statuses only.
+
+        Notes
+        -----
+        With neither ``elements`` nor ``substations``, every element matches, and the
+        grid-level fields too; with either, the grid-level fields never do.
+
+        A branch is matched end by end: its ``status1``, ``bus1``, ``limit1``, ``v1`` and
+        ``station1_*`` fields at the substation of its side 1, those of side 2 at side 2, and
+        its other fields (its global status, its taps...) when either end matches.
+        ``elements`` takes a branch whole.
+
+        The status and the busbar of an end go together as in :func:`filtered`. When a branch
+        keeps some of its statuses and not the others (one end selected by substation), the
+        statuses it ends with are those the grid's own setters give under its line-status
+        flags (see :func:`LSGrid.set_synch_status_both_side`), worked out on a copy of
+        ``grid``. Such a branch is resolved in the grid each part is applied to, so
+        ``g1 + d.drop(f, substations=s)`` and ``g2 + reverse_d.select(f, substations=s)`` may
+        differ on it (its global status, when its ends end up apart); they agree elsewhere.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            back = GridDelta.from_grids(g_th, g_t)
+            # only the injections of g_t, then the topology of one substation of g_t
+            g = back.select(["load_p", "load_q", "gen_p", "storage_p"]).apply(g_th, copy=True)
+            back.select(["topology", "status"], substations=[sub], grid=g_th).apply(g)
+            # one line opened or closed as in g_t
+            back.select(["status", "topology"], elements={"line": [line_id]}).apply(g)
+        """
+        return GridDelta(self._cpp.select(*self._mask_args(fields, elements, substations), grid))
+
+    def drop(self, fields=None, elements=None, substations=None, grid: Optional[LSGrid] = None) -> "GridDelta":
+        """
+        A copy without the entries that match: the complement of :func:`select`, with the same
+        arguments and the same rules.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            # every change from g_t to g_th, but the topology of one substation
+            fwd = GridDelta.from_grids(g_t, g_th)
+            g = fwd.drop(["topology", "status"], substations=[sub], grid=g_t).apply(g_t, copy=True)
+        """
+        return GridDelta(self._cpp.drop(*self._mask_args(fields, elements, substations), grid))
 
     # ---- what it holds ---------------------------------------------------------------
     def fields(self) -> list:

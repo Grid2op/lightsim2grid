@@ -29,6 +29,18 @@ void bind_grid_delta(py::module_& m)
              "Write the delta into `grid`, in place, see :func:`lightsim2grid.network.GridDelta.apply`.")
         .def("filtered", &GridDelta::filtered, py::arg("switches"),
              "A copy without the fields switched off, see :func:`lightsim2grid.network.GridDelta.filtered`.")
+        .def("select", [](const GridDelta & self, const std::vector<std::string> & fields,
+                          const std::map<std::string, std::vector<int> > & elements,
+                          const std::vector<int> & substations, py::object grid){
+                 return self.select(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>());
+             }, py::arg("fields"), py::arg("elements"), py::arg("substations"), py::arg("grid") = py::none(),
+             "The entries matching the fields and elements, see :func:`lightsim2grid.network.GridDelta.select`.")
+        .def("drop", [](const GridDelta & self, const std::vector<std::string> & fields,
+                        const std::map<std::string, std::vector<int> > & elements,
+                        const std::vector<int> & substations, py::object grid){
+                 return self.drop(fields, elements, substations, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>());
+             }, py::arg("fields"), py::arg("elements"), py::arg("substations"), py::arg("grid") = py::none(),
+             "The entries not matching the fields and elements, see :func:`lightsim2grid.network.GridDelta.drop`.")
         .def_static("all_fields", &GridDelta::all_fields, "Every field a delta can hold, as `<kind>_<field>`.")
         .def_static("switch_names", &GridDelta::switch_names, "Every name a switch can take.")
         .def_static("switch_fields", &GridDelta::switch_fields, py::arg("switch_name"), "The fields a switch stands for.")

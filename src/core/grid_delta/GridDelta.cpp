@@ -1559,20 +1559,307 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
         }
         if(!part.ids.empty()) res.sections_.push_back(std::move(part));
     }
-    // the names of the elements it still writes
-    if(has_names_){
-        std::array<std::set<int>, NB_KINDS> touched;
-        for(const Section & s : res.sections_){
-            for(std::size_t e = 0; e < s.nb_entries(); ++e) touched[static_cast<std::size_t>(s.kind)].insert(element_of(s, e));
+    _keep_names_of(res);
+    return res;
+}
+
+void GridDelta::_keep_names_of(GridDelta & res) const
+{
+    if(!has_names_) return;
+    std::array<std::set<int>, NB_KINDS> touched;
+    for(const Section & s : res.sections_){
+        for(std::size_t e = 0; e < s.nb_entries(); ++e) touched[static_cast<std::size_t>(s.kind)].insert(element_of(s, e));
+    }
+    for(std::size_t kind = 0; kind < kinds().size(); ++kind){
+        for(std::size_t k = 0; k < name_ids_[kind].size(); ++k){
+            if(touched[kind].count(name_ids_[kind][k]) == 0) continue;
+            res.name_ids_[kind].push_back(name_ids_[kind][k]);
+            res.names_[kind].push_back(names_[kind][k]);
         }
-        for(std::size_t kind = 0; kind < kinds().size(); ++kind){
-            for(std::size_t k = 0; k < name_ids_[kind].size(); ++k){
-                if(touched[kind].count(name_ids_[kind][k]) == 0) continue;
-                res.name_ids_[kind].push_back(name_ids_[kind][k]);
-                res.names_[kind].push_back(names_[kind][k]);
+    }
+}
+
+// ---- select / drop -------------------------------------------------------------------------
+
+namespace {
+
+// the end a branch field belongs to: 1, 2, or 0 for the branch as a whole
+int field_side(const std::string & name)
+{
+    if(name == "status1" || name == "bus1" || name == "limit1" || name == "v1" || name.compare(0, 9, "station1_") == 0) return 1;
+    if(name == "status2" || name == "bus2" || name == "limit2" || name == "v2" || name.compare(0, 9, "station2_") == 0) return 2;
+    return 0;
+}
+
+bool is_two_sided(int kind)
+{
+    return kind == GridDelta::LINE || kind == GridDelta::TRAFO || kind == GridDelta::DCLINE;
+}
+
+// a branch's status through the grid's own setters: `which` 0 the branch, 1 or 2 one end
+void set_branch_status(LSGrid & g, int kind, int id, int which, bool on)
+{
+    switch(kind){
+        case GridDelta::LINE:
+            if(which == 0){ if(on) g.reactivate_powerline(id); else g.deactivate_powerline(id); }
+            else if(which == 1){ if(on) g.reactivate_powerline_side1(id); else g.deactivate_powerline_side1(id); }
+            else { if(on) g.reactivate_powerline_side2(id); else g.deactivate_powerline_side2(id); }
+            break;
+        case GridDelta::TRAFO:
+            if(which == 0){ if(on) g.reactivate_trafo(id); else g.deactivate_trafo(id); }
+            else if(which == 1){ if(on) g.reactivate_trafo_side1(id); else g.deactivate_trafo_side1(id); }
+            else { if(on) g.reactivate_trafo_side2(id); else g.deactivate_trafo_side2(id); }
+            break;
+        default:
+            if(which == 0){ if(on) g.reactivate_dcline(id); else g.deactivate_dcline(id); }
+            else if(which == 1){ if(on) g.reactivate_dcline_side1(id); else g.deactivate_dcline_side1(id); }
+            else { if(on) g.reactivate_dcline_side2(id); else g.deactivate_dcline_side2(id); }
+            break;
+    }
+}
+
+}  // namespace
+
+GridDelta GridDelta::select(const std::vector<std::string> & fields,
+                            const std::map<std::string, std::vector<int> > & elements,
+                            const std::vector<int> & substations, const LSGrid * grid) const
+{
+    return _masked(fields, elements, substations, grid, true);
+}
+
+GridDelta GridDelta::drop(const std::vector<std::string> & fields,
+                          const std::map<std::string, std::vector<int> > & elements,
+                          const std::vector<int> & substations, const LSGrid * grid) const
+{
+    return _masked(fields, elements, substations, grid, false);
+}
+
+GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
+                             const std::map<std::string, std::vector<int> > & elements,
+                             const std::vector<int> & substations, const LSGrid * grid, bool keep) const
+{
+    const std::string what = keep ? "select" : "drop";
+    const auto & all = kinds();
+    if(grid != nullptr) _check_target(*grid, false);
+
+    // the fields named
+    const std::vector<std::string> names = all_fields();
+    std::array<int, NB_KINDS> offset{};
+    {
+        int count = 0;
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            offset[kind] = count;
+            count += static_cast<int>(all[kind]->fields.size());
+        }
+    }
+    std::vector<bool> field_on(names.size(), fields.empty());
+    for(const auto & name : fields){
+        for(const auto & field : switch_fields(name)){
+            field_on[static_cast<std::size_t>(std::find(names.begin(), names.end(), field) - names.begin())] = true;
+        }
+    }
+
+    // the elements named, per kind and end (a one-sided element, a bus: its end 1)
+    const bool every_element = elements.empty() && substations.empty();
+    std::array<std::vector<char>, NB_KINDS> end1, end2;
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        end1[kind].assign(static_cast<std::size_t>(header_.counts[kind]), 0);
+        end2[kind].assign(static_cast<std::size_t>(header_.counts[kind]), 0);
+    }
+    for(const auto & el : elements){
+        const auto & kinds_ = kind_names();
+        const auto it = std::find(kinds_.begin(), kinds_.end(), el.first);
+        if(it == kinds_.end() || static_cast<int>(it - kinds_.begin()) == GRID){
+            throw_delta(what + ": unknown element kind '" + el.first + "'.");
+        }
+        const int kind = static_cast<int>(it - kinds_.begin());
+        for(int id : el.second){
+            if(id < 0 || id >= header_.counts[static_cast<std::size_t>(kind)]){
+                throw_delta(what + ": " + where(kind, id) + " does not exist (the delta has " +
+                            std::to_string(header_.counts[static_cast<std::size_t>(kind)]) + ").");
+            }
+            end1[static_cast<std::size_t>(kind)][static_cast<std::size_t>(id)] = 1;
+            end2[static_cast<std::size_t>(kind)][static_cast<std::size_t>(id)] = 1;
+        }
+    }
+    if(!substations.empty()){
+        if(grid == nullptr){
+            throw_delta(what + ": selecting by substation needs the grid the delta is meant for (a delta holds no "
+                        "substation ids).");
+        }
+        std::vector<char> sub_on(static_cast<std::size_t>(header_.n_sub), 0);
+        for(int sub : substations){
+            if(sub < 0 || sub >= header_.n_sub){
+                throw_delta(what + ": substation " + std::to_string(sub) + " does not exist (the grid has " +
+                            std::to_string(header_.n_sub) + ").");
+            }
+            sub_on[static_cast<std::size_t>(sub)] = 1;
+        }
+        for(int kind = 0; kind < NB_KINDS; ++kind){
+            if(kind == GRID) continue;
+            const KindDef & def = *all[static_cast<std::size_t>(kind)];
+            auto & e1 = end1[static_cast<std::size_t>(kind)];
+            auto & e2 = end2[static_cast<std::size_t>(kind)];
+            for(int id = 0; id < header_.counts[static_cast<std::size_t>(kind)]; ++id){
+                if(kind == BUS){
+                    if(sub_on[static_cast<std::size_t>(id % header_.n_sub)]) e1[static_cast<std::size_t>(id)] = 1;
+                    continue;
+                }
+                const int sub1 = def.subid(*grid, id, 1);
+                if(sub1 >= 0 && sub_on[static_cast<std::size_t>(sub1)]) e1[static_cast<std::size_t>(id)] = 1;
+                if(is_two_sided(kind)){
+                    const int sub2 = def.subid(*grid, id, 2);
+                    if(sub2 >= 0 && sub_on[static_cast<std::size_t>(sub2)]) e2[static_cast<std::size_t>(id)] = 1;
+                }
             }
         }
     }
+
+    auto matches = [&](const Section & s, int el){
+        if(!field_on[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)]) return false;
+        if(every_element) return true;
+        if(s.kind == GRID) return false;
+        const auto k = static_cast<std::size_t>(s.kind);
+        const auto e = static_cast<std::size_t>(el);
+        if(!is_two_sided(s.kind)) return end1[k][e] != 0;
+        switch(field_side(all[k]->fields[static_cast<std::size_t>(s.field)].name)){
+            case 1: return end1[k][e] != 0;
+            case 2: return end2[k][e] != 0;
+            default: return end1[k][e] != 0 || end2[k][e] != 0;
+        }
+    };
+
+    // which entries are kept, per section
+    std::vector<std::vector<bool> > kept(sections_.size());
+    for(std::size_t i = 0; i < sections_.size(); ++i){
+        const Section & s = sections_[i];
+        kept[i].resize(s.nb_entries());
+        for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
+    }
+
+    // the entries kept, per kind and field, by element
+    std::vector<std::map<int, Cell> > entries(names.size());
+    for(std::size_t i = 0; i < sections_.size(); ++i){
+        const Section & s = sections_[i];
+        auto & dest = entries[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)];
+        for(std::size_t e = 0; e < s.nb_entries(); ++e) if(kept[i][e]) dest[element_of(s, e)] = cell_of(s, e);
+    }
+
+    // a branch keeping part of its statuses: the three it ends with, from the grid's setters
+    for(int kind : {static_cast<int>(LINE), static_cast<int>(TRAFO), static_cast<int>(DCLINE)}){
+        const KindDef & def = *all[static_cast<std::size_t>(kind)];
+        const int f_status[3] = {def.index("status"), def.index("status1"), def.index("status2")};
+        std::map<int, int> present, held;  // per element: the bit set of its statuses in the delta / kept
+        for(std::size_t i = 0; i < sections_.size(); ++i){
+            const Section & s = sections_[i];
+            if(s.kind != kind) continue;
+            for(int b = 0; b < 3; ++b){
+                if(s.field != f_status[b]) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    present[element_of(s, e)] |= 1 << b;
+                    if(kept[i][e]) held[element_of(s, e)] |= 1 << b;
+                }
+            }
+        }
+        std::vector<int> split;
+        for(const auto & p : held) if(p.second != 0 && p.second != present[p.first]) split.push_back(p.first);
+        if(split.empty()) continue;
+        if(grid == nullptr){
+            throw_delta(what + ": " + where(kind, split.front()) + " keeps some of its statuses and not the others, "
+                        "which needs the grid the delta is meant for (its statuses then follow the grid's setters).");
+        }
+        // the kept end statuses through the per-end setters (the global status follows the
+        // grid's line-status flags), a kept global status alone through the whole-branch ones
+        LSGrid scratch(*grid);
+        for(int id : split){
+            const int bits = held[id];
+            for(int b = 0; b < 3; ++b){
+                if(!(bits & (1 << b)) || (b == 0 && (bits & 6))) continue;
+                const auto & dest = entries[static_cast<std::size_t>(offset[static_cast<std::size_t>(kind)] + f_status[b])];
+                set_branch_status(scratch, kind, id, b, dest.at(id).a != 0);
+            }
+        }
+        for(std::size_t n = 0; n < split.size(); ++n){
+            Row now, after;
+            def.read(*grid, split[n], now);
+            def.read(scratch, split[n], after);
+            for(int b = 0; b < 3; ++b){
+                const auto f = static_cast<std::size_t>(f_status[b]);
+                auto & dest = entries[static_cast<std::size_t>(offset[static_cast<std::size_t>(kind)] + f_status[b])];
+                if(same_cell(VT::BOOL, now[f], after[f])) dest.erase(split[n]);
+                else dest[split[n]] = after[f];
+            }
+        }
+    }
+
+    // the coupling of a status and its end's busbar (see filtered), on the statuses each end
+    // ends with: a status change held takes its end's busbar along, and a "no bus" (-1) of an
+    // end whose status change is not held is dropped, that end staying connected
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const KindDef & def = *all[static_cast<std::size_t>(kind)];
+        const int f_status[3] = {def.index("status"), def.index("status1"), def.index("status2")};
+        const int f_bus[2] = {is_two_sided(kind) ? def.index("bus1") : def.index("bus"), def.index("bus2")};
+        if(f_bus[0] < 0) continue;
+        auto field_entries = [&](int f) -> std::map<int, Cell> & {
+            return entries[static_cast<std::size_t>(offset[static_cast<std::size_t>(kind)] + f)];
+        };
+        // per end: the elements whose status change is held, and those whose change the delta has
+        std::set<int> held[2], present[2];
+        for(int b = 0; b < 3; ++b){
+            if(f_status[b] < 0) continue;
+            for(const auto & entry : field_entries(f_status[b])){
+                if(b != 2) held[0].insert(entry.first);
+                if(b != 1) held[1].insert(entry.first);
+            }
+        }
+        for(const Section & s : sections_){
+            if(s.kind != kind) continue;
+            const int b = s.field == f_status[0] ? 0 : s.field == f_status[1] ? 1 : s.field == f_status[2] ? 2 : -1;
+            if(b < 0) continue;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                if(b != 2) present[0].insert(element_of(s, e));
+                if(b != 1) present[1].insert(element_of(s, e));
+            }
+        }
+        for(const Section & s : sections_){
+            if(s.kind != kind || s.vtype != VT::BUSBAR) continue;
+            const int end = s.field == f_bus[0] ? 0 : 1;
+            auto & dest = field_entries(s.field);
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                const int el = element_of(s, e);
+                if(held[end].count(el) != 0) dest[el] = cell_of(s, e);
+                else if(present[end].count(el) != 0 && s.ints[e] < 0) dest.erase(el);
+            }
+        }
+    }
+
+    // the sections: a dense one kept whole stays dense, the others are sparse
+    GridDelta res;
+    res.header_ = header_;
+    res.has_names_ = has_names_;
+    std::map<int, const Section *> original;
+    for(const Section & s : sections_) original[offset[static_cast<std::size_t>(s.kind)] + s.field] = &s;
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const KindDef & def = *all[static_cast<std::size_t>(kind)];
+        for(std::size_t f = 0; f < def.fields.size(); ++f){
+            const int index = offset[static_cast<std::size_t>(kind)] + static_cast<int>(f);
+            const auto & dest = entries[static_cast<std::size_t>(index)];
+            if(dest.empty()) continue;
+            Section s;
+            s.kind = kind;
+            s.field = static_cast<int>(f);
+            s.vtype = def.fields[f].vtype;
+            const auto it = original.find(index);
+            s.dense = it != original.end() && it->second->dense &&
+                      dest.size() == static_cast<std::size_t>(header_.counts[static_cast<std::size_t>(kind)]);
+            for(const auto & entry : dest){
+                if(!s.dense) s.ids.push_back(entry.first);
+                push_cell(s, entry.second);
+            }
+            res.sections_.push_back(std::move(s));
+        }
+    }
+    _keep_names_of(res);
     return res;
 }
 
