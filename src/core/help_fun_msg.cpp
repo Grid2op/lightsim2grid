@@ -6626,8 +6626,10 @@ const std::string DocLSGrid::set_outer_resume_point = R"mydelimiter(
     Start the outer loops of the **next** :func:`ac_pf` from ``point`` rather than from the
     grid, as a batch row seeded from its "n" solve does (``init_from_n_powerflow``).
 
-    The point applies to that one :func:`ac_pf`, whether it converges or raises, and is cleared
-    afterwards. ``None`` clears it. It is not copied with the grid.
+    The point applies to that one :func:`ac_pf`, whether it converges or raises (on its input
+    checks too), and is cleared afterwards. ``None`` clears it. It is not copied with the grid.
+    If an AC algorithm without outer loops is selected in between, that :func:`ac_pf` drops the
+    point; :func:`dc_pf` neither uses nor clears it.
 
     Two ways to warm-start a whole-grid solve with it:
 

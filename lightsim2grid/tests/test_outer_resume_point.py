@@ -267,5 +267,126 @@ class TestChangeAlgorithmInPlace(unittest.TestCase):
         self.assertIsNone(grid.get_outer_resume_point())
 
 
+# the AC algorithms that run no outer loop: the Newton the outer one wraps, a fast-decoupled and a
+# Gauss-Seidel (which needs many more iterations than a Newton)
+_NO_OUTER = ((tob._plain(tob.OUTER), MAX_IT), ("FDPF_XB_SparseLU", MAX_IT), ("GaussSeidel", 10_000))
+
+
+class TestUnsupportedAlgorithms(unittest.TestCase):
+    """an algorithm that has no outer loop to resume, or a DC solve, around a resume point:
+    nothing breaks, the point is used by the next AC solve that can use it or dropped by the
+    one that cannot, and a throw before the solve still clears it"""
+
+    def _with_a_pending_point(self):
+        grid = _grid()
+        V, _ = _solve(grid)
+        grid.set_outer_resume_point(grid.get_outer_resume_point())
+        return grid, V
+
+    def test_no_point_from_an_algorithm_without_outer_loops(self):
+        grid = _grid()
+        _solve(grid)
+        point = grid.get_outer_resume_point()
+        for algo, max_it in _NO_OUTER:
+            with self.subTest(algo=algo):
+                other = grid.copy()
+                other.change_algorithm(algo)
+                self.assertFalse(other.get_algo().supports_outer_loops())
+                with self.assertRaises(RuntimeError):
+                    other.set_outer_resume_point(point)
+                self.assertFalse(other.has_outer_resume_point())
+                V = other.ac_pf(tob._v0(other), max_it, TOL)
+                self.assertGreater(V.size, 0, other.get_algo().get_error())
+                self.assertIsNone(other.get_outer_resume_point())
+
+    def test_a_pending_point_is_dropped_by_an_algorithm_without_outer_loops(self):
+        """the point was set, then an algorithm without outer loops selected: its solve is the
+        one it makes without a point, and clears the point"""
+        for algo, max_it in _NO_OUTER:
+            with self.subTest(algo=algo):
+                grid, V = self._with_a_pending_point()
+                grid.change_algorithm(algo)
+                self.assertTrue(grid.has_outer_resume_point())  # the algorithm drops it, not the selection
+                cold = grid.copy()
+                self.assertFalse(cold.has_outer_resume_point())
+                V_cold = cold.ac_pf(V, max_it, TOL)
+                V2 = grid.ac_pf(V, max_it, TOL)
+                self.assertGreater(V2.size, 0, grid.get_algo().get_error())
+                self.assertFalse(grid.has_outer_resume_point())
+                np.testing.assert_array_equal(V2, V_cold)
+
+    def test_selected_away_and_back_before_solving(self):
+        """an algorithm without outer loops in between, never solved with: the point is still
+        there for the outer-loop algorithm selected back, a fresh one, which resumes from it"""
+        grid, V = self._with_a_pending_point()
+        grid.change_algorithm(tob._plain(tob.OUTER))
+        grid.change_algorithm(tob.OUTER)
+        self.assertTrue(grid.has_outer_resume_point())
+        self.assertIsNone(grid.get_outer_resume_point())  # a fresh algorithm: no solve of its own
+        V2, stats = _solve(grid, V)
+        self.assertGreater(V2.size, 0)
+        self.assertEqual(stats.nb_outer_iterations, 0)
+        np.testing.assert_allclose(V2, V, rtol=0., atol=1e-8)
+        self.assertFalse(grid.has_outer_resume_point())
+
+    def test_dc_pf_neither_uses_nor_clears_the_point(self):
+        grid, V = self._with_a_pending_point()
+        dc = grid.copy()
+        V_dc_ref = dc.dc_pf(tob._v0(dc), MAX_IT, TOL)
+        V_dc = grid.dc_pf(tob._v0(grid), MAX_IT, TOL)
+        self.assertGreater(V_dc.size, 0)
+        np.testing.assert_array_equal(V_dc, V_dc_ref)
+        self.assertTrue(grid.has_outer_resume_point())
+        # the next AC solve is the one that resumes, from the AC voltages
+        V2, stats = _solve(grid, V)
+        self.assertGreater(V2.size, 0)
+        self.assertEqual(stats.nb_outer_iterations, 0)
+        np.testing.assert_allclose(V2, V, rtol=0., atol=1e-8)
+        self.assertFalse(grid.has_outer_resume_point())
+
+    def test_a_dc_algorithm_selected(self):
+        """a DC algorithm takes the DC slot: the AC algorithm, its point and a pending one are left
+        as they are, re-selecting the same DC algorithm included"""
+        grid = _grid()
+        V, _ = _solve(grid)
+        point = grid.get_outer_resume_point()
+        dc_algo = "DC_SparseLU"
+        grid.change_algorithm(dc_algo)
+        V_dc = grid.dc_pf(tob._v0(grid), MAX_IT, TOL)
+        self.assertGreater(V_dc.size, 0)
+        grid.set_outer_resume_point(point)
+        grid.change_algorithm(dc_algo)  # the one in place: kept
+        np.testing.assert_array_equal(grid.dc_pf(tob._v0(grid), MAX_IT, TOL), V_dc)
+        # dc_pf left the AC algorithm alone: its point is still the one of its last solve
+        still = grid.get_outer_resume_point()
+        self.assertEqual(still.loop_names, point.loop_names)
+        np.testing.assert_array_equal(still.V, point.V)
+        np.testing.assert_array_equal(np.asarray(still.gen_target_p), np.asarray(point.gen_target_p))
+        self.assertTrue(grid.has_outer_resume_point())
+        V2, stats = _solve(grid, V)
+        self.assertGreater(V2.size, 0)
+        self.assertEqual(stats.nb_outer_iterations, 0)
+        self.assertFalse(grid.has_outer_resume_point())
+
+    def test_a_throw_before_the_solve_clears_the_point(self):
+        """ac_pf checks its input before it solves: a throw there clears the point too. The next
+        solve runs other loops than the point's, which a point still pending would refuse."""
+        throws = {
+            "Vinit of the wrong size": lambda grid, V: grid.ac_pf(V[:-1], MAX_IT, TOL),
+            "a negative iteration count": lambda grid, V: grid.ac_pf(V, -1, TOL),
+            "a negative tolerance": lambda grid, V: grid.ac_pf(V, MAX_IT, -1.),
+        }
+        for what, bad_call in throws.items():
+            with self.subTest(what=what):
+                grid, V = self._with_a_pending_point()
+                with self.assertRaises(Exception):
+                    bad_call(grid, V)
+                self.assertFalse(grid.has_outer_resume_point())
+                grid.clear_outer_loops()
+                grid.add_outer_loop(ReactiveLimits())
+                V2, _ = _solve(grid, V)
+                self.assertGreater(V2.size, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -992,6 +992,11 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
 {
     auto timer = CustTimer();
     _invalidate_adjoint();  // whatever happens below, the algorithm's last solve is not the one it was
+    // a resume point (set_outer_resume_point) is for this solve only, whatever happens to it:
+    // taken off the grid before anything below can throw, the checks of the input included.
+    // An algorithm without outer loops has nothing to resume, and drops it.
+    const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
+    outer_resume_point_.reset();
     check_grid_if_just_init();
     const int nb_bus = static_cast<int>(substations_.nb_bus());
     if(Vinit.size() != nb_bus){
@@ -1060,12 +1065,9 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
                               outer_driver_params_);
     }
 
-    // a resume point (set_outer_resume_point) is for this solve only, whatever happens to it.
-    // It is handed over as a batch row seeded from its "n" solve is: a row that overrides
-    // nothing of the grid, resuming from the point. The algorithm keeps a pointer to the row,
-    // so it is detached on the way out, a throw included.
-    const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
-    outer_resume_point_.reset();
+    // the resume point taken above is handed over as a batch row seeded from its "n" solve is:
+    // a row that overrides nothing of the grid, resuming from the point. The algorithm keeps a
+    // pointer to the row, so it is detached on the way out, a throw included.
     OuterRowView resume_row;
     struct DetachRow {
         AlgorithmSelector * algo = nullptr;

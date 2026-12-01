@@ -482,8 +482,10 @@ class LS2G_API LSGrid final
         /**
          * Start the outer loops of the NEXT ac_pf from `point` (taken with get_outer_resume_point,
          * on this grid or on a copy of it) rather than from the grid, as a batch row seeded from
-         * its "n" solve does. Used by that one ac_pf, whether it converges or throws, then
-         * cleared; null clears it. Not copied with the grid.
+         * its "n" solve does. Used by that one ac_pf, whether it converges or throws (its input
+         * checks included), then cleared; null clears it. Not copied with the grid. An AC
+         * algorithm without outer loops selected in between drops it at that ac_pf; dc_pf
+         * neither uses nor clears it.
          *
          * The loops must be the same list as the ones the point was taken with (the next ac_pf
          * throws otherwise). A unit starts from the target the point's loops moved it to unless

@@ -453,5 +453,72 @@ class TestRowAfterAnUnsolvedRebuild(unittest.TestCase):
                 np.testing.assert_allclose(V_rebuilt[i], V_fixed[i], rtol=0., atol=ATOL_V)
 
 
+class TestResumePoint(unittest.TestCase):
+    """a whole-grid ac_pf resumed from an outer-loop resume point (LSGrid.set_outer_resume_point)
+    with the plugin: it gets there through the BaseAlgo hooks a batch row uses, so it resumes as
+    NROuter_* does, from a point of its own or of the fixed-pattern algorithm. A plugin is made
+    anew whenever it is selected, a point pending included."""
+
+    def _grid(self, algo):
+        return _loops(_case14(algo), DistributedSlack(slack_bus_p_max_mismatch_mw=1e-4), ReactiveLimits())
+
+    def _resumed(self, grid, point, V):
+        grid.change_p_load(0, float(grid.get_load_target_p()[0]) + 5.)
+        grid.set_outer_resume_point(point)
+        V2 = grid.ac_pf(V, MAX_IT, TOL)
+        self.assertGreater(V2.shape[0], 0, grid.get_algo().get_error())
+        self.assertFalse(grid.has_outer_resume_point())
+        return V2, grid.get_algo().get_outer_loop_stats().nb_outer_iterations
+
+    def test_nothing_changed(self):
+        grid = self._grid(REBUILD)
+        V = _solve(grid)
+        point = grid.get_outer_resume_point()
+        self.assertIsNotNone(point)
+        grid.set_outer_resume_point(point)
+        V2 = grid.ac_pf(V, MAX_IT, TOL)
+        self.assertGreater(V2.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_outer_loop_stats().nb_outer_iterations, 0)
+        np.testing.assert_allclose(V2, V, rtol=0., atol=ATOL_V)
+
+    def test_as_the_fixed_pattern(self):
+        """more load, resumed in place: the plugin reaches what NROuter_* does from the same
+        kind of point; and from NROuter_*'s own point, handed to a copy selecting the plugin"""
+        fixed, rebuilt = self._grid(FIXED), self._grid(REBUILD)
+        V_f, V_r = _solve(fixed), _solve(rebuilt)
+        point_f, point_r = fixed.get_outer_resume_point(), rebuilt.get_outer_resume_point()
+        across = fixed.copy()
+        across.change_algorithm(REBUILD)
+        cold = fixed.copy()
+        cold.change_p_load(0, float(cold.get_load_target_p()[0]) + 5.)
+        _solve(cold)
+        nb_cold = cold.get_algo().get_outer_loop_stats().nb_outer_iterations
+        (V_fixed, nb_fixed), (V_rebuilt, nb_rebuilt), (V_across, nb_across) = (
+            self._resumed(fixed, point_f, V_f), self._resumed(rebuilt, point_r, V_r),
+            self._resumed(across, point_f, V_f))
+        # resumed: fewer outer iterations than a cold solve, the same for the three
+        self.assertLess(nb_fixed, nb_cold)
+        self.assertEqual(nb_rebuilt, nb_fixed)
+        self.assertEqual(nb_across, nb_fixed)
+        np.testing.assert_allclose(V_rebuilt, V_fixed, rtol=0., atol=ATOL_V)
+        np.testing.assert_allclose(V_across, V_fixed, rtol=0., atol=ATOL_V)
+        np.testing.assert_allclose(rebuilt.get_gen_res()[0], fixed.get_gen_res()[0], rtol=0., atol=1e-6)
+
+    def test_reselecting_the_plugin_keeps_a_pending_point(self):
+        """the plugin is made anew when selected again: its own last solve is gone, the point set
+        on the grid is not, and the new instance resumes from it"""
+        grid = self._grid(REBUILD)
+        V = _solve(grid)
+        grid.set_outer_resume_point(grid.get_outer_resume_point())
+        grid.change_algorithm(REBUILD)
+        self.assertIsNone(grid.get_outer_resume_point())
+        self.assertTrue(grid.has_outer_resume_point())
+        V2 = grid.ac_pf(V, MAX_IT, TOL)
+        self.assertGreater(V2.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_outer_loop_stats().nb_outer_iterations, 0)
+        np.testing.assert_allclose(V2, V, rtol=0., atol=ATOL_V)
+        self.assertFalse(grid.has_outer_resume_point())
+
+
 if __name__ == "__main__":
     unittest.main()

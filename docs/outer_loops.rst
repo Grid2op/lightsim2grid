@@ -372,9 +372,10 @@ Resuming from a point
 their states, the taps and sections they settled on, the active targets they moved and the
 voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
 seeded from its "n" solve (``init_from_n_powerflow``) starts from that solve. The point is used by
-that one solve and then cleared; it is immutable, so it can be kept and reused, and it can be
-taken on one grid and given to a copy of it. This is what a network cache does between two load
-flows on the same network, as OpenLoadFlow's does:
+that one solve and then cleared, even if it raises; an AC algorithm without outer loops selected in
+between drops it, and ``dc_pf`` leaves it for the next ``ac_pf``. It is immutable, so it can be kept
+and reused, and it can be taken on one grid and given to a copy of it. This is what a network
+cache does between two load flows on the same network, as OpenLoadFlow's does:
 
 .. code-block:: python
 
