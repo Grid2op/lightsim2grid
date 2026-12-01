@@ -356,6 +356,10 @@ class LS2G_API LSGrid final
 
             if(_algo.is_fdpf(type)) init_fdpf_coeffs();
 
+            // the algorithm in place already: nothing is reset (its configuration, the outer
+            // loops' carried state), as AlgorithmSelector::change_algorithm keeps it too
+            if((_algo.is_dc(type) ? _dc_algo : _algo).is_current(type)) return;
+
             if(_algo.is_dc(type)){
                 _dc_algo.change_algorithm(type);
                 algo_controler_.dc_algo_controler().tell_all_changed();
@@ -371,6 +375,11 @@ class LS2G_API LSGrid final
         void change_algorithm(const std::string& name) {
             // Peek at IS_AC to decide which slot to update.
             std::unique_ptr<BaseAlgo> tmp = AlgorithmRegistry::instance().make(name);
+            // the algorithm in place already: nothing is reset (see the enum overload)
+            if ((tmp->IS_AC ? _algo : _dc_algo).is_current(name)) {
+                if (tmp->IS_AC && _algo.is_fdpf()) init_fdpf_coeffs();
+                return;
+            }
             if (tmp->IS_AC) {
                 _invalidate_adjoint();
                 _algo.change_algorithm(name);
@@ -453,9 +462,43 @@ class LS2G_API LSGrid final
          * grid's algorithm configuration, and a change of AC algorithm starts from that
          * algorithm's own (off). Throws if the AC algorithm runs no outer loop; the getter
          * then returns false.
+         *
+         * It does not carry the active targets a DistributedSlack loop moved: every solve shares
+         * the whole imbalance again from the units' own targets, which a time series' next step
+         * changes anyway. Resuming from the grid's own last solve
+         * (set_outer_resume_point(get_outer_resume_point())) carries them.
          */
         void set_resume_outer_state(bool resume);
         [[nodiscard]] bool get_resume_outer_state() const;
+
+        /**
+         * Where the outer loops of the last converged ac_pf ended -- their states, the positions
+         * they settled on, the targets they moved, the voltages -- for a later solve to start
+         * from (set_outer_resume_point). Immutable: it can be kept, shared and handed to another
+         * grid. Null when the last ac_pf did not converge, or when the AC algorithm runs no
+         * outer loop.
+         */
+        [[nodiscard]] std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const;
+
+        /**
+         * Start the outer loops of the NEXT ac_pf from `point` (taken with get_outer_resume_point,
+         * on this grid or on a copy of it) rather than from the grid, as a batch row seeded from
+         * its "n" solve does. Used by that one ac_pf, whether it converges or throws (its input
+         * checks included), then cleared; null clears it. Not copied with the grid. An AC
+         * algorithm without outer loops selected in between drops it at that ac_pf; dc_pf
+         * neither uses nor clears it.
+         *
+         * The loops must be the same list as the ones the point was taken with (the next ac_pf
+         * throws otherwise). A unit starts from the target the point's loops moved it to unless
+         * its input target is no longer the one it had there: a target changed on the grid
+         * since is the caller's and wins. The voltages are read on this solve's buses, so a
+         * topology change in between is fine.
+         *
+         * Throws if the AC algorithm runs no outer loop, or if the point was taken on a grid
+         * with another number of generators or storage units.
+         */
+        void set_outer_resume_point(const std::shared_ptr<const OuterResumePoint> & point);
+        [[nodiscard]] bool has_outer_resume_point() const noexcept { return outer_resume_point_ != nullptr; }
 
         /**
          * The limits the LAST converged powerflow (ac_pf when `ac`, dc_pf otherwise)
@@ -505,7 +548,10 @@ class LS2G_API LSGrid final
          * limit, as the batch's `violation_threshold`); `rel_tol` (>= 0) is the relative
          * margin a value must clear on top of it, as the batch's `violation_rel_tol` (0:
          * strictly beyond; the default ignores a value on its limit up to rounding). A powerflow that did not
-         * converge yields the batch's own sentinel: one GRID / DIVERGENCE entry.
+         * converge yields the batch's own sentinel: one GRID entry saying why
+         * (DIVERGENCE, UNREALISTIC_STATE, OUTER_LOOP_FAILED or SOLVER_FAILED, see
+         * violation_type_of_error), followed for UNREALISTIC_STATE by one BUS entry per
+         * bus outside the realistic band.
          * Throws if no such powerflow ran.
          */
         [[nodiscard]] std::vector<LimitViolation> get_violations(real_type threshold = 1.,
@@ -3917,6 +3963,9 @@ class LS2G_API LSGrid final
         std::vector<std::shared_ptr<BaseOuterLoop> > outer_loops_;
         bool outer_loops_default_ = true;
         OuterLoopDriverParams outer_driver_params_;  // see set_outer_loop_driver_params
+        // the point the next ac_pf starts its outer loops from (set_outer_resume_point): not
+        // copied, nor saved, it is for that one solve
+        std::shared_ptr<const OuterResumePoint> outer_resume_point_;
 
         // forced angle-reference slack bus (gridmodel id, -1 = none).
         // See set_reference_slack_bus.

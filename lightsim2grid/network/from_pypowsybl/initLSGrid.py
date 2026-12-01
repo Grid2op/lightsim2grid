@@ -31,6 +31,7 @@ from ._aux_add_generators import _aux_add_generators
 from . import _olf_rules
 from ._olf_rules import OlfLoadingParameters
 from ._olf_outer_loops import set_olf_outer_loops
+from ._olf_algo_config import set_olf_algo_config
 from ._aux_add_slack import _aux_olf_slack_participation
 from ._aux_add_loads import _aux_add_loads
 from ._aux_add_lines import _aux_add_lines
@@ -298,8 +299,12 @@ def init(net : pypo.network.Network,
     :param olf_parameters: The OpenLoadFlow parameters whose outer loops the ``NROuter_*``
         algorithms run on this grid: the grid's list of outer loops, their order and their
         parameters, and the driver's, are OpenLoadFlow's for them (see
-        :func:`lightsim2grid.network.olf_outer_loops`). ``None`` (default) uses the defaults
-        of the installed pypowsybl, which differ between its builds.
+        :func:`lightsim2grid.network.olf_outer_loops`). The AC algorithm also scales its
+        Newton steps as OpenLoadFlow would (``stateVectorScalingMode`` and its parameters, see
+        :func:`lightsim2grid.network.olf_step_scaling`); that setting belongs to the
+        algorithm, so after a ``change_algorithm`` call
+        :func:`lightsim2grid.network.set_olf_algo_config` again. ``None`` (default) uses the
+        defaults of the installed pypowsybl, which differ between its builds.
     :type olf_parameters: None or pypowsybl.loadflow.Parameters
 
     :param remote_voltage_control_vm_range: **Deprecated, ignored** (it emits a
@@ -460,6 +465,7 @@ def init(net : pypo.network.Network,
     # KLU where this build has it (see use_fastest_default_algorithms)
     use_fastest_default_algorithms(model)
     set_olf_outer_loops(model, olf_parameters)
+    set_olf_algo_config(model, olf_parameters)
 
     if not return_sub_id:
         return model

@@ -450,6 +450,12 @@ void bind_batch_shared(py::class_<T> & cls)
         .def("get_row_nb_iter", &T::get_row_nb_iter,
              "Per row of the last compute(): the number of iterations the algorithm reported "
              "(0 for a row never handed to the solver).")
+        .def("get_row_errors", &T::get_row_errors,
+             "Per row of the last compute(), the ErrorType the algorithm reported: why a row it "
+             "solved did not converge (ErrorType.UnrealisticState, OuterLoopFailed, "
+             "TooManyIterations, SingularMatrix, ...). ErrorType.NoError for a row that converged, "
+             "and for a row never handed to the solver (see converged_mask()). Filled whatever "
+             "compute_limit_violations says, and for every algorithm.")
         .def("get_row_linear_solver_stats", &T::get_row_linear_solver_stats,
              "Per row of the last compute(), what the linear solver ran for it (a "
              "LinearSolverStats): the counters are the row's own (what they grew by during "
@@ -670,7 +676,11 @@ void bind_batch(py::module_& m) {
         .def_readonly("status", &OuterRowResult::status,
                       "How the loops ended. Theirs only: STABLE too on a row whose Newton diverged, "
                       "or that was never solved (see `converged`).")
-        .def_readonly("unrealistic_state", &OuterRowResult::unrealistic_state)
+        .def_readonly("unrealistic_state", &OuterRowResult::unrealistic_state,
+                      "Whether the realistic-voltage check rejected the row's state (the row is then "
+                      "reported as LimitViolationType.UNREALISTIC_STATE, not DIVERGENCE).")
+        .def_readonly("unrealistic_voltages", &OuterRowResult::unrealistic_voltages,
+                      "The buses that check rejected (a list of UnrealisticVoltage), empty otherwise.")
         .def_readonly("failed_loop", &OuterRowResult::failed_loop)
         .def_readonly("nb_outer_iterations", &OuterRowResult::nb_outer_iterations)
         .def_readonly("nb_nr_iterations", &OuterRowResult::nb_nr_iterations,
@@ -780,8 +790,26 @@ void bind_batch(py::module_& m) {
                "OpenLoadFlow's DistributedSlack outer loop re-shares. Reported by "
                "compute_physical_violations, never enforced.")
         .value("DIVERGENCE", LimitViolationType::DIVERGENCE,
-               "The solver was invoked for this contingency but did not converge (element_type is "
-               "ViolationElementType.GRID).")
+               "The solver was invoked for this contingency but did not converge: it reached its "
+               "iteration limit (ErrorType.TooManyIterations, also for outer loops left UNSTABLE) or "
+               "met an infinite value (element_type is ViolationElementType.GRID). The other ways a "
+               "solve can fail have their own type: UNREALISTIC_STATE, OUTER_LOOP_FAILED, "
+               "SOLVER_FAILED.")
+        .value("UNREALISTIC_STATE", LimitViolationType::UNREALISTIC_STATE,
+               "The Newton converged, but the outer loops' realistic-voltage check rejected the "
+               "state (ErrorType.UnrealisticState, see OuterLoopDriverParams.min_realistic_voltage / "
+               "max_realistic_voltage), as OpenLoadFlow's UNREALISTIC_STATE. One entry with "
+               "element_type ViolationElementType.GRID, followed by one ViolationElementType.BUS "
+               "entry per bus outside the band: `value` its voltage and `limit` the bound it "
+               "crossed, both in kV. Category SOLVER.")
+        .value("OUTER_LOOP_FAILED", LimitViolationType::OUTER_LOOP_FAILED,
+               "An outer loop declared the solve failed (ErrorType.OuterLoopFailed, eg a slack that "
+               "could not be distributed with fail_on_residue; OuterRowResult.failed_loop names it). "
+               "element_type is ViolationElementType.GRID. Category SOLVER.")
+        .value("SOLVER_FAILED", LimitViolationType::SOLVER_FAILED,
+               "The linear solver failed (ErrorType.SingularMatrix, SolverAnalyze, SolverFactor, "
+               "SolverReFactor, SolverSolve) or the algorithm could not run, as OpenLoadFlow's "
+               "SOLVER_FAILED. element_type is ViolationElementType.GRID. Category SOLVER.")
         .value("BATCH_UNSUPPORTED", LimitViolationType::BATCH_UNSUPPORTED,
                "The batch does not support what this contingency trips (eg a static var "
                "compensator with a standby automaton): it was left out of the batch instead of failing the whole "

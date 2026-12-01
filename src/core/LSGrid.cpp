@@ -166,6 +166,39 @@ bool LSGrid::get_resume_outer_state() const
     return !cfg.int_params.empty() && cfg.int_params.back() != 0;
 }
 
+std::shared_ptr<const OuterResumePoint> LSGrid::get_outer_resume_point() const
+{
+    return _algo.supports_outer_loops() ? _algo.get_outer_resume_point() : nullptr;
+}
+
+void LSGrid::set_outer_resume_point(const std::shared_ptr<const OuterResumePoint> & point)
+{
+    if (point == nullptr) {
+        outer_resume_point_.reset();
+        return;
+    }
+    if (!_algo.supports_outer_loops()) {
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the AC algorithm ('" << _algo.get_name()
+             << "') runs no outer loop. Select an NROuter_* algorithm first (change_algorithm).";
+        throw std::runtime_error(exc_.str());
+    }
+    // what the solve indexes by element id without a bound (the targets it carries): a point
+    // taken on another grid would read past this one's units
+    const auto check = [](const std::vector<real_type> & v, int nb, const char * what) {
+        if (v.empty() || static_cast<int>(v.size()) == nb) return;
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the point was taken on a grid with " << v.size() << " "
+             << what << ", this one has " << nb << ". Take it on this grid, or on a copy of it.";
+        throw std::invalid_argument(exc_.str());
+    };
+    check(point->gen_target_p, generators_.nb(), "generators");
+    check(point->gen_input_p, generators_.nb(), "generators");
+    check(point->storage_target_p, storages_.nb(), "storage units");
+    check(point->storage_input_p, storages_.nb(), "storage units");
+    outer_resume_point_ = point;
+}
+
 std::vector<std::shared_ptr<BaseOuterLoop> > LSGrid::get_outer_loops() const
 {
     if (outer_loops_default_) return make_default_outer_loops(*this);
@@ -959,6 +992,11 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
 {
     auto timer = CustTimer();
     _invalidate_adjoint();  // whatever happens below, the algorithm's last solve is not the one it was
+    // a resume point (set_outer_resume_point) is for this solve only, whatever happens to it:
+    // taken off the grid before anything below can throw, the checks of the input included.
+    // An algorithm without outer loops has nothing to resume, and drops it.
+    const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
+    outer_resume_point_.reset();
     check_grid_if_just_init();
     const int nb_bus = static_cast<int>(substations_.nb_bus());
     if(Vinit.size() != nb_bus){
@@ -1025,6 +1063,24 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
         const std::vector<std::shared_ptr<BaseOuterLoop> > loops = get_outer_loops();
         _algo.set_outer_loops(std::vector<std::shared_ptr<const BaseOuterLoop> >(loops.begin(), loops.end()),
                               outer_driver_params_);
+    }
+
+    // the resume point taken above is handed over as a batch row seeded from its "n" solve is:
+    // a row that overrides nothing of the grid, resuming from the point. The algorithm keeps a
+    // pointer to the row, so it is detached on the way out, a throw included.
+    OuterRowView resume_row;
+    struct DetachRow {
+        AlgorithmSelector * algo = nullptr;
+        ~DetachRow() {
+            if (algo == nullptr) return;
+            try { algo->set_outer_row_view(nullptr); } catch (...) {}  // the algorithm is there: it does not throw
+        }
+    } detach_row;
+    if (resume_point != nullptr && _algo.supports_outer_loops()) {
+        resume_row.resume = true;
+        resume_row.resume_from = resume_point.get();
+        _algo.set_outer_row_view(&resume_row);
+        detach_row.algo = &_algo;
     }
 
     // start the solver
@@ -4043,10 +4099,11 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
     }
     std::vector<LimitViolation> out;
     if(algo.get_error() != ErrorType::NoError){
-        // the batch's own convention for a row that did not converge
-        out.push_back(LimitViolation{ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                                     std::numeric_limits<real_type>::quiet_NaN(),
-                                     std::numeric_limits<real_type>::quiet_NaN()});
+        // the batch's own convention for a row that did not converge: one GRID entry naming
+        // the cause, and for an unrealistic state the buses it rejected
+        const OuterLoopStats stats = algo.get_outer_loop_stats();
+        batch_sweep_detail::append_solver_failure_violations(
+            algo.get_error(), &stats.unrealistic_voltages, substations_.get_bus_vn_kv(), substations_, out);
         return out;
     }
     // the grid IS the row: nothing masked, nothing disconnected "by the contingency"

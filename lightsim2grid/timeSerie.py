@@ -358,6 +358,14 @@ class TimeSerie:
         row whose Newton diverged, or that was never solved)."""
         return self.computer.get_outer_results()
 
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
+
     def get_injections(self, scenario_id=None, seed=None):
         """
         This function allows to retrieve the injection of the given scenario, for the given seed

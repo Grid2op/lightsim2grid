@@ -118,6 +118,7 @@ struct LS2G_API DocSolver
     static const std::string NROuter;
     static const std::string NROuterDist;
     static const std::string OuterLoopStats;
+    static const std::string OuterResumePoint;
     static const std::string OuterLoopDriverParams;
     static const std::string OuterDecision;
     static const std::string BaseOuterLoop;
@@ -656,6 +657,8 @@ struct LS2G_API DocLSGrid
     static const std::string set_outer_loop_driver_params;
     static const std::string set_resume_outer_state;
     static const std::string get_resume_outer_state;
+    static const std::string get_outer_resume_point;
+    static const std::string set_outer_resume_point;
     static const std::string get_keep_vinit_at_group_controlled_buses;
     static const std::string set_uniform_voltage_start;
     static const std::string get_uniform_voltage_start;

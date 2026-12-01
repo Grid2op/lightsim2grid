@@ -299,10 +299,28 @@ void bind_solvers(py::module_& m) {
         .def_readonly("shunts", &OuterControlLayout::shunts)
         .def_readonly("shunt_groups", &OuterControlLayout::shunt_groups);
 
+    py::class_<UnrealisticVoltage>(m, "UnrealisticVoltage",
+        "A bus the outer loops' realistic-voltage check rejected (see "
+        "OuterLoopStats.unrealistic_voltages, OuterRowResult.unrealistic_voltages).")
+        .def_readonly("bus_id", &UnrealisticVoltage::bus_id, "The bus, grid-model id.")
+        .def_readonly("vm_pu", &UnrealisticVoltage::vm_pu, "Its voltage magnitude, pu.")
+        .def_readonly("limit_pu", &UnrealisticVoltage::limit_pu,
+                      "The bound of the realistic band it crossed (min_realistic_voltage or "
+                      "max_realistic_voltage), pu.")
+        .def("__repr__", [](const UnrealisticVoltage & self){
+            std::ostringstream out;
+            out << "UnrealisticVoltage(bus_id=" << self.bus_id << ", vm_pu=" << self.vm_pu
+                << ", limit_pu=" << self.limit_pu << ")";
+            return out.str();
+        });
+
     py::class_<OuterLoopStats>(m, "OuterLoopStats", DocSolver::OuterLoopStats.c_str())
         .def_readonly("status", &OuterLoopStats::status)
         .def_readonly("failed_loop", &OuterLoopStats::failed_loop)
         .def_readonly("unrealistic_state", &OuterLoopStats::unrealistic_state)
+        .def_readonly("unrealistic_voltages", &OuterLoopStats::unrealistic_voltages,
+                      "The buses the realistic-voltage check rejected (a list of UnrealisticVoltage), "
+                      "empty unless unrealistic_state.")
         .def_readonly("nb_outer_iterations", &OuterLoopStats::nb_outer_iterations)
         .def_readonly("nb_passes", &OuterLoopStats::nb_passes)
         .def_readonly("loop_iterations", &OuterLoopStats::loop_iterations)
@@ -313,6 +331,41 @@ void bind_solvers(py::module_& m) {
             out << "OuterLoopStats(status=" << static_cast<int>(self.status)
                 << ", nb_outer_iterations=" << self.nb_outer_iterations
                 << ", nb_passes=" << self.nb_passes << ")";
+            return out.str();
+        });
+
+    // Opaque, read-only: built only by a solve (LSGrid.get_outer_resume_point), and handed back
+    // to one (LSGrid.set_outer_resume_point). Immutable, so a copy is the same object. Not
+    // picklable: it holds the loops' internal state, which has no serialised form.
+    py::class_<OuterResumePoint, std::shared_ptr<OuterResumePoint> >(m, "OuterResumePoint",
+                                                                     DocSolver::OuterResumePoint.c_str())
+        .def_property_readonly("loop_names", [](const OuterResumePoint & self){
+            std::vector<std::string> names;
+            names.reserve(self.loops.size());
+            for(const auto & loop : self.loops) names.push_back(loop->name());
+            return names;
+        }, "The outer loops the point was taken with, in their order: a solve resuming from it must run the same list.")
+        .def_readonly("phase_tap", &OuterResumePoint::phase_tap,
+                      "The tap each phase shifter settled on, by transformer id (INT_MIN where no loop handled it).")
+        .def_readonly("ratio_tap", &OuterResumePoint::ratio_tap,
+                      "The tap each ratio-controlled transformer settled on, by transformer id (INT_MIN where none).")
+        .def_readonly("sections", &OuterResumePoint::sections,
+                      "The section count each controlled shunt settled on, by shunt id (INT_MIN where none).")
+        .def_readonly("gen_target_p", &OuterResumePoint::gen_target_p,
+                      "The active target (MW) a loop moved each generator to, NaN where none moved it (empty: none at all).")
+        .def_readonly("storage_target_p", &OuterResumePoint::storage_target_p,
+                      "The same for the storage units (MW, load convention).")
+        .def_readonly("gen_input_p", &OuterResumePoint::gen_input_p,
+                      "The input target (MW) each generator of `gen_target_p` had in that solve, NaN elsewhere.")
+        .def_readonly("storage_input_p", &OuterResumePoint::storage_input_p,
+                      "The same for the storage units.")
+        .def_readonly("V", &OuterResumePoint::V, "The solve's complex voltages (pu), solver bus numbering.")
+        .def_readonly("bus_grid", &OuterResumePoint::bus_grid, "The grid bus of each solver bus of that solve.")
+        .def("__copy__", [](const std::shared_ptr<OuterResumePoint> & self){ return self; })
+        .def("__deepcopy__", [](const std::shared_ptr<OuterResumePoint> & self, py::dict){ return self; }, py::arg("memo"))
+        .def("__repr__", [](const OuterResumePoint & self){
+            std::ostringstream out;
+            out << "OuterResumePoint(nb_loops=" << self.loops.size() << ", nb_bus_solver=" << self.V.size() << ")";
             return out.str();
         });
 

@@ -285,6 +285,16 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the solve ignores, still made the active-power check treat the unit as sharing the slack (#317).
 - [FIXED] ``ScenarioSweep`` under outer loops: a row weighting a unit it disconnects made ``compute()``
   refuse the whole batch, and stopped that row resuming the "n" solve's loops; the weight is ignored (#318).
+- [ADDED] ``init_from_pypowsybl(olf_parameters=...)`` also maps OpenLoadFlow's Newton step scaling
+  (``stateVectorScalingMode`` and its parameters, OpenLoadFlow's default when unset) onto the AC
+  algorithm; ``olf_step_scaling`` / ``set_olf_algo_config`` (and ``LightSimBackend.set_olf_algo_config``)
+  re-apply it after ``change_algorithm`` (#315).
+- [BREAKING] batch algorithms and ``LSGrid.get_violations``: a solve that ran and failed is no longer always
+  ``DIVERGENCE``; new ``UNREALISTIC_STATE`` (with the offending buses), ``OUTER_LOOP_FAILED`` and
+  ``SOLVER_FAILED`` violation types. Code filtering on ``DIVERGENCE`` should check them too (#314).
+- [ADDED] ``get_row_errors()`` on the batch classes: the ``ErrorType`` of each row's solve (#314).
+- [ADDED] ``OuterLoopStats.unrealistic_voltages`` / ``OuterRowResult.unrealistic_voltages``: the buses the
+  realistic-voltage check rejected (#314).
 - [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
   reference slack (forced or picked), on their main component with another reference.
 - [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``
@@ -305,6 +315,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   uses it to compare the bus of a disconnected SVC.
 - [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
   every converter now sets the substation of static generators, SVCs and HVDC lines.
+- [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
+  its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
+- [FIXED] resuming outer loops from another solve: a target changed on the grid since was overwritten by
+  the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
+- [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
+  ``resume_outer_state`` and what its loops carried (#295).
 
 
 [1.3.1] 2026-11-13
