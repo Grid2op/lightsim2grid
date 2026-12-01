@@ -157,7 +157,9 @@ This is implemented **without re-triggering the symbolic factorization** of the 
 (the Jacobian, resp. the DC matrix, sparsity pattern is left unchanged), so it stays compatible
 with the speed of the contingency analysis. To make it possible, the reference slack is chosen
 once, before the computation, so as to minimise the number of contingencies that still have to be
-skipped (those that would disconnect the chosen reference slack itself).
+skipped (those that would disconnect the chosen reference slack itself). See
+:ref:`sa_reference_slack` for that choice, and for how the contingencies that strand it can still
+be solved.
 
 The mode works both in **AC** (with a Newton-Raphson algorithm) and in **DC**: in DC the masked
 buses' rows of the reduced system are forced to the identity (so their angle is 0), the masked
@@ -169,6 +171,75 @@ cases the masked buses are reported as ``0.``.
     This mode **requires a Newton-Raphson algorithm** (AC, the default) or the **DC** solver.
     Selecting an AC *non* Newton-Raphson algorithm (*eg* Gauss-Seidel or Fast-Decoupled) and
     enabling the mode raises an error.
+
+.. _sa_reference_slack:
+
+The reference slack
++++++++++++++++++++
+
+With ``handle_disconnected_grid``, every contingency is solved with **one** reference slack bus
+(the angle reference, ``theta = 0``), chosen once for the whole batch:
+
+- the one forced on the grid with ``LSGrid.set_reference_slack_bus``, if any (set it on the grid
+  *before* building the contingency analysis, which works on a copy). It is always kept, even if
+  some contingencies strand it;
+- otherwise, among the slack buses, the one the fewest contingencies strand (then the largest
+  slack weight). ``ContingencyAnalysisCPP.pick_reference_slack()`` returns that choice before a
+  computation.
+
+``get_ref_slack_bus()`` gives the reference the last computation used (``run()`` puts it in
+``pre_contingency_result.ref_slack_bus``).
+
+A contingency that strands this reference -- typically the line or the step-up transformer of
+the unit holding it -- is **not simulated** (``NOT_SIMULATED``). With
+``batch_unsupported_fallback = True`` (AC, ``ContingencyAnalysis`` only) it is solved instead,
+after the batch, one at a time, like the contingencies the batch does not support (see below):
+
+- its ``batch_unsupported_reason`` says that it strands the reference;
+- it is solved on its main component (``LSGrid.consider_only_main_component`` on a copy of the
+  grid), which gives the reference to another slack bus of the component, or, when none is left
+  there, to the bus it gives the slack (see :ref:`main_component`);
+- its angles are measured from that bus. ``get_row_ref_slack_bus()`` gives, per contingency, the
+  bus its angles are measured from (``-1`` when it has no converged solution), and ``run()``
+  puts it in each result's ``ref_slack_bus``.
+
+This holds whether the reference was forced on the grid or picked by the batch. The other
+contingencies the fallback solves keep the batch's reference.
+
+**Finding these contingencies.** They are the converged ones whose reference is not the
+batch's:
+
+.. code-block:: python
+
+    security_analysis.handle_disconnected_grid = True
+    security_analysis.batch_unsupported_fallback = True
+    res = security_analysis.run()
+
+    ref = res.pre_contingency_result.ref_slack_bus
+    moved = [cont for cont in res.post_contingency_results
+             if cont.converged and cont.ref_slack_bus != ref]
+
+**When the choice of the reference matters.** Moving the reference does two things:
+
+- it shifts every angle of the contingency by a constant. To compare its angles with the other
+  contingencies', subtract on both sides the angle of a bus that stays in the main component of
+  both;
+- it may move where the active power imbalance goes. With a distributed slack (several slack
+  buses in the Newton solve, an ``NROuterDist_*`` algorithm or the ``DistributedSlack`` outer
+  loop), the participants share it whatever the reference, and the voltage magnitudes, flows and
+  limit violations agree up to the slack mismatch tolerance.
+
+With a **single slack bus** and no distributed slack, the new reference absorbs the whole active
+power imbalance of the contingency, losses included, so the flows around it depend on that
+choice. To impose your own reference on these contingencies, solve them again: on a copy of the
+grid, make the unit of your choice the slack (``LSGrid.add_gen_slackbus``, and
+``remove_gen_slackbus`` for the old one if it must not share the slack) or, if it is already a
+slack bus, force it with ``LSGrid.set_reference_slack_bus``; then run a new contingency analysis
+on these contingencies only. A reference none of them strands keeps every one of them in the
+batch.
+
+In DC, and on a ``ScenarioSweep`` (which has no fallback), a row that strands the reference is
+always ``NOT_SIMULATED``.
 
 Running the contingencies on multiple threads
 ---------------------------------------------
@@ -320,10 +391,11 @@ Each ``LimitViolation`` reports:
   ``LINE`` / ``TRAFO``); unused (``-1``) for ``GRID``;
 - ``side``: ``1`` or ``2`` for ``LINE`` / ``TRAFO`` (unused, ``0``, for ``BUS`` / ``GRID``);
 - ``violation_type``: :class:`lightsim2grid.contingencyAnalysis.LimitViolationType`
-  (``LOW_VOLTAGE``, ``HIGH_VOLTAGE``, ``CURRENT``, ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED`` or
-  ``DIVERGENCE``, see below);
+  (``LOW_VOLTAGE``, ``HIGH_VOLTAGE``, ``CURRENT``, or for a contingency that did not converge
+  ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED``, ``DIVERGENCE``, ``UNREALISTIC_STATE``,
+  ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``, see below);
 - ``value`` / ``limit``: the value reached and the limit that was violated; unused (``NaN``) for
-  ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE``;
+  the ``GRID`` entries;
 - ``name``: for ``LINE`` / ``TRAFO``, the element's own name (see ``LSGrid.set_line_names`` /
   ``set_trafo_names``); for ``BUS``, the name of the *substation* the violating bus belongs to
   (see ``LSGrid.set_substation_names`` -- there is no per-bus name, only per-substation ones);
@@ -361,15 +433,29 @@ could not solve, the ``batch_unsupported_reason`` (see below).
 
         res = security_analysis.run()
 
-    Also, if a contingency does not converge, its ``limit_violations`` contains exactly one
-    ``LimitViolation`` with ``element_type == ViolationElementType.GRID`` and ``violation_type``
-    ``LimitViolationType.NOT_SIMULATED`` (a pre-check -- eg it splits the grid in multiple
-    connected components -- skipped this contingency without ever invoking the solver),
-    ``LimitViolationType.BATCH_UNSUPPORTED`` (the batch does not support what it trips, eg a static var
-    compensator with a standby automaton: ``batch_unsupported_reason`` / ``get_batch_unsupported_reasons()`` say why) or
-    ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge, eg reached
-    ``max_iter``). This is unlike a converged case with an empty ``limit_violations`` list, which
-    genuinely means no violation was found.
+    Also, if a contingency does not converge, its ``limit_violations`` starts with exactly one
+    ``LimitViolation`` with ``element_type == ViolationElementType.GRID``, whose ``violation_type``
+    says why:
+
+    - ``LimitViolationType.NOT_SIMULATED``: a pre-check -- eg it splits the grid in multiple
+      connected components -- skipped this contingency without ever invoking the solver;
+    - ``LimitViolationType.BATCH_UNSUPPORTED``: the batch does not support what it trips, eg a
+      static var compensator with a standby automaton (``batch_unsupported_reason`` /
+      ``get_batch_unsupported_reasons()`` say why);
+    - ``LimitViolationType.DIVERGENCE``: the solver ran but did not converge (it reached
+      ``max_iter``, or the outer loops their iteration cap);
+    - ``LimitViolationType.UNREALISTIC_STATE``: the Newton converged, but the outer loops'
+      realistic-voltage check rejected the state (``min_realistic_voltage`` /
+      ``max_realistic_voltage`` of the outer-loop driver parameters), as OpenLoadFlow's
+      ``UNREALISTIC_STATE``. It is followed by one ``BUS`` entry of the same type per bus outside
+      the band, ``value`` its voltage and ``limit`` the bound it crossed, in kV;
+    - ``LimitViolationType.OUTER_LOOP_FAILED``: an outer loop declared the solve failed (eg a
+      slack ``DistributedSlack`` could not share with ``fail_on_residue``);
+    - ``LimitViolationType.SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
+
+    ``get_row_errors()`` gives the algorithm's own :class:`lightsim2grid.algorithm.ErrorType` per
+    contingency, even without ``compute_limit_violations``. A converged case with an empty
+    ``limit_violations`` list genuinely means no violation was found.
 
     The pre-contingency ("n") case is different: if it does not converge, `compute` (and thus
     `run` / `run_ac` / `run_dc`) raises a ``RuntimeError`` instead, since every contingency is
@@ -387,7 +473,9 @@ the same results as the others -- voltages, flows, limit and physical violations
 Jacobian for the gradients, and keep their ``batch_unsupported_reason``, so the slower path stays visible.
 A contingency that splits the grid under ``handle_disconnected_grid`` is solved on its main
 component, as the batch does it (``LSGrid.consider_only_main_component`` on a copy of its own).
-Without outer loops, ``redistribute_slack`` is not reproduced by a one-off solve: those
+The fallback also solves the contingencies that strand the batch's reference slack, with another
+reference: see :ref:`sa_reference_slack`. The other contingencies it solves keep the batch's
+reference. Without outer loops, ``redistribute_slack`` is not reproduced by a one-off solve: those
 contingencies stay ``BATCH_UNSUPPORTED``.
 
 Violation checking is fully compatible with the ``handle_disconnected_grid`` and ``nb_thread``

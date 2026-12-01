@@ -4099,10 +4099,11 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
     }
     std::vector<LimitViolation> out;
     if(algo.get_error() != ErrorType::NoError){
-        // the batch's own convention for a row that did not converge
-        out.push_back(LimitViolation{ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                                     std::numeric_limits<real_type>::quiet_NaN(),
-                                     std::numeric_limits<real_type>::quiet_NaN()});
+        // the batch's own convention for a row that did not converge: one GRID entry naming
+        // the cause, and for an unrealistic state the buses it rejected
+        const OuterLoopStats stats = algo.get_outer_loop_stats();
+        batch_sweep_detail::append_solver_failure_violations(
+            algo.get_error(), &stats.unrealistic_voltages, substations_.get_bus_vn_kv(), substations_, out);
         return out;
     }
     // the grid IS the row: nothing masked, nothing disconnected "by the contingency"
@@ -4135,6 +4136,8 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
 
     // TODO DEBUG MODE
     if(slack_buses_id.size() == 0) throw std::runtime_error("LSGrid::consider_only_main_component: no slack is defined on your grid. This function cannot be used.");
+    // the angle reference before anything is cut off, to tell the caller whether it moved
+    const int ref_before = _reference_among(slack_buses_id);
     
     // build the graph
     const auto nb_busbars = substations_.nb_bus();
@@ -4266,7 +4269,19 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
         report = redistribute_active_power(lost_mw);
     }
     report.mismatch_mw = lost_mw;
+    // where the angle reference went: a forced one in an island was cleared above, a slack
+    // bus in an island left the slack list (see _slack_bus_id_me)
+    report.ref_slack_bus = _reference_among(_slack_bus_id_me());
+    report.ref_slack_moved = report.ref_slack_bus != ref_before;
     return report;
+}
+
+int LSGrid::_reference_among(const GlobalBusIdVect & slack_buses_me) const {
+    if(slack_buses_me.size() == 0) return -1;
+    for(const auto & el : slack_buses_me){
+        if(el.cast_int() == _forced_ref_slack_bus_id) return _forced_ref_slack_bus_id;
+    }
+    return slack_buses_me[0].cast_int();
 }
 
 } // namespace ls2g

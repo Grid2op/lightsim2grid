@@ -299,10 +299,28 @@ void bind_solvers(py::module_& m) {
         .def_readonly("shunts", &OuterControlLayout::shunts)
         .def_readonly("shunt_groups", &OuterControlLayout::shunt_groups);
 
+    py::class_<UnrealisticVoltage>(m, "UnrealisticVoltage",
+        "A bus the outer loops' realistic-voltage check rejected (see "
+        "OuterLoopStats.unrealistic_voltages, OuterRowResult.unrealistic_voltages).")
+        .def_readonly("bus_id", &UnrealisticVoltage::bus_id, "The bus, grid-model id.")
+        .def_readonly("vm_pu", &UnrealisticVoltage::vm_pu, "Its voltage magnitude, pu.")
+        .def_readonly("limit_pu", &UnrealisticVoltage::limit_pu,
+                      "The bound of the realistic band it crossed (min_realistic_voltage or "
+                      "max_realistic_voltage), pu.")
+        .def("__repr__", [](const UnrealisticVoltage & self){
+            std::ostringstream out;
+            out << "UnrealisticVoltage(bus_id=" << self.bus_id << ", vm_pu=" << self.vm_pu
+                << ", limit_pu=" << self.limit_pu << ")";
+            return out.str();
+        });
+
     py::class_<OuterLoopStats>(m, "OuterLoopStats", DocSolver::OuterLoopStats.c_str())
         .def_readonly("status", &OuterLoopStats::status)
         .def_readonly("failed_loop", &OuterLoopStats::failed_loop)
         .def_readonly("unrealistic_state", &OuterLoopStats::unrealistic_state)
+        .def_readonly("unrealistic_voltages", &OuterLoopStats::unrealistic_voltages,
+                      "The buses the realistic-voltage check rejected (a list of UnrealisticVoltage), "
+                      "empty unless unrealistic_state.")
         .def_readonly("nb_outer_iterations", &OuterLoopStats::nb_outer_iterations)
         .def_readonly("nb_passes", &OuterLoopStats::nb_passes)
         .def_readonly("loop_iterations", &OuterLoopStats::loop_iterations)

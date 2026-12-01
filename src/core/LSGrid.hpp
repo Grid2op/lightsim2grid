@@ -310,7 +310,8 @@ class LS2G_API LSGrid final
          * the stranded generators / static generators, minus the stranded loads /
          * storage units / shunts) is shared on the remaining slack units OLF-style,
          * with their [min_p, max_p] bounds: see redistribute_active_power. The report
-         * says what was lost and what was done with it.
+         * says what was lost and what was done with it, and which bus holds the angle
+         * reference afterwards (ref_slack_bus, ref_slack_moved).
          */
         slack_redistribution::Report consider_only_main_component(bool redistribute_slack = true);
         /**
@@ -547,7 +548,10 @@ class LS2G_API LSGrid final
          * limit, as the batch's `violation_threshold`); `rel_tol` (>= 0) is the relative
          * margin a value must clear on top of it, as the batch's `violation_rel_tol` (0:
          * strictly beyond; the default ignores a value on its limit up to rounding). A powerflow that did not
-         * converge yields the batch's own sentinel: one GRID / DIVERGENCE entry.
+         * converge yields the batch's own sentinel: one GRID entry saying why
+         * (DIVERGENCE, UNREALISTIC_STATE, OUTER_LOOP_FAILED or SOLVER_FAILED, see
+         * violation_type_of_error), followed for UNREALISTIC_STATE by one BUS entry per
+         * bus outside the realistic band.
          * Throws if no such powerflow ran.
          */
         [[nodiscard]] std::vector<LimitViolation> get_violations(real_type threshold = 1.,
@@ -639,6 +643,11 @@ class LS2G_API LSGrid final
          * "n" solve and the rows seeded from the caller's voltage, see
          * BaseBatchSolverSynch::_publish_uniform_start); part of `get_state` / the
          * binary format.
+         *
+         * The option is about the first solve only. A bus an outer loop gives its
+         * voltage control back between two solves takes the same lifted step whatever
+         * the option (OuterControls::lift_vm, NRSystem::set_vm_lift_at): the jump of a
+         * released bus is the same problem, and OpenLoadFlow never resets it either.
          */
         void set_uniform_voltage_start(bool uniform) noexcept {uniform_voltage_start_ = uniform;}
         [[nodiscard]] bool get_uniform_voltage_start() const noexcept {return uniform_voltage_start_;}
@@ -3254,6 +3263,10 @@ class LS2G_API LSGrid final
         // the active power (MW, generator convention) the elements on the buses NOT in
         // `bus_in_main_cc` inject, from their setpoints (see consider_only_main_component)
         [[nodiscard]] real_type _lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) const;
+        // the bus (gridmodel id) an AC solve takes as the angle reference among the slack
+        // buses `slack_buses_me` (as _slack_bus_id_me lists them): the forced one if it is
+        // among them, else the first (see build_solver_input)
+        [[nodiscard]] int _reference_among(const GlobalBusIdVect & slack_buses_me) const;
         // whether a connected generator or storage unit stands on a bus of `bus_in_main_cc`:
         // what _assign_slack_most_connected needs to give that component a slack
         [[nodiscard]] bool _main_component_has_unit(const std::vector<bool> & bus_in_main_cc) const;

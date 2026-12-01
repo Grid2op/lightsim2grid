@@ -487,6 +487,9 @@ voltage passed take the uniform start, a row starting from a solved state (the "
 ``init_from_n_powerflow``, the previous row's in a time series) does not.
 With grid2op, set it on the backend rather than on its grid, so that ``env.reset()`` keeps it:
 ``LightSimBackend(uniform_voltage_start=True)`` or ``env.backend.set_uniform_voltage_start(True)``.
+The option is about the first solve only. The ``NROuter_*`` algorithms always take the same lifted first step, with
+or without the option, for a bus an outer loop gave its voltage control back between two solves: it starts from the
+magnitude it had and reaches its target within that step (see :ref:`outer-loops-back-to-pv` in :doc:`outer_loops`).
 
 A generator an outer loop froze at a reactive limit (``LSGrid.set_gen_can_be_pv``, its voltage
 regulation off) is an ordinary PQ machine for the Newton-Raphson. When it would regulate a REMOTE
@@ -537,6 +540,10 @@ counterparts for the DC solver) instead, which read/write a serialisable
     int_params[0] = int(ScalingPolicyType.LineSearch)
     config.int_params = int_params  # reassign the whole list, see warning below
     env.backend.set_ac_algo_config(config)
+
+To scale the steps as OpenLoadFlow does for some pypowsybl load flow parameters, without
+editing the lists by hand, use ``set_olf_algo_config`` (see :ref:`the outer loops page
+<outer-loops-pypowsybl>`).
 
 Unlike calling ``env.backend._grid.set_ac_algo_config(...)`` directly, which is silently
 reverted on the next ``env.reset()``, going through the

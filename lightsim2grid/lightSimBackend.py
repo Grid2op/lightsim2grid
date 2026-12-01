@@ -936,6 +936,28 @@ class LightSimBackend(Backend):
         self.set_outer_loops(loops)
         self.set_outer_loop_driver_params(driver)
 
+    def set_olf_algo_config(self, parameters=None) -> None:
+        """
+        Make the AC algorithm scale its Newton steps as OpenLoadFlow would with the pypowsybl
+        load flow `parameters` (see :func:`lightsim2grid.network.olf_step_scaling`), the rest of
+        its configuration kept, and remember it as :func:`set_ac_algo_config` does. ``None``
+        (default): the defaults of the installed pypowsybl. Needs pypowsybl, a loaded grid and
+        a Newton-Raphson AC algorithm.
+
+        The setting belongs to the algorithm: call it again after :func:`set_algo_type`.
+        """
+        try:
+            from lightsim2grid.network import olf_step_scaling
+        except ImportError as exc_:
+            raise BackendError("set_olf_algo_config needs pypowsybl to be installed.") from exc_
+        if self._grid is None:
+            raise BackendError("Impossible to set an AlgoConfig before a powergrid has been loaded.")
+        from lightsim2grid.network.from_pypowsybl._olf_algo_config import _is_newton
+        if not _is_newton(self._grid):
+            raise BackendError(f"set_olf_algo_config: the AC algorithm {self._grid.get_algo_name()!r} "
+                               "is not a Newton-Raphson, it has no step scaling")
+        self.set_ac_algo_config(olf_step_scaling(parameters).apply_to(self.get_ac_algo_config()))
+
     def set_resume_outer_state(self, value: bool) -> None:
         """
         Whether a solve of an ``NROuter_*`` algorithm starts its loops from where the last

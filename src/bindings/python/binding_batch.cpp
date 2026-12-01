@@ -450,6 +450,12 @@ void bind_batch_shared(py::class_<T> & cls)
         .def("get_row_nb_iter", &T::get_row_nb_iter,
              "Per row of the last compute(): the number of iterations the algorithm reported "
              "(0 for a row never handed to the solver).")
+        .def("get_row_errors", &T::get_row_errors,
+             "Per row of the last compute(), the ErrorType the algorithm reported: why a row it "
+             "solved did not converge (ErrorType.UnrealisticState, OuterLoopFailed, "
+             "TooManyIterations, SingularMatrix, ...). ErrorType.NoError for a row that converged, "
+             "and for a row never handed to the solver (see converged_mask()). Filled whatever "
+             "compute_limit_violations says, and for every algorithm.")
         .def("get_row_linear_solver_stats", &T::get_row_linear_solver_stats,
              "Per row of the last compute(), what the linear solver ran for it (a "
              "LinearSolverStats): the counters are the row's own (what they grew by during "
@@ -551,6 +557,8 @@ void bind_batch_sweep_common(py::class_<T> & cls)
                  return std::vector<bool>(c.begin(), c.end());
              },
              DocTimeSeries::converged_mask.c_str())
+        .def("get_ref_slack_bus", &T::get_ref_slack_bus, DocTimeSeries::get_ref_slack_bus.c_str())
+        .def("get_row_ref_slack_bus", &T::get_row_ref_slack_bus, DocTimeSeries::get_row_ref_slack_bus.c_str())
 
         // status
         // `<>`: see the comment above modify_gen_p -- Clang (used for the macOS/arm64
@@ -668,7 +676,11 @@ void bind_batch(py::module_& m) {
         .def_readonly("status", &OuterRowResult::status,
                       "How the loops ended. Theirs only: STABLE too on a row whose Newton diverged, "
                       "or that was never solved (see `converged`).")
-        .def_readonly("unrealistic_state", &OuterRowResult::unrealistic_state)
+        .def_readonly("unrealistic_state", &OuterRowResult::unrealistic_state,
+                      "Whether the realistic-voltage check rejected the row's state (the row is then "
+                      "reported as LimitViolationType.UNREALISTIC_STATE, not DIVERGENCE).")
+        .def_readonly("unrealistic_voltages", &OuterRowResult::unrealistic_voltages,
+                      "The buses that check rejected (a list of UnrealisticVoltage), empty otherwise.")
         .def_readonly("failed_loop", &OuterRowResult::failed_loop)
         .def_readonly("nb_outer_iterations", &OuterRowResult::nb_outer_iterations)
         .def_readonly("nb_nr_iterations", &OuterRowResult::nb_nr_iterations,
@@ -778,8 +790,26 @@ void bind_batch(py::module_& m) {
                "OpenLoadFlow's DistributedSlack outer loop re-shares. Reported by "
                "compute_physical_violations, never enforced.")
         .value("DIVERGENCE", LimitViolationType::DIVERGENCE,
-               "The solver was invoked for this contingency but did not converge (element_type is "
-               "ViolationElementType.GRID).")
+               "The solver was invoked for this contingency but did not converge: it reached its "
+               "iteration limit (ErrorType.TooManyIterations, also for outer loops left UNSTABLE) or "
+               "met an infinite value (element_type is ViolationElementType.GRID). The other ways a "
+               "solve can fail have their own type: UNREALISTIC_STATE, OUTER_LOOP_FAILED, "
+               "SOLVER_FAILED.")
+        .value("UNREALISTIC_STATE", LimitViolationType::UNREALISTIC_STATE,
+               "The Newton converged, but the outer loops' realistic-voltage check rejected the "
+               "state (ErrorType.UnrealisticState, see OuterLoopDriverParams.min_realistic_voltage / "
+               "max_realistic_voltage), as OpenLoadFlow's UNREALISTIC_STATE. One entry with "
+               "element_type ViolationElementType.GRID, followed by one ViolationElementType.BUS "
+               "entry per bus outside the band: `value` its voltage and `limit` the bound it "
+               "crossed, both in kV. Category SOLVER.")
+        .value("OUTER_LOOP_FAILED", LimitViolationType::OUTER_LOOP_FAILED,
+               "An outer loop declared the solve failed (ErrorType.OuterLoopFailed, eg a slack that "
+               "could not be distributed with fail_on_residue; OuterRowResult.failed_loop names it). "
+               "element_type is ViolationElementType.GRID. Category SOLVER.")
+        .value("SOLVER_FAILED", LimitViolationType::SOLVER_FAILED,
+               "The linear solver failed (ErrorType.SingularMatrix, SolverAnalyze, SolverFactor, "
+               "SolverReFactor, SolverSolve) or the algorithm could not run, as OpenLoadFlow's "
+               "SOLVER_FAILED. element_type is ViolationElementType.GRID. Category SOLVER.")
         .value("BATCH_UNSUPPORTED", LimitViolationType::BATCH_UNSUPPORTED,
                "The batch does not support what this contingency trips (eg a static var "
                "compensator with a standby automaton): it was left out of the batch instead of failing the whole "
@@ -1442,7 +1472,12 @@ void bind_batch(py::module_& m) {
                       "where the batch's rows put theirs, their reason is kept; their Jacobian is not "
                       "(keep_jacobian). One splitting the grid with handle_disconnected_grid is solved "
                       "on its main component, as the batch does it (LSGrid.consider_only_main_component "
-                      "on a copy of its own). With redistribute_slack and no outer loops the fallback "
+                      "on a copy of its own). So is a contingency that strands the batch's reference "
+                      "slack, which handle_disconnected_grid would otherwise skip (NOT_SIMULATED), the "
+                      "reference forced on the grid or not: its reason says so, and its main component "
+                      "gets another reference -- another slack bus, or the bus consider_only_main_component "
+                      "gives the slack. get_row_ref_slack_bus() says which; its angles are measured from "
+                      "that bus. With redistribute_slack and no outer loops the fallback "
                       "does not run: those contingencies stay BATCH_UNSUPPORTED and their reason says why. "
                       "Sequential, and as slow as one ac_pf per contingency (two with outer loops and "
                       "init_from_n_powerflow). Off by default.")
@@ -1454,8 +1489,14 @@ void bind_batch(py::module_& m) {
                       "are skipped (their voltages are left at 0), reproducing the legacy "
                       "behaviour. When True, the largest connected component is solved while "
                       "the buses of the other component(s) are masked (their voltage is "
-                      "reported as 0). Supported by the Newton-Raphson family (AC) and the DC "
-                      "solver; a non Newton-Raphson AC algorithm is rejected.")
+                      "reported as 0). Every contingency is solved with one reference slack, "
+                      "chosen once (get_ref_slack_bus): the one forced on the grid "
+                      "(LSGrid.set_reference_slack_bus), or else the slack bus the fewest "
+                      "contingencies strand. A contingency that strands it is skipped "
+                      "(NOT_SIMULATED), unless batch_unsupported_fallback (AC) solves it one at "
+                      "a time with another reference (see get_row_ref_slack_bus). Supported by "
+                      "the Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "
+                      "algorithm is rejected.")
         .def_property("nb_thread",
                       [](const ContingencyAnalysis & self){ return self.get_nb_thread(); },
                       [](ContingencyAnalysis & self, int val){ self.set_nb_thread(val); },
@@ -1550,7 +1591,9 @@ void bind_batch(py::module_& m) {
              "handle_disconnected_grid skips as few contingencies as possible. A suggestion "
              "only: it ignores a reference already forced on the grid, and does not change "
              "the reference the next compute() uses (a forced one, always kept, or else "
-             "this same automatic choice).")
+             "this same automatic choice; get_ref_slack_bus() reads it after the compute). "
+             "With batch_unsupported_fallback, the contingencies that strand it are solved "
+             "one at a time with another reference instead of being skipped.")
 
         // perform computation
         .def("compute", &ContingencyAnalysis::compute, py::call_guard<py::gil_scoped_release>(), DocContingencyAnalysis::compute.c_str())
@@ -1588,6 +1631,8 @@ void bind_batch(py::module_& m) {
              "get_batch_unsupported_reasons) or LimitViolationType.DIVERGENCE (the solver ran but did not "
              "converge).",
              py::return_value_policy::reference_internal)
+        .def("get_ref_slack_bus", &ContingencyAnalysis::get_ref_slack_bus, DocTimeSeries::get_ref_slack_bus.c_str())
+        .def("get_row_ref_slack_bus", &ContingencyAnalysis::get_row_ref_slack_bus, DocTimeSeries::get_row_ref_slack_bus.c_str())
         .def("converged_n", &ContingencyAnalysis::converged_n<>,
              "Whether the pre-contingency ('n') powerflow converged.")
         .def("get_violations_n", &ContingencyAnalysis::get_violations_n<>,

@@ -895,7 +895,8 @@ const std::string DocSolver::OuterResumePoint = R"mydelimiter(
 const std::string DocSolver::OuterLoopStats = R"mydelimiter(
     What the outer loops of the last NROuter_* solve did: the final `status`
     (:class:`OuterLoopStatus`), the loop that failed if any (`failed_loop`), whether the
-    unrealistic-voltage check failed (`unrealistic_state`), the number of outer iterations
+    unrealistic-voltage check failed (`unrealistic_state`) and on which buses
+    (`unrealistic_voltages`, a list of :class:`UnrealisticVoltage`), the number of outer iterations
     and of passes, the number of times each loop changed something (`loop_iterations`, in
     the order of the list), the Newton iterations of every inner solve
     (`nr_iterations`, the first solve included) and every decision the loops took
@@ -4153,7 +4154,9 @@ const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
 
     It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
     it as the reference of the whole batch: with ``handle_disconnected_grid``, the
-    contingencies that strand it are skipped. Set it before building the batch object (it
+    contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
+    ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
+    another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
     works on a copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
     Kept by a pickle and by :func:`save_binary` as well.
 
@@ -4646,6 +4649,11 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
 
     Returns a :class:`SlackRedistributionReport`: ``mismatch_mw`` is the power lost (even when
     ``redistribute_slack`` is ``False``), the other fields say what was done with it.
+    ``ref_slack_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
+    and ``ref_slack_moved`` is ``True`` when that is no longer the bus it took before the call:
+    the island cut the reference off, and another slack bus of the main component, or the bus
+    given the slack above, now holds it. The angles of the next solve are then measured from
+    that bus, and with a single slack bus it also absorbs the active power imbalance.
 
     Requires at least one slack bus to already be defined (see
     :func:`assign_slack_to_most_connected`); raises otherwise. Also raises, leaving the grid
@@ -4763,8 +4771,9 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     rel_tol)``), so a value on its limit up to rounding -- a bus held at its ``vmax`` -- is not
     a violation (``0.``: strictly beyond). A bus or a branch side without a
     limit is never reported. Returns a list of ``LimitViolation``; if the last powerflow did not
-    converge, the list holds the batch algorithms' own sentinel, one ``GRID`` / ``DIVERGENCE``
-    entry. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
+    converge, the list holds the batch algorithms' own sentinel: one ``GRID`` entry saying why
+    (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
+    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
     the limits the solution cannot physically meet.
 
 )mydelimiter";
@@ -6708,6 +6717,12 @@ const std::string DocLSGrid::set_uniform_voltage_start = R"mydelimiter(
     voltage passed take the uniform start, not a row starting from a solved state), and kept
     by a pickle and by :func:`save_binary`.
 
+    The option is about the first solve only. Between two solves of an ``NROuter_*``
+    algorithm, a bus an outer loop gives its voltage control back (``ReactiveLimits``,
+    ``TransformerVoltageControl``) always takes this same lifted step, whatever the option:
+    it starts from the magnitude it had and reaches its target within the next solve's first
+    step, as in OpenLoadFlow (see "A bus back to PV" in the outer loops documentation).
+
     Parameters
     ----------
     uniform: ``bool``
@@ -8034,6 +8049,41 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
+    The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
+    reference of their voltages: the one forced on the grid
+    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid``, the
+    slack bus the fewest contingencies strand (``pick_reference_slack``), or else the grid's
+    first slack bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows
+    solved with another one.
+
+)mydelimiter";
+
+const std::string DocTimeSeries::get_row_ref_slack_bus = R"mydelimiter(
+    Per row of the last `compute()`, as a list[int] in the row order of `converged_mask()`:
+    the bus (gridmodel id) that row's angles are measured from, ``-1`` for a row with no
+    converged solution.
+
+    Every row the batch solves reads `get_ref_slack_bus()`. Only a contingency the
+    ``ContingencyAnalysis`` fallback solves (``batch_unsupported_fallback``) can read
+    another bus: one that strands the batch's reference slack is solved on its main
+    component, where ``LSGrid.consider_only_main_component`` gives the reference to another
+    slack bus, or, when no slack bus is left there, to the bus it gives the slack. So the rows
+    where ``get_row_ref_slack_bus()[i] not in (-1, get_ref_slack_bus())`` are the ones solved
+    with another reference.
+
+    On such a row the angles are measured from another bus: shift them by the angle of a bus
+    live in both rows to compare them with the other rows. With a single slack bus (no
+    distributed slack in the Newton solve, no ``DistributedSlack`` outer loop), the new
+    reference also takes the whole active power imbalance, the losses included, so the flows
+    near it depend on that choice. When that matters, solve those contingencies again with a
+    reference of your choice: on a copy of the grid, set it with
+    ``LSGrid.set_reference_slack_bus`` (the bus must be a slack bus: ``add_gen_slackbus``),
+    then run a new contingency analysis on these contingencies only, or ``ac_pf`` with the
+    contingency applied and ``consider_only_main_component``.
+
+)mydelimiter";
+
 const std::string DocTimeSeries::get_status = R"mydelimiter(
     Status of the solvers (1: success, 0: failure).
 
@@ -8745,14 +8795,16 @@ const std::string DocContingencyAnalysis::ViolationElementType = R"mydelimiter(
     The kind of element on which a limit was violated: ``BUS`` (a voltage limit), ``LINE`` /
     ``TRAFO`` (a current limit), or ``GRID`` -- the whole grid / contingency rather than a
     specific element, used when the contingency itself could not be simulated at all (see
-    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE``).
+    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE`` /
+    ``UNREALISTIC_STATE`` / ``OUTER_LOOP_FAILED`` / ``SOLVER_FAILED``).
 
 )mydelimiter";
 
 const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     The kind of limit that was violated: ``LOW_VOLTAGE`` / ``HIGH_VOLTAGE`` (a bus voltage
     magnitude limit) or ``CURRENT`` (a line / transformer thermal limit) for an ordinary,
-    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED`` or ``DIVERGENCE`` for a contingency-level one (see
+    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED``, ``DIVERGENCE``,
+    ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED`` for a contingency-level one (see
     :class:`ViolationElementType`'s ``GRID``); ``LOW_Q`` / ``HIGH_Q``, ``LOW_P`` / ``HIGH_P`` and
     ``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q``, ``LOW_VOLTAGE_SVC_STANDBY`` /
     ``HIGH_VOLTAGE_SVC_STANDBY``, ``LOW_VOLTAGE_REMOTE_CONTROL`` /
@@ -8765,7 +8817,13 @@ const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     - ``BATCH_UNSUPPORTED``: the batch does not support what this contingency trips (eg a static var
       compensator with a standby automaton), so it was left out of the batch rather than failing all of it.
       ``get_batch_unsupported_reasons()`` says why.
-    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge.
+    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge (it
+      reached its iteration limit).
+    - ``UNREALISTIC_STATE``: the Newton converged, but the outer loops' realistic-voltage check
+      rejected the state. Followed by one ``BUS`` entry per bus outside the band (``value`` its
+      voltage, ``limit`` the bound crossed, in kV).
+    - ``OUTER_LOOP_FAILED``: an outer loop declared the solve failed.
+    - ``SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
 
 )mydelimiter";
 
@@ -8810,8 +8868,8 @@ const std::string DocContingencyAnalysis::value = R"mydelimiter(
     ``HIGH_VOLTAGE_SVC_STANDBY`` the voltage, in kV, of the bus the standby SVC regulates; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the voltage, in kV, of the
     remote controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the flow, in MW, the frozen
-    line's droop asks for in the direction ``side`` names); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    line's droop asks for in the direction ``side`` names; for a ``BUS`` ``UNREALISTIC_STATE`` the
+    bus' voltage, in kV); unused (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 
@@ -8821,8 +8879,8 @@ const std::string DocContingencyAnalysis::limit = R"mydelimiter(
     the standby automaton's threshold, both in kV of the regulated bus; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the realistic bound, in kV
     of the controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the limit the line is frozen
-    at, in MW); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    at, in MW; for a ``BUS`` ``UNREALISTIC_STATE`` the realistic bound it crossed, in kV); unused
+    (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 
