@@ -1511,12 +1511,38 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
         status_ids[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
     }
 
+    // ... and those whose status changes but is switched off, per side (a one-sided element
+    // is side 1): such an element keeps its status, so a "no bus" (-1) busbar g2 gives it
+    // because it is disconnected there cannot be written, and is dropped
+    std::array<std::set<int>, NB_KINDS> status_off_ids1, status_off_ids2;
+    for(const Section & s : sections_){
+        const FieldMeta & field = kinds()[static_cast<std::size_t>(s.kind)]->fields[static_cast<std::size_t>(s.field)];
+        if(!is_status(field) || is_on(s)) continue;
+        if(field.name != "status2") status_off_ids1[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
+        if(field.name != "status1") status_off_ids2[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
+    }
+
     GridDelta res;
     res.header_ = header_;
     res.has_names_ = has_names_;
     for(const Section & s : sections_){
         if(is_on(s)){
-            res.sections_.push_back(s);
+            const FieldMeta & field = kinds()[static_cast<std::size_t>(s.kind)]->fields[static_cast<std::size_t>(s.field)];
+            const std::set<int> & off = (field.name == "bus2" ? status_off_ids2 : status_off_ids1)[static_cast<std::size_t>(s.kind)];
+            if(s.vtype != VT::BUSBAR || off.empty()){
+                res.sections_.push_back(s);
+                continue;
+            }
+            Section part;
+            part.kind = s.kind;
+            part.field = s.field;
+            part.vtype = s.vtype;
+            for(std::size_t e = 0; e < s.ids.size(); ++e){
+                if(s.ints[e] < 0 && off.count(s.ids[e]) != 0) continue;
+                part.ids.push_back(s.ids[e]);
+                part.ints.push_back(s.ints[e]);
+            }
+            if(!part.ids.empty()) res.sections_.push_back(std::move(part));
             continue;
         }
         // a busbar switched off: kept for the elements whose status changes

@@ -335,6 +335,8 @@ Where the implementation departs from the plan above, and why:
   when the element is disconnected by the same delta; the regulated-bus setters accept `-1`,
   and an SVC's mode and regulated bus are one group, written in the order that never asks a
   connected SVC in VOLTAGE mode to regulate no bus. Found on consecutive real grid snapshots.
+  With the status switched off, `filtered()` drops a "no bus" busbar of an element whose status
+  change it drops: that element stays connected, and keeps its bus.
 - **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
   row with a topological action is wrong, and changes the result of the other rows (reproduced
   with a plain `TopoAction`, no delta involved): issue #326.

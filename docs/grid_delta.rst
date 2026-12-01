@@ -105,7 +105,8 @@ of the elements' own ends), ``status``, ``injections``, ``slack``, ``limits``
 The status and the busbar of an element go together. With the status switched on and the busbar
 off, an element whose status changes still gets its busbar, a reconnection needing one. With the
 status off and the busbar on, an element stays connected or disconnected as it was, and gets the
-busbar.
+busbar, except "no bus": what a converter gives an element disconnected in its source grid, which
+an element that stays connected cannot take (it keeps its own).
 
 Its topology as a TopoAction
 ----------------------------

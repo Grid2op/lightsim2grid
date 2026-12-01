@@ -245,6 +245,37 @@ class TestNoRegulatedBus(unittest.TestCase):
         half.deactivate_powerline_side1(self.line)
         self._both_ways(half, self.off)
 
+    def test_status_switched_off(self):
+        """With the status switched off, an element connected in g1 and disconnected in g2 stays
+        connected: the "no bus" (-1) g2 gives it cannot be written, and is dropped, as its bus
+        stays what it was. A delta of a disconnected element's bus alone is still applied."""
+        on = self.off.copy()
+        on.change_bus_gen(1, on.get_generators()[1].sub_id)
+        on.reactivate_gen(1)
+        el = on.get_lines()[self.line]
+        on.change_bus1_powerline(self.line, el.sub1_id)
+        on.change_bus2_powerline(self.line, el.sub2_id)
+        on.reactivate_powerline(self.line)
+        delta = GridDelta.from_grids(on, self.off)
+        grid = delta.apply(on, copy=True, status=False)
+        gen, line = grid.get_generators()[1], grid.get_lines()[self.line]
+        self.assertTrue(gen.connected)
+        self.assertEqual(gen.bus_id, on.get_generators()[1].bus_id)
+        self.assertTrue(line.connected_global)
+        self.assertEqual((line.bus1_id, line.bus2_id), (el.sub1_id, el.sub2_id))
+        # what is left between the result and g2 is the statuses and these buses, nothing else
+        self.assertEqual(sorted(GridDelta.from_grids(grid, self.off).fields()),
+                         ["gen_bus", "gen_status", "line_bus1", "line_bus2",
+                          "line_status", "line_status1", "line_status2"])
+
+    def test_bus_of_a_disconnected_element_status_off(self):
+        # disconnected in both grids, its bus forgotten in g2: no status change, the bus is written
+        g1 = self.off.copy()
+        g1.change_bus_gen(1, g1.get_generators()[1].sub_id)
+        self.assertFalse(g1.get_generators()[1].connected)
+        grid = GridDelta.from_grids(g1, self.off).apply(g1, copy=True, status=False)
+        self.assertEqual(compare_network_input(grid, self.off, tol=0.), {})
+
     def test_svc_mode_only(self):
         # disconnected throughout: VOLTAGE with no regulated bus is what the converter gives
         other = self.off.copy()
