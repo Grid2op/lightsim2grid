@@ -133,8 +133,9 @@ class TestOutOfBoundsBindings(unittest.TestCase):
             # bad gen_id (valid bus)
             ("set_gen_regulated_bus(-1, 0)", lambda: self.grid.set_gen_regulated_bus(-1, 0)),
             ("set_gen_regulated_bus(BIG, 0)", lambda: self.grid.set_gen_regulated_bus(BIG, 0)),
-            # valid gen_id, bad bus_id
-            ("set_gen_regulated_bus(0, -1)", lambda: self.grid.set_gen_regulated_bus(0, -1)),
+            # valid gen_id, bad bus_id (-1 is valid: no regulated bus, as a converter gives a
+            # disconnected generator)
+            ("set_gen_regulated_bus(0, -2)", lambda: self.grid.set_gen_regulated_bus(0, -2)),
             ("set_gen_regulated_bus(0, BIG)", lambda: self.grid.set_gen_regulated_bus(0, BIG)),
         ]
         self._assert_raises_each(IndexError, calls)
