@@ -83,8 +83,11 @@ def build_grid():
                          np.ones(3), np.full(3, 12.),
                          [True, False, False], np.array([5., 0., 0.]), np.array([2., 0., 0.]),
                          np.full(3, 100.), np.full(3, 100.))
+    # one end opened alone: with synch_status_both_side the other end would follow
+    grid.set_synch_status_both_side(False)
     grid.deactivate_powerline_side2(HALF_OPEN_LINE)
     grid.deactivate_trafo_side1(HALF_OPEN_TRAFO)
+    grid.set_synch_status_both_side(True)
     grid.tell_solver_need_reset()
     return grid
 

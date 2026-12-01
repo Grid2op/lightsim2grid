@@ -497,7 +497,10 @@ class TestSwitches(unittest.TestCase):
         g4 = g3.copy()
         g4.reactivate_powerline(0)
         g4.change_bus1_powerline(0, g4.get_lines()[0].bus1_id + n_sub)
-        grid = GridDelta.from_grids(g3, g4).apply(g3, copy=True, line_status=False)
+        # the three statuses of the line (switching off some only may ask for a state the
+        # line-status flags do not allow: with synch_status_both_side, an end follows the other)
+        grid = GridDelta.from_grids(g3, g4).apply(g3, copy=True, line_status=False, line_status1=False,
+                                                  line_status2=False)
         self.assertFalse(grid.get_lines()[0].connected_global)
         self.assertEqual(grid.get_lines().get_bus_id_side_1()[0], g4.get_lines()[0].bus1_id)
 

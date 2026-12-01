@@ -4214,12 +4214,14 @@ const std::string DocLSGrid::deactivate_powerline_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side1 = R"mydelimiter(
-    Reconnect only side 1 of a powerline.
+    Reconnect only side 1 of a powerline. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side2 = R"mydelimiter(
-    Reconnect only side 2 of a powerline.
+    Reconnect only side 2 of a powerline. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
@@ -4236,12 +4238,14 @@ const std::string DocLSGrid::deactivate_trafo_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side1 = R"mydelimiter(
-    Reconnect only side 1 of a transformer.
+    Reconnect only side 1 of a transformer. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side2 = R"mydelimiter(
-    Reconnect only side 2 of a transformer.
+    Reconnect only side 2 of a transformer. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 

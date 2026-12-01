@@ -231,7 +231,10 @@ class TestScenarioSweepTopology(_TopoSweepBase):
         refused rather than solved on a guess. Taking it out is well defined, and solved."""
         half_open = 5
         grid = copy.deepcopy(self.grid)
+        # one end opened alone: with synch_status_both_side the other end would follow
+        grid.set_synch_status_both_side(False)
         grid.deactivate_powerline_side2(half_open)
+        grid.set_synch_status_both_side(True)
         self.assertTrue(grid.get_lines_status()[half_open])
         refused = {
             "an end moved": self._act({"set_bus": {"lines_or_id": [(half_open, 2)], "loads_id": [(0, 2)]}}),

@@ -327,6 +327,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
 - [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
   converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
+- [FIXED] ``deactivate_powerline_side1`` / ``reactivate_*_side2`` (lines, transformers, HVDC lines) changed one end
+  alone: the other end now follows with ``synch_status_both_side``, as documented, and the global status follows the ends.
 - [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,
   ``get_rx_correction``, ``shift_dependent_rx``: a transformer's values before its taps.
 

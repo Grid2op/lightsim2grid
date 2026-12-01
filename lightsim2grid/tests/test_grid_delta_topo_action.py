@@ -167,6 +167,9 @@ class TestToTopoActionRefusals(unittest.TestCase):
         self._refused("HVDC line 0")
 
     def test_one_end_alone(self):
+        # with synch_status_both_side the other end would follow
+        self.g1.set_synch_status_both_side(False)
+        self.g2 = self.g1.copy()
         self.g2.deactivate_powerline_side1(2)
         self._refused("line 2 has one end opened alone")
 
