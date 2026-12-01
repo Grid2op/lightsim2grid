@@ -557,6 +557,49 @@ pypowsybl:
     loops, driver = olf_outer_loops(params)    # (list of loops in OpenLoadFlow's order, OuterLoopDriverParams)
     set_olf_outer_loops(grid, params)           # clear_outer_loops + add_outer_loop for each + set_outer_loop_driver_params
 
+``olf_parameters`` also sets the **Newton step scaling** of the AC algorithm, from OpenLoadFlow's
+``stateVectorScalingMode`` and its parameters (a key left unset takes the installed OpenLoadFlow's default, not
+lightsim2grid's ``NoScaling``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - OpenLoadFlow provider parameter
+     - lightsim2grid
+   * - ``stateVectorScalingMode = NONE``
+     - ``ScalingPolicyType.NoScaling``
+   * - ``stateVectorScalingMode = MAX_VOLTAGE_CHANGE``
+     - ``ScalingPolicyType.MaxVoltageChange``
+   * - ``maxVoltageChangeStateVectorScalingMaxDphi`` (rad)
+     - ``max_dVa``
+   * - ``maxVoltageChangeStateVectorScalingMaxDv`` (pu)
+     - ``max_dVm``
+   * - ``stateVectorScalingMode = LINE_SEARCH``
+     - ``ScalingPolicyType.LineSearch`` (close, not identical: see below)
+   * - ``lineSearchStateVectorScalingMaxIteration``
+     - ``ls_max_iter``
+   * - ``lineSearchStateVectorScalingStepFold``
+     - ``ls_rho = 1 / stepFold``
+
+Both line searches shorten the step the same way and keep the last step tried, but lightsim2grid accepts a step on
+Armijo's sufficient decrease (``ls_c``) where OpenLoadFlow accepts any decrease, of a mismatch vector that is not exactly
+OpenLoadFlow's. With ``set_uniform_voltage_start`` on, lightsim2grid's first step is always a full one.
+
+The step scaling belongs to the **algorithm**, not to the grid: ``change_algorithm`` starts from the new algorithm's
+own configuration (``NoScaling``). Apply it again after changing the AC algorithm:
+
+.. code-block:: python
+
+    from lightsim2grid.network import olf_step_scaling, set_olf_algo_config
+
+    grid = init_from_pypowsybl(net, olf_parameters=params)   # outer loops and step scaling: OpenLoadFlow's
+    grid.change_algorithm("NROuter_KLU")                     # the step scaling is reset here...
+    set_olf_algo_config(grid, params)                        # ... and OpenLoadFlow's again
+
+    olf_step_scaling(params)                                 # OlfStepScaling(policy, max_dVa, max_dVm, ls_max_iter, ls_rho)
+    env.backend.set_olf_algo_config(params)                  # the same on a LightSimBackend, remembered across reset()
+
 See :doc:`comparison_with_pypowsybl` for how the results compare with pypowsybl's.
 
 .. _outer-loops-pandapower:
