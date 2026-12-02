@@ -7300,6 +7300,9 @@ const std::string DocLSGrid::deactivate_gen = R"mydelimiter(
 const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
     Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`.
 
+    Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
+    and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
+
 )mydelimiter";
 
 const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
@@ -7311,6 +7314,9 @@ const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
 
 const std::string DocLSGrid::reactivate_svc = R"mydelimiter(
     Reconnect SVC ``svc_id``, the opposite of :func:`deactivate_svc`.
+
+    Raises a ``RuntimeError`` for an SVC in ``VOLTAGE`` mode with a bus of its own and no
+    regulated bus (``-1``): give it one first, with :func:`set_svc_regulated_bus`.
 
 )mydelimiter";
 

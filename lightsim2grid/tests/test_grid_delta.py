@@ -282,6 +282,91 @@ class TestNoRegulatedBus(unittest.TestCase):
         other.set_svc_regulation_mode(0, 0)
         self._both_ways(other, self.off)
 
+    def _with_a_bus_and_no_regulated_bus(self):
+        """gen 1 and SVC 0 still disconnected and regulating, each with a bus of its own again
+        and no regulated bus"""
+        grid = self.off.copy()
+        gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
+        grid.change_bus_gen(1, gen_bus)   # a local regulator: its regulated bus follows...
+        grid.change_bus_svc(0, svc_bus)
+        grid.set_gen_regulated_bus(1, -1)  # ... and is taken away again
+        grid.set_svc_regulated_bus(0, -1)
+        gen, svc = grid.get_generators()[1], grid.get_svcs()[0]
+        # (the stored bus: an element's info shows none while it is disconnected)
+        self.assertEqual((gen.connected, gen.voltage_regulator_on, grid.get_generators().get_bus_id()[1],
+                          gen.regulated_bus_id), (False, True, gen_bus, -1))
+        self.assertEqual((svc.connected, int(svc.regulation_mode), grid.get_svcs().get_bus_id()[0],
+                          svc.regulated_bus_id), (False, 1, svc_bus, -1))
+        return grid, gen_bus, svc_bus
+
+    def test_reconnecting_a_regulator_with_no_regulated_bus_is_refused(self):
+        """PR #327: -1 is accepted as the regulated bus of a disconnected generator or SVC, but
+        the element could then be reconnected as it was, regulating the voltage of no bus: the
+        grid was left invalid, and only the next powerflow said so, far from the call.
+
+        Checks that the reconnection is refused, with the setter to call in the message, that the
+        element is left disconnected, and that it reconnects once it has a regulated bus or no
+        longer regulates."""
+        grid, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
+        with self.assertRaisesRegex(RuntimeError, r"set_gen_regulated_bus\(1, gridmodel_bus_id\) before"):
+            grid.reactivate_gen(1)
+        with self.assertRaisesRegex(RuntimeError, r"set_svc_regulated_bus\(0, gridmodel_bus_id\) before"):
+            grid.reactivate_svc(0)
+        self.assertFalse(grid.get_generators()[1].connected)
+        self.assertFalse(grid.get_svcs()[0].connected)
+        # with a regulated bus: reconnected
+        with_bus = grid.copy()
+        with_bus.set_gen_regulated_bus(1, gen_bus)
+        with_bus.set_svc_regulated_bus(0, svc_bus)
+        with_bus.reactivate_gen(1)
+        with_bus.reactivate_svc(0)
+        self.assertTrue(with_bus.get_generators()[1].connected)
+        self.assertTrue(with_bus.get_svcs()[0].connected)
+        # not regulating: reconnected too, it needs no regulated bus
+        not_regulating = grid.copy()
+        not_regulating.set_gen_voltage_regulator_on(1, False)
+        not_regulating.set_svc_regulation_mode(0, 2)
+        not_regulating.reactivate_gen(1)
+        not_regulating.reactivate_svc(0)
+        self.assertTrue(not_regulating.get_generators()[1].connected)
+        self.assertTrue(not_regulating.get_svcs()[0].connected)
+
+    def test_reconnecting_then_giving_a_bus_still_works(self):
+        """PR #327: the refusal above is not for an element with no bus of its own either, as
+        the converter gives one disconnected in its source grid. LightSimBackend and TopoAction
+        reconnect such an element, then give it a bus, and its regulated bus follows."""
+        grid = self.off.copy()
+        gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
+        self.assertEqual((grid.get_generators().get_bus_id()[1], grid.get_svcs().get_bus_id()[0]), (-1, -1))
+        grid.reactivate_gen(1)
+        grid.change_bus_gen(1, gen_bus)
+        grid.reactivate_svc(0)
+        grid.change_bus_svc(0, svc_bus)
+        gen, svc = grid.get_generators()[1], grid.get_svcs()[0]
+        self.assertEqual((gen.connected, gen.bus_id, gen.regulated_bus_id), (True, gen_bus, gen_bus))
+        self.assertEqual((svc.connected, svc.bus_id, svc.regulated_bus_id), (True, svc_bus, svc_bus))
+
+    def test_apply_reconnects_a_regulator_that_had_no_regulated_bus(self):
+        """PR #327: apply writes a status before a regulation. A generator or an SVC it
+        reconnects, regulating no bus in the grid it starts from, is given the regulation it
+        ends with first: the reconnection would be refused otherwise."""
+        off, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
+        # back, each regulating its own bus
+        on = off.copy()
+        on.set_gen_regulated_bus(1, gen_bus)
+        on.set_svc_regulated_bus(0, svc_bus)
+        on.reactivate_gen(1)
+        on.reactivate_svc(0)
+        self._both_ways(on, off)
+        # back, no longer regulating, still with no regulated bus
+        on = off.copy()
+        on.set_gen_voltage_regulator_on(1, False)
+        on.set_svc_regulation_mode(0, 2)
+        on.reactivate_gen(1)
+        on.reactivate_svc(0)
+        self.assertEqual((on.get_generators()[1].regulated_bus_id, on.get_svcs()[0].regulated_bus_id), (-1, -1))
+        self._both_ways(on, off)
+
 
 class TestSolve(unittest.TestCase):
     """the grid's setters raise the flags: a solver warm before apply solves g2"""

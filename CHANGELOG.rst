@@ -356,6 +356,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   branch back whole after a row (C++: ``LSGrid::deactivate_powerline_side1_alone`` and the like).
 - [FIXED] ``GridDelta.filtered`` / ``select`` / ``drop``: a slack weight kept without its flag, or the reverse, made
   ``apply`` raise halfway; an element's slack weights now follow its ``is_slack``.
+- [FIXED] ``reactivate_gen`` / ``reactivate_svc`` reconnected a voltage regulator left with no regulated bus
+  (``-1``), which only the next powerflow reported: refused, naming the setter to call.
 
 
 [1.3.1] 2026-11-13

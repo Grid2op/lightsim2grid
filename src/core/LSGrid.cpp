@@ -3468,6 +3468,31 @@ Eigen::SparseMatrix<real_type> LSGrid::get_Bf(){
     return _relabel_matrix(Bf_solver, dc_cache_.id_solver_to_me, false);
 }
 
+void LSGrid::_check_gen_regulates_a_bus(int gen_id, const char * fun_name) const
+{
+    if(gen_id < 0 || gen_id >= static_cast<int>(generators_.nb())) return;
+    if(!generators_.get_voltage_regulator_on(gen_id)) return;
+    if(generators_.get_regulated_bus_id(gen_id) != GenericContainer::_deactivated_bus_id) return;
+    // no bus of its own either: the change_bus that must follow gives it both (see the header)
+    if(generators_.get_bus_id()(gen_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": generator " << gen_id << " regulates the voltage and has no regulated bus. "
+         << "Call set_gen_regulated_bus(" << gen_id << ", gridmodel_bus_id) before reactivating the generator.";
+    throw std::runtime_error(exc_.str());
+}
+
+void LSGrid::_check_svc_regulates_a_bus(int svc_id, const char * fun_name) const
+{
+    if(svc_id < 0 || svc_id >= static_cast<int>(svcs_.nb())) return;
+    if(svcs_.get_regulation_mode(svc_id) != SvcContainer::RegulationMode::VOLTAGE) return;
+    if(svcs_.get_regulated_bus_id(svc_id) != GenericContainer::_deactivated_bus_id) return;
+    if(svcs_.get_bus_id()(svc_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": svc " << svc_id << " is in VOLTAGE mode and has no regulated bus. "
+         << "Call set_svc_regulated_bus(" << svc_id << ", gridmodel_bus_id) before reactivating the SVC.";
+    throw std::runtime_error(exc_.str());
+}
+
 void LSGrid::add_gen_slackbus(int gen_id, real_type weight){
     if(gen_id < 0)
     {

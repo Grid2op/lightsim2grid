@@ -1295,6 +1295,17 @@ class LS2G_API LSGrid final
         void check_grid() const;
 
     private:
+        // A generator, or an SVC, that regulates the voltage and has no regulated bus (-1,
+        // which the regulated-bus setters accept) cannot be reconnected as it is: it would
+        // regulate nothing, which only the next powerflow would say. Throws, naming the
+        // setter to call first. An id out of range is left to the reconnection itself.
+        //
+        // Not for an element with no bus of its own either, the state a converter gives one
+        // disconnected in its source grid: it is reconnected, then given a bus (the order
+        // LightSimBackend and TopoAction use), and change_bus makes its regulated bus follow.
+        void _check_gen_regulates_a_bus(int gen_id, const char * fun_name) const;
+        void _check_svc_regulates_a_bus(int svc_id, const char * fun_name) const;
+
         // Re-select, by registry name, the algorithm a grid was saved with.
         // Throws a message naming the missing solver (and how to get it) when it
         // is not registered here -- typically a plugin that has not been loaded,
@@ -2055,13 +2066,17 @@ class LS2G_API LSGrid final
         // goes back into it when its set-point moves off that limit, reconnected or not
         // (SlackParticipation::rejoin_if_able; update_topo does the same). A disconnected
         // slack unit never left the slack: it takes its share again on its own.
+        // Refused for a generator that regulates the voltage, has a bus of its own and no
+        // regulated bus (-1, which set_gen_regulated_bus accepts): see _check_gen_regulates_a_bus.
         void reactivate_gen(int gen_id) {
+            _check_gen_regulates_a_bus(gen_id, "reactivate_gen");
             generators_.reactivate(gen_id, algo_controler_, substations_);
             generators_.rejoin_slackbus_if_able(gen_id, algo_controler_);
         }
         // reactivate_gen without its second half: the generator is back as deactivate_gen
         // found it, in the slack or out of it. For a caller undoing a deactivation of its own.
         void reactivate_gen_keep_slack(int gen_id) {
+            _check_gen_regulates_a_bus(gen_id, "reactivate_gen_keep_slack");
             generators_.reactivate(gen_id, algo_controler_, substations_);
         }
 
@@ -2092,7 +2107,12 @@ class LS2G_API LSGrid final
 
         //static var compensator (SVC)
         void deactivate_svc(int svc_id) {svcs_.deactivate(svc_id, algo_controler_, substations_); }
-        void reactivate_svc(int svc_id) {svcs_.reactivate(svc_id, algo_controler_, substations_); }
+        // refused for an SVC in VOLTAGE mode with a bus of its own and no regulated bus (see
+        // _check_svc_regulates_a_bus)
+        void reactivate_svc(int svc_id) {
+            _check_svc_regulates_a_bus(svc_id, "reactivate_svc");
+            svcs_.reactivate(svc_id, algo_controler_, substations_);
+        }
         void change_bus_svc(int svc_id, GridModelBusId new_gridmodel_bus_id) {
             svcs_.change_bus(svc_id, new_gridmodel_bus_id, algo_controler_, substations_);
         }

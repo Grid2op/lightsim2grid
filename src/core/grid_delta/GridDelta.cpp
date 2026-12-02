@@ -372,8 +372,22 @@ std::unique_ptr<KindDef> make_gen()
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const GenInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                // the slack is written on its own, later: a reconnection keeps it as it is
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_gen_keep_slack(ids[n]);
-                   else{ g.deactivate_gen(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_gen(g, ids[n]); } }
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const Row & row = *rows[n];
+                   if(row[F_STATUS].a){
+                       // a regulator with no regulated bus is not reconnected (reactivate_gen):
+                       // it gets the regulation it ends with first, ahead of its own phase
+                       const auto & gens = g.get_generators();
+                       if(gens.get_voltage_regulator_on(ids[n]) && gens.get_regulated_bus_id(ids[n]) < 0){
+                           g.set_gen_voltage_regulator_on(ids[n], row[F_VOLTAGE_REGULATOR_ON].a != 0);
+                           g.set_gen_regulated_bus(ids[n], bus_of(row[F_REGULATED_BUS], g.get_n_sub()));
+                       }
+                       g.reactivate_gen_keep_slack(ids[n]);
+                   }else{
+                       g.deactivate_gen(ids[n]);
+                       if(row[F_BUS].a < 0) GridDeltaAccess::forget_bus_gen(g, ids[n]);
+                   }
+               }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const GenInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_generators().get_bus_id()(id).cast_int(), g.get_n_sub())); },
@@ -635,8 +649,23 @@ std::unique_ptr<KindDef> make_svc()
     k->structure_fun = [](const SvcInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SvcInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_svc(ids[n]);
-                   else{ g.deactivate_svc(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_svc(g, ids[n]); } }
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const Row & row = *rows[n];
+                   if(row[F_STATUS].a){
+                       // as for a generator: in VOLTAGE mode with no regulated bus, the mode and
+                       // the regulated bus it ends with first (any order, while it is off)
+                       const auto & svcs = g.get_svcs();
+                       if(svcs.get_regulation_mode(ids[n]) == SvcContainer::RegulationMode::VOLTAGE &&
+                          svcs.get_regulated_bus_id(ids[n]) < 0){
+                           g.set_svc_regulated_bus(ids[n], bus_of(row[F_REGULATED_BUS], g.get_n_sub()));
+                           g.set_svc_regulation_mode(ids[n], row[F_REGULATION_MODE].a);
+                       }
+                       g.reactivate_svc(ids[n]);
+                   }else{
+                       g.deactivate_svc(ids[n]);
+                       if(row[F_BUS].a < 0) GridDeltaAccess::forget_bus_svc(g, ids[n]);
+                   }
+               }
            });
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const SvcInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_svcs().get_bus_id()(id).cast_int(), g.get_n_sub())); },
