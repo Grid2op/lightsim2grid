@@ -627,7 +627,9 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
     The grid-level settings (``ignore_status_global``, ``synch_status_both_side``, the
     reference slack bus and, with ``what="all"``, ``setpoint_change_tol``) are reported under
     ``grid_settings``, the number of substations, of busbars per substation and ``sn_mva``
-    under ``grid_structure``, the bus voltage limits under ``buses``.
+    under ``grid_structure``, the bus voltage limits under ``buses`` (their two numbers, as
+    ``size``, when the grids do not have the same number of buses: the limits are then not
+    compared).
 
     Parameters
     ----------
@@ -661,8 +663,12 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
         if len(subs) > 0:
             res["substations"] = subs
     if what != "structure":
-        nb_bus = network1.total_bus()
-        if nb_bus == network2.total_bus():
+        nb_bus, nb_bus2 = network1.total_bus(), network2.total_bus()
+        if nb_bus != nb_bus2:
+            # their limits cannot be compared bus for bus, and "setpoints" does not look at
+            # the structure: said here, as for a kind whose two containers differ in size
+            res["buses"] = {"size": (nb_bus, nb_bus2)}
+        else:
             buses = {}
             _aux_compare_grid_vectors(buses, network1, network2, nb_bus, GRID_VECTORS_BUSES, tol)
             if len(buses) > 0:

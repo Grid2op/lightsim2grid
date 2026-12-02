@@ -364,6 +364,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   status / busbar coupling, or was dropped whole.
 - [IMPROVED] ``set_svc_regulated_bus`` / ``set_gen_regulated_bus`` keep the voltage-control plan when the bus
   is unchanged, or the element disconnected or not regulating.
+- [FIXED] ``compare_network_input(what="setpoints")`` said nothing of two grids with different numbers of buses:
+  reported under ``buses``.
 
 
 [1.3.1] 2026-11-13

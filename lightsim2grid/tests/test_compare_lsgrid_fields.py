@@ -85,6 +85,41 @@ class TestSetpointsReported(unittest.TestCase):
         self._check_grid(build_exotic_full())
 
 
+class TestBusCount(unittest.TestCase):
+    def test_other_bus_count_reported_under_setpoints(self):
+        """PR #327: the voltage limits of the buses cannot be compared between two grids that
+        do not have the same number of buses. Under ``what="setpoints"``, which does not look
+        at the structure, they were skipped and nothing said so: two such grids compared equal."""
+        import warnings
+        import pandapower as pp
+        import pandapower.networks as pn
+        from lightsim2grid.network import init_from_pandapower
+
+        def build(n_busbar_per_sub):
+            net = pn.case14()
+            n_sub = len(net.bus)
+            for _ in range(n_busbar_per_sub - 1):
+                for bus in range(n_sub):
+                    pp.create_bus(net, vn_kv=net.bus.loc[bus, "vn_kv"])
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore")
+                return init_from_pandapower(net, n_sub=n_sub, n_busbar_per_sub=n_busbar_per_sub)
+
+        two, three = build(2), build(3)
+        nb_two, nb_three = two.total_bus(), three.total_bus()
+        self.assertNotEqual(nb_two, nb_three)
+        self.assertEqual(compare_network_input(two, three, tol=0., what="setpoints"), {"buses": {"size": (nb_two, nb_three)}})
+        self.assertEqual(compare_network_input(two, three, tol=0.)["buses"], {"size": (nb_two, nb_three)})
+        # the number of buses is not a set-point: "structure" reports it its own way
+        res = compare_network_input(two, three, tol=0., what="structure")
+        self.assertNotIn("buses", res)
+        self.assertIn("n_busbar_per_sub", res["grid_structure"])
+        # same number of buses: the limits are compared, as before
+        other = build(2)
+        other.set_bus_voltage_limits(np.full(nb_two, 1.), np.full(nb_two, 1000.))
+        self.assertIn("buses", compare_network_input(two, other, tol=0., what="setpoints"))
+
+
 class TestStructureReported(unittest.TestCase):
     """the structure fields: reported under "structure" and "all", not "setpoints" """
 
