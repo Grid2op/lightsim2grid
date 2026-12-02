@@ -1057,8 +1057,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         const std::vector<char> & converged_mask() const { return _converged_mask_; }
         // The angle reference of the results. get_ref_slack_bus(): the slack bus (gridmodel id)
         // the last compute() solved its rows with -- the one forced on the grid
-        // (LSGrid::set_reference_slack_bus), or else, with handle_disconnected_grid, the slack
-        // bus the fewest rows strand (pick_reference_slack), or else the grid's first slack bus;
+        // (LSGrid::set_reference_slack_bus), or else, in the masked loop (handle_disconnected_grid,
+        // or topological actions: _mask_mode), the slack bus the fewest rows strand, then the
+        // largest slack weight (pick_reference_slack), or else the grid's first slack bus. A
+        // one-off ac_pf takes the forced bus or the first slack bus: with a distributed slack
+        // and nothing forced, the two may differ by a rotation of the angles (issue #326);
         // -1 before a compute(). get_row_ref_slack_bus(): per row, the bus that row's angles
         // are measured from, -1 for a row with no converged solution. It is the batch's
         // reference on every row the batch solves; a row the fallback solves
@@ -2211,7 +2214,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // (LSGrid::set_reference_slack_bus): it is chosen for the whole batch, so it
         // is kept even if some contingencies strand it (those are skipped). Otherwise,
         // or if the forced bus is not a slack bus with a positive weight, it is the
-        // slack bus stranded by the fewest contingencies.
+        // slack bus stranded by the fewest contingencies, then the largest weight. Run
+        // in the masked loop, hence for topological actions too, not only with
+        // handle_disconnected_grid.
         // Everything is compared in SOLVER numbering (_li_masked and slack_weights
         // are solver-indexed), the slack list being walked by position.
         // Called from _maybe_prepare_masks() (compute()-only, both instantiations,

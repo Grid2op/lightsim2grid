@@ -192,7 +192,8 @@ class ScenarioSweep:
         normally, without triggering any extra matrix re-factorization. Supported by
         the Newton-Raphson family (AC) and by the DC solver; a non Newton-Raphson AC
         algorithm (*eg* Gauss-Seidel or Fast-Decoupled) is rejected. Same
-        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`.
+        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`,
+        the choice of the angle reference included (see :func:`get_voltages`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -809,6 +810,10 @@ class ScenarioSweep:
         voltage, a branch with one end open in the base grid put back on, ``keep_jacobian``
         with a generator move or reactivation, and the DC algorithm. :attr:`compute_physical_violations` follows the row: a generator the
         row moves or reactivates is checked on the bus the row gives it.
+
+        With actions, the angle reference is chosen as with :attr:`handle_disconnected_grid`:
+        with a distributed slack, the voltages may agree with a one-off ``ac_pf`` only up to a
+        rotation (see :func:`get_voltages`).
         """
         from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
         from grid2op.Action import BaseAction
@@ -853,7 +858,19 @@ class ScenarioSweep:
         self.__computed = True
 
     def get_voltages(self):
-        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``."""
+        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
+
+        The angles are measured from one slack bus for the whole batch,
+        ``self.computer.get_ref_slack_bus()``: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
+        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
+        then the one with the largest slack weight, or else the grid's first slack bus. A
+        one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus: with a
+        distributed slack and nothing forced, a row may agree with it only up to a rotation
+        (every angle shifted by the same amount; moduli, angle differences and flows are the
+        same). Force the reference on the grid before building the sweep to compare the angles
+        directly.
+        """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
         return self.computer.get_voltages()

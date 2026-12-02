@@ -297,9 +297,12 @@ class ContingencyAnalysis(object):
 
         Every contingency is then solved with one reference slack, chosen once (see
         :func:`get_ref_slack_bus`): the one forced on the grid (``LSGrid.set_reference_slack_bus``),
-        or else the slack bus the fewest contingencies strand. A contingency that strands it is
-        not simulated (``NOT_SIMULATED``), unless :attr:`batch_unsupported_fallback` solves it
-        one at a time, with another reference (see :func:`get_row_ref_slack_bus`).
+        or else the slack bus the fewest contingencies strand, then the largest slack weight. A
+        contingency that strands it is not simulated (``NOT_SIMULATED``), unless
+        :attr:`batch_unsupported_fallback` solves it one at a time, with another reference (see
+        :func:`get_row_ref_slack_bus`). With a distributed slack this need not be the bus a
+        one-off ``ac_pf`` takes: the angles then agree with it up to a rotation (see
+        :func:`get_ref_slack_bus`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -649,8 +652,16 @@ class ContingencyAnalysis(object):
         """The slack bus (gridmodel id) the last computation solved its contingencies with, the
         angle reference of their voltages: the one forced on the grid
         (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
-        slack bus the fewest contingencies strand, or else the grid's first slack bus. ``-1``
-        before a computation. :func:`run` gives it as ``pre_contingency_result.ref_slack_bus``."""
+        slack bus the fewest contingencies strand, then the one with the largest slack weight, or
+        else the grid's first slack bus. ``-1`` before a computation. :func:`run` gives it as
+        ``pre_contingency_result.ref_slack_bus``.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
+        differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
+        the same amount), with the same moduli, angle differences and flows. Force the
+        reference on the grid with ``LSGrid.set_reference_slack_bus``, before building this
+        object, to compare the angles directly."""
         return self.computer.get_ref_slack_bus()
 
     def get_row_ref_slack_bus(self):
