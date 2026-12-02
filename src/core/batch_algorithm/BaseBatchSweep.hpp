@@ -265,6 +265,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 _row_batch_unsupported_reason_.clear();
                 _gen_contingency_active_ = false;
                 _switchable_buses_.clear();
+                _pinnable_pq_buses_.clear();
                 _row_pv_to_pq_.clear();
                 _row_pv_pinned_.clear();
                 _row_vm_seed_.clear();
@@ -4907,6 +4908,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         void _maybe_prepare_gen_contingency(size_t nb_steps){
             _row_tripped_controllers_.clear();
             _switchable_buses_.clear();
+            _pinnable_pq_buses_.clear();
             _row_pv_to_pq_.clear();
             _row_pv_pinned_.clear();
             _row_vm_seed_.clear();
@@ -5285,6 +5287,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             std::set<int> switchable;
             for(size_t step = 0; step < nb_steps; ++step) switchable.insert(_row_pv_to_pq_[step].begin(), _row_pv_to_pq_[step].end());
             _switchable_buses_.assign(switchable.begin(), switchable.end());  // sorted (std::set)
+            std::set<int> pinnable_pq;
+            for(size_t step = 0; step < nb_steps; ++step) pinnable_pq.insert(extra_pv[step].begin(), extra_pv[step].end());
+            _pinnable_pq_buses_.assign(pinnable_pq.begin(), pinnable_pq.end());  // sorted (std::set)
             _row_pv_pinned_.assign(nb_steps, std::vector<int>());
             for(size_t step = 0; step < nb_steps; ++step){
                 std::vector<int> & pinned = _row_pv_pinned_[step];
@@ -5659,10 +5664,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // Called on EVERY path out of _maybe_prepare_gen_contingency, the empty ones
         // included: _algo is a member, and what a previous compute() reserved on it has
         // to be taken back or the next one solves a bus as PQ that nothing pins.
+        //
+        // The base-PQ buses a row pins (_pinnable_pq_buses_) are declared switchable too,
+        // but not pinned here: PQ in the "n" case, PV only in the rows that put a
+        // generator there. A plain Newton needs no declaration for them (they own a Vm
+        // unknown and a Q equation already, NRSystem reserves nothing more), but an
+        // outer-loop algorithm does: its controls only honour the pin of a bus declared
+        // switchable (OuterControls::reset_states), and that declaration is also what
+        // lets ReactiveLimits switch the bus back to PQ at a reactive limit.
         void _push_switchable_to_algo(){
             _algo.set_may_trip_voltage_controllers(!_row_tripped_controllers_.empty());
             _algo.set_tripped_voltage_controllers(std::vector<int>());
-            _algo.set_switchable_vm_buses(_switchable_buses_);
+            if(_pinnable_pq_buses_.empty()){
+                _algo.set_switchable_vm_buses(_switchable_buses_);
+            } else {
+                std::vector<int> declared;
+                std::set_union(_switchable_buses_.begin(), _switchable_buses_.end(),
+                               _pinnable_pq_buses_.begin(), _pinnable_pq_buses_.end(), std::back_inserter(declared));
+                _algo.set_switchable_vm_buses(declared);
+            }
             _algo.set_pv_pinned_buses(_switchable_buses_);
             // same reason as in _maybe_prepare_masks: a Q row pinned to identity in
             // one row and live in the next is a pivot that may move
@@ -6432,6 +6452,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         //                           (sorted). Empty vector == that row keeps them all PV.
         //   _row_slack_gens_off_  : per row, the disconnected generators that carried a
         //                           non-zero distributed-slack weight. Usually empty.
+        //   _pinnable_pq_buses_   : the base-PQ buses some row pins PV (a reactivated or
+        //                           moved generator, set_topo_actions), sorted; declared
+        //                           switchable to the algorithm, never pinned at rest
+        //                           (see _push_switchable_to_algo).
         //   _row_pv_pinned_       : per row, the buses to pin PV (sorted): the switchable
         //                           ones still PV plus the base-PQ buses a reactivated
         //                           generator pins (set_topo_actions).
@@ -6443,6 +6467,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::shared_ptr<BaseOuterLoop> > _outer_detect_loops_;
         bool _gen_contingency_active_ = false;
         std::vector<int> _switchable_buses_;
+        std::vector<int> _pinnable_pq_buses_;
         std::vector<std::vector<int> > _row_pv_to_pq_;
         std::vector<std::vector<int> > _row_pv_pinned_;
         std::vector<std::vector<std::pair<int, real_type> > > _row_vm_seed_;

@@ -321,6 +321,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
   ``resume_outer_state`` and what its loops carried (#295).
+- [FIXED] ``ScenarioSweep`` with an ``NROuter_*`` algorithm: a generator a topological action moves or
+  reactivates on a bus that is PQ in the base grid left that bus unregulated (Q = 0).
 
 
 [1.3.1] 2026-11-13
