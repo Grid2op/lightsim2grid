@@ -150,6 +150,9 @@ class KindDef
         virtual int missing_subid(const LSGrid & grid) const = 0;
         // the substation of the end `side` (1 or 2; 1 for a one-sided element)
         virtual int subid(const LSGrid & grid, int id, int side) const = 0;
+        // why the element cannot end with `row` -- a field holds a value its setter refuses --
+        // or nothing if it can: asked before anything is written
+        virtual std::string refusal(const LSGrid & grid, int id, const Row & row) const = 0;
 
         int index(const std::string & field_name) const {
             for(std::size_t f = 0; f < fields.size(); ++f) if(fields[f].name == field_name) return static_cast<int>(f);
@@ -169,6 +172,9 @@ class KindT final : public KindDef
         std::function<int(const LSGrid &)> missing_subid_fun;
         std::function<int(const LSGrid &, int, int)> subid_fun;
         std::vector<Reader> readers;
+        // why the element cannot be given the field's value of the row (empty: it can)
+        using Check = std::function<std::string(const Info &, const Row &)>;
+        std::vector<Check> checks;  // empty for a field every value of which can be written
 
         // `expected`: the index the caller's enum gives the field, checked
         void add(int expected, const char * field_name, VT vtype, int phase, Reader reader, Writer writer){
@@ -176,6 +182,13 @@ class KindT final : public KindDef
             fields.push_back(FieldMeta{field_name, vtype, phase, expected});
             readers.push_back(std::move(reader));
             writers.push_back(std::move(writer));
+            checks.push_back(Check());
+        }
+        /// the values field `field` (already added) takes: an integer is a position, a count
+        /// or a mode, and its setter refuses the others
+        void check(int field, Check fun){
+            checks.at(static_cast<std::size_t>(field)) = std::move(fun);
+            has_checks_ = true;
         }
         /// a field written by the writer of `leader` (same phase)
         void follow(int expected, const char * field_name, VT vtype, int leader, Reader reader){
@@ -183,6 +196,7 @@ class KindT final : public KindDef
             fields.push_back(FieldMeta{field_name, vtype, fields.at(static_cast<std::size_t>(leader)).phase, leader});
             readers.push_back(std::move(reader));
             writers.push_back(Writer());
+            checks.push_back(Check());
         }
 
         int nb(const LSGrid & grid) const override { return nb_fun(grid); }
@@ -204,8 +218,22 @@ class KindT final : public KindDef
         int subid(const LSGrid & grid, int id, int side) const override {
             return subid_fun ? subid_fun(grid, id, side) : -1;
         }
+        std::string refusal(const LSGrid & grid, int id, const Row & row) const override {
+            if(!has_checks_) return std::string();
+            const Info info = info_fun(grid, id);
+            for(std::size_t f = 0; f < checks.size(); ++f){
+                if(!checks[f]) continue;
+                // the value the element already has is not written: a field the element has
+                // no use for (the tap of a transformer without a changer) stays as it is
+                if(readers[f](info, grid, id).a == row[f].a) continue;
+                const std::string reason = checks[f](info, row);
+                if(!reason.empty()) return "the " + fields[f].name + " " + std::to_string(row[f].a) + ": " + reason;
+            }
+            return std::string();
+        }
 
     private:
+        bool has_checks_ = false;
         void _check_index(int expected, const char * field_name) const {
             if(expected != static_cast<int>(fields.size())){
                 throw std::logic_error(std::string("GridDelta: field table out of order at ") + name + "." + field_name);
@@ -235,6 +263,13 @@ int missing_two_sides(const Container & cont)
 }
 
 void push(std::vector<real_type> & out, cplx_type v) { out.push_back(std::real(v)); out.push_back(std::imag(v)); }
+
+// a KindT check: nothing if `value` is one of [low, high], else `what` and the two bounds
+std::string in_range(int value, int low, int high, const char * what)
+{
+    if(value >= low && value <= high) return std::string();
+    return std::string(what) + " from " + std::to_string(low) + " to " + std::to_string(high) + ".";
+}
 
 // the one-sided structure: substation and topology position
 template<class Info>
@@ -612,6 +647,10 @@ std::unique_ptr<KindDef> make_shunt()
     // the count sets p and q from the table: before them
     k->add(F_SECTION_COUNT, "section_count", VT::INT, PH_TAP, [](const ShuntInfo & i, const LSGrid &, int){ return I(i.section_count); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_shunt_section_count(ids[n], (*rows[n])[F_SECTION_COUNT].a); });
+    k->check(F_SECTION_COUNT, [](const ShuntInfo & i, const Row & row){
+        if(!i.has_sections) return std::string("it has no sections.");
+        return in_range(row[F_SECTION_COUNT].a, 0, i.max_section_count, "its sections on go");
+    });
     k->add(F_P, "p", VT::REAL, PH_SETPOINT, [](const ShuntInfo & i, const LSGrid &, int){ return R(i.target_p_mw); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_p_shunt(ids[n], (*rows[n])[F_P].r); });
     k->add(F_Q, "q", VT::REAL, PH_SETPOINT, [](const ShuntInfo & i, const LSGrid &, int){ return R(i.target_q_mvar); },
@@ -620,6 +659,9 @@ std::unique_ptr<KindDef> make_shunt()
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n) GridDeltaAccess::set_shunt_min_section_count(g, ids[n], (*rows[n])[F_MIN_SECTION_COUNT].a);
            });
+    k->check(F_MIN_SECTION_COUNT, [](const ShuntInfo & i, const Row & row){
+        return in_range(row[F_MIN_SECTION_COUNT].a, 0, i.max_section_count, "its fewest sections on go");
+    });
     k->add(F_REGULATING, "regulating", VT::BOOL, PH_MODE, [](const ShuntInfo & i, const LSGrid &, int){ return B(i.regulating); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){
@@ -745,6 +787,9 @@ std::unique_ptr<KindDef> make_svc()
                    }
                }
            });
+    k->check(F_REGULATION_MODE, [](const SvcInfo &, const Row & row){
+        return in_range(row[F_REGULATION_MODE].a, 0, 2, "the modes (OFF, VOLTAGE, REACTIVE_POWER) go");
+    });
     k->follow(F_REGULATED_BUS, "regulated_bus", VT::BUS, F_REGULATION_MODE,
               [](const SvcInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus_id, g.get_n_sub()); });
     return std::unique_ptr<KindDef>(k.release());
@@ -916,6 +961,14 @@ std::unique_ptr<KindDef> make_trafo()
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_trafo_ratio_tap(ids[n], (*rows[n])[F_RATIO_TAP].a); });
     k->add(F_PHASE_TAP, "phase_tap", VT::INT, PH_TAP, [](const TrafoInfo & i, const LSGrid &, int){ return I(i.phase_tap_position); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_trafo_phase_tap(ids[n], (*rows[n])[F_PHASE_TAP].a); });
+    k->check(F_RATIO_TAP, [](const TrafoInfo & i, const Row & row){
+        if(!i.has_ratio_tap_changer) return std::string("it has no ratio tap changer.");
+        return in_range(row[F_RATIO_TAP].a, i.ratio_low_tap, i.ratio_high_tap, "the positions of its ratio tap changer go");
+    });
+    k->check(F_PHASE_TAP, [](const TrafoInfo & i, const Row & row){
+        if(!i.has_phase_tap_changer) return std::string("it has no phase tap changer.");
+        return in_range(row[F_PHASE_TAP].a, i.phase_low_tap, i.phase_high_tap, "the positions of its phase tap changer go");
+    });
     k->add(F_RATIO, "ratio", VT::REAL, PH_SETPOINT, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.ratio); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_ratio_trafo(ids[n], (*rows[n])[F_RATIO].r); });
     k->add(F_SHIFT, "shift", VT::REAL, PH_SETPOINT, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.shift_rad); },
@@ -945,6 +998,13 @@ std::unique_ptr<KindDef> make_trafo()
     k->follow(F_PHASE_TARGET, "phase_target", VT::REAL, F_PHASE_REGULATION_MODE, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.phase_target); });
     k->follow(F_PHASE_DEADBAND, "phase_deadband", VT::REAL, F_PHASE_REGULATION_MODE, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.phase_deadband); });
     k->follow(F_PHASE_REGULATED_SIDE, "phase_regulated_side", VT::INT, F_PHASE_REGULATION_MODE, [](const TrafoInfo & i, const LSGrid &, int){ return I(i.phase_regulated); });
+    k->check(F_PHASE_REGULATION_MODE, [](const TrafoInfo &, const Row & row){
+        const int mode = row[F_PHASE_REGULATION_MODE].a;
+        const bool known = mode == static_cast<int>(RegulationMode::FIXED) || mode == static_cast<int>(RegulationMode::ACTIVE_POWER) ||
+                           mode == static_cast<int>(RegulationMode::CURRENT_LIMITER);
+        return known ? std::string() : std::string("a phase tap changer is FIXED, ACTIVE_POWER or CURRENT_LIMITER.");
+    });
+    k->check(F_PHASE_REGULATED_SIDE, [](const TrafoInfo &, const Row & row){ return in_range(row[F_PHASE_REGULATED_SIDE].a, 1, 2, "the sides go"); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -988,6 +1048,9 @@ std::unique_ptr<KindDef> make_dcline()
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n) g.set_hvdc_active_power_setpoint(ids[n], (*rows[n])[F_CONVERTERS_MODE].a, (*rows[n])[F_P_SETPOINT].r);
            });
+    k->check(F_CONVERTERS_MODE, [](const HvdcLineInfo &, const Row & row){
+        return in_range(row[F_CONVERTERS_MODE].a, 0, 1, "the modes (side 1 rectifier, side 2 rectifier) go");
+    });
     k->follow(F_P_SETPOINT, "p_setpoint", VT::REAL, F_CONVERTERS_MODE, [](const HvdcLineInfo & i, const LSGrid &, int){ return R(i.p_setpoint_mw); });
     k->add(F_POWER_FACTOR1, "station1_power_factor", VT::REAL, PH_SETPOINT,
            [](const HvdcLineInfo & i, const LSGrid &, int){ return R(i.station_side_1.power_factor); },
@@ -1088,6 +1151,9 @@ std::unique_ptr<KindDef> make_dcline()
     // enabling the droop resets its regime, a moved set-point clears the frozen flag: after them
     k->add(F_STATUS_DROOP, "status_droop", VT::INT, PH_AFTER, [](const HvdcLineInfo & i, const LSGrid &, int){ return I(i.status_droop); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_status_droop_hvdc(ids[n], (*rows[n])[F_STATUS_DROOP].a); });
+    k->check(F_STATUS_DROOP, [](const HvdcLineInfo &, const Row & row){
+        return in_range(row[F_STATUS_DROOP].a, -1, 1, "the regimes of the droop (saturated 2->1, linear, saturated 1->2) go");
+    });
     k->add(F_AC_EMULATION_FROZEN, "ac_emulation_frozen", VT::BOOL, PH_AFTER, [](const HvdcLineInfo & i, const LSGrid &, int){ return B(i.ac_emulation_frozen); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                const auto & dc = g.get_dclines();
@@ -2350,6 +2416,16 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
         for(std::size_t e = 0; e < s.nb_entries(); ++e){
             const int t = slot[kind][static_cast<std::size_t>(element_of(s, e))];
             desired[kind][static_cast<std::size_t>(t)][static_cast<std::size_t>(s.field)] = cell_of(s, e);
+        }
+    }
+    // a position, a count or a mode the element cannot take is refused by its setter, by
+    // which time the earlier fields are on the grid: refused here, the grid is still as it was
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        for(std::size_t t = 0; t < touched[kind].size(); ++t){
+            const std::string refusal = all[kind]->refusal(grid, touched[kind][t], desired[kind][t]);
+            if(!refusal.empty()){
+                throw_delta("apply: " + where(static_cast<int>(kind), touched[kind][t]) + " cannot be given " + refusal);
+            }
         }
     }
 

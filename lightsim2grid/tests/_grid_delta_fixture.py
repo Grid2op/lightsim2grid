@@ -336,7 +336,7 @@ def _shunt_min_section(grid, rng):
     if len(shunts) == 0 or not shunts[0].has_sections or shunts[0].max_section_count < 1:
         return False
     el = shunts[0]
-    if len(SHUNT_SECTIONS_Q) != el.max_section_count + 1:
+    if len(SHUNT_SECTIONS_Q) != el.max_section_count:
         return False
     new_min = 1 if el.min_section_count == 0 else 0
     grid.set_shunt_sections(0, max(el.section_count, new_min), SHUNT_SECTIONS_P, SHUNT_SECTIONS_Q, new_min)

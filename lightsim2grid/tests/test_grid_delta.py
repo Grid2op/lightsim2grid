@@ -498,6 +498,43 @@ class TestRefusals(unittest.TestCase):
     def test_names(self):
         with self.assertRaisesRegex(RuntimeError, "store_names"):
             GridDelta.from_grids(self.g1, self.g2).apply(self.g1, copy=True, names_robust=True)
+
+    def test_integer_out_of_range(self):
+        """PR #327: a tap position, a number of sections or a mode the element cannot take
+        (a delta read from a file, or made for another grid) is refused before anything is
+        written, as an id out of range is. It used to be refused by the setter, once the
+        earlier fields of the delta were already on the grid."""
+        VT_INT = 1  # GridDelta::ValueType::INT
+        seen = set()
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                g2.deactivate_load(0)  # a status: written before any of the integer fields
+                delta = GridDelta.from_grids(base, g2)
+                self.assertIn("load_status", delta.fields())
+                state = delta.__getstate__()
+                for sec, vtype in enumerate(state[2]):
+                    if vtype != VT_INT:
+                        continue
+                    name = delta.fields()[sec]
+                    for bad in (1000, -1000):
+                        with self.subTest(grid=build.__name__, field=name, value=bad):
+                            ints = [list(v) for v in state[6]]
+                            ints[sec] = [bad] * len(ints[sec])
+                            other = GridDelta()
+                            other.__setstate__(tuple(state[:6]) + (ints, ) + tuple(state[7:]))
+                            grid = base.copy()
+                            with self.assertRaisesRegex(RuntimeError, f"cannot be given the {name.split('_', 1)[1]} {bad}"):
+                                other.apply(grid)
+                            self.assertEqual(compare_network_input(grid, base, tol=0.), {})
+                            seen.add(name)
+        self.assertEqual(seen, {"shunt_section_count", "shunt_min_section_count", "svc_regulation_mode",
+                                "trafo_ratio_tap", "trafo_phase_tap", "trafo_phase_regulation_mode",
+                                "trafo_phase_regulated_side", "dcline_converters_mode", "dcline_status_droop"})
         delta = GridDelta.from_grids(self.g1, self.g2, store_names=True)
         self.assertTrue(delta.has_names)
         delta.apply(self.g1, copy=True, names_robust=True)

@@ -358,6 +358,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``apply`` raise halfway; an element's slack weights now follow its ``is_slack``.
 - [FIXED] ``reactivate_gen`` / ``reactivate_svc`` reconnected a voltage regulator left with no regulated bus
   (``-1``), which only the next powerflow reported: refused, naming the setter to call.
+- [FIXED] ``GridDelta.apply``: a tap position, a section count or a mode out of range (a delta read from a
+  file) is refused before anything is written, not halfway.
 
 
 [1.3.1] 2026-11-13
