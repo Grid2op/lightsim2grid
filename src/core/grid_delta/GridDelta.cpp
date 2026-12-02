@@ -1598,12 +1598,17 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
     }
     auto is_on = [&](const Section & s){ return on[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)]; };
 
-    // the elements whose status changes and is kept, per kind
+    // the elements whose status changes and is kept, per kind. Through element_of(), here and
+    // below: from_grids stores a status and a busbar sparse, a delta read from a state may
+    // hold them dense, with no ids and an entry per element
+    auto elements_of = [](const Section & s, std::set<int> & into){
+        for(std::size_t e = 0; e < s.nb_entries(); ++e) into.insert(element_of(s, e));
+    };
     std::array<std::set<int>, NB_KINDS> status_ids;
     for(const Section & s : sections_){
         const KindDef & def = *kinds()[static_cast<std::size_t>(s.kind)];
         if(!is_status(def.fields[static_cast<std::size_t>(s.field)]) || !is_on(s)) continue;
-        status_ids[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
+        elements_of(s, status_ids[static_cast<std::size_t>(s.kind)]);
     }
 
     // ... and those whose status changes but is switched off, per side (a one-sided element
@@ -1613,8 +1618,8 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
     for(const Section & s : sections_){
         const FieldMeta & field = kinds()[static_cast<std::size_t>(s.kind)]->fields[static_cast<std::size_t>(s.field)];
         if(!is_status(field) || is_on(s)) continue;
-        if(field.name != "status2") status_off_ids1[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
-        if(field.name != "status1") status_off_ids2[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
+        if(field.name != "status2") elements_of(s, status_off_ids1[static_cast<std::size_t>(s.kind)]);
+        if(field.name != "status1") elements_of(s, status_off_ids2[static_cast<std::size_t>(s.kind)]);
     }
 
     // the slack weights of an element follow its flag: the entries of a weight section that
@@ -1654,12 +1659,14 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
             part.kind = s.kind;
             part.field = s.field;
             part.vtype = s.vtype;
-            for(std::size_t e = 0; e < s.ids.size(); ++e){
-                if(s.ints[e] < 0 && off.count(s.ids[e]) != 0) continue;
-                part.ids.push_back(s.ids[e]);
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                const int el = element_of(s, e);
+                if(s.ints[e] < 0 && off.count(el) != 0) continue;
+                part.ids.push_back(el);
                 part.ints.push_back(s.ints[e]);
             }
-            if(!part.ids.empty()) res.sections_.push_back(std::move(part));
+            if(part.ids.size() == s.nb_entries()) res.sections_.push_back(s);  // whole: as it is stored
+            else if(!part.ids.empty()) res.sections_.push_back(std::move(part));
             continue;
         }
         // a busbar switched off: kept for the elements whose status changes
@@ -1669,12 +1676,14 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
         part.kind = s.kind;
         part.field = s.field;
         part.vtype = s.vtype;
-        for(std::size_t e = 0; e < s.ids.size(); ++e){
-            if(keep.count(s.ids[e]) == 0) continue;
-            part.ids.push_back(s.ids[e]);
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            const int el = element_of(s, e);
+            if(keep.count(el) == 0) continue;
+            part.ids.push_back(el);
             part.ints.push_back(s.ints[e]);
         }
-        if(!part.ids.empty()) res.sections_.push_back(std::move(part));
+        if(part.ids.size() == s.nb_entries()) res.sections_.push_back(s);  // whole: as it is stored
+        else if(!part.ids.empty()) res.sections_.push_back(std::move(part));
     }
     _keep_names_of(res);
     return res;

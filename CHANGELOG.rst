@@ -360,6 +360,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   (``-1``), which only the next powerflow reported: refused, naming the setter to call.
 - [FIXED] ``GridDelta.apply``: a tap position, a section count or a mode out of range (a delta read from a
   file) is refused before anything is written, not halfway.
+- [FIXED] ``GridDelta.filtered``: a status or a busbar section stored dense (a delta read from a file) lost the
+  status / busbar coupling, or was dropped whole.
 
 
 [1.3.1] 2026-11-13

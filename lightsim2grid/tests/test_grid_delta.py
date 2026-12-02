@@ -268,6 +268,35 @@ class TestNoRegulatedBus(unittest.TestCase):
                          ["gen_bus", "gen_status", "line_bus1", "line_bus2",
                           "line_status", "line_status1", "line_status2"])
 
+    def test_status_switched_off_dense_sections(self):
+        """PR #327: the same with the generators' status or busbar section stored dense (an
+        entry per generator, no ids), as a delta read from a file may be: the "no bus" of the
+        generator whose status is not written is dropped all the same. ``filtered`` read the
+        ids only, and a dense section has none."""
+        on = self.off.copy()
+        on.change_bus_gen(1, on.get_generators()[1].sub_id)
+        on.reactivate_gen(1)
+        sparse = GridDelta.from_grids(on, self.off)
+        expected = sparse.apply(on, copy=True, status=False)
+        self.assertTrue(expected.get_generators()[1].connected)
+        # what the grid it leads to holds, for every generator
+        gens = self.off.get_generators()
+        values = {"gen_status": [int(el.connected) for el in gens],
+                  "gen_bus": [el.bus_id // self.off.get_n_sub() + 1 if el.connected else -1 for el in gens]}
+        for fields in (["gen_status"], ["gen_bus"], ["gen_status", "gen_bus"]):
+            with self.subTest(dense=fields):
+                state = list(sparse.__getstate__())
+                meta, ids, ints = list(state[4]), [list(v) for v in state[5]], [list(v) for v in state[6]]
+                for name in fields:
+                    sec = sparse.fields().index(name)
+                    meta[3 * sec + 2], ids[sec], ints[sec] = 1, [], values[name]
+                state[4], state[5], state[6] = meta, ids, ints
+                dense = GridDelta()
+                dense.__setstate__(tuple(state))
+                self.assertEqual(compare_network_input(dense.apply(on, copy=True), self.off, tol=0.), {})
+                grid = dense.apply(on, copy=True, status=False)
+                self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
     def test_bus_of_a_disconnected_element_status_off(self):
         # disconnected in both grids, its bus forgotten in g2: no status change, the bus is written
         g1 = self.off.copy()
@@ -1007,6 +1036,52 @@ class TestSwitches(unittest.TestCase):
                                                   line_status2=False)
         self.assertFalse(grid.get_lines()[0].connected_global)
         self.assertEqual(grid.get_lines().get_bus_id_side_1()[0], g4.get_lines()[0].bus1_id)
+
+    def test_dense_status_and_busbar_sections(self):
+        """PR #327: a section that lists every element of its kind may be stored dense, without
+        ids. from_grids never does it for a status or a busbar, but a delta read from a file or
+        a pickle may: ``filtered`` read the ids only, so a dense status lost the coupling with
+        the busbar and a dense busbar was dropped whole. Every load is moved and disconnected,
+        so each section has an entry per load and the dense form says the same as the sparse."""
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        n_sub = g2.get_n_sub()
+        nb_load = len(g2.get_loads())
+        for load_id in range(nb_load):
+            g2.change_bus_load(load_id, g2.get_loads()[load_id].bus_id + n_sub)
+            g2.deactivate_load(load_id)
+        sparse = GridDelta.from_grids(g1, g2)
+        self.assertEqual(sparse.fields(), ["load_status", "load_bus"])
+
+        def densified(delta, fields):
+            state = list(delta.__getstate__())
+            meta, ids = list(state[4]), [list(v) for v in state[5]]
+            for name in fields:
+                sec = delta.fields().index(name)
+                self.assertEqual(ids[sec], list(range(nb_load)))
+                meta[3 * sec + 2], ids[sec] = 1, []
+            state[4], state[5] = meta, ids
+            res = GridDelta()
+            res.__setstate__(tuple(state))
+            return res
+
+        for fields in (["load_status"], ["load_bus"], ["load_status", "load_bus"]):
+            dense = densified(sparse, fields)
+            self.assertEqual(compare_network_input(dense.apply(g1, copy=True), g2, tol=0.), {})
+            for switches in ({"topology": False}, {"status": False}):
+                with self.subTest(dense=fields, switches=switches):
+                    expected = sparse.apply(g1, copy=True, **switches)
+                    grid = dense.apply(g1, copy=True, **switches)
+                    self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+                    self.assertEqual(sorted(dense.filtered(**switches).fields()), sorted(sparse.filtered(**switches).fields()))
+        # what the two switches give, in the sparse form: the busbar goes with the status ...
+        grid = sparse.apply(g1, copy=True, topology=False)
+        self.assertFalse(any(el.connected for el in grid.get_loads()))
+        np.testing.assert_array_equal(grid.get_loads().get_bus_id(), g2.get_loads().get_bus_id())
+        # ... and is written alone
+        grid = sparse.apply(g1, copy=True, status=False)
+        self.assertTrue(all(el.connected for el in grid.get_loads()))
+        np.testing.assert_array_equal(grid.get_loads().get_bus_id(), g2.get_loads().get_bus_id())
 
     def test_slack_weight_goes_with_its_flag(self):
         """PR #327: with only part of ``is_slack`` / ``slack_weight`` /
