@@ -323,6 +323,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``resume_outer_state`` and what its loops carried (#295).
 - [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological
   actions may pick another angle reference than ``ac_pf`` (a rotation); ``set_reference_slack_bus`` aligns them (#326).
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and
+  ``ScenarioSweep``; ``get_ref_slack_bus`` on ``ContinuationSweepCPP`` / ``ContinuationPowerFlow``, and
+  ``CPFResult.ref_slack_bus`` (#326).
 
 
 [1.3.1] 2026-11-13

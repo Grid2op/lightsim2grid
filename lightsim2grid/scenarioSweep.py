@@ -861,15 +861,9 @@ class ScenarioSweep:
         """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
 
         The angles are measured from one slack bus for the whole batch,
-        ``self.computer.get_ref_slack_bus()``: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
-        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
-        then the one with the largest slack weight, or else the grid's first slack bus. A
-        one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus: with a
-        distributed slack and nothing forced, a row may agree with it only up to a rotation
-        (every angle shifted by the same amount; moduli, angle differences and flows are the
-        same). Force the reference on the grid before building the sweep to compare the angles
-        directly.
+        :func:`get_ref_slack_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
+        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
+        up to a rotation (see :func:`get_ref_slack_bus`).
         """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
@@ -984,6 +978,27 @@ class ScenarioSweep:
         row that converged, and for a row never handed to the solver. Filled for every
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
+
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
+        reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
+        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
+        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
+        before a computation.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack and nothing forced, the two may differ: a row then agrees with
+        ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
+        differences and flows are the same). Force the reference on the grid before building
+        the sweep to compare the angles directly."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_ref_slack_bus()
 
     @staticmethod
     def _row_converged(limit_violations) -> bool:

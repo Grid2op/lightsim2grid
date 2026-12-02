@@ -1038,6 +1038,11 @@ void bind_batch(py::module_& m) {
         .def("get_status", &ContinuationSweep::get_status,
              "1 if the curve reached its requested end (the nose, or stop_at_lam), 0 otherwise.")
         .def("get_msg", &ContinuationSweep::get_msg, "Why the run stopped, in words.")
+        .def("get_ref_slack_bus", &ContinuationSweep::get_ref_slack_bus,
+             "The slack bus (gridmodel id) every traced point's angles are measured from: the one "
+             "forced on the grid (LSGrid.set_reference_slack_bus), or else the grid's first slack "
+             "bus, as for a one-off ac_pf. -1 when no point was traced (before a compute(), or a "
+             "diverged base case).")
         .def("nb_points", &ContinuationSweep::nb_points,
              "Number of traced points, the base case included.")
         .def("get_lam", &ContinuationSweep::get_lam, py::return_value_policy::reference_internal,

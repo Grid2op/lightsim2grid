@@ -49,9 +49,13 @@ class CPFResult:
         Why the run stopped, in words.
     nb_retries: int
         How many times a corrector failed and the step had to be halved.
+    ref_slack_bus: int
+        The slack bus (gridmodel id) the angles of ``V`` are measured from at every point: the
+        one forced on the grid (``LSGrid.set_reference_slack_bus``), or else the grid's first
+        slack bus, as for a one-off ``ac_pf``. ``-1`` when no point was traced.
     """
 
-    def __init__(self, lam, V, tangent_lam, success, msg, nb_retries, cpp):
+    def __init__(self, lam, V, tangent_lam, success, msg, nb_retries, cpp, ref_slack_bus=-1):
         self.lam = lam
         self.V = V
         self.Vm = np.abs(V)
@@ -61,6 +65,7 @@ class CPFResult:
         self.msg = msg
         self.nb_retries = nb_retries
         self.lam_max = float(lam[-1]) if lam.size else 0.0
+        self.ref_slack_bus = int(ref_slack_bus)
         #: the underlying C++ object, for the timers, the flows and the linear-solver counters
         self.cpp = cpp
 
@@ -172,6 +177,13 @@ class ContinuationPowerFlow:
     def cpp(self):
         """The underlying C++ object (timers, flows, linear-solver counters)."""
         return self._cpp
+
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last :func:`run` measured every point's angles from:
+        the one forced on the grid (``LSGrid.set_reference_slack_bus``), or else the grid's
+        first slack bus, as for a one-off ``ac_pf``. ``-1`` before a run, or when no point was
+        traced. :func:`run` gives it as the result's ``ref_slack_bus``."""
+        return self._cpp.get_ref_slack_bus()
 
     def _build_target(self, loading_factor, load_steering, gen_steering, scale_q, direction):
         """
@@ -322,7 +334,8 @@ class ContinuationPowerFlow:
                          success=bool(self._cpp.get_status() == 1),
                          msg=self._cpp.get_msg(),
                          nb_retries=self._cpp.nb_retries(),
-                         cpp=self._cpp)
+                         cpp=self._cpp,
+                         ref_slack_bus=self._cpp.get_ref_slack_bus())
 
 
 def run_cpf(grid, **kwargs):
