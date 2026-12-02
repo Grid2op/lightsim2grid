@@ -301,6 +301,20 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
 - [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
   ``consider_only_main_component`` left the angle reference.
+- [FIXED] ``compare_network_input``: a difference on the static generators was dropped when the
+  generators had none, and an empty entry added when they had some.
+- [FIXED] ``compare_network_input`` compares the bus, status and substation of loads, generators,
+  static generators, storage units, shunts and SVCs: an element moved or disconnected went unreported.
+- [FIXED] ``compare_network_input``: a value left unset (NaN) in one grid and set in the other was
+  reported as equal.
+- [FIXED] ``compare_network_input`` compares the bus a disconnected element (or branch end) is
+  reconnected on, which its ``bus_id`` does not show.
+- [IMPROVED] ``compare_network_input`` compares ``ignore_status_global`` and ``synch_status_both_side``,
+  under ``grid_settings``.
+- [ADDED] ``SvcContainer.get_bus_id``, as the other one-sided containers have; ``compare_network_input``
+  uses it to compare the bus of a disconnected SVC.
+- [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
+  every converter now sets the substation of static generators, SVCs and HVDC lines.
 - [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
   its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
 - [FIXED] resuming outer loops from another solve: a target changed on the grid since was overwritten by

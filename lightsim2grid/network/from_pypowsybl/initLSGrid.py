@@ -394,7 +394,7 @@ def init(net : pypo.network.Network,
                                        olf_rules=olf_rules)
 
     # SVCs
-    df_svc = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
+    df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
                           can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
 
     # HVDC lines
@@ -455,6 +455,9 @@ def init(net : pypo.network.Network,
     model.set_line_to_sub2_id(lex_sub["sub_id"].values)
     model.set_trafo_to_sub1_id(tor_sub["sub_id"].values)
     model.set_trafo_to_sub2_id(tex_sub["sub_id"].values)
+    model.set_svc_to_subid(np.asarray(svc_sub, dtype=int))
+    model.set_dcline_to_sub1_id(hvdc_sub_from_id["sub_id"].values)
+    model.set_dcline_to_sub2_id(hvdc_sub_to_id["sub_id"].values)
 
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs)

@@ -75,7 +75,8 @@ void bind_containers(py::module_& m) {
         .def("__getitem__", [](const SvcContainer & data, int k){return data[k]; } )
         .def("__iter__", [](const SvcContainer & data)  {
                 return py::make_iterator(data.begin(), data.end());
-            }, py::keep_alive<0, 1>());
+            }, py::keep_alive<0, 1>())
+        .def("get_bus_id", &SvcContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
     add_pickle(svc_cls, "SvcContainer");
     add_binary_serialization(svc_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
