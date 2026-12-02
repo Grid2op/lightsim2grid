@@ -53,6 +53,27 @@ LS2G_API bool is_state_unrealistic(const LSGrid & grid,
                                    const std::vector<bool> & vm_unknown,
                                    const OuterLoopDriverParams & params);
 
+/**
+ * One bus the realistic-voltage check rejected (see is_state_unrealistic): its grid-model
+ * id, its voltage magnitude and the bound of the realistic band it crossed, both in pu.
+ */
+struct LS2G_API UnrealisticVoltage
+{
+    int bus_id = -1;
+    real_type vm_pu = 0.;
+    real_type limit_pu = 0.;
+};
+
+/**
+ * The same check as is_state_unrealistic, listing every bus it rejects (in solver bus order)
+ * into `out` (cleared first) rather than stopping at the first. Empty when the state passes.
+ */
+LS2G_API void find_unrealistic_voltages(const LSGrid & grid,
+                                        const CplxVect & V,
+                                        const std::vector<bool> & vm_unknown,
+                                        const OuterLoopDriverParams & params,
+                                        std::vector<UnrealisticVoltage> & out);
+
 }  // namespace ls2g
 
 #endif  // OUTER_LOOP_DRIVER_H

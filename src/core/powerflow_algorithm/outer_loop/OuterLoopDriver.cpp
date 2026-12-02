@@ -59,4 +59,30 @@ bool is_state_unrealistic(const LSGrid & grid,
     return false;
 }
 
+void find_unrealistic_voltages(const LSGrid & grid,
+                               const CplxVect & V,
+                               const std::vector<bool> & vm_unknown,
+                               const OuterLoopDriverParams & params,
+                               std::vector<UnrealisticVoltage> & out)
+{
+    // the same predicate as is_state_unrealistic, kept in step with it
+    out.clear();
+    const GlobalBusIdVect & solver_to_me = grid.id_ac_solver_to_me();
+    Eigen::Ref<const RealVect> vn_kv = grid.get_bus_vn_kv();
+    const Eigen::Index nb_bus = V.size();
+    for(Eigen::Index bus = 0; bus < nb_bus; ++bus){
+        if(static_cast<std::size_t>(bus) >= vm_unknown.size() || !vm_unknown[bus]) continue;
+        const real_type vm = std::abs(V(bus));
+        if(vm >= params.min_realistic_voltage && vm <= params.max_realistic_voltage) continue;
+        const int me = solver_to_me[static_cast<int>(bus)].cast_int();
+        if(vn_kv(me) < params.min_nominal_voltage_realistic_check) continue;
+        UnrealisticVoltage u;
+        u.bus_id = me;
+        u.vm_pu = vm;
+        // a NaN magnitude fails both comparisons above: it is reported against the lower bound
+        u.limit_pu = vm > params.max_realistic_voltage ? params.max_realistic_voltage : params.min_realistic_voltage;
+        out.push_back(u);
+    }
+}
+
 }  // namespace ls2g

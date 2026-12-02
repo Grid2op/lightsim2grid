@@ -53,6 +53,8 @@ using ls2g::ViolationElementType;
 using ls2g::cplx_type;
 using ls2g::real_type;
 using ls2g::violation_category;
+using ls2g::violation_type_of_error;
+using ls2g::ErrorType;
 
 namespace {
 
@@ -466,10 +468,32 @@ TEST_CASE("every violation type says what kind of statement it is", "[batch][phy
     CHECK(violation_category(LimitViolationType::SLACK_MISMATCH) == ViolationCategory::CONTROL);
     CHECK(violation_category(LimitViolationType::NOT_SIMULATED) == ViolationCategory::SOLVER);
     CHECK(violation_category(LimitViolationType::DIVERGENCE) == ViolationCategory::SOLVER);
+    CHECK(violation_category(LimitViolationType::BATCH_UNSUPPORTED) == ViolationCategory::SOLVER);
+    CHECK(violation_category(LimitViolationType::UNREALISTIC_STATE) == ViolationCategory::SOLVER);
+    CHECK(violation_category(LimitViolationType::OUTER_LOOP_FAILED) == ViolationCategory::SOLVER);
+    CHECK(violation_category(LimitViolationType::SOLVER_FAILED) == ViolationCategory::SOLVER);
     // and a violation carries its own, derived from its type
     const LimitViolation viol{ViolationElementType::BUS, 1, 0, LimitViolationType::HIGH_Q,
                               50., 10., std::string()};
     CHECK(viol.category() == ViolationCategory::PHYSICAL);
+}
+
+// issue #314: a solve that ran and failed was reported as DIVERGENCE whatever the reason. The
+// GRID entry now names the cause the algorithm gave, DIVERGENCE being kept for a genuine
+// non-convergence.
+TEST_CASE("a failed solve is reported with the cause the algorithm gave", "[batch][violations]")
+{
+    CHECK(violation_type_of_error(ErrorType::TooManyIterations) == LimitViolationType::DIVERGENCE);
+    CHECK(violation_type_of_error(ErrorType::InifiniteValue) == LimitViolationType::DIVERGENCE);
+    // no error named: the historical answer
+    CHECK(violation_type_of_error(ErrorType::NoError) == LimitViolationType::DIVERGENCE);
+    CHECK(violation_type_of_error(ErrorType::UnrealisticState) == LimitViolationType::UNREALISTIC_STATE);
+    CHECK(violation_type_of_error(ErrorType::OuterLoopFailed) == LimitViolationType::OUTER_LOOP_FAILED);
+    for(ErrorType err : {ErrorType::SingularMatrix, ErrorType::SolverAnalyze, ErrorType::SolverFactor,
+                         ErrorType::SolverReFactor, ErrorType::SolverSolve, ErrorType::NotInitError,
+                         ErrorType::LicenseError, ErrorType::NotImplemented}){
+        CHECK(violation_type_of_error(err) == LimitViolationType::SOLVER_FAILED);
+    }
 }
 
 TEST_CASE("a bus reports the reactive power its machines had to produce", "[batch][physical]")

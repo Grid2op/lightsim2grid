@@ -29,6 +29,8 @@ __all__ = ["AlgorithmType",
            "BaseOuterLoop",
            "OuterLoopStatus",
            "OuterLoopStats",
+           "OuterResumePoint",
+           "UnrealisticVoltage",
            "DistributedSlack",
            "HvdcAcEmulationLimits",
            "VoltageMonitoring",
@@ -63,6 +65,8 @@ from ..lightsim2grid_cpp import NROuterDist_SparseLU  # not in AlgorithmType (st
 from ..lightsim2grid_cpp import BaseOuterLoop  # pyright: ignore[reportMissingImports]
 from ..lightsim2grid_cpp import OuterLoopStatus  # pyright: ignore[reportMissingImports]
 from ..lightsim2grid_cpp import OuterLoopStats  # pyright: ignore[reportMissingImports]
+from ..lightsim2grid_cpp import OuterResumePoint  # pyright: ignore[reportMissingImports]
+from ..lightsim2grid_cpp import UnrealisticVoltage  # pyright: ignore[reportMissingImports]
 from ..lightsim2grid_cpp import DistributedSlack  # pyright: ignore[reportMissingImports]
 from ..lightsim2grid_cpp import HvdcAcEmulationLimits  # pyright: ignore[reportMissingImports]
 from ..lightsim2grid_cpp import VoltageMonitoring  # pyright: ignore[reportMissingImports]

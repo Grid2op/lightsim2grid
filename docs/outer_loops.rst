@@ -397,7 +397,45 @@ not OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSerie
         V = grid.ac_pf(V, 30, 1e-8)     # its loops start from the previous solve's
 
 It is the algorithm's setting: ``copy()`` and a pickle keep it, ``change_algorithm`` starts the new
-algorithm from its own (off).
+algorithm from its own (off), and keeps it when it selects the algorithm already in place.
+
+``resume_outer_state`` does not carry the active targets a ``DistributedSlack`` loop moved: each
+step shares the whole imbalance again, from the units' own targets. To continue from those
+targets as well, resume from a point.
+
+Resuming from a point
+^^^^^^^^^^^^^^^^^^^^^
+
+``get_outer_resume_point()`` returns where the outer loops of the last converged ``ac_pf`` ended:
+their states, the taps and sections they settled on, the active targets they moved and the
+voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
+seeded from its "n" solve (``init_from_n_powerflow``) starts from that solve. The point is used by
+that one solve and then cleared, even if it raises; an AC algorithm without outer loops selected in
+between drops it, and ``dc_pf`` leaves it for the next ``ac_pf``. It is immutable, so it can be kept
+and reused, and it can be taken on one grid and given to a copy of it. This is what a network
+cache does between two load flows on the same network, as OpenLoadFlow's does:
+
+.. code-block:: python
+
+    # in place: the grid itself, solved again after a change (its factorization is kept)
+    V = grid.ac_pf(V0, 30, 1e-8)
+    point = grid.get_outer_resume_point()
+    grid.change_p_load(load_id, new_p_mw)
+    grid.set_outer_resume_point(point)
+    V = grid.ac_pf(V, 30, 1e-8)
+
+    # on a copy: a grid kept unsolved, each run solving a copy of it from the previous run's point
+    run = kept.copy()
+    run.set_outer_resume_point(point)
+    V = run.ac_pf(V, 30, 1e-8)
+    point = run.get_outer_resume_point()
+
+With a ``DistributedSlack`` loop the units start from the targets the point moved them to, so only
+the imbalance added since is shared. A unit whose target was changed on the grid since starts from
+its new target: that change is the caller's. The result therefore depends on the solves before it,
+as with OpenLoadFlow's cache. The voltages are read on the solve's own buses, so the topology may
+change in between. The grid must run the same list of loops as the solve the point was taken on
+(``ac_pf`` raises otherwise).
 
 .. _outer-loops-backend:
 
@@ -488,7 +526,8 @@ Reading what the loops did
 After a solve, ``grid.get_algo().get_outer_loop_stats()`` returns an :class:`OuterLoopStats`:
 
 - ``status`` (:class:`OuterLoopStatus`: ``STABLE``, ``UNSTABLE`` or ``FAILED``) and ``failed_loop``;
-- ``unrealistic_state``: whether the realistic-voltage check failed;
+- ``unrealistic_state``: whether the realistic-voltage check failed, and ``unrealistic_voltages`` the buses it
+  rejected (bus id, voltage and the bound crossed, in pu);
 - ``nb_outer_iterations``, ``nb_passes``, ``loop_iterations`` (how many times each loop changed something, in list order) and
   ``nr_iterations`` (the Newton iterations of every inner solve, the first one included);
 - ``decisions``: a list of :class:`OuterDecision`, **every** decision the loops took *or declined*, with the
@@ -555,6 +594,49 @@ pypowsybl:
 
     loops, driver = olf_outer_loops(params)    # (list of loops in OpenLoadFlow's order, OuterLoopDriverParams)
     set_olf_outer_loops(grid, params)           # clear_outer_loops + add_outer_loop for each + set_outer_loop_driver_params
+
+``olf_parameters`` also sets the **Newton step scaling** of the AC algorithm, from OpenLoadFlow's
+``stateVectorScalingMode`` and its parameters (a key left unset takes the installed OpenLoadFlow's default, not
+lightsim2grid's ``NoScaling``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - OpenLoadFlow provider parameter
+     - lightsim2grid
+   * - ``stateVectorScalingMode = NONE``
+     - ``ScalingPolicyType.NoScaling``
+   * - ``stateVectorScalingMode = MAX_VOLTAGE_CHANGE``
+     - ``ScalingPolicyType.MaxVoltageChange``
+   * - ``maxVoltageChangeStateVectorScalingMaxDphi`` (rad)
+     - ``max_dVa``
+   * - ``maxVoltageChangeStateVectorScalingMaxDv`` (pu)
+     - ``max_dVm``
+   * - ``stateVectorScalingMode = LINE_SEARCH``
+     - ``ScalingPolicyType.LineSearch`` (close, not identical: see below)
+   * - ``lineSearchStateVectorScalingMaxIteration``
+     - ``ls_max_iter``
+   * - ``lineSearchStateVectorScalingStepFold``
+     - ``ls_rho = 1 / stepFold``
+
+Both line searches shorten the step the same way and keep the last step tried, but lightsim2grid accepts a step on
+Armijo's sufficient decrease (``ls_c``) where OpenLoadFlow accepts any decrease, of a mismatch vector that is not exactly
+OpenLoadFlow's. With ``set_uniform_voltage_start`` on, lightsim2grid's first step is always a full one.
+
+The step scaling belongs to the **algorithm**, not to the grid: ``change_algorithm`` starts from the new algorithm's
+own configuration (``NoScaling``). Apply it again after changing the AC algorithm:
+
+.. code-block:: python
+
+    from lightsim2grid.network import olf_step_scaling, set_olf_algo_config
+
+    grid = init_from_pypowsybl(net, olf_parameters=params)   # outer loops and step scaling: OpenLoadFlow's
+    grid.change_algorithm("NROuter_KLU")                     # the step scaling is reset here...
+    set_olf_algo_config(grid, params)                        # ... and OpenLoadFlow's again
+
+    olf_step_scaling(params)                                 # OlfStepScaling(policy, max_dVa, max_dVm, ls_max_iter, ls_rho)
+    env.backend.set_olf_algo_config(params)                  # the same on a LightSimBackend, remembered across reset()
 
 See :doc:`comparison_with_pypowsybl` for how the results compare with pypowsybl's.
 
@@ -665,5 +747,5 @@ Detailed API
 The classes are in :mod:`lightsim2grid.algorithm`: :class:`BaseOuterLoop`, :class:`DistributedSlack`,
 :class:`HvdcAcEmulationLimits`, :class:`VoltageMonitoring`, :class:`ReactiveLimits`,
 :class:`PhaseControl`, :class:`TransformerVoltageControl`, :class:`ShuntVoltageControl`,
-:class:`OuterLoopDriverParams`, :class:`OuterLoopStatus`, :class:`OuterLoopStats` (the full API is
-in :doc:`solvers`).
+:class:`OuterLoopDriverParams`, :class:`OuterLoopStatus`, :class:`OuterLoopStats`,
+:class:`OuterResumePoint` (the full API is in :doc:`solvers`).
