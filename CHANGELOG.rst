@@ -321,6 +321,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
   ``resume_outer_state`` and what its loops carried (#295).
+- [FIXED] ``ScenarioSweep`` with a distributed slack: a topological action moved the angle reference of
+  every row off the grid's first slack bus, as ``handle_disconnected_grid`` would (#326).
 
 
 [1.3.1] 2026-11-13

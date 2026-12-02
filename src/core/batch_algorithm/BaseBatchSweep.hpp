@@ -2211,7 +2211,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // (LSGrid::set_reference_slack_bus): it is chosen for the whole batch, so it
         // is kept even if some contingencies strand it (those are skipped). Otherwise,
         // or if the forced bus is not a slack bus with a positive weight, it is the
-        // slack bus stranded by the fewest contingencies.
+        // slack bus stranded by the fewest contingencies -- with handle_disconnected_grid
+        // only (or for pick_reference_slack's suggestion). The topological actions run
+        // the masked loop too, and there the reference stays the grid's first slack bus,
+        // the one a one-off powerflow and a batch without actions use (issue #326).
         // Everything is compared in SOLVER numbering (_li_masked and slack_weights
         // are solver-indexed), the slack list being walked by position.
         // Called from _maybe_prepare_masks() (compute()-only, both instantiations,
@@ -2252,7 +2255,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(layout.slack_bus_id_me[k].cast_int() == forced){ best_k = k; break; }
                 }
             }
-            if(best_k < 0){
+            if(best_k < 0 && (_handle_disconnected_grid || !respect_forced)){
                 int best_strand = -1;
                 real_type best_weight = -1.;
                 int best_bus = -1;

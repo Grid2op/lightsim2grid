@@ -880,6 +880,39 @@ class TestScenarioSweepTopologyRowResults(_TopoSweepBase):
         np.testing.assert_array_equal(gen[2, 2], 0.)
 
 
+class TestScenarioSweepTopologyDistributedSlack(_TopoSweepBase):
+    """issue #326: with a distributed slack, a topological action changed the angle
+    reference of the whole batch. The actions turn the masked row loop on, and that loop
+    picked its reference the way handle_disconnected_grid does (the slack bus the fewest
+    rows strand, then the largest weight) instead of the grid's first slack bus, which a
+    one-off ac_pf and a sweep without actions use. Every row then read the right moduli but
+    angles shifted by a constant, and a do-nothing row changed as soon as another row
+    carried an action. Here the second participant (generator 1) comes first in the slack
+    list with the smaller weight, so the two choices differ."""
+    def setUp(self):
+        super().setUp()
+        self.grid = copy.deepcopy(self.grid)
+        self.grid.change_algorithm(AlgorithmType.NR_KLU)
+        self.grid.add_gen_slackbus(1, 0.5)
+        open_line = TopoAction()
+        open_line.add_element(ElementType.line_or, 3, -1)
+        open_line.add_element(ElementType.line_ex, 3, -1)
+        self.actions = [TopoAction(), open_line]
+
+    def test_rows_match_reference(self):
+        sweep = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_reference_does_not_depend_on_the_actions(self):
+        with_action = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
+        without = self._sweep(self.actions[:1], change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(with_action.get_ref_slack_bus(), without.get_ref_slack_bus())
+        np.testing.assert_allclose(with_action.get_voltages()[0], without.get_voltages()[0], rtol=0., atol=1e-10)
+
+
 class _RedistributeSlackBase(_TopoSweepBase):
     """``redistribute_slack`` with topological actions: the slack pre-pass shares what the
     row really loses, read off the row's own placement -- a generator moved still
