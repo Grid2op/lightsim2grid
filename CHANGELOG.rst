@@ -362,6 +362,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   file) is refused before anything is written, not halfway.
 - [FIXED] ``GridDelta.filtered``: a status or a busbar section stored dense (a delta read from a file) lost the
   status / busbar coupling, or was dropped whole.
+- [IMPROVED] ``set_svc_regulated_bus`` / ``set_gen_regulated_bus`` keep the voltage-control plan when the bus
+  is unchanged, or the element disconnected or not regulating.
 
 
 [1.3.1] 2026-11-13

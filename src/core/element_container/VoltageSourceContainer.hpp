@@ -137,16 +137,17 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             _check_in_range(el_id, regulated_bus_id_, "set_regulated_bus");
             if(regulated_bus_id_(el_id) != bus_id){
                 regulated_bus_id_(el_id) = bus_id;
-                // Only an element that actually regulates reads this field: it decides
-                // whether it pins its own bus (PV) or joins a control group at another
-                // one, which is the pv/pq split and, through it, the whole
-                // voltage-control plan. For a non-regulating element the value is
-                // stored and nothing else changes.
+                // Only a connected element that actually regulates reads this field: it
+                // decides whether it pins its own bus (PV) or joins a control group at
+                // another one, which is the pv/pq split and, through it, the whole
+                // voltage-control plan. For any other element the value is stored and
+                // nothing else changes: reconnecting it, or making it regulate, raises
+                // the flag by itself (_on_reactivate, set_voltage_regulator_on).
                 //
                 // No tell_recompute_sbus(): fillSbus never reads regulated_bus_id_, and
                 // what it does read of a regulating element -- target_p only, the
                 // reactive being free -- is the same either way.
-                if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+                if(voltage_regulator_on_[el_id] && status_[el_id]) solver_control.tell_pv_changed();
             }
         }
 

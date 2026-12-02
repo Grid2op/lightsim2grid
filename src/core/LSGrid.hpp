@@ -2367,9 +2367,10 @@ class LS2G_API LSGrid final
                      << "it cannot regulate no bus.";
                 throw std::runtime_error(exc_.str());
             }
+            // an SVC in VOLTAGE mode is always the controller of a group, at its regulated
+            // bus: the plan is retired with the pv/pq split, by set_regulated_bus, when
+            // the bus moves for a connected SVC in that mode. Nothing reads it otherwise.
             svcs_.set_regulated_bus(svc_id, bus_id, algo_controler_);
-            // an SVC in VOLTAGE mode is always the controller of a group, at its regulated bus
-            algo_controler_.ac_algo_controler().tell_voltage_control_changed();
         }
         void set_gen_reactive_key(int gen_id, real_type key) {
             generators_.set_reactive_key(gen_id, key, algo_controler_);
