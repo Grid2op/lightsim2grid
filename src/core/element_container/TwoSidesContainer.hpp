@@ -272,8 +272,13 @@ class TwoSidesContainer : public GenericContainer
          * other end and the global status follow (resolve_status), all in ONE per-bus count
          * bracket: the global status is the gate contribute_to_buses reads first. Nothing
          * happens, and nothing follows, when the end is already in that state.
+         *
+         * `alone`: the other end stays as it is, whatever `synch_status_both_side_` says (the
+         * global status still follows the two ends once they agree). This is the one
+         * implementation behind both families of per-end setters, xxx_side_N and
+         * xxx_side_N_alone.
          */
-        void _set_one_side(int el_id, bool side_1, bool on, DualAlgoControl & solver_control,
+        void _set_one_side(int el_id, bool side_1, bool on, bool alone, DualAlgoControl & solver_control,
                            SubstationContainer & substation)
         {
             bool changed = false;
@@ -281,7 +286,7 @@ class TwoSidesContainer : public GenericContainer
                 OneSideType & side = side_1 ? side_1_ : side_2_;
                 changed = on ? side.reactivate_no_bus_tracking(el_id, solver_control)
                              : side.deactivate_no_bus_tracking(el_id, solver_control);
-                if(changed) resolve_status(el_id, side_1, solver_control);
+                if(changed) resolve_status(el_id, side_1, !alone && synch_status_both_side_, solver_control);
             });
             if(changed) _on_connectivity_changed(el_id, solver_control);
         }
@@ -452,22 +457,46 @@ class TwoSidesContainer : public GenericContainer
         void deactivate_side_1(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "deactivate_side_1");  // before _apply_and_track_buses reads status_global_[el_id]
-            _set_one_side(el_id, true, false, solver_control, substation);
+            _set_one_side(el_id, true, false, false, solver_control, substation);
         }
         void deactivate_side_2(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "deactivate_side_2");  // before _apply_and_track_buses reads status_global_[el_id]
-            _set_one_side(el_id, false, false, solver_control, substation);
+            _set_one_side(el_id, false, false, false, solver_control, substation);
         }
         void reactivate_side_1(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "reactivate_side_1");  // before _apply_and_track_buses reads status_global_[el_id]
-            _set_one_side(el_id, true, true, solver_control, substation);
+            _set_one_side(el_id, true, true, false, solver_control, substation);
         }
         void reactivate_side_2(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "reactivate_side_2");  // before _apply_and_track_buses reads status_global_[el_id]
-            _set_one_side(el_id, false, true, solver_control, substation);
+            _set_one_side(el_id, false, true, false, solver_control, substation);
+        }
+        // the same four, the end ALONE: the other end stays as it is even with
+        // synch_status_both_side, and the global status follows the two ends once they agree
+        // (as the setters above do when the flag is off). For a caller that means one end and
+        // nothing else, on a grid whose flag it does not own: a one-end contingency.
+        void deactivate_side_1_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "deactivate_side_1_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, true, false, true, solver_control, substation);
+        }
+        void deactivate_side_2_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "deactivate_side_2_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, false, false, true, solver_control, substation);
+        }
+        void reactivate_side_1_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "reactivate_side_1_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, true, true, true, solver_control, substation);
+        }
+        void reactivate_side_2_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "reactivate_side_2_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, false, true, true, solver_control, substation);
         }
 
         /**
@@ -612,10 +641,14 @@ class TwoSidesContainer : public GenericContainer
         }
 
         bool resolve_status(int el_id, bool side_1_modif, DualAlgoControl & solver_control){
+            return resolve_status(el_id, side_1_modif, synch_status_both_side_, solver_control);
+        }
+        // the same, the caller saying whether the other end follows the modified one (`synch`)
+        bool resolve_status(int el_id, bool side_1_modif, bool synch, DualAlgoControl & solver_control){
             OneSideType & side_modified = side_1_modif ? side_1_: side_2_;
             OneSideType & side_to_update = side_1_modif ? side_2_: side_1_;
             bool res = false;
-            if(synch_status_both_side_){
+            if(synch){
                 if(side_modified.get_status(el_id)){
                     // element has been reconnected
                     // I need to reconnect other side

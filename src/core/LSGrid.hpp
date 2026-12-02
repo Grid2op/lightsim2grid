@@ -1836,6 +1836,12 @@ class LS2G_API LSGrid final
         void deactivate_powerline_side2(int powerline_id) { powerlines_.deactivate_side_2(powerline_id, algo_controler_, substations_); }
         void reactivate_powerline_side1(int powerline_id) { powerlines_.reactivate_side_1(powerline_id, algo_controler_, substations_); }
         void reactivate_powerline_side2(int powerline_id) { powerlines_.reactivate_side_2(powerline_id, algo_controler_, substations_); }
+        // the same, the end ALONE: the other side stays as it is whatever
+        // synch_status_both_side says (see TwoSidesContainer::deactivate_side_1_alone)
+        void deactivate_powerline_side1_alone(int powerline_id) { powerlines_.deactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
+        void deactivate_powerline_side2_alone(int powerline_id) { powerlines_.deactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
+        void reactivate_powerline_side1_alone(int powerline_id) { powerlines_.reactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
+        void reactivate_powerline_side2_alone(int powerline_id) { powerlines_.reactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
 
         /**
          * Change the bus on the "side 1" of the powerline powerline_id.
@@ -1880,6 +1886,11 @@ class LS2G_API LSGrid final
         void deactivate_trafo_side2(int trafo_id) { trafos_.deactivate_side_2(trafo_id, algo_controler_, substations_); }
         void reactivate_trafo_side1(int trafo_id) { trafos_.reactivate_side_1(trafo_id, algo_controler_, substations_); }
         void reactivate_trafo_side2(int trafo_id) { trafos_.reactivate_side_2(trafo_id, algo_controler_, substations_); }
+        // the same, the end ALONE (see deactivate_powerline_side1_alone)
+        void deactivate_trafo_side1_alone(int trafo_id) { trafos_.deactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
+        void deactivate_trafo_side2_alone(int trafo_id) { trafos_.deactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
+        void reactivate_trafo_side1_alone(int trafo_id) { trafos_.reactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
+        void reactivate_trafo_side2_alone(int trafo_id) { trafos_.reactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
 
         /**
          * Change the bus on the "side 1" of the trafo trafo_id.

@@ -4773,10 +4773,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(it->global){
                         if(is_line) grid.reactivate_powerline(el); else grid.reactivate_trafo(el);
                     }
-                    if(!it->side1){ if(is_line) grid.deactivate_powerline_side1(el); else grid.deactivate_trafo_side1(el); }
-                    else if(is_line) grid.reactivate_powerline_side1(el); else grid.reactivate_trafo_side1(el);
-                    if(!it->side2){ if(is_line) grid.deactivate_powerline_side2(el); else grid.deactivate_trafo_side2(el); }
-                    else if(is_line) grid.reactivate_powerline_side2(el); else grid.reactivate_trafo_side2(el);
+                    // each end ALONE: with synch_status_both_side the plain per-end setters
+                    // move the other end too, and a branch that was half-open before the
+                    // row would come back whole or fully open
+                    if(!it->side1){ if(is_line) grid.deactivate_powerline_side1_alone(el); else grid.deactivate_trafo_side1_alone(el); }
+                    else if(is_line) grid.reactivate_powerline_side1_alone(el); else grid.reactivate_trafo_side1_alone(el);
+                    if(!it->side2){ if(is_line) grid.deactivate_powerline_side2_alone(el); else grid.deactivate_trafo_side2_alone(el); }
+                    else if(is_line) grid.reactivate_powerline_side2_alone(el); else grid.reactivate_trafo_side2_alone(el);
                 }
                 // (_keep_slack: reactivate_gen would also put a unit that can participate in
                 // the slack into it, and the rows after this one would not be solved on the
@@ -4826,8 +4829,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 const bool is_line = br < n_line;
                 const int el = is_line ? br : br - n_line;
                 if(side1 && side2){ if(is_line) grid.deactivate_powerline(el); else grid.deactivate_trafo(el); }
-                else if(side1){ if(is_line) grid.deactivate_powerline_side1(el); else grid.deactivate_trafo_side1(el); }
-                else { if(is_line) grid.deactivate_powerline_side2(el); else grid.deactivate_trafo_side2(el); }
+                // one end ALONE, as the batch row has it: the plain per-end setters follow
+                // synch_status_both_side, and would trip the whole branch
+                else if(side1){ if(is_line) grid.deactivate_powerline_side1_alone(el); else grid.deactivate_trafo_side1_alone(el); }
+                else { if(is_line) grid.deactivate_powerline_side2_alone(el); else grid.deactivate_trafo_side2_alone(el); }
             };
             for(int br : cont.branches) open(br, true, true);
             for(int br : cont.branches_side1) open(br, true, false);

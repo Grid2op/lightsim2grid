@@ -352,6 +352,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
   ``resume_outer_state`` and what its loops carried (#295).
+- [FIXED] ``batch_unsupported_fallback`` tripped the whole branch for a one-end contingency, and put a half-open
+  branch back whole after a row (C++: ``LSGrid::deactivate_powerline_side1_alone`` and the like).
 
 
 [1.3.1] 2026-11-13
