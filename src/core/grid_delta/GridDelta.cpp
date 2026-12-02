@@ -1636,6 +1636,109 @@ GridDelta GridDelta::drop(const std::vector<std::string> & fields,
     return _masked(fields, elements, substations, grid, false, cut_branches);
 }
 
+GridDelta GridDelta::without(const GridDelta & other, const LSGrid * grid, CutBranches cut_branches) const
+{
+    if(!(header_ == other.header_)){
+        throw_delta("without: the two deltas are not over grids of the same structure (their element counts, "
+                    "substations, busbars per substation or line-status flags differ).");
+    }
+    if(grid != nullptr) _check_target(*grid, false);
+    const auto & all = kinds();
+    std::array<int, NB_KINDS> offset{};
+    int nb_fields = 0;
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        offset[kind] = nb_fields;
+        nb_fields += static_cast<int>(all[kind]->fields.size());
+    }
+
+    // the values of `other`, per kind and field, by element
+    std::vector<std::map<int, Cell> > theirs(static_cast<std::size_t>(nb_fields));
+    for(const Section & s : other.sections_){
+        auto & dest = theirs[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)];
+        for(std::size_t e = 0; e < s.nb_entries(); ++e) dest[element_of(s, e)] = cell_of(s, e);
+    }
+
+    // kept: an entry `other` does not hold with the same value
+    std::vector<std::vector<bool> > kept(sections_.size());
+    for(std::size_t i = 0; i < sections_.size(); ++i){
+        const Section & s = sections_[i];
+        const auto & mine = theirs[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)];
+        kept[i].resize(s.nb_entries());
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            const auto it = mine.find(element_of(s, e));
+            kept[i][e] = it == mine.end() || !same_cell(s.vtype, it->second, cell_of(s, e));
+        }
+    }
+
+    // the fields one setter writes together (a group of the table: a generator's limits, a
+    // regulation and its target...), and a slack participant's weight with its flag (the weight
+    // is written only for a participant), whole: when one is kept, all are. Not the statuses
+    // and busbars: an end's connection is taken whole below, and a branch cut as cut_branches
+    // says.
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const auto k = static_cast<std::size_t>(kind);
+        const KindDef & def = *all[k];
+        std::vector<int> unit(def.fields.size());
+        for(std::size_t f = 0; f < def.fields.size(); ++f) unit[f] = def.fields[f].leader;
+        const int f_weight = def.index("slack_weight"), f_flag = def.index("is_slack");
+        if(f_weight >= 0 && f_flag >= 0) unit[static_cast<std::size_t>(f_weight)] = unit[static_cast<std::size_t>(f_flag)];
+        for(const char * name : {"status", "status1", "status2", "bus", "bus1", "bus2"}){
+            const int f = def.index(name);
+            if(f >= 0) unit[static_cast<std::size_t>(f)] = -1;
+        }
+        std::set<std::pair<int, int> > taken;  // (unit, element)
+        for(int pass = 0; pass < 2; ++pass){
+            for(std::size_t i = 0; i < sections_.size(); ++i){
+                const Section & s = sections_[i];
+                if(s.kind != kind) continue;
+                const int u = unit[static_cast<std::size_t>(s.field)];
+                if(u < 0) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    const auto key = std::make_pair(u, element_of(s, e));
+                    if(pass == 0){ if(kept[i][e]) taken.insert(key); }
+                    else if(taken.count(key) != 0) kept[i][e] = true;
+                }
+            }
+        }
+    }
+
+    // the connection of an end (its status and busbar) whole: an end is taken when either is
+    // kept, and then both are
+    std::array<std::vector<char>, NB_KINDS> end1, end2;
+    std::array<bool, NB_KINDS> cut_applies{};
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const auto k = static_cast<std::size_t>(kind);
+        end1[k].assign(static_cast<std::size_t>(header_.counts[k]), 0);
+        end2[k].assign(static_cast<std::size_t>(header_.counts[k]), 0);
+        const KindDef & def = *all[k];
+        const bool two = is_two_sided(kind);
+        cut_applies[k] = two;
+        const int f_status[2] = {def.index(two ? "status1" : "status"), two ? def.index("status2") : -1};
+        const int f_bus[2] = {def.index(two ? "bus1" : "bus"), two ? def.index("bus2") : -1};
+        auto end_of = [&](int field){
+            for(int b = 0; b < 2; ++b){
+                if(field >= 0 && (field == f_status[b] || field == f_bus[b])) return b;
+            }
+            return -1;
+        };
+        for(int pass = 0; pass < 2; ++pass){
+            for(std::size_t i = 0; i < sections_.size(); ++i){
+                const Section & s = sections_[i];
+                if(s.kind != kind) continue;
+                const int b = end_of(s.field);
+                if(b < 0) continue;
+                auto & taken = b == 0 ? end1[k] : end2[k];
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    const auto el = static_cast<std::size_t>(element_of(s, e));
+                    if(pass == 0){ if(kept[i][e]) taken[el] = 1; }
+                    else if(taken[el]) kept[i][e] = true;
+                }
+            }
+        }
+    }
+    return _finish(kept, end1, end2, cut_applies, grid, cut_branches, "without");
+}
+
 GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
                              const std::map<std::string, std::vector<int> > & elements,
                              const std::vector<int> & substations, const LSGrid * grid, bool keep,
@@ -1740,19 +1843,48 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
     }
 
-    // a branch whose two end statuses both change, with one end matching and the other not, is
-    // not split: its statuses are all kept (DELTA) or none (GRID), and so are its busbars (by
-    // the coupling below for DELTA, erased after it for GRID). Only when `fields` cover its
-    // three statuses: a field naming one end alone asks for a split.
+    // a branch whose two end statuses both change and only one end matches is cut: only when
+    // `fields` cover its three statuses (a field naming one end alone asks for a split)
+    std::array<bool, NB_KINDS> cut_applies{};
+    for(int kind : {static_cast<int>(LINE), static_cast<int>(TRAFO), static_cast<int>(DCLINE)}){
+        const auto k = static_cast<std::size_t>(kind);
+        const KindDef & def = *all[k];
+        bool covered = !every_element;
+        for(const char * f : {"status", "status1", "status2"}){
+            covered = covered && field_on[static_cast<std::size_t>(offset[k] + def.index(f))];
+        }
+        cut_applies[k] = covered;
+    }
+    return _finish(kept, end1, end2, cut_applies, grid, cut_branches, what);
+}
+
+GridDelta GridDelta::_finish(std::vector<std::vector<bool> > & kept,
+                             const std::array<std::vector<char>, NB_KINDS> & end1,
+                             const std::array<std::vector<char>, NB_KINDS> & end2,
+                             const std::array<bool, NB_KINDS> & cut_applies,
+                             const LSGrid * grid, CutBranches cut_branches, const std::string & what) const
+{
+    const auto & all = kinds();
+    const std::vector<std::string> names = all_fields();
+    std::array<int, NB_KINDS> offset{};
+    {
+        int count = 0;
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            offset[kind] = count;
+            count += static_cast<int>(all[kind]->fields.size());
+        }
+    }
+
+    // a branch whose two end statuses both change, with one end taken (end1 / end2) and the
+    // other not, is not split: its statuses are all kept (DELTA) or none (GRID), and so are its
+    // busbars (by the coupling below for DELTA, erased after it for GRID)
     std::array<std::set<int>, NB_KINDS> as_in_grid;
-    if(cut_branches != CutBranches::SPLIT && !every_element){
+    if(cut_branches != CutBranches::SPLIT){
         for(int kind : {static_cast<int>(LINE), static_cast<int>(TRAFO), static_cast<int>(DCLINE)}){
             const auto k = static_cast<std::size_t>(kind);
+            if(!cut_applies[k]) continue;
             const KindDef & def = *all[k];
             const int f_status[3] = {def.index("status"), def.index("status1"), def.index("status2")};
-            bool covered = true;
-            for(int f : f_status) covered = covered && field_on[static_cast<std::size_t>(offset[k] + f)];
-            if(!covered) continue;
             std::map<int, int> ends;  // per element: the end statuses the delta changes (bit 0: side 1, 1: side 2)
             for(const Section & s : sections_){
                 if(s.kind != kind || (s.field != f_status[1] && s.field != f_status[2])) continue;

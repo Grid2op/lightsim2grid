@@ -350,6 +350,18 @@ Where the implementation departs from the plan above, and why:
   select then drop is still the whole; `"grid"` leaves it untouched; `"split"` is the
   setter-based resolution above. It applies when the delta changes both end statuses and
   `fields` cover the three statuses; a field naming one end alone still splits.
+- **`without`** (asked for after `select`): `d_b.without(d_a)` keeps the entries of `d_b` that
+  `d_a` does not hold with the same value; no reference grid needed, and what `d_a` changes and
+  `d_b` does not is simply not part of it (the user's use case applies it to the reference).
+  Named for no time order between the two (the user rejected `beyond`, `xor` is symmetric,
+  `not_in` reads as a predicate). The connection of an end (status + busbar) is one unit, and
+  a branch opened or closed as a whole whose ends do not both differ follows `cut_branches`,
+  through the same second half as `select` (`_finish`). On real snapshots, entry by entry
+  split two more kinds of unit, so they are taken whole too: the table's field groups (one
+  setter, written together) and a slack weight with `is_slack` (the weight is written for a
+  participant only). The result is a delta from the reference: applied to another grid, a
+  field it holds can need one it does not (a weight on a generator that grid took out of the
+  slack), and apply refuses it; the topology part alone has no such dependency.
 - **Found along the way, not fixed here.** In a `ScenarioSweepCPP` with a distributed slack, a
   row with a topological action is wrong, and changes the result of the other rows (reproduced
   with a plain `TopoAction`, no delta involved): issue #326.

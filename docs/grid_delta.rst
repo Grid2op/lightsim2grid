@@ -189,6 +189,48 @@ out on a copy of ``grid``. With ``synch_status_both_side`` off, the line above i
 ``s1`` and open at ``s2``, and its global status (whether it is in the grid at all) is the one
 it had in the grid it is applied to: the two constructions above no longer agree on it.
 
+The changes of one delta that another does not make
+---------------------------------------------------
+
+With several deltas made from the same reference grid, :func:`GridDelta.without` gives the
+changes of one that the other does not make as well: ``d_b.without(d_a)`` holds the entries of
+``d_b``, but those ``d_a`` holds with the same value. Neither delta is applied first, and neither
+has to come before the other in time.
+
+.. code-block:: python
+
+    d_a = GridDelta.from_grids(grid_ref, grid_a)   # changes substation i
+    d_b = GridDelta.from_grids(grid_ref, grid_b)   # changes substations i and j, i as d_a does
+    r = d_b.without(d_a)                           # substation j only
+    g = r.apply(grid_ref, copy=True)               # grid_ref, with substation j as in grid_b
+    g = r.select(["topology", "status"]).apply(d_a.apply(grid_ref, copy=True))  # on top of grid_a
+    d_a.without(d_b)                               # empty: d_b makes every change d_a makes
+
+What ``d_a`` changes and ``d_b`` does not is not part of the result: applied to ``grid_a``,
+``d_b.without(d_a)`` gives ``grid_b`` wherever ``grid_b`` differs from the reference, and leaves the
+rest as in ``grid_a``.
+
+What is set together is taken together: when one field differs, the others are kept with it.
+
+- the connection of an element's end, its status and its busbar. A load reconnected on busbar 2
+  by ``d_a`` and on busbar 3 by ``d_b`` is reconnected on busbar 3 by ``d_b.without(d_a)``,
+  whatever its state in the grid it is applied to;
+- the fields one setter writes (a generator's reactive limits, a regulation with its target and
+  regulated bus...), and a slack participant's weight with the flag that makes it one.
+
+The result is a delta from the same reference grid, as ``d_b`` is, and applies to it. Applied to
+another grid, it relies on that grid for what it does not hold: a generator whose slack weight
+``d_a`` changes, and that ``d_b`` takes out of the slack, gets that weight from
+``d_a.without(d_b)`` without the flag (``d_a`` does not change it), which applies to the reference
+grid but not to ``grid_b``, where ``apply`` refuses it. Its statuses and busbars alone
+(``select(["topology", "status"])``) do not rely on anything else.
+
+A line opened at both ends by ``d_b`` and at one end only by ``d_a`` differs at its other end
+only. It is not split there: ``cut_branches`` says what happens to it, as for ``select`` (see
+`A line opened or closed as a whole`_): ``"delta"`` (the default) opens it at both ends, as
+``d_b`` does; ``"grid"`` leaves it as it is in the grid the result is applied to; ``"split"``
+opens the end that differs only, which needs that grid as ``grid``.
+
 Its topology as a TopoAction
 ----------------------------
 

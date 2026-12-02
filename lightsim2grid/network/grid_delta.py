@@ -243,6 +243,63 @@ class GridDelta:
         return GridDelta(self._cpp.drop(*self._mask_args(fields, elements, substations), grid,
                                         self._check_cut(cut_branches)))
 
+    def without(self, other: "GridDelta", grid: Optional[LSGrid] = None, cut_branches: str = "delta") -> "GridDelta":
+        """
+        The changes of this delta that ``other`` does not make as well: its entries, but those
+        ``other`` holds with the same value. Neither delta is applied first, and neither has
+        to come before the other in time: with ``d_a`` and ``d_b`` both made from a reference
+        grid, ``d_b.without(d_a)`` is what ``d_b`` changes in that grid and ``d_a`` does not.
+
+        Parameters
+        ----------
+        other: :class:`GridDelta`
+            A delta with the same header: the same element counts, substations, busbars per
+            substation and line-status flags (typically made from the same reference grid).
+        grid: :class:`LSGrid`
+            The grid the result will be applied to, needed only for a branch whose statuses
+            are split (``cut_branches="split"``).
+        cut_branches: ``str``
+            What to do with a branch opened or closed as a whole whose two ends do not both
+            differ from ``other``, as in :func:`select`: ``"delta"`` (the default), ``"grid"``
+            or ``"split"``.
+
+        Notes
+        -----
+        What is set together is taken together: the connection of an element's end (its status
+        and its busbar), the fields one setter writes (a generator's reactive limits, a
+        regulation with its target...), a slack participant's weight with its flag. When one
+        differs from ``other``, the others are kept with it: a load reconnected on busbar 2 by
+        ``other`` and on busbar 3 by this delta is reconnected on busbar 3 by the result.
+
+        The result is a delta from the same reference grid as this one, and applies to it.
+        Applied to another grid, it relies on that grid for what it does not hold (a slack
+        weight needs the generator to take part in the slack there); its statuses and busbars
+        alone do not.
+
+        A branch opened or closed as a whole by this delta (both its ends change status) is
+        not split when only one of its ends differs from ``other``, for instance when
+        ``other`` opens one of its ends and this delta both: ``"delta"`` keeps its whole
+        change (it is opened at both ends), ``"grid"`` leaves it out (it stays as in the grid
+        the result is applied to), ``"split"`` keeps the end that differs only.
+
+        The result is a :class:`GridDelta` like any other: :func:`select`, :func:`drop`,
+        :func:`apply` and the rest work on it.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            d_a = GridDelta.from_grids(grid_ref, grid_a)   # changes substation i
+            d_b = GridDelta.from_grids(grid_ref, grid_b)   # changes substations i and j, i as d_a does
+            r = d_b.without(d_a)                           # substation j only
+            g = r.apply(grid_ref, copy=True)               # grid_ref, with substation j as in grid_b
+            # its topology part, on top of grid_a
+            g = r.select(["topology", "status"]).apply(d_a.apply(grid_ref, copy=True))
+        """
+        if not isinstance(other, GridDelta):
+            raise TypeError(f"without takes a GridDelta, not a {type(other).__name__}")
+        return GridDelta(self._cpp.without(other._cpp, grid, self._check_cut(cut_branches)))
+
     @classmethod
     def _check_cut(cls, cut_branches):
         if cut_branches not in cls._CUT_BRANCHES:

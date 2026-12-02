@@ -183,6 +183,23 @@ class LS2G_API GridDelta
                        const LSGrid * grid = nullptr,
                        CutBranches cut_branches = CutBranches::DELTA) const;
 
+        /**
+         * The changes of this delta that `other` does not make as well: its entries, but those
+         * `other` holds with the same value. Neither is applied first: with `d_a` and `d_b` both
+         * from a reference grid, `d_b.without(d_a)` is what `d_b` changes in it that `d_a`
+         * does not. Both deltas must have the same header (element counts, substations,
+         * busbars per substation, line-status flags).
+         *
+         * What is set together is taken whole: the connection of an element's end (its status
+         * and its busbar), the fields one setter writes, a slack participant's weight with its
+         * flag. When one differs from `other`, the others are kept with it. A branch whose two end statuses both
+         * change, with the connection of one end differing from `other` and that of the other
+         * end not, is taken as `cut_branches` says (see select). `grid`, the grid the result
+         * will be applied to, is needed only for a branch whose statuses are split.
+         */
+        GridDelta without(const GridDelta & other, const LSGrid * grid = nullptr,
+                          CutBranches cut_branches = CutBranches::DELTA) const;
+
         // ---- what it holds ------------------------------------------------------------
         /// "<kind>_<field>" of every field a delta can hold, in their order
         static std::vector<std::string> all_fields();
@@ -243,6 +260,14 @@ class LS2G_API GridDelta
                           const std::map<std::string, std::vector<int> > & elements,
                           const std::vector<int> & substations, const LSGrid * grid, bool keep,
                           CutBranches cut_branches) const;
+        // the second half of select / drop / without: given which entries are kept (per section)
+        // and which end of each element is taken (to tell a branch cut), the branches cut, the
+        // statuses split, the status-busbar coupling, and the result
+        GridDelta _finish(std::vector<std::vector<bool> > & kept,
+                          const std::array<std::vector<char>, NB_KINDS> & end1,
+                          const std::array<std::vector<char>, NB_KINDS> & end2,
+                          const std::array<bool, NB_KINDS> & cut_applies,
+                          const LSGrid * grid, CutBranches cut_branches, const std::string & what) const;
 };
 
 }  // namespace ls2g

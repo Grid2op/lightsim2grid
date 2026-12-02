@@ -60,6 +60,12 @@ void bind_grid_delta(py::module_& m)
              }, py::arg("fields"), py::arg("elements"), py::arg("substations"), py::arg("grid") = py::none(),
              py::arg("cut_branches") = "delta",
              "The entries not matching the fields and elements, see :func:`lightsim2grid.network.GridDelta.drop`.")
+        .def("without", [](const GridDelta & self, const GridDelta & other, py::object grid,
+                           const std::string & cut_branches){
+                 return self.without(other, grid.is_none() ? nullptr : &grid.cast<const LSGrid &>(),
+                                     cut_branches_from_name(cut_branches));
+             }, py::arg("other"), py::arg("grid") = py::none(), py::arg("cut_branches") = "delta",
+             "The changes of this delta that `other` does not make as well, see :func:`lightsim2grid.network.GridDelta.without`.")
         .def_static("all_fields", &GridDelta::all_fields, "Every field a delta can hold, as `<kind>_<field>`.")
         .def_static("switch_names", &GridDelta::switch_names, "Every name a switch can take.")
         .def_static("switch_fields", &GridDelta::switch_fields, py::arg("switch_name"), "The fields a switch stands for.")

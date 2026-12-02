@@ -618,6 +618,194 @@ class TestSelectDrop(unittest.TestCase):
         self._check(part.apply(self.g1, copy=True, names_robust=True), part.apply(self.g1, copy=True))
 
 
+def _entries(delta):
+    """{(kind, field, element): value} of a delta (a bus: its (substation, busbar) pair)"""
+    st = delta._cpp._get_state()
+    header, meta, ids, ints, reals = st[1], st[4], st[5], st[6], st[7]
+    out = {}
+    for i in range(len(meta) // 3):
+        kind, field, dense = meta[3 * i], meta[3 * i + 1], meta[3 * i + 2]
+        els = range(header[kind]) if dense else ids[i]
+        vals = list(reals[i]) if len(reals[i]) else list(ints[i])
+        width = len(vals) // max(len(els), 1)
+        for n, el in enumerate(els):
+            val = tuple(vals[n * width:(n + 1) * width])
+            out[(kind, field, el)] = val[0] if width == 1 else val
+    return out
+
+
+def _same(x, y):
+    return x == y or (isinstance(x, float) and isinstance(y, float) and np.isnan(x) and np.isnan(y))
+
+
+class TestWithout(unittest.TestCase):
+    """d_b.without(d_a): the changes of d_b that d_a does not make as well, both from the same
+    reference grid. Line 2 goes from substation 1 to substation 2; load 0 is at substation 1,
+    load 1 at 2."""
+    LINE, SUB1, SUB2 = 2, 1, 2
+
+    def setUp(self):
+        self.ref = build_case14_full()
+        self.n_sub = self.ref.get_n_sub()
+
+    def _check(self, grid, expected):
+        self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
+    def _sub1(self, g):
+        """the topology of substation 1 changed: load 0 and the end of line 2 there on busbar 2"""
+        g.change_bus_load(0, self.SUB1 + self.n_sub)
+        g.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+
+    def _sub2(self, g):
+        g.change_bus_load(1, self.SUB2 + self.n_sub)
+        g.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+
+    def test_one_substation_beyond_the_other(self):
+        """A changes substation 1, B substations 1 (as A does) and 2: B without A is substation 2,
+        on the reference as on A; A without B is empty"""
+        grid_a, grid_b, only_2 = self.ref.copy(), self.ref.copy(), self.ref.copy()
+        self._sub1(grid_a)
+        self._sub1(grid_b)
+        self._sub2(grid_b)
+        self._sub2(only_2)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self._check(r.apply(self.ref, copy=True), only_2)
+        self._check(r.apply(grid_a, copy=True), grid_b)
+        self.assertEqual(r, GridDelta.from_grids(self.ref, only_2))
+        self.assertEqual(len(d_a.without(d_b)), 0)
+        # a GridDelta like any other
+        self._check(r.select(["topology", "status"]).apply(d_a.apply(self.ref, copy=True)), grid_b)
+
+    def test_setpoints(self):
+        """a set-point both change to the same value is left out, one they change differently is not"""
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        grid_a.change_p_load(0, 11.)
+        grid_b.change_p_load(0, 11.)
+        grid_b.change_q_load(1, 3.)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        self.assertEqual(d_b.without(d_a).fields(), ["load_q"])
+        grid_b.change_p_load(0, 13.)
+        r = GridDelta.from_grids(self.ref, grid_b).without(d_a)
+        self.assertEqual(sorted(r.fields()), ["load_p", "load_q"])
+        self.assertEqual(r.apply(self.ref, copy=True).get_loads()[0].target_p_mw, 13.)
+
+    def test_connection_taken_whole(self):
+        """load 0 disconnected in the reference; A reconnects it on busbar 2, B only moves it
+        there: A without B reconnects it on busbar 2, not on the busbar of the reference"""
+        ref = self.ref
+        ref.deactivate_load(0)
+        grid_a, grid_b = ref.copy(), ref.copy()
+        grid_a.reactivate_load(0)
+        grid_a.change_bus_load(0, self.SUB1 + self.n_sub)
+        grid_b.change_bus_load(0, self.SUB1 + self.n_sub)
+        self.assertFalse(grid_b.get_loads()[0].connected)
+        d_a, d_b = GridDelta.from_grids(ref, grid_a), GridDelta.from_grids(ref, grid_b)
+        self.assertEqual(d_b.fields(), ["load_bus"])
+        self.assertEqual(sorted(d_a.fields()), ["load_bus", "load_status"])
+        r = d_a.without(d_b)
+        self.assertEqual(sorted(r.fields()), ["load_bus", "load_status"])
+        self._check(r.apply(ref, copy=True), grid_a)
+        self.assertEqual(len(d_b.without(d_a)), 0)
+
+    def test_fields_written_together(self):
+        """the fields one setter writes are taken together: the reactive limits of a static
+        generator, a slack participant's weight with its flag"""
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        sgen = self.ref.get_static_generators()[0]
+        grid_a.set_sgen_limits(0, sgen.min_p_mw, sgen.max_p_mw, -10., 10.)
+        grid_b.set_sgen_limits(0, sgen.min_p_mw, sgen.max_p_mw, -20., 10.)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self.assertEqual(sorted(r.fields()), ["sgen_max_q", "sgen_min_q"])
+        self._check(r.apply(self.ref, copy=True), grid_b)
+        # generator 2 joins the slack in A and in B, with different weights: B without A makes
+        # it a participant, with B's weight
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        grid_a.add_gen_slackbus(2, 0.3)
+        grid_b.add_gen_slackbus(2, 0.6)
+        self.assertFalse(self.ref.get_generators()[2].is_slack)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self.assertIn("gen_is_slack", r.fields())
+        self._check(r.apply(self.ref, copy=True), grid_b)
+
+    def _one_end_then_both(self, synch):
+        ref = self.ref
+        ref.set_synch_status_both_side(synch)
+        grid_a, grid_b = ref.copy(), ref.copy()
+        grid_a.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side2(self.LINE)
+        return ref, grid_a, grid_b
+
+    def test_line_opened_at_one_end_or_both(self):
+        """A opens one end of line 2, B both: B without A opens it at both ends ("delta"), leaves
+        it closed ("grid"), or opens its other end only ("split")"""
+        ref, grid_a, grid_b = self._one_end_then_both(False)
+        d_a, d_b = GridDelta.from_grids(ref, grid_a), GridDelta.from_grids(ref, grid_b)
+        self._check(d_b.without(d_a).apply(ref, copy=True), grid_b)
+        self._check(d_b.without(d_a, cut_branches="delta").apply(ref, copy=True), grid_b)
+        self.assertEqual(len(d_b.without(d_a, cut_branches="grid")), 0)
+        expected = ref.copy()
+        expected.deactivate_powerline_side2(self.LINE)
+        self._check(d_b.without(d_a, grid=ref, cut_branches="split").apply(ref, copy=True), expected)
+        with self.assertRaisesRegex(RuntimeError, "keeps some of its statuses"):
+            d_b.without(d_a, cut_branches="split")
+        # with synch_status_both_side, opening one end opens the other: nothing left
+        ref, grid_a, grid_b = self._one_end_then_both(True)
+        self.assertEqual(len(GridDelta.from_grids(ref, grid_b).without(GridDelta.from_grids(ref, grid_a))), 0)
+
+    def test_random_grids(self):
+        """the set-points of d_b that d_a does not hold with the same value are in B without A;
+        every set-point it holds is d_b's; it applies to the reference"""
+        names = GridDelta.all_fields()
+        connection = {i for i, nm in enumerate(names) if nm.split("_", 1)[1] in
+                      ("status", "status1", "status2", "bus", "bus1", "bus2")}
+        # the fields are listed kind after kind, in the order of the kinds
+        offsets, seen = {}, []
+        for i, nm in enumerate(names):
+            if nm.split("_", 1)[0] not in seen:
+                seen.append(nm.split("_", 1)[0])
+                offsets[len(seen) - 1] = i
+        for seed in range(30):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                grid_a, _ = _random_grid(self.ref, rng, 8)
+                grid_b, _ = _random_grid(grid_a if seed % 2 else self.ref, rng, 8)
+                d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+                r = d_b.without(d_a, grid=self.ref)
+                e_a, e_b, e_r = _entries(d_a), _entries(d_b), _entries(r)
+                # what d_a does not hold with the same value is there; a field it does hold the
+                # same can come along with another field written by the same setter
+                for key, val in e_b.items():
+                    if offsets[key[0]] + key[1] in connection:
+                        continue
+                    if key not in e_a or not _same(e_a[key], val):
+                        self.assertIn(key, e_r)
+                for key, val in e_r.items():
+                    if offsets[key[0]] + key[1] not in connection:
+                        self.assertIn(key, e_b)
+                        self.assertTrue(_same(val, e_b[key]))
+                r.apply(self.ref, copy=True)
+                self.assertEqual(len(d_b.without(d_b)), 0)
+                self.assertEqual(d_b.without(GridDelta.from_grids(self.ref, self.ref)), d_b)
+
+    def test_refusals(self):
+        d = GridDelta.from_grids(self.ref, self.ref)
+        other = build_exotic_full()
+        with self.assertRaisesRegex(RuntimeError, "same structure"):
+            d.without(GridDelta.from_grids(other, other))
+        with self.assertRaises(TypeError):
+            d.without(self.ref)
+        with self.assertRaisesRegex(ValueError, "cut_branches"):
+            d.without(d, cut_branches="whole")
+        flags = self.ref.copy()
+        flags.set_synch_status_both_side(not flags.get_synch_status_both_side())
+        with self.assertRaisesRegex(RuntimeError, "same structure"):
+            d.without(GridDelta.from_grids(flags, flags))
+
+
 class TestSwitches(unittest.TestCase):
     def test_switched_off_fields_are_what_is_left(self):
         """compare_network_input(apply(g1, d.filtered(S)), g2) reports the fields switched
