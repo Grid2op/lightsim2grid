@@ -354,6 +354,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``resume_outer_state`` and what its loops carried (#295).
 - [FIXED] ``batch_unsupported_fallback`` tripped the whole branch for a one-end contingency, and put a half-open
   branch back whole after a row (C++: ``LSGrid::deactivate_powerline_side1_alone`` and the like).
+- [FIXED] ``GridDelta.filtered`` / ``select`` / ``drop``: a slack weight kept without its flag, or the reverse, made
+  ``apply`` raise halfway; an element's slack weights now follow its ``is_slack``.
 
 
 [1.3.1] 2026-11-13

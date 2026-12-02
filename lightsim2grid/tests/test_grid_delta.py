@@ -886,6 +886,65 @@ class TestSwitches(unittest.TestCase):
         self.assertFalse(grid.get_lines()[0].connected_global)
         self.assertEqual(grid.get_lines().get_bus_id_side_1()[0], g4.get_lines()[0].bus1_id)
 
+    def test_slack_weight_goes_with_its_flag(self):
+        """PR #327: with only part of ``is_slack`` / ``slack_weight`` /
+        ``can_participate_slack_weight`` kept (a switch, or the fields of ``select`` / ``drop``),
+        a unit the delta puts into the slack was left with a flag and no weight, or a weight and
+        no flag, and one it takes out the other way round: ``apply`` raised halfway, the grid
+        already written.
+
+        Checks that the weights of such a unit follow its flag, kept or dropped with it whatever
+        their own switch, that a weight changing alone still obeys its own switch, and that
+        every way of taking that part of the delta gives the same grid."""
+        g1 = build_case14_full()
+        joins, stays, leaves = 0, 1, 4
+        before = {gen.id: (gen.is_slack, gen.slack_weight) for gen in g1.get_generators()}
+        self.assertEqual([before[g][0] for g in (joins, stays, leaves)], [False, True, True])
+        self.assertFalse(g1.get_storages()[0].is_slack)
+        g2 = g1.copy()
+        g2.add_gen_slackbus(joins, 0.3)
+        g2.add_gen_slackbus(stays, before[stays][1] + 0.3)   # its weight only
+        g2.remove_gen_slackbus(leaves)
+        g2.add_storage_slackbus(0, 0.2)
+        g2.change_p_load(0, g1.get_loads()[0].target_p_mw + 1.)  # written before the slack
+        after = {gen.id: (gen.is_slack, gen.slack_weight) for gen in g2.get_generators()}
+        delta = GridDelta.from_grids(g1, g2)
+
+        def slack(grid):
+            res = {f"gen {gen.id}": (gen.is_slack, gen.slack_weight) for gen in grid.get_generators()
+                   if gen.id in (joins, stays, leaves)}
+            res["storage"] = (grid.get_storages()[0].is_slack, grid.get_storages()[0].slack_weight)
+            return res
+
+        cases = {
+            # the flags without the weights: who is in the slack changes, each with the weight
+            # that makes it so; the unit that stays in keeps its own weight
+            ("gen_slack_weight", "storage_slack_weight"): {
+                f"gen {joins}": after[joins], f"gen {stays}": before[stays], f"gen {leaves}": (False, 0.),
+                "storage": (True, 0.2)},
+            # the weights without the flags: nobody joins or leaves, the unit that stays in
+            # gets its new weight
+            ("gen_is_slack", "storage_is_slack"): {
+                f"gen {joins}": before[joins], f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
+                "storage": (False, 0.)},
+            # the "can participate" weights off: a unit in the slack can always participate
+            ("gen_can_participate_slack_weight", "storage_can_participate_slack_weight"): {
+                f"gen {joins}": after[joins], f"gen {stays}": after[stays], f"gen {leaves}": (False, 0.),
+                "storage": (True, 0.2)},
+        }
+        for off, expected in cases.items():
+            switches = {name: False for name in off}
+            kept = [field for field in delta.fields() if field not in off]
+            ways = {"apply": lambda: delta.apply(g1, copy=True, **switches),
+                    "filtered": lambda: delta.filtered(**switches).apply(g1, copy=True),
+                    "drop": lambda: delta.drop(fields=list(off)).apply(g1, copy=True),
+                    "select": lambda: delta.select(fields=kept).apply(g1, copy=True)}
+            for way, run in ways.items():
+                with self.subTest(off=off, way=way):
+                    grid = run()
+                    self.assertEqual(slack(grid), expected)
+                    self.assertEqual(grid.get_loads()[0].target_p_mw, g2.get_loads()[0].target_p_mw)
+
     def test_unknown_switch(self):
         g1 = build_case14_full()
         with self.assertRaisesRegex(Exception, "unknown switch"):

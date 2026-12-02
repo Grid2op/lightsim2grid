@@ -108,6 +108,12 @@ status off and the busbar on, an element stays connected or disconnected as it w
 busbar, except "no bus": what a converter gives an element disconnected in its source grid, which
 an element that stays connected cannot take (it keeps its own).
 
+A slack participant's weights follow its flag (``gen_slack_weight`` and
+``gen_can_participate_slack_weight`` follow ``gen_is_slack``, the same for a storage unit). Where
+the delta changes whether an element takes part in the slack, they are kept or dropped with that
+change, whatever their own switch says: a participant needs a weight, only a participant has one,
+and it can always participate. A weight that changes alone obeys its own switch.
+
 Part of a delta, by element
 ---------------------------
 

@@ -114,6 +114,12 @@ class GridDelta:
         its busbar off, an element whose status changes still gets its busbar (a reconnection
         needs one); with its status off and its busbar on, it stays connected or disconnected
         as it was, and gets the busbar.
+
+        A slack participant's weights follow its flag (``gen_slack_weight`` and
+        ``gen_can_participate_slack_weight`` follow ``gen_is_slack``, the same for a storage
+        unit): where the delta changes whether an element takes part in the slack, they are
+        kept or dropped with that change, whatever their own switch. A weight that changes
+        alone obeys its own switch.
         """
         return GridDelta(self._cpp.filtered({str(nm): bool(val) for nm, val in switches.items()}))
 
@@ -162,7 +168,7 @@ class GridDelta:
         ``station1_*`` fields at the substation of its side 1, those of side 2 at side 2, and
         its other fields (its global status, its taps...) when either end matches.
         ``elements`` takes a branch whole. The status and the busbar of an end go together as
-        in :func:`filtered`.
+        in :func:`filtered`, and so do a slack participant's weights and its flag.
 
         A branch opened or closed as a whole (its two ends change status) and matched at one
         end only is never split, unless asked: with ``cut_branches="delta"`` it is switched

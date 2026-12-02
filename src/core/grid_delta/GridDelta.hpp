@@ -134,6 +134,11 @@ class LS2G_API GridDelta
          * off, the busbar of an element whose status changes is kept, a reconnection needing
          * one. With the status off and the busbar on, an element stays as it is, connected or
          * not, and gets the busbar (apply keeps the fields the delta does not hold).
+         *
+         * A slack participant's weights (`slack_weight`, `can_participate_slack_weight`)
+         * follow its flag: where the delta changes whether an element takes part in the slack,
+         * they are kept or dropped with that change, whatever their own switch says. A weight
+         * that changes alone obeys its own.
          */
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
@@ -161,8 +166,9 @@ class LS2G_API GridDelta
          *
          * A branch whose two end statuses both change, with one end matching and the other
          * not, is taken as `cut_branches` says (when `fields` cover its three statuses; a
-         * field naming one end alone splits it). The status and the busbar of an end are
-         * coupled as in `filtered`. When a branch keeps some of its statuses and not others,
+         * field naming one end alone splits it). The status and the busbar of an end, and a
+         * slack participant's weights and its flag, are coupled as in `filtered`. When a branch
+         * keeps some of its statuses and not others,
          * the statuses it ends with are those the grid's own setters give, under its
          * line-status flags: they are worked out on a copy of `grid` and held as such.
          *
@@ -255,6 +261,9 @@ class LS2G_API GridDelta
         void _check_target(const LSGrid & grid, bool names_robust) const;
         // the names of the elements `res` still writes
         void _keep_names_of(GridDelta & res) const;
+        // filtered / select / drop: given which entries are kept (per section), the slack
+        // weights of an element made to follow its flag where the delta changes that flag
+        void _weights_follow_slack_flag(std::vector<std::vector<bool> > & kept) const;
         // select (keep) or drop
         GridDelta _masked(const std::vector<std::string> & fields,
                           const std::map<std::string, std::vector<int> > & elements,

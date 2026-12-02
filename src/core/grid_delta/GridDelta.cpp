@@ -1522,10 +1522,32 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
         if(field.name != "status1") status_off_ids2[static_cast<std::size_t>(s.kind)].insert(s.ids.begin(), s.ids.end());
     }
 
+    // the slack weights of an element follow its flag: the entries of a weight section that
+    // do not go the way of its switch
+    std::vector<std::vector<bool> > kept(sections_.size());
+    for(std::size_t i = 0; i < sections_.size(); ++i) kept[i].assign(sections_[i].nb_entries(), is_on(sections_[i]));
+    _weights_follow_slack_flag(kept);
+
     GridDelta res;
     res.header_ = header_;
     res.has_names_ = has_names_;
-    for(const Section & s : sections_){
+    for(std::size_t i = 0; i < sections_.size(); ++i){
+        const Section & s = sections_[i];
+        if(std::find(kept[i].begin(), kept[i].end(), !is_on(s)) != kept[i].end()){
+            // (only a weight section: every other one goes whole, as its switch says)
+            Section part;
+            part.kind = s.kind;
+            part.field = s.field;
+            part.vtype = s.vtype;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                if(!kept[i][e]) continue;
+                part.ids.push_back(element_of(s, e));
+                push_cell(part, cell_of(s, e));
+            }
+            if(part.ids.size() == s.nb_entries()) res.sections_.push_back(s);  // whole: as it is stored
+            else if(!part.ids.empty()) res.sections_.push_back(std::move(part));
+            continue;
+        }
         if(is_on(s)){
             const FieldMeta & field = kinds()[static_cast<std::size_t>(s.kind)]->fields[static_cast<std::size_t>(s.field)];
             const std::set<int> & off = (field.name == "bus2" ? status_off_ids2 : status_off_ids1)[static_cast<std::size_t>(s.kind)];
@@ -1561,6 +1583,36 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
     }
     _keep_names_of(res);
     return res;
+}
+
+void GridDelta::_weights_follow_slack_flag(std::vector<std::vector<bool> > & kept) const
+{
+    // An element the delta puts into the slack gets its weight from the delta, and one it
+    // takes out loses it: the flag without the weight, or the weight without the flag, is a
+    // participant with no weight or a weight with no participant, which no setter writes.
+    // The same goes for its "can participate" weight: an element in the slack always can. So
+    // both weights go the way of the flag, for the elements whose flag the delta changes.
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const KindDef & def = *kinds()[static_cast<std::size_t>(kind)];
+        const int f_flag = def.index("is_slack");
+        const int f_weight = def.index("slack_weight"), f_can = def.index("can_participate_slack_weight");
+        if(f_flag < 0 || (f_weight < 0 && f_can < 0)) continue;
+        std::map<int, bool> flag_kept;  // per element whose flag changes
+        for(std::size_t i = 0; i < sections_.size(); ++i){
+            const Section & s = sections_[i];
+            if(s.kind != kind || s.field != f_flag) continue;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e) flag_kept[element_of(s, e)] = kept[i][e];
+        }
+        if(flag_kept.empty()) continue;
+        for(std::size_t i = 0; i < sections_.size(); ++i){
+            const Section & s = sections_[i];
+            if(s.kind != kind || (s.field != f_weight && s.field != f_can)) continue;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                const auto it = flag_kept.find(element_of(s, e));
+                if(it != flag_kept.end()) kept[i][e] = it->second;
+            }
+        }
+    }
 }
 
 void GridDelta::_keep_names_of(GridDelta & res) const
@@ -1842,6 +1894,7 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         kept[i].resize(s.nb_entries());
         for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
     }
+    _weights_follow_slack_flag(kept);
 
     // a branch whose two end statuses both change and only one end matches is cut: only when
     // `fields` cover its three statuses (a field naming one end alone asks for a split)
