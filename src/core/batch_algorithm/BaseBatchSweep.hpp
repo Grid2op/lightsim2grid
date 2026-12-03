@@ -301,6 +301,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _violations.clear();
             _converged_n_ = false;
             _violations_n_.clear();
+            _violations_n_index_.clear();
             _physical_violations_.clear();
             _gen_p_plan_.clear();
             // NOT _physical_violations_n_: it describes the BASE CASE, which is L2 (see
@@ -1037,6 +1038,23 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // drops recorded violations as surely as a smaller one adds some
             clear_batch_outputs();
             _violation_rel_tol_ = val;
+        }
+        // Leave out of a row's get_violations() the violations the base case ("n") already has
+        // and that this row does not make worse by more than these thresholds (see
+        // ViolationIncreaseThresholds for the rule). The default reports everything.
+        // get_violations_n() and the GRID entries (a row with no solution) are not concerned.
+        // L3, like violation_rel_tol: any change modifies what a row records.
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        const ViolationIncreaseThresholds & get_violation_increase_thresholds() const noexcept {
+            return _violation_increase_thresholds_;
+        }
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void set_violation_increase_thresholds(const ViolationIncreaseThresholds & val){
+            const std::string fun_name = std::string(algo_name()) + "::set_violation_increase_thresholds";
+            batch_sweep_detail::check_violation_increase_thresholds(val, fun_name.c_str());
+            if(val == _violation_increase_thresholds_) return;
+            clear_batch_outputs();
+            _violation_increase_thresholds_ = val;
         }
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
@@ -3073,6 +3091,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      _grid_model.get_trafos_as_data().get_limit_a2_ka(),
                                      _violation_threshold_, _violation_rel_tol_, skip_trafos, _violations[i],
                                      overrides, n_line_, blocks, _row_models(i));
+            if(_violation_increase_thresholds_.can_filter()) _drop_violations_not_increased(_violations[i]);
+        }
+        static std::tuple<int, int, int, int> _violation_key(const LimitViolation & v){
+            return std::make_tuple(static_cast<int>(v.element_type), v.element_id, v.side,
+                                   static_cast<int>(v.violation_type));
+        }
+        // Built once per compute(), from the "n" violations, before any row is recorded.
+        void _index_n_case_violations(){
+            _violations_n_index_.clear();
+            if(!_violation_increase_thresholds_.can_filter()) return;
+            for(const LimitViolation & v : _violations_n_) _violations_n_index_[_violation_key(v)] = v.value;
+        }
+        // Read only (the rows of a threaded batch call it concurrently).
+        void _drop_violations_not_increased(std::vector<LimitViolation> & row) const {
+            row.erase(std::remove_if(row.begin(), row.end(), [this](const LimitViolation & v){
+                const auto it = _violations_n_index_.find(_violation_key(v));
+                if(it == _violations_n_index_.end()) return false;  // not in the base case
+                return !_violation_increase_thresholds_.to_report(v.violation_type, v.value, it->second);
+            }), row.end());
         }
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _record_row_violations_dispatch(size_t i, const CplxVect & V, const std::vector<int> * masked_ids) {
@@ -3809,7 +3846,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      V_n, active_layout().id_me_to_solver, _grid_model.get_bus_vn_kv(), _algo.ac_solver_used(), _grid_model.get_sn_mva(),
                                      _grid_model.get_trafos_as_data().get_limit_a1_ka(),
                                      _grid_model.get_trafos_as_data().get_limit_a2_ka(),
-                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_);
+                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_,
+                                     // at the taps the "n" solve's outer loops left its transformers at
+                                     nullptr, 0, _base_trafo_blocks_.empty() ? nullptr : &_base_trafo_blocks_);
+            _index_n_case_violations();
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _record_n_case_violations(const CplxVect &){}
@@ -3919,15 +3959,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // the base case is the grid's own: its targets, no contingency
             OuterRowView n_view = _base_row_view_;
             _take_moved_targets(_algo, n_view);
-            std::vector<std::pair<int, std::array<cplx_type, 4> > > n_blocks;
-            if(_algo.supports_outer_loops()){
-                const TrafoContainer & trafos = _grid_model.get_trafos();
-                std::vector<int> phase_tap, ratio_tap;
-                _algo.get_outer_phase_tap(phase_tap);
-                _algo.get_outer_ratio_tap(ratio_tap);
-                n_blocks = trafos.moved_tap_blocks(trafos.moved_taps(false, ratio_tap), trafos.moved_taps(true, phase_tap));
-                if(!n_blocks.empty()) n_view.moved_trafo_blocks = &n_blocks;
-            }
+            if(!_base_trafo_blocks_.empty()) n_view.moved_trafo_blocks = &_base_trafo_blocks_;
             _record_outer_detect(_algo, _algo.get_V(), n_view, _physical_violations_n_);
             if(_gen_pv_release_check_on_ && !_gen_pv_release_plan_.empty()){
                 gen_pv_release_check::check_gen_pv_release_violations(
@@ -6564,6 +6596,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::vector<LimitViolation> > _violations;
         bool _converged_n_ = false;
         std::vector<LimitViolation> _violations_n_;
+        ViolationIncreaseThresholds _violation_increase_thresholds_;
+        // key (element type, id, side, violation type) -> value of the "n" violation, see
+        // set_violation_increase_thresholds
+        std::map<std::tuple<int, int, int, int>, real_type> _violations_n_index_;
         // physical-limit checks (every instantiation, see
         // set_compute_physical_violations). The plans are the routing the per-row checks
         // need and are rebuilt once per compute(), from the labelling the batch solves in

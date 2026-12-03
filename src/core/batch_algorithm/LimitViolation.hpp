@@ -10,6 +10,8 @@
 #define LIMITVIOLATION_H
 
 #include "Utils.hpp"
+#include <algorithm>
+#include <limits>
 #include <string>
 
 namespace ls2g {
@@ -333,6 +335,63 @@ struct LS2G_API LimitViolation {
 
     /// see ViolationCategory: what kind of statement this violation is
     ViolationCategory category() const noexcept { return violation_category(violation_type); }
+};
+
+/**
+ * How much worse than in the base case ("n") a violation already there must be for a row to
+ * report it again. For each kind of violation, a threshold relative to the "n" value and an
+ * absolute one; a row's violation is reported when, with
+ * margin = min(absolute, relative * value in n):
+ *
+ *   CURRENT, HIGH_VOLTAGE   value > value in n + margin
+ *   LOW_VOLTAGE             value < value in n - margin
+ *
+ * A violation the base case does not have is always reported. `report_all()` (the default) is a
+ * margin of -infinity: every violation is reported, whatever its value in "n". +infinity
+ * removes a threshold from the min. Both or none of the two thresholds of a kind are
+ * report_all() (see batch_sweep_detail::check_violation_increase_thresholds): one alone would
+ * make the other useless.
+ */
+struct LS2G_API ViolationIncreaseThresholds {
+    static real_type report_all() noexcept {return -std::numeric_limits<real_type>::infinity();}
+
+    real_type flow_prop = report_all();
+    real_type flow_abs = report_all();  // kA
+    real_type high_voltage_prop = report_all();
+    real_type high_voltage_abs = report_all();  // kV
+    real_type low_voltage_prop = report_all();
+    real_type low_voltage_abs = report_all();  // kV
+
+    bool operator==(const ViolationIncreaseThresholds & o) const noexcept {
+        return flow_prop == o.flow_prop && flow_abs == o.flow_abs &&
+               high_voltage_prop == o.high_voltage_prop && high_voltage_abs == o.high_voltage_abs &&
+               low_voltage_prop == o.low_voltage_prop && low_voltage_abs == o.low_voltage_abs;
+    }
+    /// false when nothing can be left out: the "n" values are then not even looked up
+    bool can_filter() const noexcept {
+        return !(*this == ViolationIncreaseThresholds());
+    }
+    /// is a violation of value `value` to be reported, its value in "n" being `value_n`?
+    bool to_report(LimitViolationType type, real_type value, real_type value_n) const noexcept {
+        switch(type){
+            case LimitViolationType::CURRENT:
+                return value > value_n + margin(flow_prop, flow_abs, value_n);
+            case LimitViolationType::HIGH_VOLTAGE:
+                return value > value_n + margin(high_voltage_prop, high_voltage_abs, value_n);
+            case LimitViolationType::LOW_VOLTAGE:
+                return value < value_n - margin(low_voltage_prop, low_voltage_abs, value_n);
+            default:
+                return true;
+        }
+    }
+
+    private:
+        static real_type margin(real_type prop, real_type abs, real_type value_n) noexcept {
+            if(prop == report_all()) return report_all();
+            // an infinite `prop` is out of the min, even for a "n" value of 0 (0 * inf: NaN)
+            if(prop == std::numeric_limits<real_type>::infinity()) return abs;
+            return std::min(abs, prop * value_n);
+        }
 };
 
 } // namespace ls2g

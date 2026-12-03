@@ -328,6 +328,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and
   ``ScenarioSweep``; ``get_ref_slack_bus`` on ``ContinuationSweepCPP`` / ``ContinuationPowerFlow``, and
   ``CPFResult.ref_slack_bus`` (#326).
+- [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: a ``compute()`` reusing the base case read the
+  ``get_violations_n`` of the last row of the previous one.
+- [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations_n`` read the current of a transformer
+  the outer loops moved at the grid's taps, not at the ones the base case settled on.
+- [ADDED] ``set_violation_increase_thresholds`` on ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations``
+  can leave out the violations already in the base case and not made worse by a set margin (#302, #311).
 
 
 [1.3.1] 2026-11-13
