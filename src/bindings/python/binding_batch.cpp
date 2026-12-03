@@ -1038,6 +1038,11 @@ void bind_batch(py::module_& m) {
         .def("get_status", &ContinuationSweep::get_status,
              "1 if the curve reached its requested end (the nose, or stop_at_lam), 0 otherwise.")
         .def("get_msg", &ContinuationSweep::get_msg, "Why the run stopped, in words.")
+        .def("get_ref_slack_bus", &ContinuationSweep::get_ref_slack_bus,
+             "The slack bus (gridmodel id) every traced point's angles are measured from: the one "
+             "forced on the grid (LSGrid.set_reference_slack_bus), or else the grid's first slack "
+             "bus, as for a one-off ac_pf. -1 when no point was traced (before a compute(), or a "
+             "diverged base case).")
         .def("nb_points", &ContinuationSweep::nb_points,
              "Number of traced points, the base case included.")
         .def("get_lam", &ContinuationSweep::get_lam, py::return_value_policy::reference_internal,
@@ -1177,7 +1182,11 @@ void bind_batch(py::module_& m) {
              "moved or reactivated, a regulating storage unit moved, a branch with one end "
              "open in the base grid put on, keep_jacobian with a generator move or "
              "reactivation, and the DC algorithm. compute_physical_violations "
-             "follows the row (a generator the row places is checked on that bus).")
+             "follows the row (a generator the row places is checked on that bus).\n\n"
+             "With actions, the batch picks its angle reference as handle_disconnected_grid "
+             "does (get_ref_slack_bus): with a distributed slack and no reference forced on the "
+             "grid (LSGrid.set_reference_slack_bus), the voltages may agree with a one-off ac_pf "
+             "only up to a rotation of the angles. Force the reference to align them.")
         .def("get_topo_actions", &ScenarioSweep::get_topo_actions<>,
              "The (checked) actions registered with set_topo_actions.")
         .def("get_row_disconnected_branches", &ScenarioSweep::get_row_disconnected_branches<>, py::arg("row"),
@@ -1302,7 +1311,12 @@ void bind_batch(py::module_& m) {
                       "connected components. When False (default) such a row is skipped (its "
                       "voltages are left at 0), reproducing the legacy behaviour. When True, the "
                       "largest connected component is solved while the buses of the other "
-                      "component(s) are masked (their voltage is reported as 0). Supported by the "
+                      "component(s) are masked (their voltage is reported as 0). Every row is "
+                      "then solved with one reference slack, chosen once (get_ref_slack_bus): the "
+                      "one forced on the grid (LSGrid.set_reference_slack_bus), or else the slack "
+                      "bus the fewest rows strand, then the largest slack weight -- with a "
+                      "distributed slack, possibly not the one a one-off ac_pf takes, so the angles "
+                      "agree with it up to a rotation. Supported by the "
                       "Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "
                       "algorithm is rejected.")
         .def("get_batch_unsupported_reasons", &ScenarioSweep::get_batch_unsupported_reasons<>,
@@ -1492,7 +1506,9 @@ void bind_batch(py::module_& m) {
                       "reported as 0). Every contingency is solved with one reference slack, "
                       "chosen once (get_ref_slack_bus): the one forced on the grid "
                       "(LSGrid.set_reference_slack_bus), or else the slack bus the fewest "
-                      "contingencies strand. A contingency that strands it is skipped "
+                      "contingencies strand, then the largest slack weight -- with a distributed "
+                      "slack, possibly not the one a one-off ac_pf takes, so the angles agree with "
+                      "it up to a rotation. A contingency that strands it is skipped "
                       "(NOT_SIMULATED), unless batch_unsupported_fallback (AC) solves it one at "
                       "a time with another reference (see get_row_ref_slack_bus). Supported by "
                       "the Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "

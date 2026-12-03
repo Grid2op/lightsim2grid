@@ -187,6 +187,14 @@ With ``handle_disconnected_grid``, every contingency is solved with **one** refe
   slack weight). ``ContingencyAnalysisCPP.pick_reference_slack()`` returns that choice before a
   computation.
 
+A one-off ``ac_pf`` takes the forced bus too, or else the grid's first slack bus. With a
+distributed slack and nothing forced, the batch may therefore measure its angles from another
+bus than ``ac_pf``: its voltages then agree with ``ac_pf`` **up to a rotation** (every angle
+shifted by the same amount; moduli, angle differences and flows are the same). That is a valid
+solution, not an error; force the reference with ``LSGrid.set_reference_slack_bus`` to compare
+the angles directly. A ``ScenarioSweep`` follows the same rule, with ``handle_disconnected_grid``
+and with topological actions as well.
+
 ``get_ref_slack_bus()`` gives the reference the last computation used (``run()`` puts it in
 ``pre_contingency_result.ref_slack_bus``).
 

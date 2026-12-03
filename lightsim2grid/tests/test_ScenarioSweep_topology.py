@@ -880,6 +880,54 @@ class TestScenarioSweepTopologyRowResults(_TopoSweepBase):
         np.testing.assert_array_equal(gen[2, 2], 0.)
 
 
+class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
+    """issue #326: with a distributed slack, topological actions let the sweep pick its own
+    angle reference (as handle_disconnected_grid does), which need not be the grid's first
+    slack bus that a one-off ac_pf takes. The rows then agree with ac_pf up to a rotation,
+    which is fine; LSGrid.set_reference_slack_bus aligns the two. Pins what the docs say
+    (scenario_sweep.rst, "The angle reference"). The second participant (generator 1) comes
+    first in the slack list with the smaller weight, so that the two choices differ."""
+    def setUp(self):
+        super().setUp()
+        self.grid = copy.deepcopy(self.grid)
+        self.grid.change_algorithm(AlgorithmType.NR_KLU)
+        self.grid.add_gen_slackbus(1, 0.5)
+        open_line = TopoAction()
+        open_line.add_element(ElementType.line_or, 3, -1)
+        open_line.add_element(ElementType.line_ex, 3, -1)
+        self.actions = [TopoAction(), open_line]
+
+    def test_rows_agree_up_to_a_rotation(self):
+        sweep = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        ref_bus = sweep.get_ref_slack_bus()
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                ref_V, ref_flows, ref_grid = self._reference(row, action)
+                buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
+                got = sweep.get_voltages()[row]
+                self.assertAlmostEqual(np.angle(got[ref_bus]), 0., delta=1e-12)
+                np.testing.assert_allclose(np.abs(got[buses]), np.abs(ref_V[buses]), rtol=0., atol=1e-8)
+                np.testing.assert_allclose(np.angle(got[buses]) - np.angle(got[ref_bus]),
+                                           np.angle(ref_V[buses]) - np.angle(ref_V[ref_bus]), rtol=0., atol=1e-8)
+                np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-6, atol=1e-8)
+        # not vacuous: the sweep and ac_pf do measure their angles from different buses here
+        ref_V, _, _ = self._reference(0, self.actions[0])
+        self.assertGreater(abs(np.angle(ref_V[ref_bus])), 1e-6)
+
+    def test_forced_reference_aligns_the_angles(self):
+        grid = copy.deepcopy(self.grid)
+        unforced = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
+        grid.set_reference_slack_bus(self.bus_of_gen[1])
+        sweep = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        self.assertEqual(sweep.get_ref_slack_bus(), self.bus_of_gen[1])
+        self.assertNotEqual(unforced.get_ref_slack_bus(), self.bus_of_gen[1])
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
+
+
 class _RedistributeSlackBase(_TopoSweepBase):
     """``redistribute_slack`` with topological actions: the slack pre-pass shares what the
     row really loses, read off the row's own placement -- a generator moved still
