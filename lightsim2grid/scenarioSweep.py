@@ -192,7 +192,8 @@ class ScenarioSweep:
         normally, without triggering any extra matrix re-factorization. Supported by
         the Newton-Raphson family (AC) and by the DC solver; a non Newton-Raphson AC
         algorithm (*eg* Gauss-Seidel or Fast-Decoupled) is rejected. Same
-        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`.
+        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`,
+        the choice of the angle reference included (see :func:`get_voltages`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -809,6 +810,10 @@ class ScenarioSweep:
         voltage, a branch with one end open in the base grid put back on, ``keep_jacobian``
         with a generator move or reactivation, and the DC algorithm. :attr:`compute_physical_violations` follows the row: a generator the
         row moves or reactivates is checked on the bus the row gives it.
+
+        With actions, the angle reference is chosen as with :attr:`handle_disconnected_grid`:
+        with a distributed slack, the voltages may agree with a one-off ``ac_pf`` only up to a
+        rotation (see :func:`get_voltages`).
         """
         from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
         from grid2op.Action import BaseAction
@@ -853,7 +858,13 @@ class ScenarioSweep:
         self.__computed = True
 
     def get_voltages(self):
-        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``."""
+        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
+
+        The angles are measured from one slack bus for the whole batch,
+        :func:`get_ref_slack_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
+        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
+        up to a rotation (see :func:`get_ref_slack_bus`).
+        """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
         return self.computer.get_voltages()
@@ -967,6 +978,27 @@ class ScenarioSweep:
         row that converged, and for a row never handed to the solver. Filled for every
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
+
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
+        reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
+        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
+        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
+        before a computation.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack and nothing forced, the two may differ: a row then agrees with
+        ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
+        differences and flows are the same). Force the reference on the grid before building
+        the sweep to compare the angles directly."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_ref_slack_bus()
 
     @staticmethod
     def _row_converged(limit_violations) -> bool:

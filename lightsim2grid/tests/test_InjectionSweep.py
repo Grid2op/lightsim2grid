@@ -25,7 +25,7 @@ from grid2op.Parameters import Parameters
 
 from lightsim2grid import LightSimBackend
 from lightsim2grid.injectionSweep import InjectionSweep, InjectionSweepCPP
-from lightsim2grid.timeSerie import TimeSeriesCPP
+from lightsim2grid.timeSerie import TimeSerie, TimeSeriesCPP
 
 
 class TestInjectionSweepCPP(unittest.TestCase):
@@ -291,6 +291,38 @@ class TestInjectionSweepGrid2op(unittest.TestCase):
         assert np.array_equal(Vs_setter, Vs_legacy)
         assert np.array_equal(Ps_setter, Ps_legacy)
         assert np.array_equal(As_setter, As_legacy)
+
+
+
+class TestWrappersRefSlackBus(unittest.TestCase):
+    """issue #326: the grid2op-level wrappers give the angle reference of their results,
+    as ContingencyAnalysis does: get_ref_slack_bus / get_row_ref_slack_bus forward the C++
+    class's, -1 before a computation."""
+    def setUp(self):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            self.env = grid2op.make("l2rpn_case14_sandbox", backend=LightSimBackend(), test=True)
+        self.obs = self.env.reset(seed=0, options={"time serie id": 0})
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_ref_slack_bus(self):
+        nb_steps = 3
+        slack_buses = {el.bus_id for el in self.env.backend._grid.get_generators() if el.is_slack}
+        for cls in (TimeSerie, InjectionSweep):
+            with self.subTest(cls=cls.__name__):
+                wrapper = cls(self.env)
+                self.assertEqual(wrapper.get_ref_slack_bus(), -1)
+                wrapper.modify_gen_p(np.tile(self.obs.gen_p, (nb_steps, 1)))
+                wrapper.modify_load_p(np.tile(self.obs.load_p, (nb_steps, 1)))
+                wrapper.modify_load_q(np.tile(self.obs.load_q, (nb_steps, 1)))
+                Vs = wrapper.compute()
+                ref = wrapper.get_ref_slack_bus()
+                self.assertEqual(ref, wrapper.computer.get_ref_slack_bus())
+                self.assertIn(ref, slack_buses)
+                np.testing.assert_allclose(np.angle(Vs[:, ref]), 0., atol=1e-12)
+                self.assertEqual(list(wrapper.get_row_ref_slack_bus()), [ref] * nb_steps)
 
 
 if __name__ == "__main__":

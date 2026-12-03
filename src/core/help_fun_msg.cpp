@@ -4153,7 +4153,10 @@ const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
     id outside the buses of the grid raises.
 
     It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
-    it as the reference of the whole batch: with ``handle_disconnected_grid``, the
+    it as the reference of the whole batch. Without it, a batch with ``handle_disconnected_grid``
+    or topological actions picks its own reference (see their ``get_ref_slack_bus``), so its
+    angles can differ from those of an ``ac_pf`` by a rotation: forcing it aligns the two.
+    With ``handle_disconnected_grid``, the
     contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
     ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
     another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
@@ -8077,10 +8080,18 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
 const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
     The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
     reference of their voltages: the one forced on the grid
-    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid``, the
-    slack bus the fewest contingencies strand (``pick_reference_slack``), or else the grid's
-    first slack bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows
-    solved with another one.
+    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
+    ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
+    with the largest slack weight (``pick_reference_slack``), or else the grid's first slack
+    bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
+    another one.
+
+    A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+    distributed slack and nothing forced, the batch may therefore measure its angles from
+    another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
+    by the same amount); moduli, angle differences and flows are the same. To compare the
+    angles directly, force the reference with ``LSGrid.set_reference_slack_bus`` before
+    building the batch object (it works on a copy of the grid).
 
 )mydelimiter";
 
