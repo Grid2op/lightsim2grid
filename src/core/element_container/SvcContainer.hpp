@@ -173,7 +173,7 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
          * what `init` takes. `voltage_regulator_on_` follows it. A VOLTAGE-mode SVC is a
          * controller of a voltage-control group, a REACTIVE_POWER one injects its Q
          * setpoint and an OFF one nothing: the switch moves Sbus, the pv/pq split and the
-         * plan. Refuses VOLTAGE for an SVC that regulates no bus.
+         * plan. Refuses VOLTAGE for a connected SVC that regulates no bus.
          */
         void set_regulation_mode(int svc_id, int mode, DualAlgoControl & solver_control);
         /// the voltage / reactive slope (pu, 0: none) of a VOLTAGE-mode SVC

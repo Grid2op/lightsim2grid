@@ -232,6 +232,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.2] 20xx-xx-xx
 --------------------
+- [FIXED] pypowsybl: a shunt section whose conductance is unset (NaN) put a NaN active power in the
+  section table; it is 0, as in OpenLoadFlow.
 - [ADDED] ``ScenarioSweep.set_line_parameters`` / ``set_trafo_parameters``: per-row r, x, h (and a
   transformer's ratio and shift), keeping the batch's single symbolic analysis.
 - [ADDED] ``ScenarioSweep.set_gen_slack_weights`` / ``set_storage_slack_weights``: per-row
@@ -315,12 +317,55 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   uses it to compare the bus of a disconnected SVC.
 - [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
   every converter now sets the substation of static generators, SVCs and HVDC lines.
+- [ADDED] ``LSGrid.set_setpoint_change_tol``: the smallest change a set-point setter acts on (``1e-7`` as before;
+  ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
+- [FIXED] a set-point setter ignored a change from or to NaN.
+- [FIXED] ``change_bus1_dcline`` / ``change_bus2_dcline`` could not be called from Python (bound to the wrong overload).
+- [IMPROVED] ``compare_network_input(..., what="structure" | "setpoints")``; it now also compares current limits, tap
+  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits;
+  a transformer's structure is its neutral impedance and tap tables, its impedance at the taps is derived.
+- [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
+  ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
+- [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
+  to the first to give the second exactly.
+- [ADDED] (C++) ``GridDelta::filtered``: a delta without the fields switched off (per field, per element kind, or
+  by group: ``topology``, ``status``, ``injections``, ``slack``, ``limits``).
+- [ADDED] ``lightsim2grid.network.GridDelta``: ``GridDelta.from_grids(g1, g2).apply(g1)`` gives ``g2``, with per-field
+  switches, ``copy=True``, name checks, ``==`` and pickle (doc page ``docs/grid_delta.rst``).
+- [ADDED] ``GridDelta.save_binary`` / ``load_binary``: a delta in the binary format of the grids, its own type (``.lsd``).
+- [ADDED] ``GridDelta.to_topo_action(grid)``: the topology part of a delta as a ``TopoAction``, for
+  ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
+- [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
+  converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
+- [ADDED] ``GridDelta.select`` / ``drop``: part of a delta by field and by element (``elements=``, or ``substations=``
+  with the grid), for counterfactual studies of topological actions. A line opened or closed as a whole is not
+  split by a substation: ``cut_branches`` switches it as in the delta or leaves it as in the grid.
+- [ADDED] ``GridDelta.without(other)``: the changes of a delta that another, made from the same grid, does not
+  make as well (what is set together, such as an element's status and busbar, taken together).
+- [FIXED] ``deactivate_powerline_side1`` / ``reactivate_*_side2`` (lines, transformers, HVDC lines) changed one end
+  alone: the other end now follows with ``synch_status_both_side``, as documented, and the global status follows the ends.
+- [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,
+  ``get_rx_correction``, ``shift_dependent_rx``: a transformer's values before its taps.
 - [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
   its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
 - [FIXED] resuming outer loops from another solve: a target changed on the grid since was overwritten by
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
   ``resume_outer_state`` and what its loops carried (#295).
+- [FIXED] ``batch_unsupported_fallback`` tripped the whole branch for a one-end contingency, and put a half-open
+  branch back whole after a row (C++: ``LSGrid::deactivate_powerline_side1_alone`` and the like).
+- [FIXED] ``GridDelta.filtered`` / ``select`` / ``drop``: a slack weight kept without its flag, or the reverse, made
+  ``apply`` raise halfway; an element's slack weights now follow its ``is_slack``.
+- [FIXED] ``reactivate_gen`` / ``reactivate_svc`` reconnected a voltage regulator left with no regulated bus
+  (``-1``), which only the next powerflow reported: refused, naming the setter to call.
+- [FIXED] ``GridDelta.apply``: a tap position, a section count or a mode out of range (a delta read from a
+  file) is refused before anything is written, not halfway.
+- [FIXED] ``GridDelta.filtered``: a status or a busbar section stored dense (a delta read from a file) lost the
+  status / busbar coupling, or was dropped whole.
+- [IMPROVED] ``set_svc_regulated_bus`` / ``set_gen_regulated_bus`` keep the voltage-control plan when the bus
+  is unchanged, or the element disconnected or not regulating.
+- [FIXED] ``compare_network_input(what="setpoints")`` said nothing of two grids with different numbers of buses:
+  reported under ``buses``.
 - [FIXED] ``ScenarioSweep`` with an ``NROuter_*`` algorithm: a generator a topological action moves or
   reactivates on a bus that is PQ in the base grid left that bus unregulated (Q = 0).
 - [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological

@@ -95,6 +95,15 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
                   const Eigen::Ref<const RealVect> & sgen_qmax,
                   const Eigen::Ref<const Eigen::VectorXi> & sgen_bus_id
                   );
+
+        /// the limits init took (MW, MVar); stored, nothing a powerflow reads
+        void set_limits(int sgen_id, real_type min_p_mw, real_type max_p_mw, real_type min_q_mvar, real_type max_q_mvar){
+            _check_in_range(sgen_id, p_min_mw_, "set_limits");
+            p_min_mw_(sgen_id) = min_p_mw;
+            p_max_mw_(sgen_id) = max_p_mw;
+            q_min_mvar_(sgen_id) = min_q_mvar;
+            q_max_mvar_(sgen_id) = max_q_mvar;
+        }
               
     protected:
         // generator convention: the setpoint is injected into the grid

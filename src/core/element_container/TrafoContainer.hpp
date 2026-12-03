@@ -211,6 +211,21 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
          */
         int closest_tap_position(bool phase, int el, real_type value) const;
         const TapChangers & get_tap_changers(bool phase) const { return phase ? phase_taps_ : ratio_taps_; }
+        // the neutral values the tap changers and the shift-dependent impedance apply to
+        real_type get_base_r(int el) const { return base_r_.coeff(el); }
+        real_type get_base_x(int el) const { return base_x_.coeff(el); }
+        cplx_type get_base_h1(int el) const { return base_h1_.coeff(el); }
+        cplx_type get_base_h2(int el) const { return base_h2_.coeff(el); }
+        real_type get_base_ratio(int el) const { return base_ratio_.coeff(el); }
+        const RealVect & get_base_r() const { return base_r_; }
+        const RealVect & get_base_x() const { return base_x_; }
+        const CplxVect & get_base_h1() const { return base_h1_; }
+        const CplxVect & get_base_h2() const { return base_h2_; }
+        const RealVect & get_base_ratio() const { return base_ratio_; }
+        // the shift-dependent impedance of set_shift_dependent_rx (empty: none)
+        bool get_shift_dependent_rx() const { return shift_dependent_rx_; }
+        const std::vector<real_type> & get_rx_corr_alpha(int el) const { return rx_corr_alpha_[static_cast<std::size_t>(el)]; }
+        const std::vector<real_type> & get_rx_corr_pct(int el) const { return rx_corr_pct_[static_cast<std::size_t>(el)]; }
 
         /**
          * The pi model coefficients (y11, y12, y21, y22, pu, the raw block of a transformer
@@ -331,7 +346,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             DualAlgoControl & solver_control){
                 // el_id indexes ratio_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, ratio_, "change_ratio");
-                if(std::abs(ratio_(el_id) - new_ratio) >_tol_equal_float){
+                if(setpoint_changed(ratio_(el_id), new_ratio)){
                     ratio_(el_id) = new_ratio;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 
@@ -352,7 +367,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             DualAlgoControl & solver_control){
                 // el_id indexes shift_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, shift_, "change_shift");
-                if(std::abs(shift_(el_id) - new_shift_rad) >_tol_equal_float){
+                if(setpoint_changed(shift_(el_id), new_shift_rad)){
                     shift_(el_id) = new_shift_rad;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 

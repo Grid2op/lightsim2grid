@@ -228,6 +228,17 @@ class LS2G_API GenericContainer : public BaseConstants
             return names_;
         }
 
+        // ---- "has this set-point changed" ---------------------------------------
+        // A setter writes a new value, and raises its AlgoControl flag, only when it differs
+        // from the stored one by more than this tolerance (see setpoint_changed). It keeps
+        // float noise from rebuilding Ybus; 0 makes every change count. The grid's value,
+        // pushed to every container by LSGrid::set_setpoint_change_tol.
+        void set_setpoint_change_tol(real_type tol){
+            setpoint_change_tol_ = tol;
+            _on_setpoint_change_tol(tol);
+        }
+        real_type get_setpoint_change_tol() const {return setpoint_change_tol_;}
+
         // ---- static utilities (also used by LSGrid and VoltageControlPlan) -----
         static const int _deactivated_bus_id;
 
@@ -579,7 +590,19 @@ class LS2G_API GenericContainer : public BaseConstants
                                         Eigen::Ref<RealVect> theta);
 
     protected:
+        // a container holding others (the sides of a two-sided element) passes it on
+        virtual void _on_setpoint_change_tol(real_type /*tol*/) {}
+
+        /// whether a setter replacing `old_v` by `new_v` changes anything (see
+        /// BaseConstants::setpoint_differs). The value written and the flag raised must both
+        /// follow this, or a solve uses a stale cache.
+        bool setpoint_changed(real_type old_v, real_type new_v) const {
+            return setpoint_differs(old_v, new_v, setpoint_change_tol_);
+        }
+
+    protected:
         std::vector<std::string> names_;
+        real_type setpoint_change_tol_ = _tol_equal_float;
 };
 
 

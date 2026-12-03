@@ -34,6 +34,9 @@ def _aux_shunt_sections(model, net, df_shunt, shunt_kv, bus_df, voltage_levels, 
             g, b = sec["g"].to_numpy(float), sec["b"].to_numpy(float)
         else:
             continue
+        # a conductance or susceptance pypowsybl leaves unset is NaN (a linear shunt's
+        # g_per_section, typically, its total g reading 0): none, as OpenLoadFlow reads it
+        g, b = np.nan_to_num(g), np.nan_to_num(b)
         model.set_shunt_sections(k, int(count[k]), list(g * kv2[sid]), list(-b * kv2[sid]))
     if "voltage_regulation_on" in df_shunt:
         from ._aux_add_trafos import _aux_bus_pu

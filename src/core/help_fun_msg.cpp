@@ -4229,12 +4229,14 @@ const std::string DocLSGrid::deactivate_powerline_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side1 = R"mydelimiter(
-    Reconnect only side 1 of a powerline.
+    Reconnect only side 1 of a powerline. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side2 = R"mydelimiter(
-    Reconnect only side 2 of a powerline.
+    Reconnect only side 2 of a powerline. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
@@ -4251,12 +4253,14 @@ const std::string DocLSGrid::deactivate_trafo_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side1 = R"mydelimiter(
-    Reconnect only side 1 of a transformer.
+    Reconnect only side 1 of a transformer. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side2 = R"mydelimiter(
-    Reconnect only side 2 of a transformer.
+    Reconnect only side 2 of a transformer. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
@@ -4331,7 +4335,8 @@ const std::string DocLSGrid::set_trafo_shift_dependent_rx = R"mydelimiter(
 
 const std::string DocLSGrid::set_gen_regulated_bus = R"mydelimiter(
     Set the grid bus whose voltage a generator regulates ("remote voltage control", see
-    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control).
+    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control,
+    ``-1`` for none, which is what a converter gives a disconnected generator).
 
 )mydelimiter";
 
@@ -6738,6 +6743,31 @@ const std::string DocLSGrid::get_uniform_voltage_start = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_setpoint_change_tol = R"mydelimiter(
+    The smallest change the set-point setters act on (``change_p_load``, ``change_v_gen``,
+    ``change_ratio_trafo``, the weight of ``add_gen_slackbus``, ...). A new value closer than
+    this to the stored one is ignored: it is not written, and nothing is recomputed for it.
+
+    The default (``1e-7``) keeps a caller that sends every set-point at every step, as grid2op
+    does, from rebuilding the solver input on float noise. ``0.`` makes every change count,
+    which is what copying another grid's set-points exactly needs (see
+    :class:`~lightsim2grid.network.GridDelta`). A change from or to ``NaN`` always counts.
+
+    It does not change the thresholds that decide the model (a generator whose active power
+    is below ``1e-7`` is treated as off, for example). Copied with the grid and saved with it.
+
+    Parameters
+    ----------
+    tol: ``float``
+        A finite value, ``>= 0``.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_setpoint_change_tol = R"mydelimiter(
+    Get the value set by :func:`set_setpoint_change_tol` (``1e-7`` by default).
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_hold_frozen_regulators = R"mydelimiter(
     Keep, in the voltage-control group it would join, every generator an outer loop froze at a
     reactive limit and that would regulate a REMOTE bus if released -- flagged with
@@ -7273,6 +7303,9 @@ const std::string DocLSGrid::deactivate_gen = R"mydelimiter(
 const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
     Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`.
 
+    Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
+    and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
+
 )mydelimiter";
 
 const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
@@ -7284,6 +7317,9 @@ const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
 
 const std::string DocLSGrid::reactivate_svc = R"mydelimiter(
     Reconnect SVC ``svc_id``, the opposite of :func:`deactivate_svc`.
+
+    Raises a ``RuntimeError`` for an SVC in ``VOLTAGE`` mode with a bus of its own and no
+    regulated bus (``-1``): give it one first, with :func:`set_svc_regulated_bus`.
 
 )mydelimiter";
 

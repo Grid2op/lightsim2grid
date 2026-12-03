@@ -220,10 +220,12 @@ void SvcContainer::set_regulation_mode(int svc_id, int mode, DualAlgoControl & s
         throw std::runtime_error(exc_.str());
     }
     if(regulation_mode_(svc_id) == mode) return;
-    if((mode == RegulationMode::VOLTAGE) && (regulated_bus_id_(svc_id) == _deactivated_bus_id)){
+    // a disconnected SVC may be in VOLTAGE mode with no regulated bus: a converter gives
+    // that to one disconnected in the source grid, which kept its mode
+    if((mode == RegulationMode::VOLTAGE) && (regulated_bus_id_(svc_id) == _deactivated_bus_id) && status_[svc_id]){
         std::ostringstream exc_;
         exc_ << "SvcContainer::set_regulation_mode: svc " << svc_id
-             << " regulates no bus, it cannot be put in VOLTAGE mode.";
+             << " is connected and regulates no bus, it cannot be put in VOLTAGE mode.";
         throw std::runtime_error(exc_.str());
     }
     regulation_mode_(svc_id) = mode;

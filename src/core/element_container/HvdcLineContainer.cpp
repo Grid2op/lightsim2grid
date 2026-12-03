@@ -349,7 +349,7 @@ void HvdcLineContainer::change_p(int hvdc_id, real_type new_p, DualAlgoControl &
     // off the new set-point. The same set-point written again keeps it.
     if(ac_emulation_frozen_[hvdc_id] &&
        (converters_mode_(hvdc_id) != old_mode ||
-        std::abs(p_setpoint_mw_(hvdc_id) - old_setpoint) > BaseConstants::_tol_equal_float)){
+        setpoint_changed(old_setpoint, p_setpoint_mw_(hvdc_id)))){
         ac_emulation_frozen_[hvdc_id] = false;
     }
 }
@@ -461,7 +461,16 @@ void HvdcLineContainer::set_droop_parameters(int hvdc_id, real_type p0_mw, real_
         throw_hvdc("set_droop_parameters", hvdc_id, "p0_mw and k_mw_per_deg should be finite");
     }
     // MW / degree -> MW / radian, as init
-    const real_type k_mw_per_rad = k_mw_per_deg * BaseConstants::my_180_pi_;
+    set_droop_parameters_rad(hvdc_id, p0_mw, k_mw_per_deg * BaseConstants::my_180_pi_, solver_control);
+}
+
+void HvdcLineContainer::set_droop_parameters_rad(int hvdc_id, real_type p0_mw, real_type k_mw_per_rad,
+                                                 DualAlgoControl & solver_control)
+{
+    _check_in_range(hvdc_id, p0_mw_, "set_droop_parameters_rad");
+    if(!std::isfinite(p0_mw) || !std::isfinite(k_mw_per_rad)){
+        throw_hvdc("set_droop_parameters_rad", hvdc_id, "p0_mw and k_mw_per_rad should be finite");
+    }
     if(p0_mw_(hvdc_id) == p0_mw && k_mw_per_rad_(hvdc_id) == k_mw_per_rad) return;
     p0_mw_(hvdc_id) = p0_mw;
     k_mw_per_rad_(hvdc_id) = k_mw_per_rad;

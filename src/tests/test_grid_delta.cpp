@@ -1,0 +1,313 @@
+// Copyright (c) 2026, RTE (https://www.rte-france.com)
+// See AUTHORS.txt
+// This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0.
+// If a copy of the Mozilla Public License, version 2.0 was not distributed with this file,
+// you can obtain one at http://mozilla.org/MPL/2.0/.
+// SPDX-License-Identifier: MPL-2.0
+// This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
+
+// GridDelta without Python: apply(g1, from_grids(g1, g2)) gives g2, and the refusals. The
+// field-by-field oracle (compare_network_input) is checked from Python, in test_grid_delta.py.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "LSGrid.hpp"
+#include "grid_delta/GridDelta.hpp"
+#include "case_exotic_elements.hpp"
+
+using ls2g::GridDelta;
+using ls2g::LSGrid;
+using ls2g::GridModelBusId;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+// the exotic grid (one busbar per substation: a bus is its substation), with substation ids
+LSGrid make_grid()
+{
+    LSGrid grid = ls2g_test::make_exotic_elements_grid();
+    const int n_sub = grid.get_n_sub();
+    auto one_side = [n_sub](const ls2g::GlobalBusIdVect & bus){
+        const int nb = static_cast<int>(bus.size());
+        ls2g::IntVect res(nb);
+        for(int i = 0; i < nb; ++i) res(i) = bus(i).cast_int() % n_sub;
+        return res;
+    };
+    grid.set_load_to_subid(one_side(grid.get_loads().get_bus_id()));
+    grid.set_gen_to_subid(one_side(grid.get_generators().get_bus_id()));
+    grid.set_sgen_to_subid(one_side(grid.get_static_generators().get_bus_id()));
+    grid.set_storage_to_subid(one_side(grid.get_storages().get_bus_id()));
+    grid.set_shunt_to_subid(one_side(grid.get_shunts().get_bus_id()));
+    grid.set_svc_to_subid(one_side(grid.get_svcs().get_bus_id()));
+    grid.set_line_to_sub1_id(one_side(grid.get_lines().get_bus_id_side_1()));
+    grid.set_line_to_sub2_id(one_side(grid.get_lines().get_bus_id_side_2()));
+    grid.set_trafo_to_sub1_id(one_side(grid.get_trafos().get_bus_id_side_1()));
+    grid.set_trafo_to_sub2_id(one_side(grid.get_trafos().get_bus_id_side_2()));
+    grid.set_dcline_to_sub1_id(one_side(grid.get_dclines().get_bus_id_side_1()));
+    grid.set_dcline_to_sub2_id(one_side(grid.get_dclines().get_bus_id_side_2()));
+    return grid;
+}
+
+// g1 becomes g2 through the delta, and a delta between the two is then empty
+void check_round_trip(const LSGrid & g1, const LSGrid & g2)
+{
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+    CHECK_FALSE(delta.empty());
+    LSGrid g = g1;
+    delta.apply(g);
+    CHECK(GridDelta::from_grids(g, g2).empty());
+    // and the grid's own tolerance is back
+    CHECK(g.get_setpoint_change_tol() == g1.get_setpoint_change_tol());
+}
+
+}  // namespace
+
+TEST_CASE("GridDelta: a grid and its copy differ by nothing", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    const LSGrid g2 = g1;
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+    CHECK(delta.empty());
+    CHECK(delta.nb_entries() == 0);
+    LSGrid g = g1;
+    delta.apply(g);
+    CHECK(GridDelta::from_grids(g, g2).empty());
+}
+
+TEST_CASE("GridDelta: set-points, limits and modes go through", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.change_p_load(0, g2.get_loads()[0].target_p_mw + 1.);
+    g2.change_q_load(3, -2.);
+    g2.change_p_gen_keep_slack(1, 50.);
+    g2.change_v_gen(2, 1.03);
+    g2.set_gen_q_limits(1, -20., 30.);
+    g2.change_ratio_trafo(0, 0.97);
+    g2.change_shift_trafo(1, 0.05);
+    g2.change_p_shunt(0, 0.5);
+    g2.change_v_svc(0, 1.01);
+    g2.set_hvdc_active_power_setpoint(0, 1, 20.);
+    g2.change_v1_dcline(1, 1.02);
+    check_round_trip(g1, g2);
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+    const std::vector<std::string> fields = delta.fields();
+    CHECK(std::find(fields.begin(), fields.end(), "load_p") != fields.end());
+    CHECK(std::find(fields.begin(), fields.end(), "gen_v") != fields.end());
+    CHECK(std::find(fields.begin(), fields.end(), "trafo_ratio") != fields.end());
+}
+
+TEST_CASE("GridDelta: a change below the grid's set-point tolerance is applied exactly", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.set_setpoint_change_tol(0.);
+    const ls2g::real_type p = g2.get_loads()[0].target_p_mw;
+    g2.change_p_load(0, std::nextafter(p, 1e9));
+    g2.set_setpoint_change_tol(g1.get_setpoint_change_tol());
+    check_round_trip(g1, g2);
+}
+
+TEST_CASE("GridDelta: statuses, and the set-points of a disconnected element", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.deactivate_load(1);
+    g2.change_p_load(1, 7.);           // a disconnected element's set-point is part of it
+    g2.deactivate_gen(3);
+    g2.change_v_gen(3, 1.04);
+    g2.deactivate_powerline(2);
+    g2.deactivate_trafo_side2(0);
+    g2.deactivate_dcline_side1(0);     // which disables its angle droop, if any
+    check_round_trip(g1, g2);
+
+    // and back
+    check_round_trip(g2, g1);
+}
+
+TEST_CASE("GridDelta: a reconnection after apply finds the set-points of g2", "[grid_delta]")
+{
+    LSGrid g1 = make_grid();
+    g1.deactivate_load(1);
+    LSGrid g2 = g1;
+    g2.change_p_load(1, 7.);
+    LSGrid g = g1;
+    GridDelta::from_grids(g1, g2).apply(g);
+    g.reactivate_load(1);
+    g2.reactivate_load(1);
+    CHECK(GridDelta::from_grids(g, g2).empty());
+    CHECK(g.get_loads()[1].target_p_mw == 7.);
+}
+
+TEST_CASE("GridDelta: the slack", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.add_gen_slackbus(1, 0.4);
+    g2.add_gen_slackbus(0, 2.);
+    check_round_trip(g1, g2);
+    check_round_trip(g2, g1);
+}
+
+TEST_CASE("GridDelta: grid-held vectors, empty in g1", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    REQUIRE(g1.get_gen_reactive_range_max().size() == 0);
+    LSGrid g2 = g1;
+    ls2g::RealVect range = ls2g::RealVect::Constant(static_cast<Eigen::Index>(g2.get_generators().nb()),
+                                                   std::numeric_limits<ls2g::real_type>::quiet_NaN());
+    range(2) = 40.;
+    g2.set_gen_reactive_range_max(range);
+    check_round_trip(g1, g2);
+    // and the way back gives the empty vector again
+    LSGrid g = g2;
+    GridDelta::from_grids(g2, g1).apply(g);
+    CHECK(g.get_gen_reactive_range_max().size() == 0);
+}
+
+TEST_CASE("GridDelta: names", "[grid_delta]")
+{
+    LSGrid g1 = make_grid();
+    std::vector<std::string> names;
+    for(std::size_t i = 0; i < g1.get_loads().nb(); ++i) names.push_back("load_" + std::to_string(i));
+    g1.set_load_names(names);
+    LSGrid g2 = g1;
+    g2.change_p_load(2, 3.);
+
+    SECTION("stored and checked"){
+        const GridDelta delta = GridDelta::from_grids(g1, g2, 1e-8, true);
+        CHECK(delta.has_names());
+        LSGrid g = g1;
+        delta.apply(g, true);
+        CHECK(GridDelta::from_grids(g, g2).empty());
+    }
+    SECTION("a wrong name"){
+        const GridDelta delta = GridDelta::from_grids(g1, g2, 1e-8, true);
+        LSGrid g = g1;
+        names[2] = "another";
+        g.set_load_names(names);
+        CHECK_THROWS_WITH(delta.apply(g, true), ContainsSubstring("named 'load_2'"));
+        // nothing written
+        CHECK(g.get_loads()[2].target_p_mw == g1.get_loads()[2].target_p_mw);
+        // without the check, the ids are what counts
+        delta.apply(g);
+        CHECK(g.get_loads()[2].target_p_mw == 3.);
+    }
+    SECTION("names_robust without names"){
+        const GridDelta delta = GridDelta::from_grids(g1, g2);
+        LSGrid g = g1;
+        CHECK_THROWS_WITH(delta.apply(g, true), ContainsSubstring("store_names"));
+    }
+    SECTION("store_names on an element without one"){
+        LSGrid g3 = g1;
+        g3.change_p_gen_keep_slack(1, 12.);
+        CHECK_THROWS_WITH(GridDelta::from_grids(g1, g3, 1e-8, true), ContainsSubstring("has no name"));
+    }
+}
+
+TEST_CASE("GridDelta: the refusals", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+
+    SECTION("a grid without substation ids"){
+        const LSGrid raw = ls2g_test::make_exotic_elements_grid();
+        CHECK_THROWS_WITH(GridDelta::from_grids(raw, raw), ContainsSubstring("no substation id"));
+    }
+    SECTION("a different structure"){
+        LSGrid g2 = g1;
+        const auto line = g2.get_lines()[0];
+        g2.update_one_powerline_parameters(0, line.r_pu * 1.5, line.x_pu, line.h1_pu, line.h2_pu);
+        CHECK_THROWS_WITH(GridDelta::from_grids(g1, g2), ContainsSubstring("structure of line 0"));
+        // within the tolerance, the same structure
+        CHECK_NOTHROW(GridDelta::from_grids(g1, g2, 1.));
+    }
+    SECTION("applied to a grid with other elements"){
+        LSGrid g2 = g1;
+        g2.change_p_load(0, 1.);
+        const GridDelta delta = GridDelta::from_grids(g1, g2);
+        LSGrid other = g1;
+        ls2g::RealVect p = ls2g::RealVect::Constant(1, 1.), q = ls2g::RealVect::Constant(1, 0.);
+        Eigen::VectorXi bus = Eigen::VectorXi::Constant(1, 0);
+        other.init_loads(p, q, bus);
+        CHECK_THROWS_WITH(delta.apply(other), ContainsSubstring("the grid has 1 load"));
+    }
+    SECTION("different line-status flags"){
+        LSGrid g2 = g1;
+        g2.set_synch_status_both_side(!g1.get_synch_status_both_side());
+        const GridDelta delta = GridDelta::from_grids(g1, g2);
+        LSGrid g = g1;
+        CHECK_THROWS_WITH(delta.apply(g), ContainsSubstring("not supported yet"));
+    }
+    SECTION("a target whose flags are not g1's"){
+        LSGrid g2 = g1;
+        g2.change_p_load(0, 1.);
+        const GridDelta delta = GridDelta::from_grids(g1, g2);
+        LSGrid g = g1;
+        g.set_ignore_status_global(!g1.get_ignore_status_global());
+        CHECK_THROWS_WITH(delta.apply(g), ContainsSubstring("line-status flags"));
+    }
+}
+
+TEST_CASE("GridDelta: switches, as a filter", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.change_p_load(0, 11.);
+    g2.change_q_load(0, 3.);
+    g2.change_v_gen(2, 1.03);
+    g2.deactivate_powerline(2);
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+
+    SECTION("one field off"){
+        LSGrid g = g1;
+        delta.filtered({{"load_p", false}}).apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_loads()[0].target_q_mvar == 3.);
+        CHECK(g.get_generators()[2].target_vm_pu == 1.03);
+        CHECK_FALSE(g.get_lines()[2].connected_global);
+    }
+    SECTION("a group off"){
+        LSGrid g = g1;
+        const GridDelta part = delta.filtered({{"injections", false}});
+        part.apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_generators()[2].target_vm_pu == g1.get_generators()[2].target_vm_pu);
+        CHECK_FALSE(g.get_lines()[2].connected_global);
+        const std::vector<std::string> fields = part.fields();
+        CHECK(std::find(fields.begin(), fields.end(), "line_status") != fields.end());
+        CHECK(std::find(fields.begin(), fields.end(), "load_p") == fields.end());
+    }
+    SECTION("a field's own switch over its kind's"){
+        LSGrid g = g1;
+        delta.filtered({{"load", false}, {"load_q", true}}).apply(g);
+        CHECK(g.get_loads()[0].target_p_mw == g1.get_loads()[0].target_p_mw);
+        CHECK(g.get_loads()[0].target_q_mvar == 3.);
+    }
+    SECTION("between two groups, false wins"){
+        // gen_v is an injection only: no conflict, kept off
+        const GridDelta part = delta.filtered({{"injections", false}, {"status", true}});
+        const std::vector<std::string> fields = part.fields();
+        CHECK(std::find(fields.begin(), fields.end(), "gen_v") == fields.end());
+    }
+    SECTION("everything on: the same delta"){
+        CHECK(delta.filtered({}) == delta);
+        CHECK(delta.filtered({{"topology", true}, {"load", true}}) == delta);
+    }
+    SECTION("an unknown switch"){
+        CHECK_THROWS_WITH(delta.filtered({{"load_x", false}}), ContainsSubstring("unknown switch"));
+    }
+    SECTION("the switch names"){
+        const std::vector<std::string> names = GridDelta::switch_names();
+        for(const char * name : {"load_p", "gen", "topology", "status", "injections", "slack", "limits"}){
+            CHECK(std::find(names.begin(), names.end(), name) != names.end());
+        }
+        CHECK(GridDelta::switch_fields("line").size() == 7);
+    }
+}

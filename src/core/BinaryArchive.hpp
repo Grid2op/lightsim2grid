@@ -141,7 +141,12 @@ namespace ls2g {
 //     set_hold_frozen_regulators, set_dc_distribute_slack_on_can_participate,
 //     set_reactive_dispatch_olf), the reference slack bus, OpenLoadFlow's reactive ranges and
 //     raw target Q, and the generators' capability curves. Appended.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 22;
+// v23: LSGrid::StateRes carries the grid-level real settings (see
+//     LSGrid::set_setpoint_change_tol). Appended. A file of format 22 still loads: its
+//     LSGrid state is this one without the last field (see LSGrid::read_binary_state), and
+//     every other type has the same layout in both. Introduces the GridDelta type
+//     (GridDelta::StateRes), which no file of format 22 holds.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 23;
 
 class LS2G_API BinaryArchive
 {
@@ -210,6 +215,11 @@ class LS2G_API BinaryArchive
         void check_header(const std::string & type_tag,
                           const std::string & v_major, const std::string & v_medium, const std::string & v_minor);
 
+        // Read mode: the binary format of the file, known once check_header() passed, for a
+        // type whose state reads an older layout (see archive_detail::BinaryStateReader).
+        // Write mode: BINARY_FORMAT_VERSION.
+        std::uint32_t file_format() const { return file_format_; }
+
         // Read mode only: throws std::runtime_error if the whole file has
         // not been consumed (trailing bytes = corrupted / wrong file).
         void check_fully_consumed();
@@ -270,6 +280,7 @@ class LS2G_API BinaryArchive
         std::string tmp_path_;         // write mode, atomic: temporary file actually written
         bool committed_;               // write mode: commit() completed
         std::uint64_t file_size_;      // read mode: total size of the file
+        std::uint32_t file_format_ = BINARY_FORMAT_VERSION;  // see file_format()
 };
 
 namespace archive_detail {
@@ -440,6 +451,38 @@ void archive_read_value(BinaryArchive & ar, T & v) {
     archive_detail::ValueArchiver<typename std::decay<T>::type>::read(ar, v);
 }
 
+namespace archive_detail {
+
+template<typename Tuple, std::size_t... Is>
+void read_tuple_prefix_impl(BinaryArchive & ar, Tuple & t, std::index_sequence<Is...>) {
+    int dummy[] = { 0, (archive_read_value(ar, std::get<Is>(t)), 0)... };
+    (void)dummy;
+}
+
+// ---- optional per-class reader of the state, for a class that still reads an older
+// binary format (see BinaryArchive::file_format). Detected like BinaryLoadFixup: a class
+// opting in declares
+//     static void read_binary_state(BinaryArchive & ar, StateRes & state);
+template<typename T, typename = void>
+struct BinaryStateReader {
+    static void read(BinaryArchive & ar, typename T::StateRes & state) { archive_read_value(ar, state); }
+};
+template<typename T>
+struct BinaryStateReader<T, void_t<decltype(T::read_binary_state(std::declval<BinaryArchive &>(),
+                                                                  std::declval<typename T::StateRes &>()))> > {
+    static void read(BinaryArchive & ar, typename T::StateRes & state) { T::read_binary_state(ar, state); }
+};
+
+}  // namespace archive_detail
+
+// Reads the first N fields of a tuple state, leaving the others as they are: the state of
+// an older format, which only lacked the fields appended since.
+template<std::size_t N, typename Tuple>
+void archive_read_tuple_prefix(BinaryArchive & ar, Tuple & t) {
+    static_assert(N <= std::tuple_size<Tuple>::value, "archive_read_tuple_prefix: N too large");
+    archive_detail::read_tuple_prefix_impl(ar, t, std::make_index_sequence<N>{});
+}
+
 // Top-level helpers reused by every serializable class's save_binary()/
 // load_binary() (LSGrid + every element container with its own StateRes) --
 // the single shared implementation the per-class methods delegate to, so
@@ -468,7 +511,7 @@ T load_binary_generic_with(const std::string & path,
     BinaryArchive ar(path, BinaryArchive::Mode::Read);
     ar.check_header(T::binary_type_tag(), v_major, v_medium, v_minor);
     typename T::StateRes state{};
-    archive_read_value(ar, state);
+    archive_detail::BinaryStateReader<T>::read(ar, state);
     ar.check_fully_consumed();
     archive_detail::BinaryLoadFixup<T>::apply(state);
     T res{};

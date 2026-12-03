@@ -55,9 +55,17 @@
 
 namespace ls2g {
 
+class BinaryArchive;  // see LSGrid::read_binary_state
+struct GridDeltaAccess;  // see grid_delta/GridDelta.cpp
+
 //TODO implement a BFS check to make sure the Ymatrix is "connected" [one single component]
 class LS2G_API LSGrid final
 {
+    // GridDelta::apply writes a few fields LSGrid has no public setter for in the form it
+    // needs (a shunt's fewest sections, a disconnected station's voltage set-point, the angle
+    // droop in MW per radian, kept exactly)
+    friend struct GridDeltaAccess;
+
     public:
         using IntVectRowMaj = Eigen::Array<int, Eigen::Dynamic, Eigen::RowMajor>;
 
@@ -139,6 +147,9 @@ class LS2G_API LSGrid final
                 std::vector<int>,
                 std::vector<double>,
                 std::vector<double>,
+                std::vector<double>,
+                // the grid-level real settings (appended in binary format 23, empty in a file of
+                // format 22 and read as the defaults): setpoint_change_tol
                 std::vector<double>
                 >;
 
@@ -183,6 +194,7 @@ class LS2G_API LSGrid final
         static const std::size_t GEN_CURVE_P_ID = 35;
         static const std::size_t GEN_CURVE_MIN_Q_ID = 36;
         static const std::size_t GEN_CURVE_MAX_Q_ID = 37;
+        static const std::size_t GRID_REAL_SETTINGS_ID = 38;
 
         LSGrid():
           timer_last_ac_pf_(0.),
@@ -193,6 +205,7 @@ class LS2G_API LSGrid final
           keep_vinit_group_controlled_(false),
           uniform_voltage_start_(false),
           hold_frozen_regulators_(false),
+          setpoint_change_tol_(BaseConstants::_tol_equal_float),
           sn_mva_(1.0),
           max_nb_bus_per_sub_(2){
             _algo.change_algorithm(AlgorithmType::NR_SparseLU);
@@ -652,6 +665,23 @@ class LS2G_API LSGrid final
         void set_uniform_voltage_start(bool uniform) noexcept {uniform_voltage_start_ = uniform;}
         [[nodiscard]] bool get_uniform_voltage_start() const noexcept {return uniform_voltage_start_;}
 
+        /**
+         * The smallest change a set-point setter acts on (`change_p_load`, `change_v_gen`,
+         * `change_ratio_trafo`, `add_gen_slackbus`'s weight, ...): a new value closer than
+         * this to the stored one is not written, and raises no AlgoControl flag. The default,
+         * BaseConstants::_tol_equal_float, keeps a caller that sends every set-point at every
+         * step (grid2op) from rebuilding the solver input on float noise; 0 makes every
+         * change count, which an exact copy of another grid's set-points needs (GridDelta).
+         * A change from or to NaN always counts.
+         *
+         * Only "has this value changed" reads it: the thresholds that decide the model ("is
+         * this p zero", "is this weight zero") and the consistency checks keep
+         * _tol_equal_float. Copied with the grid, part of `get_state` / the binary format.
+         * Throws on a negative or non-finite value.
+         */
+        void set_setpoint_change_tol(real_type tol);
+        [[nodiscard]] real_type get_setpoint_change_tol() const noexcept {return setpoint_change_tol_;}
+
 
         /**
          * Keep, in the voltage-control group it would join, every generator an outer
@@ -733,6 +763,10 @@ class LS2G_API LSGrid final
                                        const Eigen::Ref<const RealVect> & p_mw,
                                        const Eigen::Ref<const RealVect> & min_q_mvar,
                                        const Eigen::Ref<const RealVect> & max_q_mvar);
+        /// per generator, the points of its curve sorted by p (p, min q, max q), empty without one
+        [[nodiscard]] const std::vector<std::vector<std::array<real_type, 3> > > & get_gen_capability_curves() const {
+            return gen_curves_;
+        }
         /// a generator's reactive limits at `p_mw` (MVar) from its curve; false without one
         bool gen_limits_at(int gen_id, real_type p_mw, real_type & min_q, real_type & max_q) const;
         /// their derivatives with respect to `p_mw` there (MVar per MW), on the same segment;
@@ -1261,6 +1295,17 @@ class LS2G_API LSGrid final
         void check_grid() const;
 
     private:
+        // A generator, or an SVC, that regulates the voltage and has no regulated bus (-1,
+        // which the regulated-bus setters accept) cannot be reconnected as it is: it would
+        // regulate nothing, which only the next powerflow would say. Throws, naming the
+        // setter to call first. An id out of range is left to the reconnection itself.
+        //
+        // Not for an element with no bus of its own either, the state a converter gives one
+        // disconnected in its source grid: it is reconnected, then given a bus (the order
+        // LightSimBackend and TopoAction use), and change_bus makes its regulated bus follow.
+        void _check_gen_regulates_a_bus(int gen_id, const char * fun_name) const;
+        void _check_svc_regulates_a_bus(int svc_id, const char * fun_name) const;
+
         // Re-select, by registry name, the algorithm a grid was saved with.
         // Throws a message naming the missing solver (and how to get it) when it
         // is not registered here -- typically a plugin that has not been loaded,
@@ -1282,6 +1327,9 @@ class LS2G_API LSGrid final
         // set_state() does not reject a cross-version load that the binary
         // format number allows
         static void fixup_binary_state(LSGrid::StateRes & state);
+        // reads a file of binary format 22 too: its state lacks the last field (the grid real
+        // settings), which stays empty and set_state reads as the defaults
+        static void read_binary_state(BinaryArchive & ar, LSGrid::StateRes & state);
 
         // algo config (scaling/refactor policy params) — also part of StateRes,
         // see LSGrid::get_state()/set_state()
@@ -1799,6 +1847,12 @@ class LS2G_API LSGrid final
         void deactivate_powerline_side2(int powerline_id) { powerlines_.deactivate_side_2(powerline_id, algo_controler_, substations_); }
         void reactivate_powerline_side1(int powerline_id) { powerlines_.reactivate_side_1(powerline_id, algo_controler_, substations_); }
         void reactivate_powerline_side2(int powerline_id) { powerlines_.reactivate_side_2(powerline_id, algo_controler_, substations_); }
+        // the same, the end ALONE: the other side stays as it is whatever
+        // synch_status_both_side says (see TwoSidesContainer::deactivate_side_1_alone)
+        void deactivate_powerline_side1_alone(int powerline_id) { powerlines_.deactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
+        void deactivate_powerline_side2_alone(int powerline_id) { powerlines_.deactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
+        void reactivate_powerline_side1_alone(int powerline_id) { powerlines_.reactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
+        void reactivate_powerline_side2_alone(int powerline_id) { powerlines_.reactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
 
         /**
          * Change the bus on the "side 1" of the powerline powerline_id.
@@ -1843,6 +1897,11 @@ class LS2G_API LSGrid final
         void deactivate_trafo_side2(int trafo_id) { trafos_.deactivate_side_2(trafo_id, algo_controler_, substations_); }
         void reactivate_trafo_side1(int trafo_id) { trafos_.reactivate_side_1(trafo_id, algo_controler_, substations_); }
         void reactivate_trafo_side2(int trafo_id) { trafos_.reactivate_side_2(trafo_id, algo_controler_, substations_); }
+        // the same, the end ALONE (see deactivate_powerline_side1_alone)
+        void deactivate_trafo_side1_alone(int trafo_id) { trafos_.deactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
+        void deactivate_trafo_side2_alone(int trafo_id) { trafos_.deactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
+        void reactivate_trafo_side1_alone(int trafo_id) { trafos_.reactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
+        void reactivate_trafo_side2_alone(int trafo_id) { trafos_.reactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
 
         /**
          * Change the bus on the "side 1" of the trafo trafo_id.
@@ -2007,13 +2066,17 @@ class LS2G_API LSGrid final
         // goes back into it when its set-point moves off that limit, reconnected or not
         // (SlackParticipation::rejoin_if_able; update_topo does the same). A disconnected
         // slack unit never left the slack: it takes its share again on its own.
+        // Refused for a generator that regulates the voltage, has a bus of its own and no
+        // regulated bus (-1, which set_gen_regulated_bus accepts): see _check_gen_regulates_a_bus.
         void reactivate_gen(int gen_id) {
+            _check_gen_regulates_a_bus(gen_id, "reactivate_gen");
             generators_.reactivate(gen_id, algo_controler_, substations_);
             generators_.rejoin_slackbus_if_able(gen_id, algo_controler_);
         }
         // reactivate_gen without its second half: the generator is back as deactivate_gen
         // found it, in the slack or out of it. For a caller undoing a deactivation of its own.
         void reactivate_gen_keep_slack(int gen_id) {
+            _check_gen_regulates_a_bus(gen_id, "reactivate_gen_keep_slack");
             generators_.reactivate(gen_id, algo_controler_, substations_);
         }
 
@@ -2044,7 +2107,12 @@ class LS2G_API LSGrid final
 
         //static var compensator (SVC)
         void deactivate_svc(int svc_id) {svcs_.deactivate(svc_id, algo_controler_, substations_); }
-        void reactivate_svc(int svc_id) {svcs_.reactivate(svc_id, algo_controler_, substations_); }
+        // refused for an SVC in VOLTAGE mode with a bus of its own and no regulated bus (see
+        // _check_svc_regulates_a_bus)
+        void reactivate_svc(int svc_id) {
+            _check_svc_regulates_a_bus(svc_id, "reactivate_svc");
+            svcs_.reactivate(svc_id, algo_controler_, substations_);
+        }
         void change_bus_svc(int svc_id, GridModelBusId new_gridmodel_bus_id) {
             svcs_.change_bus(svc_id, new_gridmodel_bus_id, algo_controler_, substations_);
         }
@@ -2110,6 +2178,10 @@ class LS2G_API LSGrid final
         void change_bus_sgen_python(int sgen_id, int new_gridmodel_bus_id) {
             change_bus_sgen(sgen_id, GridModelBusId(new_gridmodel_bus_id));
         }
+        /// its active and reactive limits (MW, MVar), what init_sgens took; nothing a powerflow reads
+        void set_sgen_limits(int sgen_id, real_type min_p_mw, real_type max_p_mw, real_type min_q_mvar, real_type max_q_mvar) {
+            sgens_.set_limits(sgen_id, min_p_mw, max_p_mw, min_q_mvar, max_q_mvar);
+        }
         void change_p_sgen(int sgen_id, real_type new_p) {sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_); }
         void change_q_sgen(int sgen_id, real_type new_q) {sgens_.change_q_nothrow(sgen_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_sgen(int sgen_id) const {return sgens_.get_bus(sgen_id).cast_int();}
@@ -2161,6 +2233,9 @@ class LS2G_API LSGrid final
             hvdc_lines_.deactivate_side_2(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);
         }
+        // reconnect one converter station; the angle droop a disconnection disabled stays off
+        void reactivate_dcline_side1(int dcline_id) {hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_); }
+        void reactivate_dcline_side2(int dcline_id) {hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_); }
         void change_p_dcline(int dcline_id, real_type new_p) {hvdc_lines_.change_p(dcline_id, new_p, algo_controler_); }
         void change_v1_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_1(dcline_id, new_v_pu, algo_controler_); }
         void change_v2_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_2(dcline_id, new_v_pu, algo_controler_); }
@@ -2254,14 +2329,16 @@ class LS2G_API LSGrid final
         /**
          * Set the grid bus whose voltage generator `gen_id` regulates (remote
          * voltage control). `bus_id` == the generator's own bus restores ordinary
-         * local PV control.
+         * local PV control, -1 regulates no bus (what a converter gives a disconnected
+         * generator; a connected one regulating no bus sets no voltage).
          */
         void set_gen_regulated_bus(int gen_id, int bus_id) {
             // bus_id is stored verbatim and later dereferenced during solve, so reject
             // an out-of-range bus here (gen_id is validated inside set_regulated_bus).
-            if(bus_id < 0 || bus_id >= static_cast<int>(total_bus())){
+            // -1 is never dereferenced: every reader skips it, as check_grid accepts it.
+            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
                 std::ostringstream exc_;
-                exc_ << "LSGrid::set_gen_regulated_bus: regulated bus id should be >= 0 and < ";
+                exc_ << "LSGrid::set_gen_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
                 exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
                 throw std::out_of_range(exc_.str());
             }
@@ -2271,6 +2348,30 @@ class LS2G_API LSGrid final
          * Set the reactive sharing key of generator `gen_id` (NaN, 0 or a negative
          * value: no key). See GeneratorContainer::set_reactive_key.
          */
+        /**
+         * The grid bus whose voltage SVC `svc_id` regulates in VOLTAGE mode (remote voltage
+         * control); its own bus for local control, -1 for none (refused for a connected SVC
+         * in VOLTAGE mode, see SvcContainer::set_regulation_mode).
+         */
+        void set_svc_regulated_bus(int svc_id, int bus_id) {
+            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
+                std::ostringstream exc_;
+                exc_ << "LSGrid::set_svc_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
+                exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
+                throw std::out_of_range(exc_.str());
+            }
+            if(bus_id == GenericContainer::_deactivated_bus_id && svcs_.get_status(svc_id)
+               && svcs_.get_regulation_mode(svc_id) == SvcContainer::RegulationMode::VOLTAGE){
+                std::ostringstream exc_;
+                exc_ << "LSGrid::set_svc_regulated_bus: svc " << svc_id << " is connected and in VOLTAGE mode, "
+                     << "it cannot regulate no bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            // an SVC in VOLTAGE mode is always the controller of a group, at its regulated
+            // bus: the plan is retired with the pv/pq split, by set_regulated_bus, when
+            // the bus moves for a connected SVC in that mode. Nothing reads it otherwise.
+            svcs_.set_regulated_bus(svc_id, bus_id, algo_controler_);
+        }
         void set_gen_reactive_key(int gen_id, real_type key) {
             generators_.set_reactive_key(gen_id, key, algo_controler_);
         }
@@ -3855,6 +3956,7 @@ class LS2G_API LSGrid final
         bool keep_vinit_group_controlled_;  // see set_keep_vinit_at_group_controlled_buses
         bool uniform_voltage_start_;  // see set_uniform_voltage_start
         bool hold_frozen_regulators_;  // see set_hold_frozen_regulators
+        real_type setpoint_change_tol_;  // see set_setpoint_change_tol (also held by every container)
         real_type sn_mva_;
         // An init_* / init_bus was called since the last successful check_grid() (see
         // check_grid_if_just_init). Mutable: check_grid() is const and clears it.

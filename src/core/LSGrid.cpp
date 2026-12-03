@@ -40,6 +40,7 @@ LSGrid::LSGrid(const LSGrid & other)
     init_vm_pu_ = other.init_vm_pu_;
     keep_vinit_group_controlled_ = other.keep_vinit_group_controlled_;
     uniform_voltage_start_ = other.uniform_voltage_start_;
+    setpoint_change_tol_ = other.setpoint_change_tol_;  // the containers copied below hold it too
     hold_frozen_regulators_ = other.hold_frozen_regulators_;
     sn_mva_ = other.sn_mva_;
     _has_just_been_init = other._has_just_been_init;
@@ -317,7 +318,8 @@ LSGrid::StateRes LSGrid::get_state() const
                             curve_gen_id,
                             curve_p,
                             curve_min_q,
-                            curve_max_q
+                            curve_max_q,
+                            std::vector<double>{static_cast<double>(setpoint_change_tol_)}
                             );
     return res;
 };
@@ -532,6 +534,18 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
                                       to_eigen(std::get<GEN_CURVE_MIN_Q_ID>(my_state)),
                                       to_eigen(std::get<GEN_CURVE_MAX_Q_ID>(my_state)));
         }
+    }
+
+    // the grid-level real settings, once the containers they are pushed to are restored
+    {
+        const std::vector<double> & settings = std::get<GRID_REAL_SETTINGS_ID>(my_state);
+        // empty: read from a file of binary format 22, written before they existed
+        if (settings.size() > 1) {
+            throw std::runtime_error("LSGrid::set_state: the serialized grid real settings are inconsistent "
+                                     "(expected the set-point change tolerance, or nothing).");
+        }
+        set_setpoint_change_tol(settings.empty() ? BaseConstants::_tol_equal_float
+                                                 : static_cast<real_type>(settings[0]));
     }
 
     // Now that every container has been restored, validate the whole grid: a
@@ -796,6 +810,25 @@ void LSGrid::save_binary(const std::string & path, bool atomic) const {
 
 LSGrid LSGrid::load_binary(const std::string & path) {
     return ls2g::load_binary_generic<LSGrid>(path, VERSION_MAJOR, VERSION_MEDIUM, VERSION_MINOR);
+}
+
+void LSGrid::set_setpoint_change_tol(real_type tol)
+{
+    if(!std::isfinite(tol) || tol < 0.){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_setpoint_change_tol: the tolerance must be finite and >= 0, found " << tol << ".";
+        throw std::runtime_error(exc_.str());
+    }
+    setpoint_change_tol_ = tol;
+    for(GenericContainer * container : _all_containers()) container->set_setpoint_change_tol(tol);
+}
+
+void LSGrid::read_binary_state(BinaryArchive & ar, LSGrid::StateRes & state) {
+    if (ar.file_format() == 22) {
+        archive_read_tuple_prefix<GRID_REAL_SETTINGS_ID>(ar, state);
+        return;
+    }
+    archive_read_value(ar, state);
 }
 
 void LSGrid::fixup_binary_state(LSGrid::StateRes & state) {
@@ -3433,6 +3466,31 @@ Eigen::SparseMatrix<real_type> LSGrid::get_Bf(){
     }
     Eigen::SparseMatrix<real_type> Bf_solver = get_Bf_solver();
     return _relabel_matrix(Bf_solver, dc_cache_.id_solver_to_me, false);
+}
+
+void LSGrid::_check_gen_regulates_a_bus(int gen_id, const char * fun_name) const
+{
+    if(gen_id < 0 || gen_id >= static_cast<int>(generators_.nb())) return;
+    if(!generators_.get_voltage_regulator_on(gen_id)) return;
+    if(generators_.get_regulated_bus_id(gen_id) != GenericContainer::_deactivated_bus_id) return;
+    // no bus of its own either: the change_bus that must follow gives it both (see the header)
+    if(generators_.get_bus_id()(gen_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": generator " << gen_id << " regulates the voltage and has no regulated bus. "
+         << "Call set_gen_regulated_bus(" << gen_id << ", gridmodel_bus_id) before reactivating the generator.";
+    throw std::runtime_error(exc_.str());
+}
+
+void LSGrid::_check_svc_regulates_a_bus(int svc_id, const char * fun_name) const
+{
+    if(svc_id < 0 || svc_id >= static_cast<int>(svcs_.nb())) return;
+    if(svcs_.get_regulation_mode(svc_id) != SvcContainer::RegulationMode::VOLTAGE) return;
+    if(svcs_.get_regulated_bus_id(svc_id) != GenericContainer::_deactivated_bus_id) return;
+    if(svcs_.get_bus_id()(svc_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": svc " << svc_id << " is in VOLTAGE mode and has no regulated bus. "
+         << "Call set_svc_regulated_bus(" << svc_id << ", gridmodel_bus_id) before reactivating the SVC.";
+    throw std::runtime_error(exc_.str());
 }
 
 void LSGrid::add_gen_slackbus(int gen_id, real_type weight){

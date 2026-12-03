@@ -38,12 +38,18 @@ GEN_ON_LEAF = 3   # on bus 7, off
 TRAFO_BEHIND = 3  # buses 6-7: bus 7 is behind it, alone
 LOCAL_GEN = 1     # a generator regulating its own bus
 SVC = 0           # with a standby automaton, on bus 7: what the batch does not support
+CHARGING_LINE = 3  # a line with a shunt admittance: half-open is not the same as out
+MESHED_TRAFO = 0   # buses 3-6: nothing behind it, and no generator holding the voltage at either end
 
 
-def _grid():
+def _grid(trafo_i0_percent=0.):
+    """`trafo_i0_percent`: a magnetizing current for every transformer, without which a
+    half-open transformer is the same as one that is out"""
+    net = pn.case14()
+    net.trafo["i0_percent"] = trafo_i0_percent
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore")
-        grid = init_from_pandapower(pn.case14())
+        grid = init_from_pandapower(net)
     grid.deactivate_gen(GEN_ON_LEAF)
     grid.init_svcs([2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
                    np.array([7], dtype=np.int32), np.array([7], dtype=np.int32))
@@ -222,11 +228,19 @@ class TestBatchUnsupportedFallback(unittest.TestCase):
                 ref.deactivate_powerline(int(br))
             else:
                 ref.deactivate_trafo(int(br - self.n_line))
+        # one end alone: with synch_status_both_side the setter would open the other end too
+        ref.set_synch_status_both_side(False)
         for br in side1:
             if br < self.n_line:
                 ref.deactivate_powerline_side1(int(br))
             else:
                 ref.deactivate_trafo_side1(int(br - self.n_line))
+        for br in side2:
+            if br < self.n_line:
+                ref.deactivate_powerline_side2(int(br))
+            else:
+                ref.deactivate_trafo_side2(int(br - self.n_line))
+        ref.set_synch_status_both_side(grid.get_synch_status_both_side())
         for g in gens:
             ref.deactivate_gen(int(g))
         for s in shunts:
@@ -436,6 +450,78 @@ class TestBatchUnsupportedFallback(unittest.TestCase):
             np.testing.assert_allclose(voltages[row], alone[0], atol=1e-9, rtol=0.)
         # the line stays half-open on the source grid, too
         self.assertFalse(grid.get_dclines()[0].connected1)
+
+    def test_a_one_end_contingency_leaves_the_other_end_closed(self):
+        """PR #327: a contingency opening one end of a branch, once in the fallback, was applied
+        with the per-end setters of the grid, which follow ``synch_status_both_side`` (on by
+        default): the whole branch was tripped, where the batch solves the same contingency with
+        the branch half-open.
+
+        Checks the fallback row against the one-off solve of the half-open branch, for each end,
+        on a line and a transformer whose two states do not give the same voltages."""
+        grid = _grid(trafo_i0_percent=0.05)
+        self.assertTrue(grid.get_synch_status_both_side())
+        for branch in (CHARGING_LINE, self.n_line + MESHED_TRAFO):
+            for kwarg, col in (("branch_ids_side1", 4), ("branch_ids_side2", 5)):
+                with self.subTest(branch=branch, end=kwarg):
+                    ca = ContingencyAnalysisCPP(grid)
+                    ca.compute_limit_violations = True
+                    ca.batch_unsupported_fallback = True
+                    ca.add_contingency(svc_ids=[SVC], **{kwarg: [branch]})
+                    ca.compute(1.0 * self.v0, MAX_IT, TOL)
+                    cont = ca.my_contingencies()[0]
+                    self.assertEqual(list(cont[col]), [branch])
+                    self.assertTrue(ca.get_batch_unsupported_reasons()[0])
+                    self.assertTrue(ca.converged()[0])
+                    _, V_half_open = self._reference(grid, cont)
+                    self.assertGreater(V_half_open.shape[0], 0)
+                    # the test tells the two apart: the branch fully out is another solution
+                    _, V_out = self._reference(grid, ([branch],) + tuple(cont[1:4]) + ([], []) + tuple(cont[6:]))
+                    self.assertGreater(V_out.shape[0], 0)
+                    self.assertGreater(np.abs(V_half_open - V_out).max(), 1e-7)
+                    np.testing.assert_allclose(ca.get_voltages()[0], V_half_open, atol=1e-9, rtol=0.)
+        # the source grid kept its branches whole
+        self.assertTrue(all(br.connected1 and br.connected2 for br in list(grid.get_lines()) + list(grid.get_trafos())))
+
+    def test_undoing_a_half_open_branch_keeps_its_open_end_open(self):
+        """PR #327: the fallback undoes each row on a grid copy shared with the next rows. A branch
+        that was half-open in the base case, tripped by a row, was put back with the per-end
+        setters, which follow ``synch_status_both_side``: it came back whole, or fully open, and
+        the rows after it were solved on another grid.
+
+        Checks that a row solved after the one tripping the half-open branch gives what it gives
+        alone, for each end and with a line then a transformer."""
+        for branch in (CHARGING_LINE, self.n_line + MESHED_TRAFO):
+            for end in (1, 2):
+                with self.subTest(branch=branch, end=end):
+                    grid = _grid(trafo_i0_percent=0.05)
+                    is_line = branch < self.n_line
+                    el = branch if is_line else branch - self.n_line
+                    grid.set_synch_status_both_side(False)
+                    getattr(grid, f"deactivate_{'powerline' if is_line else 'trafo'}_side{end}")(el)
+                    grid.set_synch_status_both_side(True)
+
+                    def run(contingencies):
+                        ca = ContingencyAnalysisCPP(grid)
+                        ca.batch_unsupported_fallback = True
+                        for cont in contingencies:
+                            ca.add_contingency(**cont)
+                        ca.compute(1.0 * self.v0, MAX_IT, TOL)
+                        return ca, np.asarray(ca.converged_mask()).astype(bool), np.asarray(ca.get_voltages())
+
+                    other = branch + 2  # another branch, whose row comes after
+                    ca, converged, voltages = run([dict(svc_ids=[SVC], branch_ids=[branch]),  # the row whose undo matters
+                                                   dict(svc_ids=[SVC], branch_ids=[other])])
+                    # the object sorts its rows: check which one is solved after the other
+                    self.assertEqual([list(cont[0]) for cont in ca.my_contingencies()], [[branch], [other]])
+                    self.assertTrue(all(ca.get_batch_unsupported_reasons()))
+                    self.assertTrue(converged.all(), f"rows converged: {converged}")
+                    _, alone_converged, alone = run([dict(svc_ids=[SVC], branch_ids=[other])])
+                    self.assertTrue(alone_converged[0])
+                    np.testing.assert_allclose(voltages[1], alone[0], atol=1e-9, rtol=0.)
+                    # and the branch is still half-open on the source grid
+                    info = (grid.get_lines() if is_line else grid.get_trafos())[el]
+                    self.assertEqual((info.connected1, info.connected2), (end != 1, end != 2))
 
 
 if __name__ == "__main__":
