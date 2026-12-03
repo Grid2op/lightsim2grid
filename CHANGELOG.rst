@@ -321,6 +321,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
   ``resume_outer_state`` and what its loops carried (#295).
+- [FIXED] ``ScenarioSweep`` with an ``NROuter_*`` algorithm: a generator a topological action moves or
+  reactivates on a bus that is PQ in the base grid left that bus unregulated (Q = 0).
 - [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological
   actions may pick another angle reference than ``ac_pf`` (a rotation); ``set_reference_slack_bus`` aligns them (#326).
 - [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and

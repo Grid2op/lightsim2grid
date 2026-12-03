@@ -554,6 +554,48 @@ class TestScenarioSweepTopologyMoves(_TopoSweepBase):
         self.assertAlmostEqual(abs(Vs[3][1 + n_sub]), vm_set, places=8)
         self.assertNotAlmostEqual(abs(Vs[3][1]), vm_set, places=3)
 
+    def test_moved_generator_regulates_under_outer_loops(self):
+        """found while validating gpusim2grid against lightsim2grid (Grid2op/gpusim2grid#40):
+        with an outer-loop algorithm, a row moving a voltage-regulating generator to a
+        busbar empty in the base grid left that bus unregulated -- PQ, the generator at
+        Q = 0 -- where the plain NR_* sweep and a one-off NROuter_* ac_pf hold it at the
+        generator's set-point. Each row must match the one-off outer-loop solve of the
+        grid really rewired."""
+        try:
+            from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
+            outer = "NROuter_KLU"
+        except ImportError:
+            outer = "NROuter_SparseLU"
+        grid = copy.deepcopy(self.grid)
+        grid.change_algorithm(outer)
+        cls = type(self.env)
+        moves = 3  # generator 3 of substation 5, which it shares with generator 2
+        at_sub5 = self.env.action_space.get_obj_connect_to(substation_id=int(cls.gen_to_subid[moves]))
+        actions = [
+            # generator 0 alone on busbar 2 of substation 1, with a line
+            self._act({"set_bus": {"generators_id": [(0, 2)], "lines_or_id": [(4, 2)]}}),
+            # a plain row
+            self._act(),
+            # generator 3 leaves the bus it shares, with a line
+            self._act({"set_bus": {"generators_id": [(moves, 2)],
+                                   "lines_or_id": [(int(at_sub5["lines_or_id"][0]), 2)]}}),
+        ]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=outer)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
+
+        # the same for a generator off in the base grid that a row puts back on a bus it
+        # is alone on (PQ in the base grid)
+        grid.deactivate_gen(0)
+        actions = [self._act({"set_bus": {"generators_id": [(0, 1)]}}), self._act()]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=outer)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(reactivation_row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
+
     def test_reconnection_matches_reference(self):
         grid = copy.deepcopy(self.grid)
         grid.deactivate_powerline(3)
