@@ -297,9 +297,12 @@ class ContingencyAnalysis(object):
 
         Every contingency is then solved with one reference slack, chosen once (see
         :func:`get_ref_slack_bus`): the one forced on the grid (``LSGrid.set_reference_slack_bus``),
-        or else the slack bus the fewest contingencies strand. A contingency that strands it is
-        not simulated (``NOT_SIMULATED``), unless :attr:`batch_unsupported_fallback` solves it
-        one at a time, with another reference (see :func:`get_row_ref_slack_bus`).
+        or else the slack bus the fewest contingencies strand, then the largest slack weight. A
+        contingency that strands it is not simulated (``NOT_SIMULATED``), unless
+        :attr:`batch_unsupported_fallback` solves it one at a time, with another reference (see
+        :func:`get_row_ref_slack_bus`). With a distributed slack this need not be the bus a
+        one-off ``ac_pf`` takes: the angles then agree with it up to a rotation (see
+        :func:`get_ref_slack_bus`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -499,6 +502,68 @@ class ContingencyAnalysis(object):
             self.clear(with_contlist=False)
         self.computer.violation_rel_tol = val
 
+    def set_violation_increase_thresholds(self,
+                                          flow_prop=-np.inf,
+                                          flow_abs=-np.inf,
+                                          high_voltage_prop=-np.inf,
+                                          high_voltage_abs=-np.inf,
+                                          low_voltage_prop=-np.inf,
+                                          low_voltage_abs=-np.inf):
+        """Leave out of the violations of a contingency the ones the base case ("n") already has, unless
+        the contingency makes them worse by more than a margin. It takes six thresholds, two per kind of
+        violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+        (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+        A violation the base case also has is reported only when::
+
+            CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+            HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+            LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+        "Also has" means the same kind of violation, on the same element and the same side. A
+        violation the base case does not have is always reported, and so are the entries of a contingency
+        that has no solution.
+
+        Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+        call sets the six of them, so an argument left out goes back to that default (and a call
+        without argument removes the filter). The two thresholds of a kind go together, giving only
+        one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+        violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+        it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+        Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the
+        whole base case. Changing a threshold drops the results already computed, what was
+        registered is kept.
+
+        .. versionadded:: 1.3.2
+
+        Examples
+        --------
+
+        Report the currents at least 10% above their value in n, and the voltages at least
+        0.5 kV or 1% further from their limit than in n:
+
+        .. code-block:: python
+
+            obj.set_violation_increase_thresholds(flow_prop=0.1, flow_abs=np.inf,
+                                                  high_voltage_prop=0.01, high_voltage_abs=0.5,
+                                                  low_voltage_prop=0.01, low_voltage_abs=0.5)
+        """
+        before = self.computer.get_violation_increase_thresholds()
+        self.computer.set_violation_increase_thresholds(flow_prop=flow_prop,
+                                                        flow_abs=flow_abs,
+                                                        high_voltage_prop=high_voltage_prop,
+                                                        high_voltage_abs=high_voltage_abs,
+                                                        low_voltage_prop=low_voltage_prop,
+                                                        low_voltage_abs=low_voltage_abs)
+        if self.computer.get_violation_increase_thresholds() != before:
+            # the C++ side dropped its results
+            self.clear(with_contlist=False)
+
+    def get_violation_increase_thresholds(self):
+        """The thresholds set by :func:`set_violation_increase_thresholds`, as a dictionary with
+        the names of its arguments."""
+        return self.computer.get_violation_increase_thresholds()
+
     @property
     def compute_physical_violations(self):
         """Whether every converged contingency reports the PHYSICAL limits its solution
@@ -649,8 +714,16 @@ class ContingencyAnalysis(object):
         """The slack bus (gridmodel id) the last computation solved its contingencies with, the
         angle reference of their voltages: the one forced on the grid
         (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
-        slack bus the fewest contingencies strand, or else the grid's first slack bus. ``-1``
-        before a computation. :func:`run` gives it as ``pre_contingency_result.ref_slack_bus``."""
+        slack bus the fewest contingencies strand, then the one with the largest slack weight, or
+        else the grid's first slack bus. ``-1`` before a computation. :func:`run` gives it as
+        ``pre_contingency_result.ref_slack_bus``.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
+        differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
+        the same amount), with the same moduli, angle differences and flows. Force the
+        reference on the grid with ``LSGrid.set_reference_slack_bus``, before building this
+        object, to compare the angles directly."""
         return self.computer.get_ref_slack_bus()
 
     def get_row_ref_slack_bus(self):

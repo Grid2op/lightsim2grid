@@ -265,6 +265,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 _row_batch_unsupported_reason_.clear();
                 _gen_contingency_active_ = false;
                 _switchable_buses_.clear();
+                _pinnable_pq_buses_.clear();
                 _row_pv_to_pq_.clear();
                 _row_pv_pinned_.clear();
                 _row_vm_seed_.clear();
@@ -300,6 +301,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _violations.clear();
             _converged_n_ = false;
             _violations_n_.clear();
+            _violations_n_index_.clear();
             _physical_violations_.clear();
             _gen_p_plan_.clear();
             // NOT _physical_violations_n_: it describes the BASE CASE, which is L2 (see
@@ -1037,6 +1039,23 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             clear_batch_outputs();
             _violation_rel_tol_ = val;
         }
+        // Leave out of a row's get_violations() the violations the base case ("n") already has
+        // and that this row does not make worse by more than these thresholds (see
+        // ViolationIncreaseThresholds for the rule). The default reports everything.
+        // get_violations_n() and the GRID entries (a row with no solution) are not concerned.
+        // L3, like violation_rel_tol: any change modifies what a row records.
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        const ViolationIncreaseThresholds & get_violation_increase_thresholds() const noexcept {
+            return _violation_increase_thresholds_;
+        }
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void set_violation_increase_thresholds(const ViolationIncreaseThresholds & val){
+            const std::string fun_name = std::string(algo_name()) + "::set_violation_increase_thresholds";
+            batch_sweep_detail::check_violation_increase_thresholds(val, fun_name.c_str());
+            if(val == _violation_increase_thresholds_) return;
+            clear_batch_outputs();
+            _violation_increase_thresholds_ = val;
+        }
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
         const std::vector<char> & converged() const {
@@ -1057,8 +1076,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         const std::vector<char> & converged_mask() const { return _converged_mask_; }
         // The angle reference of the results. get_ref_slack_bus(): the slack bus (gridmodel id)
         // the last compute() solved its rows with -- the one forced on the grid
-        // (LSGrid::set_reference_slack_bus), or else, with handle_disconnected_grid, the slack
-        // bus the fewest rows strand (pick_reference_slack), or else the grid's first slack bus;
+        // (LSGrid::set_reference_slack_bus), or else, in the masked loop (handle_disconnected_grid,
+        // or topological actions: _mask_mode), the slack bus the fewest rows strand, then the
+        // largest slack weight (pick_reference_slack), or else the grid's first slack bus. A
+        // one-off ac_pf takes the forced bus or the first slack bus: with a distributed slack
+        // and nothing forced, the two may differ by a rotation of the angles (issue #326);
         // -1 before a compute(). get_row_ref_slack_bus(): per row, the bus that row's angles
         // are measured from, -1 for a row with no converged solution. It is the batch's
         // reference on every row the batch solves; a row the fallback solves
@@ -2211,7 +2233,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // (LSGrid::set_reference_slack_bus): it is chosen for the whole batch, so it
         // is kept even if some contingencies strand it (those are skipped). Otherwise,
         // or if the forced bus is not a slack bus with a positive weight, it is the
-        // slack bus stranded by the fewest contingencies.
+        // slack bus stranded by the fewest contingencies, then the largest weight. Run
+        // in the masked loop, hence for topological actions too, not only with
+        // handle_disconnected_grid.
         // Everything is compared in SOLVER numbering (_li_masked and slack_weights
         // are solver-indexed), the slack list being walked by position.
         // Called from _maybe_prepare_masks() (compute()-only, both instantiations,
@@ -3067,6 +3091,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      _grid_model.get_trafos_as_data().get_limit_a2_ka(),
                                      _violation_threshold_, _violation_rel_tol_, skip_trafos, _violations[i],
                                      overrides, n_line_, blocks, _row_models(i));
+            if(_violation_increase_thresholds_.can_filter()) _drop_violations_not_increased(_violations[i]);
+        }
+        static std::tuple<int, int, int, int> _violation_key(const LimitViolation & v){
+            return std::make_tuple(static_cast<int>(v.element_type), v.element_id, v.side,
+                                   static_cast<int>(v.violation_type));
+        }
+        // Built once per compute(), from the "n" violations, before any row is recorded.
+        void _index_n_case_violations(){
+            _violations_n_index_.clear();
+            if(!_violation_increase_thresholds_.can_filter()) return;
+            for(const LimitViolation & v : _violations_n_) _violations_n_index_[_violation_key(v)] = v.value;
+        }
+        // Read only (the rows of a threaded batch call it concurrently).
+        void _drop_violations_not_increased(std::vector<LimitViolation> & row) const {
+            row.erase(std::remove_if(row.begin(), row.end(), [this](const LimitViolation & v){
+                const auto it = _violations_n_index_.find(_violation_key(v));
+                if(it == _violations_n_index_.end()) return false;  // not in the base case
+                return !_violation_increase_thresholds_.to_report(v.violation_type, v.value, it->second);
+            }), row.end());
         }
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _record_row_violations_dispatch(size_t i, const CplxVect & V, const std::vector<int> * masked_ids) {
@@ -3803,7 +3846,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      V_n, active_layout().id_me_to_solver, _grid_model.get_bus_vn_kv(), _algo.ac_solver_used(), _grid_model.get_sn_mva(),
                                      _grid_model.get_trafos_as_data().get_limit_a1_ka(),
                                      _grid_model.get_trafos_as_data().get_limit_a2_ka(),
-                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_);
+                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_,
+                                     // at the taps the "n" solve's outer loops left its transformers at
+                                     nullptr, 0, _base_trafo_blocks_.empty() ? nullptr : &_base_trafo_blocks_);
+            _index_n_case_violations();
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _record_n_case_violations(const CplxVect &){}
@@ -3913,15 +3959,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // the base case is the grid's own: its targets, no contingency
             OuterRowView n_view = _base_row_view_;
             _take_moved_targets(_algo, n_view);
-            std::vector<std::pair<int, std::array<cplx_type, 4> > > n_blocks;
-            if(_algo.supports_outer_loops()){
-                const TrafoContainer & trafos = _grid_model.get_trafos();
-                std::vector<int> phase_tap, ratio_tap;
-                _algo.get_outer_phase_tap(phase_tap);
-                _algo.get_outer_ratio_tap(ratio_tap);
-                n_blocks = trafos.moved_tap_blocks(trafos.moved_taps(false, ratio_tap), trafos.moved_taps(true, phase_tap));
-                if(!n_blocks.empty()) n_view.moved_trafo_blocks = &n_blocks;
-            }
+            if(!_base_trafo_blocks_.empty()) n_view.moved_trafo_blocks = &_base_trafo_blocks_;
             _record_outer_detect(_algo, _algo.get_V(), n_view, _physical_violations_n_);
             if(_gen_pv_release_check_on_ && !_gen_pv_release_plan_.empty()){
                 gen_pv_release_check::check_gen_pv_release_violations(
@@ -4912,6 +4950,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         void _maybe_prepare_gen_contingency(size_t nb_steps){
             _row_tripped_controllers_.clear();
             _switchable_buses_.clear();
+            _pinnable_pq_buses_.clear();
             _row_pv_to_pq_.clear();
             _row_pv_pinned_.clear();
             _row_vm_seed_.clear();
@@ -5290,6 +5329,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             std::set<int> switchable;
             for(size_t step = 0; step < nb_steps; ++step) switchable.insert(_row_pv_to_pq_[step].begin(), _row_pv_to_pq_[step].end());
             _switchable_buses_.assign(switchable.begin(), switchable.end());  // sorted (std::set)
+            std::set<int> pinnable_pq;
+            for(size_t step = 0; step < nb_steps; ++step) pinnable_pq.insert(extra_pv[step].begin(), extra_pv[step].end());
+            _pinnable_pq_buses_.assign(pinnable_pq.begin(), pinnable_pq.end());  // sorted (std::set)
             _row_pv_pinned_.assign(nb_steps, std::vector<int>());
             for(size_t step = 0; step < nb_steps; ++step){
                 std::vector<int> & pinned = _row_pv_pinned_[step];
@@ -5664,10 +5706,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // Called on EVERY path out of _maybe_prepare_gen_contingency, the empty ones
         // included: _algo is a member, and what a previous compute() reserved on it has
         // to be taken back or the next one solves a bus as PQ that nothing pins.
+        //
+        // The base-PQ buses a row pins (_pinnable_pq_buses_) are declared switchable too,
+        // but not pinned here: PQ in the "n" case, PV only in the rows that put a
+        // generator there. A plain Newton needs no declaration for them (they own a Vm
+        // unknown and a Q equation already, NRSystem reserves nothing more), but an
+        // outer-loop algorithm does: its controls only honour the pin of a bus declared
+        // switchable (OuterControls::reset_states), and that declaration is also what
+        // lets ReactiveLimits switch the bus back to PQ at a reactive limit.
         void _push_switchable_to_algo(){
             _algo.set_may_trip_voltage_controllers(!_row_tripped_controllers_.empty());
             _algo.set_tripped_voltage_controllers(std::vector<int>());
-            _algo.set_switchable_vm_buses(_switchable_buses_);
+            if(_pinnable_pq_buses_.empty()){
+                _algo.set_switchable_vm_buses(_switchable_buses_);
+            } else {
+                std::vector<int> declared;
+                std::set_union(_switchable_buses_.begin(), _switchable_buses_.end(),
+                               _pinnable_pq_buses_.begin(), _pinnable_pq_buses_.end(), std::back_inserter(declared));
+                _algo.set_switchable_vm_buses(declared);
+            }
             _algo.set_pv_pinned_buses(_switchable_buses_);
             // same reason as in _maybe_prepare_masks: a Q row pinned to identity in
             // one row and live in the next is a pivot that may move
@@ -6437,6 +6494,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         //                           (sorted). Empty vector == that row keeps them all PV.
         //   _row_slack_gens_off_  : per row, the disconnected generators that carried a
         //                           non-zero distributed-slack weight. Usually empty.
+        //   _pinnable_pq_buses_   : the base-PQ buses some row pins PV (a reactivated or
+        //                           moved generator, set_topo_actions), sorted; declared
+        //                           switchable to the algorithm, never pinned at rest
+        //                           (see _push_switchable_to_algo).
         //   _row_pv_pinned_       : per row, the buses to pin PV (sorted): the switchable
         //                           ones still PV plus the base-PQ buses a reactivated
         //                           generator pins (set_topo_actions).
@@ -6448,6 +6509,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::shared_ptr<BaseOuterLoop> > _outer_detect_loops_;
         bool _gen_contingency_active_ = false;
         std::vector<int> _switchable_buses_;
+        std::vector<int> _pinnable_pq_buses_;
         std::vector<std::vector<int> > _row_pv_to_pq_;
         std::vector<std::vector<int> > _row_pv_pinned_;
         std::vector<std::vector<std::pair<int, real_type> > > _row_vm_seed_;
@@ -6539,6 +6601,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::vector<LimitViolation> > _violations;
         bool _converged_n_ = false;
         std::vector<LimitViolation> _violations_n_;
+        ViolationIncreaseThresholds _violation_increase_thresholds_;
+        // key (element type, id, side, violation type) -> value of the "n" violation, see
+        // set_violation_increase_thresholds
+        std::map<std::tuple<int, int, int, int>, real_type> _violations_n_index_;
         // physical-limit checks (every instantiation, see
         // set_compute_physical_violations). The plans are the routing the per-row checks
         // need and are rebuilt once per compute(), from the labelling the batch solves in

@@ -366,6 +366,19 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   is unchanged, or the element disconnected or not regulating.
 - [FIXED] ``compare_network_input(what="setpoints")`` said nothing of two grids with different numbers of buses:
   reported under ``buses``.
+- [FIXED] ``ScenarioSweep`` with an ``NROuter_*`` algorithm: a generator a topological action moves or
+  reactivates on a bus that is PQ in the base grid left that bus unregulated (Q = 0).
+- [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological
+  actions may pick another angle reference than ``ac_pf`` (a rotation); ``set_reference_slack_bus`` aligns them (#326).
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and
+  ``ScenarioSweep``; ``get_ref_slack_bus`` on ``ContinuationSweepCPP`` / ``ContinuationPowerFlow``, and
+  ``CPFResult.ref_slack_bus`` (#326).
+- [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: a ``compute()`` reusing the base case read the
+  ``get_violations_n`` of the last row of the previous one.
+- [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations_n`` read the current of a transformer
+  the outer loops moved at the grid's taps, not at the ones the base case settled on.
+- [ADDED] ``set_violation_increase_thresholds`` on ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations``
+  can leave out the violations already in the base case and not made worse by a set margin (#302, #311).
 
 
 [1.3.1] 2026-11-13

@@ -4153,7 +4153,10 @@ const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
     id outside the buses of the grid raises.
 
     It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
-    it as the reference of the whole batch: with ``handle_disconnected_grid``, the
+    it as the reference of the whole batch. Without it, a batch with ``handle_disconnected_grid``
+    or topological actions picks its own reference (see their ``get_ref_slack_bus``), so its
+    angles can differ from those of an ``ac_pf`` by a rotation: forcing it aligns the two.
+    With ``handle_disconnected_grid``, the
     contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
     ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
     another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
@@ -8113,10 +8116,18 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
 const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
     The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
     reference of their voltages: the one forced on the grid
-    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid``, the
-    slack bus the fewest contingencies strand (``pick_reference_slack``), or else the grid's
-    first slack bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows
-    solved with another one.
+    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
+    ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
+    with the largest slack weight (``pick_reference_slack``), or else the grid's first slack
+    bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
+    another one.
+
+    A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+    distributed slack and nothing forced, the batch may therefore measure its angles from
+    another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
+    by the same amount); moduli, angle differences and flows are the same. To compare the
+    angles directly, force the reference with ``LSGrid.set_reference_slack_bus`` before
+    building the batch object (it works on a copy of the grid).
 
 )mydelimiter";
 
@@ -8437,6 +8448,34 @@ const std::string DocContingencyAnalysis::violation_rel_tol = R"mydelimiter(
     the next :func:`lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP.compute`; changing
     it (in either direction) invalidates any already-computed results, the registered
     contingencies being kept.
+
+)mydelimiter";
+
+const std::string DocContingencyAnalysis::set_violation_increase_thresholds = R"mydelimiter(
+    Leave out of the violations of a row the ones the base case ("n") already has, unless
+    the row makes them worse by more than a margin. It takes six thresholds, two per kind of
+    violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+    (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+    A violation the base case also has is reported only when::
+
+        CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+        HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+        LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+    "Also has" means the same kind of violation, on the same element and the same side. A
+    violation the base case does not have is always reported, and so are the entries of a row
+    that has no solution.
+
+    Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+    call sets the six of them, so an argument left out goes back to that default (and a call
+    without argument removes the filter). The two thresholds of a kind go together, giving only
+    one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+    violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+    it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+    Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the whole
+    base case. Like `violation_rel_tol` it only affects the next computation, and changing a
+    threshold drops the results already computed (what was registered is kept).
 
 )mydelimiter";
 

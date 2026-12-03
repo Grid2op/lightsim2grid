@@ -388,6 +388,24 @@ class TestScenarioSweepGrid2op(unittest.TestCase):
         assert np.all(As[2:, 0] == 0.0)
         assert np.all(As[:2, 0] != 0.0)
 
+    def test_ref_slack_bus(self):
+        """issue #326: the wrapper gives the angle reference of its results, as
+        ContingencyAnalysis does"""
+        sweep = ScenarioSweep(self.env)
+        self.assertEqual(sweep.get_ref_slack_bus(), -1)
+        n_sim = 3
+        n_line = len(self.env.backend._grid.get_lines())
+        line_mask = np.zeros((n_sim, n_line), dtype=bool)
+        line_mask[1, 0] = True
+        sweep.modify_load_p(np.tile(self.obs.load_p, (n_sim, 1)))
+        sweep.set_contingency_lines(line_mask)
+        sweep.compute()
+        ref = sweep.get_ref_slack_bus()
+        self.assertEqual(ref, sweep.computer.get_ref_slack_bus())
+        self.assertIn(ref, {el.bus_id for el in self.env.backend._grid.get_generators() if el.is_slack})
+        np.testing.assert_allclose(np.angle(sweep.get_voltages()[:, ref]), 0., atol=1e-12)
+        self.assertEqual(list(sweep.get_row_ref_slack_bus()), [ref] * n_sim)
+
     def test_get_flows_before_compute_raises(self):
         sweep = ScenarioSweep(self.env)
         with self.assertRaises(RuntimeError):

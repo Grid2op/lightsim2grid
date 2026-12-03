@@ -192,7 +192,8 @@ class ScenarioSweep:
         normally, without triggering any extra matrix re-factorization. Supported by
         the Newton-Raphson family (AC) and by the DC solver; a non Newton-Raphson AC
         algorithm (*eg* Gauss-Seidel or Fast-Decoupled) is rejected. Same
-        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`.
+        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`,
+        the choice of the angle reference included (see :func:`get_voltages`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -312,6 +313,68 @@ class ScenarioSweep:
             # mirrors the C++ side, which clears its results on any change
             self.__computed = False
         self.computer.violation_rel_tol = val
+
+    def set_violation_increase_thresholds(self,
+                                          flow_prop=-np.inf,
+                                          flow_abs=-np.inf,
+                                          high_voltage_prop=-np.inf,
+                                          high_voltage_abs=-np.inf,
+                                          low_voltage_prop=-np.inf,
+                                          low_voltage_abs=-np.inf):
+        """Leave out of the violations of a row the ones the base case ("n") already has, unless
+        the row makes them worse by more than a margin. It takes six thresholds, two per kind of
+        violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+        (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+        A violation the base case also has is reported only when::
+
+            CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+            HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+            LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+        "Also has" means the same kind of violation, on the same element and the same side. A
+        violation the base case does not have is always reported, and so are the entries of a row
+        that has no solution.
+
+        Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+        call sets the six of them, so an argument left out goes back to that default (and a call
+        without argument removes the filter). The two thresholds of a kind go together, giving only
+        one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+        violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+        it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+        Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the
+        whole base case. Changing a threshold drops the results already computed, what was
+        registered is kept.
+
+        .. versionadded:: 1.3.2
+
+        Examples
+        --------
+
+        Report the currents at least 10% above their value in n, and the voltages at least
+        0.5 kV or 1% further from their limit than in n:
+
+        .. code-block:: python
+
+            obj.set_violation_increase_thresholds(flow_prop=0.1, flow_abs=np.inf,
+                                                  high_voltage_prop=0.01, high_voltage_abs=0.5,
+                                                  low_voltage_prop=0.01, low_voltage_abs=0.5)
+        """
+        before = self.computer.get_violation_increase_thresholds()
+        self.computer.set_violation_increase_thresholds(flow_prop=flow_prop,
+                                                        flow_abs=flow_abs,
+                                                        high_voltage_prop=high_voltage_prop,
+                                                        high_voltage_abs=high_voltage_abs,
+                                                        low_voltage_prop=low_voltage_prop,
+                                                        low_voltage_abs=low_voltage_abs)
+        if self.computer.get_violation_increase_thresholds() != before:
+            # the C++ side dropped its results
+            self.__computed = False
+
+    def get_violation_increase_thresholds(self):
+        """The thresholds set by :func:`set_violation_increase_thresholds`, as a dictionary with
+        the names of its arguments."""
+        return self.computer.get_violation_increase_thresholds()
 
     @property
     def compute_physical_violations(self):
@@ -809,6 +872,10 @@ class ScenarioSweep:
         voltage, a branch with one end open in the base grid put back on, ``keep_jacobian``
         with a generator move or reactivation, and the DC algorithm. :attr:`compute_physical_violations` follows the row: a generator the
         row moves or reactivates is checked on the bus the row gives it.
+
+        With actions, the angle reference is chosen as with :attr:`handle_disconnected_grid`:
+        with a distributed slack, the voltages may agree with a one-off ``ac_pf`` only up to a
+        rotation (see :func:`get_voltages`).
         """
         from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
         from grid2op.Action import BaseAction
@@ -853,7 +920,13 @@ class ScenarioSweep:
         self.__computed = True
 
     def get_voltages(self):
-        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``."""
+        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
+
+        The angles are measured from one slack bus for the whole batch,
+        :func:`get_ref_slack_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
+        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
+        up to a rotation (see :func:`get_ref_slack_bus`).
+        """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
         return self.computer.get_voltages()
@@ -967,6 +1040,27 @@ class ScenarioSweep:
         row that converged, and for a row never handed to the solver. Filled for every
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
+
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
+        reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
+        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
+        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
+        before a computation.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack and nothing forced, the two may differ: a row then agrees with
+        ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
+        differences and flows are the same). Force the reference on the grid before building
+        the sweep to compare the angles directly."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_ref_slack_bus()
 
     @staticmethod
     def _row_converged(limit_violations) -> bool:

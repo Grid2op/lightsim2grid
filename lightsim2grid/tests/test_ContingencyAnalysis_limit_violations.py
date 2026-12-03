@@ -1015,5 +1015,39 @@ class TestViolationThresholdInvalidation(unittest.TestCase):
                 assert len(c2.limit_violations) >= len(c1.limit_violations)
 
 
+class TestBaseCaseReused(unittest.TestCase):
+    """found while reviewing PR #311: a `compute()` that reuses the base case ("n") recorded
+    its violations from the voltages of the last row solved by the previous call, instead of
+    the ones of the base case."""
+    def setUp(self):
+        import grid2op
+        from lightsim2grid import LightSimBackend
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            self.env = grid2op.make("l2rpn_case14_sandbox", test=True, backend=LightSimBackend())
+        self.env.reset(seed=0, options={"time serie id": 0})
+        self.backend = self.env.backend
+        _set_tight_limits(self.backend._grid)
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_violations_n(self):
+        def compute(SA):
+            SA.compute(self.backend.V, self.backend.max_it, self.backend.tol)
+            return [(v.element_type, v.element_id, v.side, v.violation_type, v.value)
+                    for v in SA.get_violations_n()]
+
+        SA = ContingencyAnalysisCPP(self.backend._grid, True)
+        SA.add_n1(0)
+        first = compute(SA)
+        assert not SA.base_case_was_reused()
+        assert first
+        SA.violation_rel_tol = 0.  # drops the results, keeps the base case
+        again = compute(SA)
+        assert SA.base_case_was_reused()
+        assert again == first
+
+
 if __name__ == "__main__":
     unittest.main()

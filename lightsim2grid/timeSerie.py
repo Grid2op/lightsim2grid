@@ -366,6 +366,19 @@ class TimeSerie:
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
 
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
+        reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else the grid's first slack bus -- the one a
+        one-off ``ac_pf`` takes. ``-1`` before a computation."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_ref_slack_bus()
+
     def get_injections(self, scenario_id=None, seed=None):
         """
         This function allows to retrieve the injection of the given scenario, for the given seed

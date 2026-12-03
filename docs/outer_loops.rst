@@ -404,7 +404,7 @@ step shares the whole imbalance again, from the units' own targets. To continue 
 targets as well, resume from a point.
 
 Resuming from a point
-^^^^^^^^^^^^^^^^^^^^^
+~~~~~~~~~~~~~~~~~~~~~
 
 ``get_outer_resume_point()`` returns where the outer loops of the last converged ``ac_pf`` ended:
 their states, the taps and sections they settled on, the active targets they moved and the

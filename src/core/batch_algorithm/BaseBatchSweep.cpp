@@ -765,8 +765,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     }
 
     // pre-contingency ("n") case violations (ContingencyAnalysis only; no-op
-    // elsewhere)
-    _record_n_case_violations(_algo.get_V());
+    // elsewhere). Read off the kept base case and not off the algorithm: when the base
+    // case is reused, the algorithm holds the last row of the previous call.
+    _record_n_case_violations(_base_case_v_solver_);
 
     // the physical-limit routing, and the base case's own report -- read off the "n"
     // solve the member algorithm has just run, before any row touches it

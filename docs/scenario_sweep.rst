@@ -478,6 +478,27 @@ that strands a bus; with it, the bus is masked and the element's injection left 
 the row leaves with no element at all (a merge), or does not use, strands nothing: it is
 masked, and the row solved, in either mode.
 
+.. _ss_angle_reference:
+
+.. note::
+
+    **The angle reference.** With actions, the sweep picks the slack bus its angles are measured
+    from the way ``handle_disconnected_grid`` does (see :ref:`sa_reference_slack`): the one
+    forced on the grid, or else the slack bus the fewest rows strand, then the one with the
+    largest slack weight. A one-off ``ac_pf`` takes the forced bus, or else the grid's first
+    slack bus. With a distributed slack and nothing forced, the two can differ: a row then
+    agrees with ``ac_pf`` **up to a rotation** -- every angle shifted by the same amount, the
+    moduli, the angle differences and the flows unchanged. That is a valid solution, not an
+    error. To compare the angles directly, force the reference on the grid before building the
+    sweep (it works on a copy of the grid):
+
+    .. code-block:: python
+
+        grid.set_reference_slack_bus(bus_id)   # a slack bus with a positive weight
+        sweep = ScenarioSweepCPP(grid)
+        ...
+        sweep.get_ref_slack_bus()              # the bus every row's angles are measured from
+
 .. warning::
 
     Refused by ``compute`` for now: moving or reactivating a slack participant, a generator
@@ -626,10 +647,12 @@ Handling disconnected grids and limit violations
 ------------------------------------------------------
 
 `ScenarioSweep` has the same `handle_disconnected_grid` mode and inline limit-violation
-checking (`compute_limit_violations` / `violation_threshold` / `violation_rel_tol` / `get_violations` /
-`get_violations_n`) as `ContingencyAnalysis` -- see :doc:`security_analysis` for the full
+checking (`compute_limit_violations` / `violation_threshold` / `violation_rel_tol` /
+`set_violation_increase_thresholds` / `get_violations` / `get_violations_n`) as `ContingencyAnalysis` -- see :doc:`security_analysis` for the full
 description of what each does. Same names, same semantics, and both classes'
-`get_violations` / `get_violations_n` return the same `LimitViolation` objects.
+`get_violations` / `get_violations_n` return the same `LimitViolation` objects. That includes
+the choice of the angle reference (:ref:`sa_reference_slack`), which can make the angles of a
+row differ from a one-off ``ac_pf`` by a rotation (see :ref:`the angle reference <ss_angle_reference>`).
 
 .. code-block:: python
 
