@@ -58,8 +58,8 @@ compared with pandapower and pypowsybl when using grid2op.
 
 All of them has been run on a computer with a the following characteristics:
 
-- date: 2026-11-02 15:40  CET
-- system: Linux 6.8.0-111-generic
+- date: 2026-12-03 19:58  CET
+- system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
 - python version: 3.12.8.final.0 (64 bit)
@@ -67,7 +67,7 @@ All of them has been run on a computer with a the following characteristics:
 - pandas version: 2.3.3
 - pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.0
+- lightsim2grid version: 1.3.2
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -103,16 +103,16 @@ For an environment based on the IEEE case 14:
 ===========================  ======================  ========================================  ==========================
 case14_sandbox                 grid2op speed (it/s)    grid2op 'backend.runpf' time (ms / pf)    time in 'algo' (ms / pf)
 ===========================  ======================  ========================================  ==========================
-PP DC                                           101                               8.51                        0.903
-pypowsybl                                       453                               1.87                        1.52
-DC (SparseLU)                                  2800                               0.0528                      0.00207
-DC (KLU)                                       2790                               0.0524                      0.00163
-DC (NICSLU\*)                                  2810                               0.052                       0.00164
-DC (CKTSO\*)                                   2760                               0.053                       0.00171
-time serie \*\*                                                                   0.000666062                 0.000315307
-PTDF \*\*                                                                         1.57042e-05                 1.47029e-05
-contingency analysis \*\*\*                                                       0.0051889                   0.0009897
-LODF \*\*\*                                                                       0.00041885                  0.00036605
+PP DC                                           104                               8.28                        0.883
+pypowsybl                                       468                               1.81                        1.45
+DC (SparseLU)                                  2780                               0.0533                      0.00214
+DC (KLU)                                       2790                               0.0527                      0.00165
+DC (NICSLU\*)                                  2800                               0.0524                      0.00163
+DC (CKTSO\*)                                   2790                               0.0526                      0.00168
+time serie \*\*                                                                   0.000697651                 0.000324272
+PTDF \*\*                                                                         1.56336e-05                 1.47679e-05
+contingency analysis \*\*\*                                                       0.00707145                  0.00103295
+LODF \*\*\*                                                                       0.00045215                  0.00039155
 ===========================  ======================  ========================================  ==========================
 
 And for an environment based on the IEEE case 118:
@@ -120,16 +120,16 @@ And for an environment based on the IEEE case 118:
 ===========================  ======================  ========================================  ==========================
 neurips_2020_track2            grid2op speed (it/s)    grid2op 'backend.runpf' time (ms / pf)    time in 'algo' (ms / pf)
 ===========================  ======================  ========================================  ==========================
-PP DC                                          93.1                               9.21                        1.1
-pypowsybl                                     319                                 2.72                        2.24
-DC (SparseLU)                                2440                                 0.0619                      0.00559
-DC (KLU)                                     2470                                 0.0596                      0.00377
-DC (NICSLU\*)                                2480                                 0.0591                      0.00374
-DC (CKTSO\*)                                 2470                                 0.0596                      0.00386
-time serie \*\*                                                                   0.0026631                   0.00100797
-PTDF \*\*                                                                         0.000438252                 0.000416147
-contingency analysis \*\*\*                                                       0.00453884                  0.00266567
-LODF \*\*\*                                                                       0.000419801                 0.000291833
+PP DC                                          97.5                               8.81                        1.06
+pypowsybl                                     343                                 2.54                        2.09
+DC (SparseLU)                                2440                                 0.0624                      0.00562
+DC (KLU)                                     2470                                 0.0602                      0.00389
+DC (NICSLU\*)                                2490                                 0.0598                      0.00384
+DC (CKTSO\*)                                 2480                                 0.06                        0.00386
+time serie \*\*                                                                   0.00264443                  0.000903625
+PTDF \*\*                                                                         0.000596354                 0.000579422
+contingency analysis \*\*\*                                                       0.00530106                  0.00323548
+LODF \*\*\*                                                                       0.000431801                 0.000288102
 ===========================  ======================  ========================================  ==========================
 
 (see the section "Comments" below for details and especially the meaning of \*, \*\* and \*\*\*)
@@ -201,43 +201,43 @@ This is the text printed by ``benchmark_dc_solvers.py`` (see the note above) for
 For the IEEE case 14:
 +++++++++++++++++++++++++
 
-From a grid2op perspective, lightsim2grid allows to compute up to ~2809 DC steps each second (column `grid2op speed`, row `DC (NICSLU\*)`) on the case14_sandbox and "only" ~101 for the default PandaPower Backend (column `grid2op speed`, row `PP DC`), leading to a speed up of **~28** (2809 / 101) in this case.
+From a grid2op perspective, lightsim2grid allows to compute up to ~2797 DC steps each second (column `grid2op speed`, row `DC (NICSLU\*)`) on the case14_sandbox and "only" ~104 for the default PandaPower Backend (column `grid2op speed`, row `PP DC`), leading to a speed up of **~27** (2797 / 104) in this case.
 
-When compared to powsybl (with the pypowsybl backend), lightsim2grid is around **~6.2** times faster (453 vs 2809).
+When compared to powsybl (with the pypowsybl backend), lightsim2grid is around **~6.0** times faster (468 vs 2797).
 
-For this environment there is no sensible difference in using `KLU` linear solver (row `DC (KLU)`) compared to using the SparseLU solver of Eigen (row `DC`) (2796 vs 2794 iterations on the reported runs, might slightly vary across runs).
+For this environment there is no sensible difference in using `KLU` linear solver (row `DC (KLU)`) compared to using the SparseLU solver of Eigen (row `DC`) (2775 vs 2790 iterations on the reported runs, might slightly vary across runs).
 
 Linear solvers `KLU`, `NICSLU` and `CKTSO` achieve almost identical performances, at least we think the observed differences are within error margins.
 
-For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.356ms (`1. / 2809. * 1000.`) on average and on this 356 µs (or 0.356ms), only 2 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~354 µs are spent in the grid2op extra layer or in the backend implementation in this case (`100%` of the computation time - `=354 / 356`- is external to the powerflow algorithm)
+For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.358ms (`1. / 2797. * 1000.`) on average and on this 358 µs (or 0.358ms), only 2 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~356 µs are spent in the grid2op extra layer or in the backend implementation in this case (`100%` of the computation time - `=356 / 358`- is external to the powerflow algorithm)
 
-The `TimeSerie` module performs one DC powerflow in 0.000666 ms on average (row `time serie`, column `grid2op 'backend.runpf' time`), compared to 0.052 ms for the fastest grid2op DC backend (`DC (NICSLU\*)`), a **~78x** speed up.
+The `TimeSerie` module performs one DC powerflow in 0.000698 ms on average (row `time serie`, column `grid2op 'backend.runpf' time`), compared to 0.0524 ms for the fastest grid2op DC backend (`DC (NICSLU\*)`), a **~75x** speed up.
 
-Similarly, the `ContingencyAnalysis` module performs one DC contingency in 0.00519 ms on average (row `contingency analysis`), a **~10x** speed up compared to the fastest grid2op DC backend.
+Similarly, the `ContingencyAnalysis` module performs one DC contingency in 0.00707 ms on average (row `contingency analysis`), a **~7x** speed up compared to the fastest grid2op DC backend.
 
-Using the PTDF matrix directly (row `PTDF`) is even faster: 1.57e-05 ms per powerflow, a **~3314x** speed up compared to the fastest grid2op DC backend.
+Using the PTDF matrix directly (row `PTDF`) is even faster: 1.56e-05 ms per powerflow, a **~3349x** speed up compared to the fastest grid2op DC backend.
 
-Using the LODF matrix (row `LODF`) to perform the contingency analysis is faster: 0.000419 ms per contingency, a **~124x** speed up compared to the fastest grid2op DC backend.
+Using the LODF matrix (row `LODF`) to perform the contingency analysis is faster: 0.000452 ms per contingency, a **~116x** speed up compared to the fastest grid2op DC backend.
 
 For the IEEE case 118:
 +++++++++++++++++++++++++
 
-From a grid2op perspective, lightsim2grid allows to compute up to ~2481 DC steps each second (column `grid2op speed`, row `DC (NICSLU\*)`) on the neurips_2020_track2 and "only" ~93 for the default PandaPower Backend (column `grid2op speed`, row `PP DC`), leading to a speed up of **~27** (2481 / 93) in this case.
+From a grid2op perspective, lightsim2grid allows to compute up to ~2488 DC steps each second (column `grid2op speed`, row `DC (NICSLU\*)`) on the neurips_2020_track2 and "only" ~98 for the default PandaPower Backend (column `grid2op speed`, row `PP DC`), leading to a speed up of **~26** (2488 / 98) in this case.
 
-When compared to powsybl (with the pypowsybl backend), lightsim2grid is around **~7.8** times faster (319 vs 2481).
+When compared to powsybl (with the pypowsybl backend), lightsim2grid is around **~7.3** times faster (343 vs 2488).
 
-For this environment there is no sensible difference in using `KLU` linear solver (row `DC (KLU)`) compared to using the SparseLU solver of Eigen (row `DC`) (2435 vs 2467 iterations on the reported runs, might slightly vary across runs).
+For this environment there is no sensible difference in using `KLU` linear solver (row `DC (KLU)`) compared to using the SparseLU solver of Eigen (row `DC`) (2442 vs 2472 iterations on the reported runs, might slightly vary across runs).
 
 Linear solvers `KLU`, `NICSLU` and `CKTSO` achieve almost identical performances, at least we think the observed differences are within error margins.
 
-For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.403ms (`1. / 2481. * 1000.`) on average and on this 403 µs (or 0.403ms), only 4 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~399 µs are spent in the grid2op extra layer or in the backend implementation in this case (`99%` of the computation time - `=399 / 403`- is external to the powerflow algorithm)
+For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.402ms (`1. / 2488. * 1000.`) on average and on this 402 µs (or 0.402ms), only 4 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~398 µs are spent in the grid2op extra layer or in the backend implementation in this case (`99%` of the computation time - `=398 / 402`- is external to the powerflow algorithm)
 
-The `TimeSerie` module performs one DC powerflow in 0.00266 ms on average (row `time serie`, column `grid2op 'backend.runpf' time`), compared to 0.0591 ms for the fastest grid2op DC backend (`DC (NICSLU\*)`), a **~22x** speed up.
+The `TimeSerie` module performs one DC powerflow in 0.00264 ms on average (row `time serie`, column `grid2op 'backend.runpf' time`), compared to 0.0598 ms for the fastest grid2op DC backend (`DC (NICSLU\*)`), a **~23x** speed up.
 
-Similarly, the `ContingencyAnalysis` module performs one DC contingency in 0.00454 ms on average (row `contingency analysis`), a **~13x** speed up compared to the fastest grid2op DC backend.
+Similarly, the `ContingencyAnalysis` module performs one DC contingency in 0.0053 ms on average (row `contingency analysis`), a **~11x** speed up compared to the fastest grid2op DC backend.
 
-Using the PTDF matrix directly (row `PTDF`) is even faster: 0.000438 ms per powerflow, a **~135x** speed up compared to the fastest grid2op DC backend.
+Using the PTDF matrix directly (row `PTDF`) is even faster: 0.000596 ms per powerflow, a **~100x** speed up compared to the fastest grid2op DC backend.
 
-Using the LODF matrix (row `LODF`) to perform the contingency analysis is faster: 0.00042 ms per contingency, a **~141x** speed up compared to the fastest grid2op DC backend.
+Using the LODF matrix (row `LODF`) to perform the contingency analysis is faster: 0.000432 ms per contingency, a **~138x** speed up compared to the fastest grid2op DC backend.
 
 See TL;DR section at the top of the file.
