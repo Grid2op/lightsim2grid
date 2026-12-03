@@ -171,19 +171,16 @@ For this setting the outputs are:
 .. code-block:: bash
 
     For environment: l2rpn_neurips_2020_track2
-    Total time spent in "computer" to solve everything: 0.01s (42789 pf / s), 0.02 ms / pf)
+    Total time spent in "computer" to solve everything: 0.01s (42218 pf / s, 0.02 ms / pf)
         - time to pre process the injections: 0.00s
-        - time to perform powerflows: 0.01s (46980 pf / s, 0.02 ms / pf)
-    In addition, it took 0.00 s to retrieve the current from the complex voltages (in total 37808.8 pf /s, 0.03 ms / pf)
+        - time to perform powerflows: 0.01s (45234 pf / s, 0.02 ms / pf)
+    In addition, it took 0.00 s to retrieve the current from the complex voltages (in total 38194.8 pf /s, 0.03 ms / pf)
 
     Comparison with raw grid2op timings
-    It took grid2op (with lightsim2grid): 0.37s to perform the same computation
-        This is a 24.5 speed up from TimeSerie over raw grid2op (lightsim2grid)
-    It took grid2op (with pandapower): 8.18s to perform the same computation
-        This is a 536.7 speed up from TimeSerie over raw grid2op (pandapower)
-
-    In this case then, the `TimeSerie` module is 24 times faster than raw grid2op (lightsim2grid) and 537 times faster than raw grid2op (pandapower)
-    All results match !
+    It took grid2op (with lightsim2grid): 0.36s to perform the same computation
+        This is a 24.1 speed up from TimeSerie over raw grid2op (lightsim2grid)
+    It took grid2op (with pandapower): 7.71s to perform the same computation
+        This is a 511.0 speed up from TimeSerie over raw grid2op (pandapower)
 
 
 Detailed usage
