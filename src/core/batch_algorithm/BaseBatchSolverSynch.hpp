@@ -275,6 +275,7 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                 _batch_inputs_valid_ = false;
                 _algo.reset();
                 _base_case_v_solver_ = CplxVect();
+                _base_trafo_blocks_.clear();
                 _base_resume_point_.reset();
                 _prepared_nb_steps_ = _nb_steps_none;
             }
@@ -963,6 +964,15 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                     active_layout().bus_pq.as_eigen());
             }
             if(conv) _base_case_v_solver_ = _algo.get_V();
+            _base_trafo_blocks_.clear();
+            if(conv && _algo.supports_outer_loops()){
+                const TrafoContainer & trafos = _grid_model.get_trafos();
+                std::vector<int> phase_tap, ratio_tap;
+                _algo.get_outer_phase_tap(phase_tap);
+                _algo.get_outer_ratio_tap(ratio_tap);
+                _base_trafo_blocks_ = trafos.moved_tap_blocks(trafos.moved_taps(false, ratio_tap),
+                                                              trafos.moved_taps(true, phase_tap));
+            }
             // ... and where its outer loops ended, which the rows seeded from it resume from
             _base_resume_point_ = conv ? _algo.get_outer_resume_point() : nullptr;
             return conv;
@@ -1129,6 +1139,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // set_init_from_n_powerflow() batch starts every row from. Part of L2: it is
         // that solve's answer, and it is kept with the factorization that produced it.
         CplxVect _base_case_v_solver_;
+        // the pi block of each transformer whose taps the "n" solve's outer loops moved, at
+        // the positions it settled on (the twin of _row_trafo_blocks_ for the base case): what
+        // its currents read. Part of L2, with it.
+        std::vector<std::pair<int, std::array<cplx_type, 4> > > _base_trafo_blocks_;
         // where the "n" solve's outer loops ended (null without any): a set_init_from_n_powerflow()
         // batch starts every row's loops from there -- the buses they froze, the taps, the
         // sections, the targets DistributedSlack moved -- not from the grid. Part of L2, with it.

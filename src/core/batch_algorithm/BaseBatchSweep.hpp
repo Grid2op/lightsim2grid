@@ -3853,7 +3853,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      V_n, active_layout().id_me_to_solver, _grid_model.get_bus_vn_kv(), _algo.ac_solver_used(), _grid_model.get_sn_mva(),
                                      _grid_model.get_trafos_as_data().get_limit_a1_ka(),
                                      _grid_model.get_trafos_as_data().get_limit_a2_ka(),
-                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_);
+                                     _violation_threshold_, _violation_rel_tol_, no_skip, _violations_n_,
+                                     // at the taps the "n" solve's outer loops left its transformers at
+                                     nullptr, 0, _base_trafo_blocks_.empty() ? nullptr : &_base_trafo_blocks_);
             _index_n_case_violations();
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
@@ -3964,15 +3966,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // the base case is the grid's own: its targets, no contingency
             OuterRowView n_view = _base_row_view_;
             _take_moved_targets(_algo, n_view);
-            std::vector<std::pair<int, std::array<cplx_type, 4> > > n_blocks;
-            if(_algo.supports_outer_loops()){
-                const TrafoContainer & trafos = _grid_model.get_trafos();
-                std::vector<int> phase_tap, ratio_tap;
-                _algo.get_outer_phase_tap(phase_tap);
-                _algo.get_outer_ratio_tap(ratio_tap);
-                n_blocks = trafos.moved_tap_blocks(trafos.moved_taps(false, ratio_tap), trafos.moved_taps(true, phase_tap));
-                if(!n_blocks.empty()) n_view.moved_trafo_blocks = &n_blocks;
-            }
+            if(!_base_trafo_blocks_.empty()) n_view.moved_trafo_blocks = &_base_trafo_blocks_;
             _record_outer_detect(_algo, _algo.get_V(), n_view, _physical_violations_n_);
             if(_gen_pv_release_check_on_ && !_gen_pv_release_plan_.empty()){
                 gen_pv_release_check::check_gen_pv_release_violations(

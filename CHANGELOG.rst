@@ -328,6 +328,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``CPFResult.ref_slack_bus`` (#326).
 - [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: a ``compute()`` reusing the base case read the
   ``get_violations_n`` of the last row of the previous one.
+- [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations_n`` read the current of a transformer
+  the outer loops moved at the grid's taps, not at the ones the base case settled on.
 - [ADDED] ``ContingencyAnalysis.violations_new_or_worse_only``: ``get_violations`` keeps only the
   violations a contingency adds to the base case, absent from it or worse than in it (#302).
 
