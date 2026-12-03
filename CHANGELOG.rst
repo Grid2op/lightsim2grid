@@ -230,38 +230,26 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
       injection profile").
 
 
-[1.3.2] 20xx-xx-xx
+[1.3.2] 2026-12-03
 --------------------
+- [BREAKING] (C++ / plugins) ``OuterControls::take_pending_vm`` takes a third vector, the buses to
+  reach their magnitude within the first step (``NRSystem::set_vm_lift_at``).
+- [BREAKING] batch algorithms and ``LSGrid.get_violations``: a solve that ran and failed is no longer always
+  ``DIVERGENCE``; new ``UNREALISTIC_STATE`` (with the offending buses), ``OUTER_LOOP_FAILED`` and
+  ``SOLVER_FAILED`` violation types. Code filtering on ``DIVERGENCE`` should check them too (#314).
 - [FIXED] pypowsybl: a shunt section whose conductance is unset (NaN) put a NaN active power in the
   section table; it is 0, as in OpenLoadFlow.
-- [ADDED] ``ScenarioSweep.set_line_parameters`` / ``set_trafo_parameters``: per-row r, x, h (and a
-  transformer's ratio and shift), keeping the batch's single symbolic analysis.
-- [ADDED] ``ScenarioSweep.set_gen_slack_weights`` / ``set_storage_slack_weights``: per-row
-  distributed-slack weights, on the buses the grid's slack already covers, ``redistribute_slack``
-  and the outer loops (``DistributedSlack``) included.
-- [ADDED] doc page ``docs/add_linear_solver.rst``: how to add a linear solver (C or C++ API), as a
-  plugin or in a fork, with an example plugin (``examples/linear_solver_plugin``).
 - [FIXED] a DC algorithm selected by name only (a plugin, or a built-in with no ``AlgorithmType``
   value) was refused by the DC contingency analysis, ``get_ptdf`` and ``get_lodf``.
-- [ADDED] ``LSGrid`` setters for what only ``init_*`` used to take: voltage regulation on / off and
-  reactive limits (generators, storage units, converter stations), SVC mode, setpoints, slope and
-  susceptance range, converter station Q setpoint, loss and power factors, hvdc IIDM setpoint
-  (``set_hvdc_active_power_setpoint``), dc line r / nominal voltage and angle-droop parameters. A kept
-  grid can be updated in place instead of rebuilt (#299).
-- [ADDED] ``update_one_powerline_parameters`` / ``update_one_trafo_parameters_full``: one branch's
-  r, x and shunt admittances, without re-sending the whole vectors (#299).
 - [FIXED] batches with outer loops: a row tripping a transformer of a voltage-control group left it in
   the group's ratio mean, so the others took uneven ratios. It now leaves the mean, as in OpenLoadFlow.
 - [FIXED] example plugin ``NROuterRebuild_*``: a rebuild keeps the continuous ratio, shift and susceptance
   of the controls that stay on, as OpenLoadFlow does, instead of restarting them from their taps.
-- [ADDED] (C++) ``BranchControl::set_shift`` / ``set_ratio`` and ``ShuntControl::set_b``.
 - [FIXED] ``NROuterDist_*`` batches seeded from the "n" solve: a row whose imbalance was below the slack
   threshold put the units parked at a limit back in the share, which could cycle until the outer-iteration cap.
 - [FIXED] ``NROuter_*``: a bus switched back to PV now reaches its set-point within the next Newton's
   first step, as in OpenLoadFlow, instead of being reset to it by value; next to a nearly zero
   impedance branch, the reset could send the Newton to a low-voltage solution.
-- [BREAKING] (C++ / plugins) ``OuterControls::take_pending_vm`` takes a third vector, the buses to
-  reach their magnitude within the first step (``NRSystem::set_vm_lift_at``).
 - [FIXED] ``set_gen_reactive_key`` on a generator that does not regulate was not seen by a kept
   grid: such a unit on a controller bus counts in that bus' reactive share too.
 - [FIXED] pypowsybl 1.17: the converter crashed on a ratio tap changer with no regulating terminal
@@ -287,22 +275,6 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the solve ignores, still made the active-power check treat the unit as sharing the slack (#317).
 - [FIXED] ``ScenarioSweep`` under outer loops: a row weighting a unit it disconnects made ``compute()``
   refuse the whole batch, and stopped that row resuming the "n" solve's loops; the weight is ignored (#318).
-- [ADDED] ``init_from_pypowsybl(olf_parameters=...)`` also maps OpenLoadFlow's Newton step scaling
-  (``stateVectorScalingMode`` and its parameters, OpenLoadFlow's default when unset) onto the AC
-  algorithm; ``olf_step_scaling`` / ``set_olf_algo_config`` (and ``LightSimBackend.set_olf_algo_config``)
-  re-apply it after ``change_algorithm`` (#315).
-- [BREAKING] batch algorithms and ``LSGrid.get_violations``: a solve that ran and failed is no longer always
-  ``DIVERGENCE``; new ``UNREALISTIC_STATE`` (with the offending buses), ``OUTER_LOOP_FAILED`` and
-  ``SOLVER_FAILED`` violation types. Code filtering on ``DIVERGENCE`` should check them too (#314).
-- [ADDED] ``get_row_errors()`` on the batch classes: the ``ErrorType`` of each row's solve (#314).
-- [ADDED] ``OuterLoopStats.unrealistic_voltages`` / ``OuterRowResult.unrealistic_voltages``: the buses the
-  realistic-voltage check rejected (#314).
-- [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
-  reference slack (forced or picked), on their main component with another reference.
-- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``
-  in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
-- [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
-  ``consider_only_main_component`` left the angle reference.
 - [FIXED] ``compare_network_input``: a difference on the static generators was dropped when the
   generators had none, and an empty entry added when they had some.
 - [FIXED] ``compare_network_input`` compares the bus, status and substation of loads, generators,
@@ -311,43 +283,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   reported as equal.
 - [FIXED] ``compare_network_input`` compares the bus a disconnected element (or branch end) is
   reconnected on, which its ``bus_id`` does not show.
-- [IMPROVED] ``compare_network_input`` compares ``ignore_status_global`` and ``synch_status_both_side``,
-  under ``grid_settings``.
-- [ADDED] ``SvcContainer.get_bus_id``, as the other one-sided containers have; ``compare_network_input``
-  uses it to compare the bus of a disconnected SVC.
-- [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
-  every converter now sets the substation of static generators, SVCs and HVDC lines.
-- [ADDED] ``LSGrid.set_setpoint_change_tol``: the smallest change a set-point setter acts on (``1e-7`` as before;
-  ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
 - [FIXED] a set-point setter ignored a change from or to NaN.
 - [FIXED] ``change_bus1_dcline`` / ``change_bus2_dcline`` could not be called from Python (bound to the wrong overload).
-- [IMPROVED] ``compare_network_input(..., what="structure" | "setpoints")``; it now also compares current limits, tap
-  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits;
-  a transformer's structure is its neutral impedance and tap tables, its impedance at the taps is derived.
-- [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
-  ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
-- [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
-  to the first to give the second exactly.
-- [ADDED] (C++) ``GridDelta::filtered``: a delta without the fields switched off (per field, per element kind, or
-  by group: ``topology``, ``status``, ``injections``, ``slack``, ``limits``).
-- [ADDED] ``lightsim2grid.network.GridDelta``: ``GridDelta.from_grids(g1, g2).apply(g1)`` gives ``g2``, with per-field
-  switches, ``copy=True``, name checks, ``==`` and pickle (doc page ``docs/grid_delta.rst``).
-- [ADDED] ``GridDelta.save_binary`` / ``load_binary``: a delta in the binary format of the grids, its own type (``.lsd``).
-- [ADDED] ``GridDelta.to_topo_action(grid)``: the topology part of a delta as a ``TopoAction``, for
-  ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
-- [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
-  converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
-- [ADDED] ``GridDelta.select`` / ``drop``: part of a delta by field and by element (``elements=``, or ``substations=``
-  with the grid), for counterfactual studies of topological actions. A line opened or closed as a whole is not
-  split by a substation: ``cut_branches`` switches it as in the delta or leaves it as in the grid.
-- [ADDED] ``GridDelta.without(other)``: the changes of a delta that another, made from the same grid, does not
-  make as well (what is set together, such as an element's status and busbar, taken together).
 - [FIXED] ``deactivate_powerline_side1`` / ``reactivate_*_side2`` (lines, transformers, HVDC lines) changed one end
   alone: the other end now follows with ``synch_status_both_side``, as documented, and the global status follows the ends.
-- [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,
-  ``get_rx_correction``, ``shift_dependent_rx``: a transformer's values before its taps.
-- [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
-  its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
 - [FIXED] resuming outer loops from another solve: a target changed on the grid since was overwritten by
   the one the loops had moved it to, and a changed solver labelling misread its voltages (#295).
 - [FIXED] ``change_algorithm`` to the ``NROuter_*`` algorithm in place reset it, dropping
@@ -362,23 +301,84 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   file) is refused before anything is written, not halfway.
 - [FIXED] ``GridDelta.filtered``: a status or a busbar section stored dense (a delta read from a file) lost the
   status / busbar coupling, or was dropped whole.
-- [IMPROVED] ``set_svc_regulated_bus`` / ``set_gen_regulated_bus`` keep the voltage-control plan when the bus
-  is unchanged, or the element disconnected or not regulating.
 - [FIXED] ``compare_network_input(what="setpoints")`` said nothing of two grids with different numbers of buses:
   reported under ``buses``.
 - [FIXED] ``ScenarioSweep`` with an ``NROuter_*`` algorithm: a generator a topological action moves or
   reactivates on a bus that is PQ in the base grid left that bus unregulated (Q = 0).
-- [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological
-  actions may pick another angle reference than ``ac_pf`` (a rotation); ``set_reference_slack_bus`` aligns them (#326).
-- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and
-  ``ScenarioSweep``; ``get_ref_slack_bus`` on ``ContinuationSweepCPP`` / ``ContinuationPowerFlow``, and
-  ``CPFResult.ref_slack_bus`` (#326).
 - [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: a ``compute()`` reusing the base case read the
   ``get_violations_n`` of the last row of the previous one.
 - [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations_n`` read the current of a transformer
   the outer loops moved at the grid's taps, not at the ones the base case settled on.
+- [ADDED] ``ScenarioSweep.set_line_parameters`` / ``set_trafo_parameters``: per-row r, x, h (and a
+  transformer's ratio and shift), keeping the batch's single symbolic analysis.
+- [ADDED] ``ScenarioSweep.set_gen_slack_weights`` / ``set_storage_slack_weights``: per-row
+  distributed-slack weights, on the buses the grid's slack already covers, ``redistribute_slack``
+  and the outer loops (``DistributedSlack``) included.
+- [ADDED] doc page ``docs/add_linear_solver.rst``: how to add a linear solver (C or C++ API), as a
+  plugin or in a fork, with an example plugin (``examples/linear_solver_plugin``).
+- [ADDED] ``LSGrid`` setters for what only ``init_*`` used to take: voltage regulation on / off and
+  reactive limits (generators, storage units, converter stations), SVC mode, setpoints, slope and
+  susceptance range, converter station Q setpoint, loss and power factors, hvdc IIDM setpoint
+  (``set_hvdc_active_power_setpoint``), dc line r / nominal voltage and angle-droop parameters. A kept
+  grid can be updated in place instead of rebuilt (#299).
+- [ADDED] ``update_one_powerline_parameters`` / ``update_one_trafo_parameters_full``: one branch's
+  r, x and shunt admittances, without re-sending the whole vectors (#299).
+- [ADDED] (C++) ``BranchControl::set_shift`` / ``set_ratio`` and ``ShuntControl::set_b``.
+- [ADDED] ``init_from_pypowsybl(olf_parameters=...)`` also maps OpenLoadFlow's Newton step scaling
+  (``stateVectorScalingMode`` and its parameters, OpenLoadFlow's default when unset) onto the AC
+  algorithm; ``olf_step_scaling`` / ``set_olf_algo_config`` (and ``LightSimBackend.set_olf_algo_config``)
+  re-apply it after ``change_algorithm`` (#315).
+- [ADDED] ``get_row_errors()`` on the batch classes: the ``ErrorType`` of each row's solve (#314).
+- [ADDED] ``OuterLoopStats.unrealistic_voltages`` / ``OuterRowResult.unrealistic_voltages``: the buses the
+  realistic-voltage check rejected (#314).
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the batch classes, ``ref_slack_bus``
+  in ``ContingencyAnalysis.run``: the bus each result's angles are measured from.
+- [ADDED] ``SlackRedistributionReport.ref_slack_bus`` / ``ref_slack_moved``: where
+  ``consider_only_main_component`` left the angle reference.
+- [ADDED] ``SvcContainer.get_bus_id``, as the other one-sided containers have; ``compare_network_input``
+  uses it to compare the bus of a disconnected SVC.
+- [ADDED] ``LSGrid.set_sgen_to_subid``, ``set_svc_to_subid``, ``set_dcline_to_sub1_id`` / ``set_dcline_to_sub2_id``;
+  every converter now sets the substation of static generators, SVCs and HVDC lines.
+- [ADDED] ``LSGrid.set_setpoint_change_tol``: the smallest change a set-point setter acts on (``1e-7`` as before;
+  ``0.`` for exact copies). Saved with the grid: binary format 23, format 22 still loads.
+- [ADDED] ``LSGrid.set_sgen_limits``, ``set_svc_regulated_bus``, ``reactivate_dcline_side1`` / ``side2``,
+  ``get_gen_capability_curves``, and the binding of ``change_q_gen``.
+- [ADDED] (C++) ``GridDelta`` (``src/core/grid_delta``): the set-points, statuses and buses two grids differ by, applied
+  to the first to give the second exactly.
+- [ADDED] (C++) ``GridDelta::filtered``: a delta without the fields switched off (per field, per element kind, or
+  by group: ``topology``, ``status``, ``injections``, ``slack``, ``limits``).
+- [ADDED] ``lightsim2grid.network.GridDelta``: ``GridDelta.from_grids(g1, g2).apply(g1)`` gives ``g2``, with per-field
+  switches, ``copy=True``, name checks, ``==`` and pickle (doc page ``docs/grid_delta.rst``).
+- [ADDED] ``GridDelta.save_binary`` / ``load_binary``: a delta in the binary format of the grids, its own type (``.lsd``).
+- [ADDED] ``GridDelta.to_topo_action(grid)``: the topology part of a delta as a ``TopoAction``, for
+  ``ScenarioSweepCPP.set_topo_actions`` and ``LightEnv``.
+- [ADDED] ``GridDelta.select`` / ``drop``: part of a delta by field and by element (``elements=``, or ``substations=``
+  with the grid), for counterfactual studies of topological actions. A line opened or closed as a whole is not
+  split by a substation: ``cut_branches`` switches it as in the delta or leaves it as in the grid.
+- [ADDED] ``GridDelta.without(other)``: the changes of a delta that another, made from the same grid, does not
+  make as well (what is set together, such as an element's status and busbar, taken together).
+- [ADDED] ``TrafoContainer.get_neutral_r_pu`` (and ``x``, ``h1``, ``h2``, ``ratio``), ``get_tap_table``,
+  ``get_rx_correction``, ``shift_dependent_rx``: a transformer's values before its taps.
+- [ADDED] ``LSGrid.get_outer_resume_point`` / ``set_outer_resume_point``: a whole-grid ``ac_pf`` resumes
+  its outer loops, and the targets they moved, from an earlier solve of this grid or of a copy (#295).
+- [ADDED] ``get_ref_slack_bus`` / ``get_row_ref_slack_bus`` on the Python ``TimeSerie``, ``InjectionSweep`` and
+  ``ScenarioSweep``; ``get_ref_slack_bus`` on ``ContinuationSweepCPP`` / ``ContinuationPowerFlow``, and
+  ``CPFResult.ref_slack_bus`` (#326).
 - [ADDED] ``set_violation_increase_thresholds`` on ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations``
   can leave out the violations already in the base case and not made worse by a set margin (#302, #311).
+- [IMPROVED] ``batch_unsupported_fallback`` also solves the contingencies that strand the batch's
+  reference slack (forced or picked), on their main component with another reference.
+- [IMPROVED] ``compare_network_input`` compares ``ignore_status_global`` and ``synch_status_both_side``,
+  under ``grid_settings``.
+- [IMPROVED] ``compare_network_input(..., what="structure" | "setpoints")``; it now also compares current limits, tap
+  positions and regulation, shunt sections, SVC standby set-points, the reference slack bus and bus voltage limits;
+  a transformer's structure is its neutral impedance and tap tables, its impedance at the taps is derived.
+- [IMPROVED] ``LSGrid.set_gen_regulated_bus`` / ``set_svc_regulated_bus`` accept ``-1`` (no regulated bus), as a
+  converter gives a disconnected element; a disconnected SVC may be in VOLTAGE mode without one.
+- [IMPROVED] ``set_svc_regulated_bus`` / ``set_gen_regulated_bus`` keep the voltage-control plan when the bus
+  is unchanged, or the element disconnected or not regulating.
+- [IMPROVED] docs: with a distributed slack, a batch with ``handle_disconnected_grid`` or topological
+  actions may pick another angle reference than ``ac_pf`` (a rotation); ``set_reference_slack_bus`` aligns them (#326).
 
 
 [1.3.1] 2026-11-13
