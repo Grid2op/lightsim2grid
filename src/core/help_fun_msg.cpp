@@ -8415,6 +8415,34 @@ const std::string DocContingencyAnalysis::violation_rel_tol = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocContingencyAnalysis::set_violation_increase_thresholds = R"mydelimiter(
+    Leave out of the violations of a row the ones the base case ("n") already has, unless
+    the row makes them worse by more than a margin. It takes six thresholds, two per kind of
+    violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+    (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+    A violation the base case also has is reported only when::
+
+        CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+        HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+        LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+    "Also has" means the same kind of violation, on the same element and the same side. A
+    violation the base case does not have is always reported, and so are the entries of a row
+    that has no solution.
+
+    Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+    call sets the six of them, so an argument left out goes back to that default (and a call
+    without argument removes the filter). The two thresholds of a kind go together, giving only
+    one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+    violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+    it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+    Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the whole
+    base case. Like `violation_rel_tol` it only affects the next computation, and changing a
+    threshold drops the results already computed (what was registered is kept).
+
+)mydelimiter";
+
 const std::string DocContingencyAnalysis::violation_threshold = R"mydelimiter(
     Threshold (a ``float`` in ``]0., 1.]``, default ``1.0``) applied to every limit check
     performed when `compute_limit_violations` is ``True``. It is the fraction of the usable

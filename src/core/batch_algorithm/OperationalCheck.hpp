@@ -95,6 +95,35 @@ inline void check_violation_rel_tol(real_type rel_tol, const char * fun_name){
     }
 }
 
+// Each threshold is ViolationIncreaseThresholds::report_all() or a non negative number
+// (+infinity allowed), and the two of a kind are report_all() together: the margin is the
+// smaller of the two, so one left at report_all() would silently disable the other.
+inline void check_violation_increase_thresholds(const ViolationIncreaseThresholds & t, const char * fun_name){
+    const real_type report_all = ViolationIncreaseThresholds::report_all();
+    auto check_pair = [fun_name, report_all](const char * name, real_type prop, real_type abs){
+        auto check_one = [fun_name, report_all, name](const char * kind, real_type val){
+            if(val >= 0. || val == report_all) return;
+            std::ostringstream exc_;
+            exc_ << fun_name << ": `" << name << kind << "` should be a number >= 0. (infinity "
+                    "allowed), or -infinity to report every violation (got " << val << ").";
+            throw std::runtime_error(exc_.str());
+        };
+        check_one("_prop", prop);
+        check_one("_abs", abs);
+        if((prop == report_all) != (abs == report_all)){
+            std::ostringstream exc_;
+            exc_ << fun_name << ": `" << name << "_prop` and `" << name << "_abs` go together, and "
+                    "only one of them was given. The smaller of the two margins is used, and the "
+                    "default (-infinity) reports every violation: pass +infinity for the one "
+                    "you do not want to use.";
+            throw std::runtime_error(exc_.str());
+        }
+    };
+    check_pair("flow", t.flow_prop, t.flow_abs);
+    check_pair("high_voltage", t.high_voltage_prop, t.high_voltage_abs);
+    check_pair("low_voltage", t.low_voltage_prop, t.low_voltage_abs);
+}
+
 // appends BUS limit violations for a single, already-solved voltage vector `V` (solver
 // numbering). `masked_solver_ids` is nullptr for the base ("n") case; in "handle
 // disconnected grid" mode it is this contingency's masked solver-bus-id list -- those

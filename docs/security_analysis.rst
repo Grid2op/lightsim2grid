@@ -618,35 +618,68 @@ Changing it, in either direction, discards the already-computed results (the reg
 contingencies are kept). ``LSGrid.get_violations(threshold, ac, rel_tol)`` takes the same
 tolerance.
 
-.. _sa_new_or_worse:
+.. _sa_violation_increase:
 
-Reporting only what a contingency adds: ``violations_new_or_worse_only``
-++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Reporting only what a contingency makes worse: ``set_violation_increase_thresholds``
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
-``get_violations`` returns the complete post-contingency state: every element violating a limit,
-those that already violate in the base case (``get_violations_n``) included. A security analysis
-such as OpenLoadFlow's reports that state minus the base case violations that did not get worse.
-Set ``violations_new_or_worse_only = True`` (on ``ContingencyAnalysis`` and ``ContingencyAnalysisCPP``)
-to get that set:
+By default ``get_violations`` lists every violation after the contingency, including the ones the
+base case ("n", see ``get_violations_n``) already has. Other security analysis tools, OpenLoadFlow
+for example, leave out the violations of the base case that the contingency does not make worse.
+``set_violation_increase_thresholds`` does the same. It is available on ``ContingencyAnalysis``,
+``ScenarioSweep`` and their ``*CPP`` classes (the batch classes that check these limits):
 
 .. code-block:: python
 
+    import numpy as np
+
     ca = ContingencyAnalysisCPP(grid, True)
-    ca.violations_new_or_worse_only = True
+    ca.set_violation_increase_thresholds(flow_prop=0.1, flow_abs=np.inf,
+                                         high_voltage_prop=0.01, high_voltage_abs=0.5,
+                                         low_voltage_prop=0.01, low_voltage_abs=0.5)
     ca.add_all_n1()
     ca.compute(v0, max_iter, tol)
-    new_or_worse = ca.get_violations()   # get_violations_n() still lists the whole base case
+    worse = ca.get_violations()   # get_violations_n() still lists the whole base case
 
-A violation is kept when it is absent from the base case, or present there with a worse value: a
-larger current or high voltage, a lower low voltage. Values are compared, not only presence, so an
-element above its limit in the base case that goes further above it after the contingency is kept.
-"Worse" means by more than a relative ``1e-6`` of the base value, because two solves of the same grid
-differ by the solver tolerance. Entries not tied to an element (a diverging contingency) are always
-kept. The default is ``False``. Changing it, in either direction, discards the already-computed
+There are two thresholds per kind of violation: a relative one (``_prop``, a fraction of the value in
+n) and an absolute one (``_abs``, in kA for ``flow_abs`` and in kV for the voltages). The smaller of
+the two margins is used. A violation that the base case also has (the same kind, on the same element
+and the same side) is reported only when:
+
+.. code-block:: text
+
+    CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+    HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+    LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+A violation that the base case does not have is always reported. So are the entries of a contingency
+(or of a row) that has no solution.
+
+The values a threshold can take:
+
+- ``-inf``, the default: every violation is reported, whatever its value in n.
+- ``inf``: this threshold is ignored, only the other one of the pair counts. With both at ``inf``, a
+  violation of the base case is never reported.
+- ``0.``: a violation of the base case is reported as soon as it is worse. Two solves of the same grid
+  differ by a rounding error, which is enough to be "worse": prefer a small value such as ``1e-6``.
+- any other number ``> 0``.
+
+The two thresholds of a kind go together: giving only one raises an error, because the other one
+would stay at ``-inf`` and nothing would be left out. Each call sets the six thresholds, so calling
+the method without argument removes the filter. Changing a threshold discards the already-computed
 results (the registered contingencies are kept).
 
-When comparing against pypowsybl, currents are in kA here and in A there, and sides are ``1`` / ``2``
-here and ``ONE`` / ``TWO`` there.
+On a ``ScenarioSweep``, the base case is the grid the sweep was built from: the rows are compared with
+it even when they change the injections.
+
+.. note::
+
+    The five thresholds of pypowsybl's ``IncreasedViolationsParameters`` have their equivalent here,
+    for example ``flow_prop`` for ``flow_proportional_threshold``. It has no absolute threshold for the
+    currents: use ``flow_abs=np.inf``.
+
+    When comparing the results with pypowsybl, currents are in kA here and in A there, and sides are
+    ``1`` / ``2`` here and ``ONE`` / ``TWO`` there.
 
 .. _sa_benchmarks:
 

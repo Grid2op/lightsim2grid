@@ -665,6 +665,36 @@ void bind_legacy_compute_vs(py::class_<T> & cls)
 
 }  // namespace
 
+namespace {
+
+ViolationIncreaseThresholds violation_increase_thresholds(
+    real_type flow_prop, real_type flow_abs, real_type high_voltage_prop, real_type high_voltage_abs,
+    real_type low_voltage_prop, real_type low_voltage_abs)
+{
+    ViolationIncreaseThresholds res;
+    res.flow_prop = flow_prop;
+    res.flow_abs = flow_abs;
+    res.high_voltage_prop = high_voltage_prop;
+    res.high_voltage_abs = high_voltage_abs;
+    res.low_voltage_prop = low_voltage_prop;
+    res.low_voltage_abs = low_voltage_abs;
+    return res;
+}
+
+py::dict violation_increase_thresholds_dict(const ViolationIncreaseThresholds & t)
+{
+    py::dict res;
+    res["flow_prop"] = t.flow_prop;
+    res["flow_abs"] = t.flow_abs;
+    res["high_voltage_prop"] = t.high_voltage_prop;
+    res["high_voltage_abs"] = t.high_voltage_abs;
+    res["low_voltage_prop"] = t.low_voltage_prop;
+    res["low_voltage_abs"] = t.low_voltage_abs;
+    return res;
+}
+
+}  // namespace
+
 void bind_batch(py::module_& m) {
     py::class_<OuterRowResult>(m, "OuterRowResult",
         "What the outer loops did on one row of a batch (see get_outer_results): how it ended, "
@@ -1285,6 +1315,24 @@ void bind_batch(py::module_& m) {
                       [](const ScenarioSweep & self){ return self.get_violation_rel_tol(); },
                       [](ScenarioSweep & self, real_type val){ self.set_violation_rel_tol(val); },
                       DocContingencyAnalysis::violation_rel_tol.c_str())
+        .def("set_violation_increase_thresholds",
+             [](ScenarioSweep & self, real_type flow_prop, real_type flow_abs,
+                real_type high_voltage_prop, real_type high_voltage_abs,
+                real_type low_voltage_prop, real_type low_voltage_abs){
+                 self.set_violation_increase_thresholds(violation_increase_thresholds(
+                     flow_prop, flow_abs, high_voltage_prop, high_voltage_abs, low_voltage_prop, low_voltage_abs));
+             },
+             py::arg("flow_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("flow_abs") = ViolationIncreaseThresholds::report_all(),
+             py::arg("high_voltage_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("high_voltage_abs") = ViolationIncreaseThresholds::report_all(),
+             py::arg("low_voltage_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("low_voltage_abs") = ViolationIncreaseThresholds::report_all(),
+             DocContingencyAnalysis::set_violation_increase_thresholds.c_str())
+        .def("get_violation_increase_thresholds",
+             [](const ScenarioSweep & self){ return violation_increase_thresholds_dict(self.get_violation_increase_thresholds()); },
+             "The thresholds set by set_violation_increase_thresholds, as a dict with the names of "
+             "its arguments.")
         .def_property("redistribute_slack",
                       [](const ScenarioSweep & self){ return self.get_redistribute_slack(); },
                       [](ScenarioSweep & self, bool val){ self.set_redistribute_slack(val); },
@@ -1371,14 +1419,24 @@ void bind_batch(py::module_& m) {
                       [](const ContingencyAnalysis & self){ return self.get_violation_rel_tol(); },
                       [](ContingencyAnalysis & self, real_type val){ self.set_violation_rel_tol(val); },
                       DocContingencyAnalysis::violation_rel_tol.c_str())
-        .def_property("violations_new_or_worse_only",
-                      [](const ContingencyAnalysis & self){ return self.get_violations_new_or_worse_only(); },
-                      [](ContingencyAnalysis & self, bool val){ self.set_violations_new_or_worse_only(val); },
-                      "Whether get_violations() reports only the violations a contingency adds to the base "
-                      "case: those absent from get_violations_n(), and those present there whose value is "
-                      "worse (a larger current or high voltage, a lower low voltage, by more than a relative "
-                      "1e-6 of the base value). Defaults to ``False``: the complete state of each contingency. "
-                      "Divergence entries are always kept. Changing it clears any previously-computed results.")
+        .def("set_violation_increase_thresholds",
+             [](ContingencyAnalysis & self, real_type flow_prop, real_type flow_abs,
+                real_type high_voltage_prop, real_type high_voltage_abs,
+                real_type low_voltage_prop, real_type low_voltage_abs){
+                 self.set_violation_increase_thresholds(violation_increase_thresholds(
+                     flow_prop, flow_abs, high_voltage_prop, high_voltage_abs, low_voltage_prop, low_voltage_abs));
+             },
+             py::arg("flow_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("flow_abs") = ViolationIncreaseThresholds::report_all(),
+             py::arg("high_voltage_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("high_voltage_abs") = ViolationIncreaseThresholds::report_all(),
+             py::arg("low_voltage_prop") = ViolationIncreaseThresholds::report_all(),
+             py::arg("low_voltage_abs") = ViolationIncreaseThresholds::report_all(),
+             DocContingencyAnalysis::set_violation_increase_thresholds.c_str())
+        .def("get_violation_increase_thresholds",
+             [](const ContingencyAnalysis & self){ return violation_increase_thresholds_dict(self.get_violation_increase_thresholds()); },
+             "The thresholds set by set_violation_increase_thresholds, as a dict with the names of "
+             "its arguments.")
         // physical-limit checks: same names and semantics as on the three
         // batch_sweep_common classes (this class is bound by hand, see the note above)
         .def_property("compute_physical_violations",

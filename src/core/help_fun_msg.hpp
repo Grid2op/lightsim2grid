@@ -892,6 +892,7 @@ struct LS2G_API DocContingencyAnalysis
 
     static const std::string violation_threshold;
     static const std::string violation_rel_tol;
+    static const std::string set_violation_increase_thresholds;
 
     static const std::string preprocessing_time;
     static const std::string modif_Ybus_time;

@@ -330,8 +330,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``get_violations_n`` of the last row of the previous one.
 - [FIXED] ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations_n`` read the current of a transformer
   the outer loops moved at the grid's taps, not at the ones the base case settled on.
-- [ADDED] ``ContingencyAnalysis.violations_new_or_worse_only``: ``get_violations`` keeps only the
-  violations a contingency adds to the base case, absent from it or worse than in it (#302).
+- [ADDED] ``set_violation_increase_thresholds`` on ``ContingencyAnalysis`` / ``ScenarioSweep``: ``get_violations``
+  can leave out the violations already in the base case and not made worse by a set margin (#302, #311).
 
 
 [1.3.1] 2026-11-13
