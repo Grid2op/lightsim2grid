@@ -230,6 +230,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
       injection profile").
 
 
+[1.3.3] 20xx-xx-xx
+--------------------
+
+
 [1.3.2] 2026-12-03
 --------------------
 - [BREAKING] (C++ / plugins) ``OuterControls::take_pending_vm`` takes a third vector, the buses to
