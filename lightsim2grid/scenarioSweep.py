@@ -192,7 +192,8 @@ class ScenarioSweep:
         normally, without triggering any extra matrix re-factorization. Supported by
         the Newton-Raphson family (AC) and by the DC solver; a non Newton-Raphson AC
         algorithm (*eg* Gauss-Seidel or Fast-Decoupled) is rejected. Same
-        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`.
+        name/semantics as :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.handle_disconnected_grid`,
+        the choice of the angle reference included (see :func:`get_voltages`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -312,6 +313,68 @@ class ScenarioSweep:
             # mirrors the C++ side, which clears its results on any change
             self.__computed = False
         self.computer.violation_rel_tol = val
+
+    def set_violation_increase_thresholds(self,
+                                          flow_prop=-np.inf,
+                                          flow_abs=-np.inf,
+                                          high_voltage_prop=-np.inf,
+                                          high_voltage_abs=-np.inf,
+                                          low_voltage_prop=-np.inf,
+                                          low_voltage_abs=-np.inf):
+        """Leave out of the violations of a row the ones the base case ("n") already has, unless
+        the row makes them worse by more than a margin. It takes six thresholds, two per kind of
+        violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+        (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+        A violation the base case also has is reported only when::
+
+            CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+            HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+            LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+        "Also has" means the same kind of violation, on the same element and the same side. A
+        violation the base case does not have is always reported, and so are the entries of a row
+        that has no solution.
+
+        Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+        call sets the six of them, so an argument left out goes back to that default (and a call
+        without argument removes the filter). The two thresholds of a kind go together, giving only
+        one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+        violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+        it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+        Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the
+        whole base case. Changing a threshold drops the results already computed, what was
+        registered is kept.
+
+        .. versionadded:: 1.3.2
+
+        Examples
+        --------
+
+        Report the currents at least 10% above their value in n, and the voltages at least
+        0.5 kV or 1% further from their limit than in n:
+
+        .. code-block:: python
+
+            obj.set_violation_increase_thresholds(flow_prop=0.1, flow_abs=np.inf,
+                                                  high_voltage_prop=0.01, high_voltage_abs=0.5,
+                                                  low_voltage_prop=0.01, low_voltage_abs=0.5)
+        """
+        before = self.computer.get_violation_increase_thresholds()
+        self.computer.set_violation_increase_thresholds(flow_prop=flow_prop,
+                                                        flow_abs=flow_abs,
+                                                        high_voltage_prop=high_voltage_prop,
+                                                        high_voltage_abs=high_voltage_abs,
+                                                        low_voltage_prop=low_voltage_prop,
+                                                        low_voltage_abs=low_voltage_abs)
+        if self.computer.get_violation_increase_thresholds() != before:
+            # the C++ side dropped its results
+            self.__computed = False
+
+    def get_violation_increase_thresholds(self):
+        """The thresholds set by :func:`set_violation_increase_thresholds`, as a dictionary with
+        the names of its arguments."""
+        return self.computer.get_violation_increase_thresholds()
 
     @property
     def compute_physical_violations(self):
@@ -538,6 +601,192 @@ class ScenarioSweep:
         self.computer.set_contingency_loads(mask)
         self.__computed = False
 
+    def _branch_ids(self, ids, container, kind):
+        """internal: element ids (ints, or names) of one kind of branch, as an int array"""
+        ids = list(ids)
+        names = None
+        res = []
+        for el in ids:
+            if isinstance(el, str):
+                if names is None:
+                    names = {e.name: e.id for e in container}
+                if el not in names:
+                    raise RuntimeError(f"No {kind} named \"{el}\" on the grid.")
+                res.append(names[el])
+            else:
+                res.append(int(el))
+        return np.asarray(res, dtype=np.int32)
+
+    def _branch_param_matrices(self, nb_ids, setter, **matrices):
+        """internal: the given matrices checked to shape (n_simul, nb_ids), the missing ones
+        all NaN (the grid's value) of that shape"""
+        given = {k: v for k, v in matrices.items() if v is not None}
+        if nb_ids and not given:
+            raise RuntimeError(f"{setter}: give at least one of {', '.join(matrices)}.")
+        nb_rows = None
+        res = {}
+        for name, val in given.items():
+            dtype = complex if name in ("h1", "h2") else float
+            arr = np.asarray(val, dtype=dtype)
+            if arr.ndim != 2 or arr.shape[1] != nb_ids:
+                raise RuntimeError(f"{setter}: `{name}` should be a matrix of shape (n_simul, {nb_ids}): "
+                                   f"one row per simulation, one column per element named, got shape {arr.shape}.")
+            if nb_rows is None:
+                nb_rows = arr.shape[0]
+            elif arr.shape[0] != nb_rows:
+                raise RuntimeError(f"{setter}: `{name}` has {arr.shape[0]} rows, the other matrices {nb_rows}.")
+            res[name] = np.ascontiguousarray(arr)
+        if nb_rows is None:
+            nb_rows = 0
+        for name in matrices:
+            if name not in res:
+                fill = complex(np.nan, np.nan) if name in ("h1", "h2") else np.nan
+                res[name] = np.full((nb_rows, nb_ids), fill, dtype=complex if name in ("h1", "h2") else float)
+        return res
+
+    def set_line_parameters(self, line_ids, r=None, x=None, h1=None, h2=None):
+        """Per-step parameters of some powerlines: the values each simulation gives them.
+
+        Parameters
+        ----------
+        line_ids:
+            The powerlines whose parameters vary (ids, or names), one column each in the
+            matrices below. Lightsim2grid's powerline numbering, as
+            :func:`set_contingency_lines` (transformers have :func:`set_trafo_parameters`).
+        r, x: ``np.ndarray`` of float, shape ``(n_simul, len(line_ids))``
+            Series resistance and reactance, in pu.
+        h1, h2: ``np.ndarray`` of complex, shape ``(n_simul, len(line_ids))``
+            Shunt admittance ``g + j.b`` at side 1 and side 2, in pu.
+
+        Notes
+        -----
+        Any of the four may be omitted, and a ``NaN`` cell (a complex one when either part is
+        ``NaN``) keeps the grid's value: give only ``x`` to vary the reactances. The values mean
+        what ``LSGrid.update_powerlines_parameters`` takes: a step
+        solves, and reports flows and violations, as the grid would with them. Only the values
+        of existing admittance-matrix entries change, so the whole sweep keeps a single symbolic
+        factorization. A step that also disconnects the line ignores its parameters.
+
+        Locks / checks the number of simulations, as the other setters. A new call replaces the
+        previous one; an empty ``line_ids`` clears it. Raises for an id out of range or named
+        twice, a matrix of another shape, an infinite value or ``r`` and ``x`` both 0.
+        """
+        grid = self.grid2op_env.backend._grid
+        ids = self._branch_ids(line_ids, grid.get_lines(), "powerline")
+        mats = self._branch_param_matrices(ids.size, "set_line_parameters", r=r, x=x, h1=h1, h2=h2)
+        self.computer.set_line_parameters(ids, mats["r"], mats["x"], mats["h1"], mats["h2"])
+        self.__computed = False
+
+    def set_trafo_parameters(self, trafo_ids, r=None, x=None, h1=None, h2=None, ratio=None, shift_rad=None):
+        """Per-step parameters of some transformers: :func:`set_line_parameters` for the
+        transformers, with their ratio and phase shift as well.
+
+        .. warning::
+            ``r``, ``x``, ``h1`` and ``h2`` are the values at the **neutral tap**, those
+            ``LSGrid.update_trafos_parameters_full`` takes. A
+            transformer with tap changers (or an impedance that depends on its shift) gets
+            their corrections at their current positions applied on top, exactly as the grid
+            does: giving the impedance you read on the transformer at its current tap applies
+            that correction twice. Without a tap changer the two are the same.
+
+        Parameters
+        ----------
+        trafo_ids:
+            The transformers whose parameters vary (ids, or names).
+        r, x, h1, h2: ``np.ndarray``, shape ``(n_simul, len(trafo_ids))``
+            As in :func:`set_line_parameters`, in pu: the **neutral** values, see the warning.
+        ratio: ``np.ndarray`` of float, shape ``(n_simul, len(trafo_ids))``
+            The ratio, what ``LSGrid.change_ratio_trafo`` takes.
+        shift_rad: ``np.ndarray`` of float, shape ``(n_simul, len(trafo_ids))``
+            The phase shift, in radian (on side 1), what
+            ``LSGrid.change_shift_trafo`` takes.
+
+        Notes
+        -----
+        A step changing a transformer whose taps an outer loop of the algorithm regulates
+        (TransformerVoltageControl, PhaseControl) is left out of the batch
+        (``LimitViolationType.BATCH_UNSUPPORTED``, the reason in
+        :func:`get_batch_unsupported_reasons`): the loop would move the tap from the grid's
+        parameters. Also raises for a ratio that is not positive.
+        """
+        grid = self.grid2op_env.backend._grid
+        ids = self._branch_ids(trafo_ids, grid.get_trafos(), "transformer")
+        mats = self._branch_param_matrices(ids.size, "set_trafo_parameters", r=r, x=x, h1=h1, h2=h2,
+                                           ratio=ratio, shift_rad=shift_rad)
+        self.computer.set_trafo_parameters(ids, mats["r"], mats["x"], mats["h1"], mats["h2"],
+                                           mats["ratio"], mats["shift_rad"])
+        self.__computed = False
+
+    def _slack_weight_matrix(self, weights, nb_ids, setter):
+        """internal: `weights` checked to shape (n_simul, nb_ids), as a float matrix"""
+        arr = np.asarray(weights, dtype=float)
+        if nb_ids == 0 and arr.size == 0:
+            return np.zeros((0, 0), dtype=float)
+        if arr.ndim != 2 or arr.shape[1] != nb_ids:
+            raise RuntimeError(f"{setter}: `weights` should be a matrix of shape (n_simul, {nb_ids}): "
+                               f"one row per simulation, one column per element named, got shape {arr.shape}.")
+        return np.ascontiguousarray(arr)
+
+    def set_gen_slack_weights(self, gen_ids, weights):
+        """Per-step distributed-slack weights of some generators: the share of the slack each
+        simulation gives them.
+
+        Parameters
+        ----------
+        gen_ids:
+            The generators whose weight varies (ids, or names), one column each in ``weights``.
+        weights: ``np.ndarray`` of float, shape ``(n_simul, len(gen_ids))``
+            Raw (un-normalised) weights, what ``LSGrid.add_gen_slackbus`` takes. ``0`` takes
+            the generator out of that step's slack, ``NaN`` keeps the grid's weight.
+
+        Notes
+        -----
+        A step solves, and reports its generators' active power and their limit violations, as
+        the grid would with those weights: they are values of the Jacobian's slack column, so
+        the whole sweep keeps a single symbolic factorization. A step that disconnects a
+        generator ignores its weight; a step leaving no participant puts the whole slack on the
+        reference bus.
+
+        The buses that share the slack are the grid's, fixed for the batch. ``compute`` raises
+        for a positive weight to a generator on a bus where no unit takes part in the grid's
+        slack: make it a participant of the grid's slack (``add_gen_slackbus``) and give it
+        ``0`` in the steps where it should take no share. It also raises for a positive weight
+        to a generator the step's topological action moves or reactivates. With
+        ``redistribute_slack`` the bounded pre-pass shares with the step's weights too. Under
+        outer loops (``NROuter_*``) the DistributedSlack loop shares with them: only a generator
+        that can take part in the grid's slack may get a positive weight in a step keeping it
+        connected, and with
+        ``init_from_n_powerflow`` such a step starts from the grid's targets, not from where the
+        "n" solve's loops left them (see the warning in :ref:`sweep_slack_weights`).
+
+        Locks / checks the number of simulations, as the other setters. A new call replaces the
+        previous one; an empty ``gen_ids`` clears it. Raises for an id out of range or named
+        twice, a matrix of another shape, or a weight that is negative or infinite.
+
+        See :ref:`sweep_slack_weights` for an example.
+        """
+        grid = self.grid2op_env.backend._grid
+        ids = self._branch_ids(gen_ids, grid.get_generators(), "generator")
+        self.computer.set_gen_slack_weights(ids, self._slack_weight_matrix(weights, ids.size, "set_gen_slack_weights"))
+        self.__computed = False
+
+    def set_storage_slack_weights(self, storage_ids, weights):
+        """Per-step distributed-slack weights of some storage units: :func:`set_gen_slack_weights`
+        for the storage units (``LSGrid.add_storage_slackbus``).
+
+        Parameters
+        ----------
+        storage_ids:
+            The storage units whose weight varies (ids, or names).
+        weights: ``np.ndarray`` of float, shape ``(n_simul, len(storage_ids))``
+            As in :func:`set_gen_slack_weights`.
+        """
+        grid = self.grid2op_env.backend._grid
+        ids = self._branch_ids(storage_ids, grid.get_storages(), "storage unit")
+        self.computer.set_storage_slack_weights(ids, self._slack_weight_matrix(weights, ids.size,
+                                                                               "set_storage_slack_weights"))
+        self.__computed = False
+
     def _set_element_mask(self, setter, mask, container, kind):
         """internal: a per-step mask of the elements of one kind of the grid"""
         mask = self._check_2d(mask, "mask").astype(dtype=bool, copy=False)
@@ -623,6 +872,10 @@ class ScenarioSweep:
         voltage, a branch with one end open in the base grid put back on, ``keep_jacobian``
         with a generator move or reactivation, and the DC algorithm. :attr:`compute_physical_violations` follows the row: a generator the
         row moves or reactivates is checked on the bus the row gives it.
+
+        With actions, the angle reference is chosen as with :attr:`handle_disconnected_grid`:
+        with a distributed slack, the voltages may agree with a one-off ``ac_pf`` only up to a
+        rotation (see :func:`get_voltages`).
         """
         from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
         from grid2op.Action import BaseAction
@@ -667,7 +920,13 @@ class ScenarioSweep:
         self.__computed = True
 
     def get_voltages(self):
-        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``."""
+        """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
+
+        The angles are measured from one slack bus for the whole batch,
+        :func:`get_ref_slack_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
+        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
+        up to a rotation (see :func:`get_ref_slack_bus`).
+        """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
         return self.computer.get_voltages()
@@ -773,6 +1032,35 @@ class ScenarioSweep:
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
         row whose Newton diverged, or that was never solved)."""
         return self.computer.get_outer_results()
+
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
+
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
+        reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
+        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
+        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
+        before a computation.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack and nothing forced, the two may differ: a row then agrees with
+        ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
+        differences and flows are the same). Force the reference on the grid before building
+        the sweep to compare the angles directly."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_ref_slack_bus()
 
     @staticmethod
     def _row_converged(limit_violations) -> bool:

@@ -31,6 +31,7 @@ from ._aux_add_generators import _aux_add_generators
 from . import _olf_rules
 from ._olf_rules import OlfLoadingParameters
 from ._olf_outer_loops import set_olf_outer_loops
+from ._olf_algo_config import set_olf_algo_config
 from ._aux_add_slack import _aux_olf_slack_participation
 from ._aux_add_loads import _aux_add_loads
 from ._aux_add_lines import _aux_add_lines
@@ -298,8 +299,12 @@ def init(net : pypo.network.Network,
     :param olf_parameters: The OpenLoadFlow parameters whose outer loops the ``NROuter_*``
         algorithms run on this grid: the grid's list of outer loops, their order and their
         parameters, and the driver's, are OpenLoadFlow's for them (see
-        :func:`lightsim2grid.network.olf_outer_loops`). ``None`` (default) uses the defaults
-        of the installed pypowsybl, which differ between its builds.
+        :func:`lightsim2grid.network.olf_outer_loops`). The AC algorithm also scales its
+        Newton steps as OpenLoadFlow would (``stateVectorScalingMode`` and its parameters, see
+        :func:`lightsim2grid.network.olf_step_scaling`); that setting belongs to the
+        algorithm, so after a ``change_algorithm`` call
+        :func:`lightsim2grid.network.set_olf_algo_config` again. ``None`` (default) uses the
+        defaults of the installed pypowsybl, which differ between its builds.
     :type olf_parameters: None or pypowsybl.loadflow.Parameters
 
     :param remote_voltage_control_vm_range: **Deprecated, ignored** (it emits a
@@ -389,7 +394,7 @@ def init(net : pypo.network.Network,
                                        olf_rules=olf_rules)
 
     # SVCs
-    df_svc = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
+    df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
                           can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
 
     # HVDC lines
@@ -450,6 +455,9 @@ def init(net : pypo.network.Network,
     model.set_line_to_sub2_id(lex_sub["sub_id"].values)
     model.set_trafo_to_sub1_id(tor_sub["sub_id"].values)
     model.set_trafo_to_sub2_id(tex_sub["sub_id"].values)
+    model.set_svc_to_subid(np.asarray(svc_sub, dtype=int))
+    model.set_dcline_to_sub1_id(hvdc_sub_from_id["sub_id"].values)
+    model.set_dcline_to_sub2_id(hvdc_sub_to_id["sub_id"].values)
 
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs)
@@ -457,6 +465,7 @@ def init(net : pypo.network.Network,
     # KLU where this build has it (see use_fastest_default_algorithms)
     use_fastest_default_algorithms(model)
     set_olf_outer_loops(model, olf_parameters)
+    set_olf_algo_config(model, olf_parameters)
 
     if not return_sub_id:
         return model

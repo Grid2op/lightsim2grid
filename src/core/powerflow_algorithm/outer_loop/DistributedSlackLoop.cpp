@@ -21,7 +21,8 @@ namespace ls2g {
 namespace {
 
 // the units taking part in the slack, in the row the view shows: connected, in the solved
-// grid, with a "can participate" weight. A unit on a bus the row strands (masked) is not in
+// grid, with a "can participate" weight (the row's where it gives one, see
+// OuterGridView::gen_slack_weight). A unit on a bus the row strands (masked) is not in
 // the solved grid: what it would take never reaches the slack bus. Storage targets are in the
 // load convention, their P limits in the generator one.
 void collect_units(const OuterGridView & view,
@@ -48,12 +49,12 @@ void collect_units(const OuterGridView & view,
     };
     for(int el_id = 0; el_id < gens.nb(); ++el_id){
         add(slack_redistribution::UnitKind::GENERATOR, el_id, view.gen_bus_solver(el_id),
-            gens.get_can_participate_slack_weight(el_id), view.gen_target_p(el_id),
+            view.gen_slack_weight(el_id), view.gen_target_p(el_id),
             gens.get_min_p(el_id), gens.get_max_p(el_id));
     }
     for(int el_id = 0; el_id < storages.nb(); ++el_id){
         add(slack_redistribution::UnitKind::STORAGE, el_id, view.storage_bus_solver(el_id),
-            storages.get_can_participate_slack_weight(el_id), -view.storage_target_p(el_id),
+            view.storage_slack_weight(el_id), -view.storage_target_p(el_id),
             storages.get_min_p(el_id), storages.get_max_p(el_id));
     }
 }
@@ -85,7 +86,9 @@ void DistributedSlackLoop::_declare(const OuterContext & ctx) const
     if (ctx.controls == nullptr || !ctx.controls->supports_slack_share()) return;
     // the bus every unit flagged "can participate" may share the slack from: its own in the
     // grid, connected or not in the solve that declares, and the one this solve places it on.
-    // A batch declares once for all its rows.
+    // A batch declares once for all its rows: a row's own weights (OuterRowView::Units::
+    // slack_weight) may only re-weight these units, or take them out (ScenarioSweep refuses
+    // a positive weight to any other).
     const OuterGridView view = ctx.view();
     const GeneratorContainer & gens = view.grid().get_generators();
     const StorageContainer & storages = view.grid().get_storages();
@@ -406,6 +409,19 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
         units_, remaining, params_.p_residue_eps_mw, new_mw, saturated);
     // every unit at a bound: none of them shares any more, the reference bus takes the rest
     if (report.all_saturated) saturated.assign(units_.size(), 1);
+    // nothing to share (|remaining| <= p_residue_eps_mw): distribute moved no unit and flagged
+    // none, which does not mean a parked unit came back inside its bounds. One still at the
+    // bound it was parked at stays out of the Newton's share, as below the threshold nothing
+    // changes. Unparked, it would take a share, cross its bound by that share, be parked again
+    // by the next check, and so on: a batch row seeded from its "n" solve, whose imbalance
+    // against that solve's targets is about the threshold, then never settles.
+    if (report.nb_rounds == 0 && !report.all_saturated) {
+        for (std::size_t k = 0; k < units_.size() && k < parked_.size(); ++k) {
+            if (!parked_[k]) continue;
+            const real_type bound = _bound(k, parked_high_[k] != 0);
+            if (!std::isnan(bound) && new_mw[k] == bound) saturated[k] = 1;
+        }
+    }
     const real_type residue = units_.empty() ? remaining : report.not_distributed_mw;
     if (params_.fail_on_residue && std::abs(residue) > params_.p_residue_eps_mw) {
         ctx.record("FAIL_RESIDUE", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,

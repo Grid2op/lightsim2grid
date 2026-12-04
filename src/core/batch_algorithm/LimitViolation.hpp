@@ -10,6 +10,8 @@
 #define LIMITVIOLATION_H
 
 #include "Utils.hpp"
+#include <algorithm>
+#include <limits>
 #include <string>
 
 namespace ls2g {
@@ -162,7 +164,24 @@ enum class LS2G_API LimitViolationType : int {
     // NOT_SIMULATED, the contingency itself is fine: a one-off solve of it (LSGrid::ac_pf on
     // the grid with the elements out) can be run. The reason is per row (see
     // BaseBatchSweep::get_batch_unsupported_reasons). element_type GRID, ViolationCategory::SOLVER.
-    BATCH_UNSUPPORTED = 21
+    BATCH_UNSUPPORTED = 21,
+    // The solve ran and its Newton converged, but the state was rejected by the outer loops'
+    // realistic-voltage check (OuterLoopDriverParams::min_realistic_voltage /
+    // max_realistic_voltage, ErrorType::UnrealisticState): OpenLoadFlow's UNREALISTIC_STATE.
+    // Not a divergence, the solver found a state. Reported as one GRID entry (value / limit
+    // NaN), followed by one BUS entry per bus outside the band: `element_id` the grid bus,
+    // `value` its voltage and `limit` the bound it crossed, both in kV of that bus.
+    // ViolationCategory::SOLVER.
+    UNREALISTIC_STATE = 22,
+    // An outer loop declared the solve failed (ErrorType::OuterLoopFailed, eg a slack the
+    // DistributedSlack loop could not share with fail_on_residue; OuterRowResult::failed_loop
+    // names it). element_type GRID, ViolationCategory::SOLVER.
+    OUTER_LOOP_FAILED = 23,
+    // The linear solver failed (ErrorType::SingularMatrix, SolverAnalyze, SolverFactor, ...),
+    // or the algorithm could not run at all: OpenLoadFlow's SOLVER_FAILED. DIVERGENCE is left
+    // for a genuine non-convergence (TooManyIterations, InifiniteValue). element_type GRID,
+    // ViolationCategory::SOLVER.
+    SOLVER_FAILED = 24
 };
 
 /**
@@ -190,7 +209,8 @@ enum class LS2G_API ViolationCategory : int {
     /// Not a limit at all: what the solver did. A divergence in particular says nothing
     /// about the grid -- the state may be perfectly feasible and the algorithm simply
     /// failed to find it, or there may be no solution; this does not distinguish the two.
-    /// NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED.
+    /// NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED, UNREALISTIC_STATE, OUTER_LOOP_FAILED,
+    /// SOLVER_FAILED.
     SOLVER = 2,
     /// Not a limit either: a control or an automaton whose action the solution did not apply,
     /// so a set-point is not followed. The equipment could do it -- an idle standby SVC its
@@ -230,8 +250,32 @@ inline ViolationCategory violation_category(LimitViolationType violation_type) n
         case LimitViolationType::TRANSFORMER_VOLTAGE_DEADBAND:
         case LimitViolationType::SHUNT_VOLTAGE_CONTROL:
             return ViolationCategory::CONTROL;
-        default:  // NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED
+        default:  // NOT_SIMULATED, DIVERGENCE, BATCH_UNSUPPORTED, UNREALISTIC_STATE, OUTER_LOOP_FAILED, SOLVER_FAILED
             return ViolationCategory::SOLVER;
+    }
+}
+
+/// Why a solve that ran did not converge, as a violation type: what the GRID entry of a row
+/// (or of LSGrid::get_violations) that failed says. DIVERGENCE for a genuine non-convergence,
+/// and as the fallback of an error that names no other cause.
+inline LimitViolationType violation_type_of_error(ErrorType error) noexcept
+{
+    switch(error){
+        case ErrorType::UnrealisticState:
+            return LimitViolationType::UNREALISTIC_STATE;
+        case ErrorType::OuterLoopFailed:
+            return LimitViolationType::OUTER_LOOP_FAILED;
+        case ErrorType::SingularMatrix:
+        case ErrorType::SolverAnalyze:
+        case ErrorType::SolverFactor:
+        case ErrorType::SolverReFactor:
+        case ErrorType::SolverSolve:
+        case ErrorType::NotInitError:
+        case ErrorType::LicenseError:
+        case ErrorType::NotImplemented:
+            return LimitViolationType::SOLVER_FAILED;
+        default:  // TooManyIterations, InifiniteValue, NoError
+            return LimitViolationType::DIVERGENCE;
     }
 }
 
@@ -264,8 +308,9 @@ struct LS2G_API LimitViolation {
     // HIGH_VOLTAGE_SVC_STANDBY (the voltage of the bus the standby SVC regulates) and for
     // LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL (the voltage of the remote
     // controller's own bus), MW for HVDC_AC_EMULATION_RELEASE (the flow the frozen line's
-    // droop asks for in the direction `side` names) ; unused
-    // (NaN) for NOT_SIMULATED / DIVERGENCE / BATCH_UNSUPPORTED
+    // droop asks for in the direction `side` names), kV for a BUS UNREALISTIC_STATE (the
+    // bus' voltage) ; unused (NaN) for the GRID entries (NOT_SIMULATED / DIVERGENCE /
+    // BATCH_UNSUPPORTED / UNREALISTIC_STATE / OUTER_LOOP_FAILED / SOLVER_FAILED)
     real_type value;
     // limit that was violated. For LOW_Q / HIGH_Q the SUMMED capability of the machines
     // holding that bus, not one machine's: min_q_mvar / max_q_mvar for a generator or an
@@ -276,8 +321,8 @@ struct LS2G_API LimitViolation {
     // / HIGH_VOLTAGE_SVC_STANDBY the automaton's low / high threshold, in kV of the
     // regulated bus; for LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL the realistic
     // voltage bound, in kV of the controller's own bus; for HVDC_AC_EMULATION_RELEASE the pmax
-    // of the direction the line is frozen in. Unused (NaN) for NOT_SIMULATED / DIVERGENCE /
-    // BATCH_UNSUPPORTED
+    // of the direction the line is frozen in; for a BUS UNREALISTIC_STATE the realistic bound
+    // it crossed, in kV of that bus. Unused (NaN) for the GRID entries
     real_type limit;
     // element name: LINE / TRAFO / HVDC / GENERATOR / STORAGE / SVC (from
     // LSGrid::set_line_names / set_trafo_names / set_dcline_names / set_gen_names /
@@ -290,6 +335,63 @@ struct LS2G_API LimitViolation {
 
     /// see ViolationCategory: what kind of statement this violation is
     ViolationCategory category() const noexcept { return violation_category(violation_type); }
+};
+
+/**
+ * How much worse than in the base case ("n") a violation already there must be for a row to
+ * report it again. For each kind of violation, a threshold relative to the "n" value and an
+ * absolute one; a row's violation is reported when, with
+ * margin = min(absolute, relative * value in n):
+ *
+ *   CURRENT, HIGH_VOLTAGE   value > value in n + margin
+ *   LOW_VOLTAGE             value < value in n - margin
+ *
+ * A violation the base case does not have is always reported. `report_all()` (the default) is a
+ * margin of -infinity: every violation is reported, whatever its value in "n". +infinity
+ * removes a threshold from the min. Both or none of the two thresholds of a kind are
+ * report_all() (see batch_sweep_detail::check_violation_increase_thresholds): one alone would
+ * make the other useless.
+ */
+struct LS2G_API ViolationIncreaseThresholds {
+    static real_type report_all() noexcept {return -std::numeric_limits<real_type>::infinity();}
+
+    real_type flow_prop = report_all();
+    real_type flow_abs = report_all();  // kA
+    real_type high_voltage_prop = report_all();
+    real_type high_voltage_abs = report_all();  // kV
+    real_type low_voltage_prop = report_all();
+    real_type low_voltage_abs = report_all();  // kV
+
+    bool operator==(const ViolationIncreaseThresholds & o) const noexcept {
+        return flow_prop == o.flow_prop && flow_abs == o.flow_abs &&
+               high_voltage_prop == o.high_voltage_prop && high_voltage_abs == o.high_voltage_abs &&
+               low_voltage_prop == o.low_voltage_prop && low_voltage_abs == o.low_voltage_abs;
+    }
+    /// false when nothing can be left out: the "n" values are then not even looked up
+    bool can_filter() const noexcept {
+        return !(*this == ViolationIncreaseThresholds());
+    }
+    /// is a violation of value `value` to be reported, its value in "n" being `value_n`?
+    bool to_report(LimitViolationType type, real_type value, real_type value_n) const noexcept {
+        switch(type){
+            case LimitViolationType::CURRENT:
+                return value > value_n + margin(flow_prop, flow_abs, value_n);
+            case LimitViolationType::HIGH_VOLTAGE:
+                return value > value_n + margin(high_voltage_prop, high_voltage_abs, value_n);
+            case LimitViolationType::LOW_VOLTAGE:
+                return value < value_n - margin(low_voltage_prop, low_voltage_abs, value_n);
+            default:
+                return true;
+        }
+    }
+
+    private:
+        static real_type margin(real_type prop, real_type abs, real_type value_n) noexcept {
+            if(prop == report_all()) return report_all();
+            // an infinite `prop` is out of the min, even for a "n" value of 0 (0 * inf: NaN)
+            if(prop == std::numeric_limits<real_type>::infinity()) return abs;
+            return std::min(abs, prop * value_n);
+        }
 };
 
 } // namespace ls2g

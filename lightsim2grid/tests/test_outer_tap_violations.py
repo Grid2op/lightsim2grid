@@ -72,6 +72,31 @@ class TestOuterTapViolations(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertAlmostEqual(got[0], flow_ka, places=10)
 
+    def test_batch_base_case(self):
+        """found while reviewing PR #311: the violations of the base case ("n") read the grid's
+        own taps, not the ones its solve settled on, so a row and the base case it starts from
+        disagreed on the current of a transformer neither of them changes."""
+        from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, ScenarioSweepCPP
+        grid, pst = _pst_grid()
+        grid.ac_pf(np.full(grid.total_bus(), 1. + 0j), 30, TOL)
+        res_a1_ka = grid.get_trafos()[pst].res_a1_ka
+        V = np.asarray(grid.get_V(), dtype=complex)
+        for cls in (ContingencyAnalysisCPP, ScenarioSweepCPP):
+            with self.subTest(cls=cls.__name__):
+                batch = cls(grid)
+                batch.change_algorithm(OUTER)
+                batch.compute_limit_violations = True
+                if cls is ContingencyAnalysisCPP:
+                    batch.add_n1(0)
+                else:
+                    batch.modify_load_p(np.asarray(grid.get_load_target_p())[None, :])
+                for _ in range(2):  # solved, then reused: it keeps the taps of its solve
+                    batch.compute(V, 30, TOL)
+                    got = _current(batch.get_violations_n(), pst)
+                    self.assertEqual(len(got), 1)
+                    self.assertAlmostEqual(got[0], res_a1_ka, places=8)
+                self.assertTrue(batch.base_case_was_reused())
+
     def test_single_solve(self):
         grid, pst = _pst_grid()
         self.assertGreater(grid.ac_pf(np.full(grid.total_bus(), 1. + 0j), 30, TOL).size, 0)

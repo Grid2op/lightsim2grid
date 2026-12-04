@@ -61,6 +61,9 @@ class PreContingencyResult:
     #: carries OPERATIONAL limits it can leave (and the SOLVER sentinel of a non-converged
     #: case).
     physical_violations: List[LimitViolation] = field(default_factory=list)
+    #: the slack bus (gridmodel id) the contingencies were solved with, the angle reference of
+    #: their voltages (see `ContingencyAnalysis.get_ref_slack_bus`)
+    ref_slack_bus: int = -1
 
 
 @dataclass
@@ -73,7 +76,10 @@ class ContingencyResult:
         ``LimitViolationType.NOT_SIMULATED`` (a pre-check skipped this contingency, eg it splits
         the grid, without ever invoking the solver), ``LimitViolationType.BATCH_UNSUPPORTED`` (the batch
         does not support what it trips, see ``batch_unsupported_reason``) or
-        ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge).
+        ``LimitViolationType.DIVERGENCE`` (the solver ran but did not converge),
+        ``LimitViolationType.UNREALISTIC_STATE`` (the outer loops' realistic-voltage check rejected
+        the state, followed by one ``BUS`` entry per bus outside the band),
+        ``LimitViolationType.OUTER_LOOP_FAILED`` or ``LimitViolationType.SOLVER_FAILED``.
     """
     element_ids: List[int]  #: branch ids (lines then trafos) disconnected by this contingency
     element_names: List[str]  #: names (`env.name_line`) of the elements disconnected by this contingency
@@ -97,6 +103,11 @@ class ContingencyResult:
     #: why the batch could not solve this contingency (empty if it could), see
     #: `ContingencyAnalysis.get_batch_unsupported_reasons`
     batch_unsupported_reason: str = ""
+    #: the bus (gridmodel id) the angles of this contingency are measured from, -1 if it has no
+    #: converged solution. Another bus than `PreContingencyResult.ref_slack_bus` for a
+    #: contingency that strands that reference and that `batch_unsupported_fallback` solved on
+    #: its main component (see `ContingencyAnalysis.get_row_ref_slack_bus`)
+    ref_slack_bus: int = -1
 
 
 @dataclass
@@ -158,6 +169,11 @@ class ContingencyAnalysis(object):
     the voltages.
 
     In grid2op, it would be, in this case, 0. for the flows and 0. for the voltages.
+
+    A contingency here disconnects elements; to change the parameters of some branches
+    instead (``set_line_parameters`` / ``set_trafo_parameters``), together with line or
+    trafo contingencies, see :class:`lightsim2grid.scenarioSweep.ScenarioSweep` and
+    :ref:`sweep_branch_parameters_contingencies`.
 
     By default, a contingency that splits the grid in multiple connected components is not
     simulated (its voltages are left at 0.). If you set the `handle_disconnected_grid` attribute
@@ -278,6 +294,15 @@ class ContingencyAnalysis(object):
         without triggering any extra matrix re-factorization. Supported by the Newton-Raphson
         family (AC) and by the DC solver; a non Newton-Raphson AC algorithm (*eg* Gauss-Seidel
         or Fast-Decoupled) is rejected.
+
+        Every contingency is then solved with one reference slack, chosen once (see
+        :func:`get_ref_slack_bus`): the one forced on the grid (``LSGrid.set_reference_slack_bus``),
+        or else the slack bus the fewest contingencies strand, then the largest slack weight. A
+        contingency that strands it is not simulated (``NOT_SIMULATED``), unless
+        :attr:`batch_unsupported_fallback` solves it one at a time, with another reference (see
+        :func:`get_row_ref_slack_bus`). With a distributed slack this need not be the bus a
+        one-off ``ac_pf`` takes: the angles then agree with it up to a rotation (see
+        :func:`get_ref_slack_bus`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -297,6 +322,11 @@ class ContingencyAnalysis(object):
         are solved after it, one at a time, with ``ac_pf`` on a private copy of the grid (the
         contingency's elements deactivated, the same algorithm, outer loops and parameters). They
         then get results as the other contingencies do, and keep their ``batch_unsupported_reason``.
+        With :attr:`handle_disconnected_grid` (AC), so are the contingencies that strand the
+        batch's reference slack, the reference forced on the grid or not: each is solved on its
+        main component, which ``LSGrid.consider_only_main_component`` gives another reference
+        (another slack bus, or the bus it gives the slack). Its angles are measured from that
+        bus, which :func:`get_row_ref_slack_bus` (and each result's ``ref_slack_bus``) gives.
         Sequential and as slow as one powerflow per such contingency. Default: ``False``. See
         ``ContingencyAnalysisCPP.batch_unsupported_fallback``.
         """
@@ -472,6 +502,68 @@ class ContingencyAnalysis(object):
             self.clear(with_contlist=False)
         self.computer.violation_rel_tol = val
 
+    def set_violation_increase_thresholds(self,
+                                          flow_prop=-np.inf,
+                                          flow_abs=-np.inf,
+                                          high_voltage_prop=-np.inf,
+                                          high_voltage_abs=-np.inf,
+                                          low_voltage_prop=-np.inf,
+                                          low_voltage_abs=-np.inf):
+        """Leave out of the violations of a contingency the ones the base case ("n") already has, unless
+        the contingency makes them worse by more than a margin. It takes six thresholds, two per kind of
+        violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+        (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+        A violation the base case also has is reported only when::
+
+            CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+            HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+            LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+        "Also has" means the same kind of violation, on the same element and the same side. A
+        violation the base case does not have is always reported, and so are the entries of a contingency
+        that has no solution.
+
+        Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+        call sets the six of them, so an argument left out goes back to that default (and a call
+        without argument removes the filter). The two thresholds of a kind go together, giving only
+        one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+        violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+        it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+        Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the
+        whole base case. Changing a threshold drops the results already computed, what was
+        registered is kept.
+
+        .. versionadded:: 1.3.2
+
+        Examples
+        --------
+
+        Report the currents at least 10% above their value in n, and the voltages at least
+        0.5 kV or 1% further from their limit than in n:
+
+        .. code-block:: python
+
+            obj.set_violation_increase_thresholds(flow_prop=0.1, flow_abs=np.inf,
+                                                  high_voltage_prop=0.01, high_voltage_abs=0.5,
+                                                  low_voltage_prop=0.01, low_voltage_abs=0.5)
+        """
+        before = self.computer.get_violation_increase_thresholds()
+        self.computer.set_violation_increase_thresholds(flow_prop=flow_prop,
+                                                        flow_abs=flow_abs,
+                                                        high_voltage_prop=high_voltage_prop,
+                                                        high_voltage_abs=high_voltage_abs,
+                                                        low_voltage_prop=low_voltage_prop,
+                                                        low_voltage_abs=low_voltage_abs)
+        if self.computer.get_violation_increase_thresholds() != before:
+            # the C++ side dropped its results
+            self.clear(with_contlist=False)
+
+    def get_violation_increase_thresholds(self):
+        """The thresholds set by :func:`set_violation_increase_thresholds`, as a dictionary with
+        the names of its arguments."""
+        return self.computer.get_violation_increase_thresholds()
+
     @property
     def compute_physical_violations(self):
         """Whether every converged contingency reports the PHYSICAL limits its solution
@@ -618,6 +710,42 @@ class ContingencyAnalysis(object):
         Prefer :func:`run`, whose results carry it as ``batch_unsupported_reason``."""
         return self.computer.get_batch_unsupported_reasons()
 
+    def get_ref_slack_bus(self):
+        """The slack bus (gridmodel id) the last computation solved its contingencies with, the
+        angle reference of their voltages: the one forced on the grid
+        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
+        slack bus the fewest contingencies strand, then the one with the largest slack weight, or
+        else the grid's first slack bus. ``-1`` before a computation. :func:`run` gives it as
+        ``pre_contingency_result.ref_slack_bus``.
+
+        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
+        differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
+        the same amount), with the same moduli, angle differences and flows. Force the
+        reference on the grid with ``LSGrid.set_reference_slack_bus``, before building this
+        object, to compare the angles directly."""
+        return self.computer.get_ref_slack_bus()
+
+    def get_row_ref_slack_bus(self):
+        """Per contingency, in the C++-side order (`my_defaults()`): the bus (gridmodel id) its
+        angles are measured from, ``-1`` for one with no converged solution. It is
+        :func:`get_ref_slack_bus` for every contingency the batch solves. A contingency that
+        strands that reference and that :attr:`batch_unsupported_fallback` solved on its main
+        component reads the bus ``LSGrid.consider_only_main_component`` gave the reference to
+        there. :func:`run` gives it as each result's ``ref_slack_bus``.
+
+        To find them, and redo them if the choice of the reference matters (see the "reference
+        slack" section of the security analysis documentation):
+
+        .. code-block:: python
+
+            res = contingency_analysis.run()
+            ref = res.pre_contingency_result.ref_slack_bus
+            moved = [cont for cont in res.post_contingency_results
+                     if cont.converged and cont.ref_slack_bus != ref]
+        """
+        return self.computer.get_row_ref_slack_bus()
+
     def get_physical_violations(self):
         """Per contingency, in the C++-side order (`my_defaults()`): the list of
         :class:`LimitViolation` of the physical limits that contingency's solution leaves.
@@ -640,6 +768,14 @@ class ContingencyAnalysis(object):
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
         row whose Newton diverged, or that was never solved)."""
         return self.computer.get_outer_results()
+
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
 
     @property
     def nb_thread(self):
@@ -1065,6 +1201,7 @@ class ContingencyAnalysis(object):
                 cont.converged
                 cont.limit_violations
                 cont.physical_violations  # only if compute_physical_violations is on too
+                cont.ref_slack_bus     # the bus its angles are measured from (see get_row_ref_slack_bus)
 
         .. note::
             `limit_violations` and `physical_violations` are kept apart because they are
@@ -1109,11 +1246,13 @@ class ContingencyAnalysis(object):
         with_phys = self.computer.compute_physical_violations
         phys = self.computer.get_physical_violations() if with_phys else None
         unsupported = self.computer.get_batch_unsupported_reasons()
+        row_ref = self.computer.get_row_ref_slack_bus()
 
         pre_contingency_result = PreContingencyResult(
             converged=self.computer.converged_n(),
             limit_violations=list(self.computer.get_violations_n()),
             physical_violations=list(self.computer.get_physical_violations_n()) if with_phys else [],
+            ref_slack_bus=int(self.computer.get_ref_slack_bus()),
         )
         post_contingency_results = [
             ContingencyResult(
@@ -1131,6 +1270,7 @@ class ContingencyAnalysis(object):
                 svc_ids=list(all_conts[id_cpp][8]),
                 hvdc_ids=list(all_conts[id_cpp][9]),
                 batch_unsupported_reason=str(unsupported[id_cpp]) if id_cpp < len(unsupported) else "",
+                ref_slack_bus=int(row_ref[id_cpp]) if id_cpp < len(row_ref) else -1,
             )
             for id_me, id_cpp in enumerate(orders_)
         ]

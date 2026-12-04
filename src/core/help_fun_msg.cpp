@@ -881,10 +881,22 @@ const std::string DocSolver::OuterLoopDriverParams = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocSolver::OuterResumePoint = R"mydelimiter(
+    Where the outer loops of a converged solve ended -- their states, the taps and sections
+    they settled on, the active targets they moved, the voltages -- for another solve to start
+    from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
+    :func:`LSGrid.set_outer_resume_point`.
+
+    Read-only and immutable: a copy is the same object. It cannot be pickled, as it holds the
+    loops' internal state.
+
+)mydelimiter";
+
 const std::string DocSolver::OuterLoopStats = R"mydelimiter(
     What the outer loops of the last NROuter_* solve did: the final `status`
     (:class:`OuterLoopStatus`), the loop that failed if any (`failed_loop`), whether the
-    unrealistic-voltage check failed (`unrealistic_state`), the number of outer iterations
+    unrealistic-voltage check failed (`unrealistic_state`) and on which buses
+    (`unrealistic_voltages`, a list of :class:`UnrealisticVoltage`), the number of outer iterations
     and of passes, the number of times each loop changed something (`loop_iterations`, in
     the order of the list), the Newton iterations of every inner solve
     (`nr_iterations`, the first solve included) and every decision the loops took
@@ -4141,8 +4153,13 @@ const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
     id outside the buses of the grid raises.
 
     It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
-    it as the reference of the whole batch: with ``handle_disconnected_grid``, the
-    contingencies that strand it are skipped. Set it before building the batch object (it
+    it as the reference of the whole batch. Without it, a batch with ``handle_disconnected_grid``
+    or topological actions picks its own reference (see their ``get_ref_slack_bus``), so its
+    angles can differ from those of an ``ac_pf`` by a rotation: forcing it aligns the two.
+    With ``handle_disconnected_grid``, the
+    contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
+    ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
+    another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
     works on a copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
     Kept by a pickle and by :func:`save_binary` as well.
 
@@ -4212,12 +4229,14 @@ const std::string DocLSGrid::deactivate_powerline_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side1 = R"mydelimiter(
-    Reconnect only side 1 of a powerline.
+    Reconnect only side 1 of a powerline. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_powerline_side2 = R"mydelimiter(
-    Reconnect only side 2 of a powerline.
+    Reconnect only side 2 of a powerline. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a powerline disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
@@ -4234,12 +4253,14 @@ const std::string DocLSGrid::deactivate_trafo_side2 = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side1 = R"mydelimiter(
-    Reconnect only side 1 of a transformer.
+    Reconnect only side 1 of a transformer. With ``set_synch_status_both_side(True)`` side 2
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_trafo_side2 = R"mydelimiter(
-    Reconnect only side 2 of a transformer.
+    Reconnect only side 2 of a transformer. With ``set_synch_status_both_side(True)`` side 1
+    follows; otherwise a transformer disconnected as a whole is connected again once both its ends are.
 
 )mydelimiter";
 
@@ -4314,7 +4335,8 @@ const std::string DocLSGrid::set_trafo_shift_dependent_rx = R"mydelimiter(
 
 const std::string DocLSGrid::set_gen_regulated_bus = R"mydelimiter(
     Set the grid bus whose voltage a generator regulates ("remote voltage control", see
-    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control).
+    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control,
+    ``-1`` for none, which is what a converter gives a disconnected generator).
 
 )mydelimiter";
 
@@ -4635,6 +4657,11 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
 
     Returns a :class:`SlackRedistributionReport`: ``mismatch_mw`` is the power lost (even when
     ``redistribute_slack`` is ``False``), the other fields say what was done with it.
+    ``ref_slack_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
+    and ``ref_slack_moved`` is ``True`` when that is no longer the bus it took before the call:
+    the island cut the reference off, and another slack bus of the main component, or the bus
+    given the slack above, now holds it. The angles of the next solve are then measured from
+    that bus, and with a single slack bus it also absorbs the active power imbalance.
 
     Requires at least one slack bus to already be defined (see
     :func:`assign_slack_to_most_connected`); raises otherwise. Also raises, leaving the grid
@@ -4752,8 +4779,9 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     rel_tol)``), so a value on its limit up to rounding -- a bus held at its ``vmax`` -- is not
     a violation (``0.``: strictly beyond). A bus or a branch side without a
     limit is never reported. Returns a list of ``LimitViolation``; if the last powerflow did not
-    converge, the list holds the batch algorithms' own sentinel, one ``GRID`` / ``DIVERGENCE``
-    entry. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
+    converge, the list holds the batch algorithms' own sentinel: one ``GRID`` entry saying why
+    (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
+    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
     the limits the solution cannot physically meet.
 
 )mydelimiter";
@@ -6569,7 +6597,12 @@ const std::string DocLSGrid::set_resume_outer_state = R"mydelimiter(
     It is a setting of the algorithm, not of the grid: the ``resume_outer_state`` property of a
     standalone ``NROuter_*`` algorithm, which the grid keeps as the last integer of
     :func:`get_ac_algo_config`. It is copied and pickled with the grid's algorithm
-    configuration; :func:`change_algorithm` starts from the new algorithm's own (off).
+    configuration; :func:`change_algorithm` starts from the new algorithm's own (off), and
+    keeps it when it selects the algorithm already in place.
+
+    It does not carry the active targets a ``DistributedSlack`` loop moved: each solve shares
+    the whole imbalance again. To continue from them, resume from the grid's own last solve
+    (:func:`get_outer_resume_point` and :func:`set_outer_resume_point`).
 
     Parameters
     ----------
@@ -6586,6 +6619,70 @@ const std::string DocLSGrid::set_resume_outer_state = R"mydelimiter(
 const std::string DocLSGrid::get_resume_outer_state = R"mydelimiter(
     Get the value set by :func:`set_resume_outer_state`: ``False`` when the AC algorithm runs
     no outer loop.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_outer_resume_point = R"mydelimiter(
+    Where the outer loops of the last converged :func:`ac_pf` ended: their states (buses frozen
+    PQ, controllers held, standby SVCs switched on, hvdc regimes), the taps and sections they
+    settled on, the active targets they moved (a distributed slack) and the voltages. Hand it to
+    :func:`set_outer_resume_point`, on this grid or on a copy of it, to start a later solve
+    from there.
+
+    It is immutable: keep it, share it, use it as many times as needed. It cannot be pickled.
+
+    Returns
+    -------
+    point: :class:`OuterResumePoint` or ``None``
+        ``None`` when the last :func:`ac_pf` did not converge, when there was none, or when the
+        AC algorithm runs no outer loop.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_outer_resume_point = R"mydelimiter(
+    Start the outer loops of the **next** :func:`ac_pf` from ``point`` rather than from the
+    grid, as a batch row seeded from its "n" solve does (``init_from_n_powerflow``).
+
+    The point applies to that one :func:`ac_pf`, whether it converges or raises (on its input
+    checks too), and is cleared afterwards. ``None`` clears it. It is not copied with the grid.
+    If an AC algorithm without outer loops is selected in between, that :func:`ac_pf` drops the
+    point; :func:`dc_pf` neither uses nor clears it.
+
+    Two ways to warm-start a whole-grid solve with it:
+
+    - **in place**: change the grid, then resume from its own last solve, which also keeps the
+      factorization::
+
+          point = grid.get_outer_resume_point()
+          grid.change_p_load(load_id, new_p_mw)  # or any other change
+          grid.set_outer_resume_point(point)
+          V = grid.ac_pf(V, max_iter, tol)
+
+    - **on a copy**: keep a grid that is never solved, and solve a copy of it each time,
+      resuming from the previous run's point. What a run changes on its copy never reaches the
+      next run.
+
+    With a ``DistributedSlack`` loop, this is what continues the slack sharing: the units start
+    from the targets the point's loops moved them to, and only the new imbalance is shared.
+    :func:`set_resume_outer_state` does not carry those targets, so each solve shares the whole
+    imbalance again from the units' own targets.
+
+    A unit whose input target changed on the grid since the point was taken starts from its new
+    target: that change is the caller's. The voltages are read on this solve's buses, so a
+    topology change in between is fine.
+
+    Parameters
+    ----------
+    point: :class:`OuterResumePoint` or ``None``
+        Taken with :func:`get_outer_resume_point`, on this grid or on a copy of it. The grid
+        must run the same list of outer loops (the next :func:`ac_pf` raises otherwise).
+
+    Raises
+    ------
+    RuntimeError
+        If the AC algorithm runs no outer loop (it is not an ``NROuter_*`` one).
+    ValueError
+        If the point was taken on a grid with another number of generators or storage units.
 
 )mydelimiter";
 
@@ -6628,6 +6725,12 @@ const std::string DocLSGrid::set_uniform_voltage_start = R"mydelimiter(
     voltage passed take the uniform start, not a row starting from a solved state), and kept
     by a pickle and by :func:`save_binary`.
 
+    The option is about the first solve only. Between two solves of an ``NROuter_*``
+    algorithm, a bus an outer loop gives its voltage control back (``ReactiveLimits``,
+    ``TransformerVoltageControl``) always takes this same lifted step, whatever the option:
+    it starts from the magnitude it had and reaches its target within the next solve's first
+    step, as in OpenLoadFlow (see "A bus back to PV" in the outer loops documentation).
+
     Parameters
     ----------
     uniform: ``bool``
@@ -6637,6 +6740,31 @@ const std::string DocLSGrid::set_uniform_voltage_start = R"mydelimiter(
 
 const std::string DocLSGrid::get_uniform_voltage_start = R"mydelimiter(
     Get the value set by :func:`set_uniform_voltage_start` (``False`` by default).
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_setpoint_change_tol = R"mydelimiter(
+    The smallest change the set-point setters act on (``change_p_load``, ``change_v_gen``,
+    ``change_ratio_trafo``, the weight of ``add_gen_slackbus``, ...). A new value closer than
+    this to the stored one is ignored: it is not written, and nothing is recomputed for it.
+
+    The default (``1e-7``) keeps a caller that sends every set-point at every step, as grid2op
+    does, from rebuilding the solver input on float noise. ``0.`` makes every change count,
+    which is what copying another grid's set-points exactly needs (see
+    :class:`~lightsim2grid.network.GridDelta`). A change from or to ``NaN`` always counts.
+
+    It does not change the thresholds that decide the model (a generator whose active power
+    is below ``1e-7`` is treated as off, for example). Copied with the grid and saved with it.
+
+    Parameters
+    ----------
+    tol: ``float``
+        A finite value, ``>= 0``.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_setpoint_change_tol = R"mydelimiter(
+    Get the value set by :func:`set_setpoint_change_tol` (``1e-7`` by default).
 
 )mydelimiter";
 
@@ -7175,6 +7303,9 @@ const std::string DocLSGrid::deactivate_gen = R"mydelimiter(
 const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
     Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`.
 
+    Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
+    and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
+
 )mydelimiter";
 
 const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
@@ -7186,6 +7317,9 @@ const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
 
 const std::string DocLSGrid::reactivate_svc = R"mydelimiter(
     Reconnect SVC ``svc_id``, the opposite of :func:`deactivate_svc`.
+
+    Raises a ``RuntimeError`` for an SVC in ``VOLTAGE`` mode with a bus of its own and no
+    regulated bus (``-1``): give it one first, with :func:`set_svc_regulated_bus`.
 
 )mydelimiter";
 
@@ -7765,6 +7899,31 @@ const std::string DocLSGrid::set_storage_to_subid = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_sgen_to_subid = R"mydelimiter(
+    Set, for every static generator at once, the substation it belongs to, see
+    :func:`set_load_to_subid` and :class:`~lightsim2grid.elements.SGenInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_svc_to_subid = R"mydelimiter(
+    Set, for every static var compensator at once, the substation it belongs to, see
+    :func:`set_load_to_subid` and :class:`~lightsim2grid.elements.SvcInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_dcline_to_sub1_id = R"mydelimiter(
+    Set, for every HVDC line at once, the substation its side 1 belongs to, see
+    :func:`set_line_to_sub1_id`. The sides of an HVDC line are its converter stations, so this
+    is also the substation of each side 1 :class:`~lightsim2grid.elements.ConverterStationInfo`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_dcline_to_sub2_id = R"mydelimiter(
+    Set, for every HVDC line at once, the substation its side 2 belongs to, see
+    :func:`set_dcline_to_sub1_id`.
+
+)mydelimiter";
+
 // ---------------------------------------------------------------------------
 // bulk container constructors
 // ---------------------------------------------------------------------------
@@ -7951,6 +8110,49 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
     False too -- indistinguishable from an outright divergence, the same
     "never attempted" == "did not converge" convention `nb_solved()` /
     `nb_converged()` already use.
+
+)mydelimiter";
+
+const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
+    The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
+    reference of their voltages: the one forced on the grid
+    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
+    ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
+    with the largest slack weight (``pick_reference_slack``), or else the grid's first slack
+    bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
+    another one.
+
+    A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+    distributed slack and nothing forced, the batch may therefore measure its angles from
+    another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
+    by the same amount); moduli, angle differences and flows are the same. To compare the
+    angles directly, force the reference with ``LSGrid.set_reference_slack_bus`` before
+    building the batch object (it works on a copy of the grid).
+
+)mydelimiter";
+
+const std::string DocTimeSeries::get_row_ref_slack_bus = R"mydelimiter(
+    Per row of the last `compute()`, as a list[int] in the row order of `converged_mask()`:
+    the bus (gridmodel id) that row's angles are measured from, ``-1`` for a row with no
+    converged solution.
+
+    Every row the batch solves reads `get_ref_slack_bus()`. Only a contingency the
+    ``ContingencyAnalysis`` fallback solves (``batch_unsupported_fallback``) can read
+    another bus: one that strands the batch's reference slack is solved on its main
+    component, where ``LSGrid.consider_only_main_component`` gives the reference to another
+    slack bus, or, when no slack bus is left there, to the bus it gives the slack. So the rows
+    where ``get_row_ref_slack_bus()[i] not in (-1, get_ref_slack_bus())`` are the ones solved
+    with another reference.
+
+    On such a row the angles are measured from another bus: shift them by the angle of a bus
+    live in both rows to compare them with the other rows. With a single slack bus (no
+    distributed slack in the Newton solve, no ``DistributedSlack`` outer loop), the new
+    reference also takes the whole active power imbalance, the losses included, so the flows
+    near it depend on that choice. When that matters, solve those contingencies again with a
+    reference of your choice: on a copy of the grid, set it with
+    ``LSGrid.set_reference_slack_bus`` (the bus must be a slack bus: ``add_gen_slackbus``),
+    then run a new contingency analysis on these contingencies only, or ``ac_pf`` with the
+    contingency applied and ``consider_only_main_component``.
 
 )mydelimiter";
 
@@ -8246,6 +8448,34 @@ const std::string DocContingencyAnalysis::violation_rel_tol = R"mydelimiter(
     the next :func:`lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP.compute`; changing
     it (in either direction) invalidates any already-computed results, the registered
     contingencies being kept.
+
+)mydelimiter";
+
+const std::string DocContingencyAnalysis::set_violation_increase_thresholds = R"mydelimiter(
+    Leave out of the violations of a row the ones the base case ("n") already has, unless
+    the row makes them worse by more than a margin. It takes six thresholds, two per kind of
+    violation: a relative one (``_prop``, a fraction of the value in n) and an absolute one
+    (``_abs``, kA for ``flow_abs``, kV for the voltages). The smaller of the two margins is used.
+    A violation the base case also has is reported only when::
+
+        CURRENT        value > value_n + min(flow_abs, flow_prop * value_n)
+        HIGH_VOLTAGE   value > value_n + min(high_voltage_abs, high_voltage_prop * value_n)
+        LOW_VOLTAGE    value < value_n - min(low_voltage_abs, low_voltage_prop * value_n)
+
+    "Also has" means the same kind of violation, on the same element and the same side. A
+    violation the base case does not have is always reported, and so are the entries of a row
+    that has no solution.
+
+    Each threshold defaults to ``-inf``: every violation is reported, whatever its value in n. A
+    call sets the six of them, so an argument left out goes back to that default (and a call
+    without argument removes the filter). The two thresholds of a kind go together, giving only
+    one raises an error: pass ``inf`` for the other to ignore it. With both at ``inf``, a
+    violation the base case has is never reported. With both at ``0.``, it is reported as soon as
+    it is worse, which solver rounding is enough to cause: prefer a small value such as ``1e-6``.
+
+    Only used when `compute_limit_violations` is ``True``. `get_violations_n` always lists the whole
+    base case. Like `violation_rel_tol` it only affects the next computation, and changing a
+    threshold drops the results already computed (what was registered is kept).
 
 )mydelimiter";
 
@@ -8665,14 +8895,16 @@ const std::string DocContingencyAnalysis::ViolationElementType = R"mydelimiter(
     The kind of element on which a limit was violated: ``BUS`` (a voltage limit), ``LINE`` /
     ``TRAFO`` (a current limit), or ``GRID`` -- the whole grid / contingency rather than a
     specific element, used when the contingency itself could not be simulated at all (see
-    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE``).
+    :class:`LimitViolationType`'s ``NOT_SIMULATED`` / ``BATCH_UNSUPPORTED`` / ``DIVERGENCE`` /
+    ``UNREALISTIC_STATE`` / ``OUTER_LOOP_FAILED`` / ``SOLVER_FAILED``).
 
 )mydelimiter";
 
 const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     The kind of limit that was violated: ``LOW_VOLTAGE`` / ``HIGH_VOLTAGE`` (a bus voltage
     magnitude limit) or ``CURRENT`` (a line / transformer thermal limit) for an ordinary,
-    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED`` or ``DIVERGENCE`` for a contingency-level one (see
+    element-level violation; ``NOT_SIMULATED``, ``BATCH_UNSUPPORTED``, ``DIVERGENCE``,
+    ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED`` for a contingency-level one (see
     :class:`ViolationElementType`'s ``GRID``); ``LOW_Q`` / ``HIGH_Q``, ``LOW_P`` / ``HIGH_P`` and
     ``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q``, ``LOW_VOLTAGE_SVC_STANDBY`` /
     ``HIGH_VOLTAGE_SVC_STANDBY``, ``LOW_VOLTAGE_REMOTE_CONTROL`` /
@@ -8685,7 +8917,13 @@ const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
     - ``BATCH_UNSUPPORTED``: the batch does not support what this contingency trips (eg a static var
       compensator with a standby automaton), so it was left out of the batch rather than failing all of it.
       ``get_batch_unsupported_reasons()`` says why.
-    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge.
+    - ``DIVERGENCE``: the solver was invoked for this contingency but did not converge (it
+      reached its iteration limit).
+    - ``UNREALISTIC_STATE``: the Newton converged, but the outer loops' realistic-voltage check
+      rejected the state. Followed by one ``BUS`` entry per bus outside the band (``value`` its
+      voltage, ``limit`` the bound crossed, in kV).
+    - ``OUTER_LOOP_FAILED``: an outer loop declared the solve failed.
+    - ``SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
 
 )mydelimiter";
 
@@ -8730,8 +8968,8 @@ const std::string DocContingencyAnalysis::value = R"mydelimiter(
     ``HIGH_VOLTAGE_SVC_STANDBY`` the voltage, in kV, of the bus the standby SVC regulates; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the voltage, in kV, of the
     remote controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the flow, in MW, the frozen
-    line's droop asks for in the direction ``side`` names); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    line's droop asks for in the direction ``side`` names; for a ``BUS`` ``UNREALISTIC_STATE`` the
+    bus' voltage, in kV); unused (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 
@@ -8741,8 +8979,8 @@ const std::string DocContingencyAnalysis::limit = R"mydelimiter(
     the standby automaton's threshold, both in kV of the regulated bus; for
     ``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` the realistic bound, in kV
     of the controller's own bus; for ``HVDC_AC_EMULATION_RELEASE`` the limit the line is frozen
-    at, in MW); unused (``NaN``) for
-    ``NOT_SIMULATED`` / ``DIVERGENCE``.
+    at, in MW; for a ``BUS`` ``UNREALISTIC_STATE`` the realistic bound it crossed, in kV); unused
+    (``NaN``) for a ``GRID`` entry.
 
 )mydelimiter";
 

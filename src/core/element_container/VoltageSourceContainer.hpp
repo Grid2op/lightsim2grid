@@ -137,16 +137,17 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             _check_in_range(el_id, regulated_bus_id_, "set_regulated_bus");
             if(regulated_bus_id_(el_id) != bus_id){
                 regulated_bus_id_(el_id) = bus_id;
-                // Only an element that actually regulates reads this field: it decides
-                // whether it pins its own bus (PV) or joins a control group at another
-                // one, which is the pv/pq split and, through it, the whole
-                // voltage-control plan. For a non-regulating element the value is
-                // stored and nothing else changes.
+                // Only a connected element that actually regulates reads this field: it
+                // decides whether it pins its own bus (PV) or joins a control group at
+                // another one, which is the pv/pq split and, through it, the whole
+                // voltage-control plan. For any other element the value is stored and
+                // nothing else changes: reconnecting it, or making it regulate, raises
+                // the flag by itself (_on_reactivate, set_voltage_regulator_on).
                 //
                 // No tell_recompute_sbus(): fillSbus never reads regulated_bus_id_, and
                 // what it does read of a regulating element -- target_p only, the
                 // reactive being free -- is the same either way.
-                if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+                if(voltage_regulator_on_[el_id] && status_[el_id]) solver_control.tell_pv_changed();
             }
         }
 
@@ -166,7 +167,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         void change_v_nothrow(int el_id, real_type new_v_pu, DualAlgoControl & solver_control)
         {
             _check_in_range(el_id, status_, "change_v");
-            if (std::abs(target_vm_pu_(el_id) - new_v_pu) > _tol_equal_float)
+            if (setpoint_changed(target_vm_pu_(el_id), new_v_pu))
             {
                 solver_control.tell_v_changed();
                 // A setpoint is the one input of the voltage-control plan the pv/pq split does
@@ -326,6 +327,56 @@ class VoltageSourceContainer : public OneSideContainer_PQ
 
     protected:
         const Leaf & leaf() const { return static_cast<const Leaf &>(*this); }
+
+        /**
+         * Switch the voltage regulation of `el_id` on or off: what `init_*` sets through
+         * `voltage_regulator_on`. Protected: a generator, a storage unit and a converter
+         * station expose it (a station refusing it for an LCC); an SVC derives it from its
+         * regulation mode instead.
+         *
+         * A regulating element pins a bus (or joins a control group) and injects no
+         * reactive setpoint; a non-regulating one injects `target_q_mvar`. So the switch
+         * moves the injections (Sbus), the pv/pq split and the voltage-control plan built
+         * on it (pv), and which buses `set_vm` seeds with a setpoint (v). A disconnected
+         * element is read by none of them, and its reconnection raises what it needs.
+         */
+        void _set_voltage_regulator_on(int el_id, bool on, DualAlgoControl & solver_control){
+            _check_in_range(el_id, status_, "set_voltage_regulator_on");
+            if(voltage_regulator_on_[el_id] == on) return;
+            voltage_regulator_on_[el_id] = on;
+            if(!status_[el_id]) return;
+            solver_control.tell_recompute_sbus();
+            solver_control.tell_pv_changed();
+            solver_control.tell_v_changed();
+        }
+
+        /**
+         * The reactive limits (MVAr) of `el_id`, kept by the leaf (`min_q` / `max_q`).
+         * Nothing enforces them inside a solve: the voltage-control plan shares reactive
+         * power by their range (AC only), the outer loops and the checks read them when
+         * they run. Refuses `min_q > max_q`, as `init_*` does.
+         */
+        static void _set_q_limits_impl(RealVect & min_q, RealVect & max_q, int el_id,
+                                       real_type new_min_q, real_type new_max_q,
+                                       DualAlgoControl & solver_control, const char * fun_name){
+            _check_in_range(el_id, min_q, fun_name);
+            if(new_min_q > new_max_q){
+                std::ostringstream exc_;
+                exc_ << fun_name << ": min_q (" << new_min_q << ") is above max_q (" << new_max_q
+                     << ") for " << Leaf::_element_name() << " " << el_id << ".";
+                throw std::runtime_error(exc_.str());
+            }
+            if(_same_value(min_q(el_id), new_min_q) && _same_value(max_q(el_id), new_max_q)) return;
+            min_q(el_id) = new_min_q;
+            max_q(el_id) = new_max_q;
+            // the sharing weights of the voltage-control plan; the pv/pq split does not read them
+            solver_control.ac_algo_controler().tell_voltage_control_changed();
+        }
+
+        // equal, NaN included (an unset limit written again is not a change)
+        static bool _same_value(real_type a, real_type b){
+            return (a == b) || (std::isnan(a) && std::isnan(b));
+        }
 
         /**
         THE walk: every element set_vm() would write, in the order it writes them, with

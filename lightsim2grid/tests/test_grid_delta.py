@@ -1,0 +1,1152 @@
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.txt
+# This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0.
+# If a copy of the Mozilla Public License, version 2.0 was not distributed with this file,
+# you can obtain one at http://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
+
+"""GridDelta: apply(g1, from_grids(g1, g2)) equals g2, field for field, with
+compare_network_input (an independent implementation) as the oracle."""
+
+import pickle
+import unittest
+
+import numpy as np
+
+from lightsim2grid.network import GridDelta
+from lightsim2grid.network.compare_lsgrid import compare_network_input
+from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
+from test_compare_lsgrid_fields import SETPOINT_LISTS
+
+try:
+    import pypowsybl.network as pypo_network
+    from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
+    HAS_PYPOWSYBL = True
+except ImportError:
+    HAS_PYPOWSYBL = False
+
+
+def _one_side(kind_key, extra):
+    res = {"status": (kind_key, "connected"), "bus": (kind_key, "bus_id")}
+    res.update({nm: (kind_key, attr) for nm, attr in extra.items()})
+    return res
+
+
+def _two_sides(kind_key, extra):
+    res = {"status": (kind_key, "connected_global"), "status1": (kind_key, "connected1"),
+           "status2": (kind_key, "connected2"), "bus1": (kind_key, "bus1_id"), "bus2": (kind_key, "bus2_id")}
+    res.update({nm: (kind_key, attr) for nm, attr in extra.items()})
+    return res
+
+
+_STATION = {"p": "target_p_mw", "q": "target_q_mvar", "min_q": "min_q_mvar", "max_q": "max_q_mvar",
+            "power_factor": "power_factor", "can_be_pv": "can_be_pv", "reactive_range_max": "reactive_range_max",
+            "voltage_regulator_on": "voltage_regulator_on"}
+
+# each field of a delta, and where compare_network_input reports it: the two lists name the
+# same fields, the delta after the per-field switches, the comparison after the element infos
+FIELD_TO_ATTR = {}
+for _kind, _fields in {
+    "load": _one_side("loads", {"p": "target_p_mw", "q": "target_q_mvar"}),
+    "sgen": _one_side("static_generators", {"p": "target_p_mw", "q": "target_q_mvar", "min_p": "min_p_mw",
+                                            "max_p": "max_p_mw", "min_q": "min_q_mvar", "max_q": "max_q_mvar"}),
+    "gen": _one_side("generators", {"p": "target_p_mw", "q": "target_q_mvar", "v": "target_vm_pu",
+                                    "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
+                                    "max_p": "max_p_mw", "can_be_pv": "can_be_pv", "reactive_key": "reactive_key",
+                                    "reactive_range_max": "reactive_range_max", "raw_target_q": "raw_target_q",
+                                    "voltage_regulator_on": "voltage_regulator_on", "regulated_bus": "regulated_bus_id",
+                                    "is_slack": "is_slack", "slack_weight": "slack_weight",
+                                    "can_participate_slack_weight": "can_participate_slack_weight",
+                                    "can_participate_slack_overshoot": "can_participate_slack_overshoot_mw"}),
+    "storage": _one_side("storages", {"p": "target_p_mw", "q": "target_q_mvar", "v": "target_vm_pu",
+                                      "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
+                                      "max_p": "max_p_mw", "voltage_regulator_on": "voltage_regulator_on",
+                                      "is_slack": "is_slack", "slack_weight": "slack_weight",
+                                      "can_participate_slack_weight": "can_participate_slack_weight",
+                                      "can_participate_slack_overshoot": "can_participate_slack_overshoot_mw"}),
+    "shunt": _one_side("shunts", {"section_count": "section_count", "p": "target_p_mw", "q": "target_q_mvar",
+                                  "min_section_count": "min_section_count", "regulating": "regulating",
+                                  "target_vm": "target_vm_pu", "target_deadband": "target_deadband_pu",
+                                  "regulated_bus": "regulated_bus"}),
+    "svc": _one_side("svcs", {"v": "target_vm_pu", "q": "target_q_mvar", "slope": "slope_pu", "b_min": "b_min",
+                              "b_max": "b_max", "standby": "standby", "standby_low_vm": "standby_low_vm_pu",
+                              "standby_high_vm": "standby_high_vm_pu", "standby_low_target_vm": "standby_low_target_vm_pu",
+                              "standby_high_target_vm": "standby_high_target_vm_pu", "b0": "b0_pu",
+                              "can_be_pv": "can_be_pv", "regulation_mode": "regulation_mode",
+                              "regulated_bus": "regulated_bus_id"}),
+    "line": _two_sides("lines", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka"}),
+    "trafo": _two_sides("trafos", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka",
+                                   "ratio_tap": "ratio_tap_position", "phase_tap": "phase_tap_position",
+                                   "ratio": "ratio", "shift": "shift_rad", "ratio_regulating": "ratio_regulating",
+                                   "ratio_target": "ratio_target", "ratio_deadband": "ratio_deadband",
+                                   "ratio_regulated_bus": "ratio_regulated", "phase_regulation_mode": "phase_regulation_mode",
+                                   "phase_regulating": "phase_regulating", "phase_target": "phase_target",
+                                   "phase_deadband": "phase_deadband", "phase_regulated_side": "phase_regulated"}),
+    "dcline": _two_sides("dclines", {"converters_mode": "converters_mode", "p_setpoint": "p_setpoint_mw",
+                                     "v1": "target_vm1_pu", "v2": "target_vm2_pu", "droop_p0": "droop_p0_mw",
+                                     "droop_k": "droop_k_mw_per_rad", "pmax_1to2": "pmax_1to2_mw",
+                                     "pmax_2to1": "pmax_2to1_mw", "droop_enabled": "droop_enabled",
+                                     "status_droop": "status_droop", "ac_emulation_frozen": "ac_emulation_frozen"}),
+    "bus": {"vmin": ("buses", "vmin_kv"), "vmax": ("buses", "vmax_kv")},
+    "grid": {"reference_slack_bus": ("grid_settings", "reference_slack_bus")},
+}.items():
+    for _nm, _where in _fields.items():
+        FIELD_TO_ATTR[f"{_kind}_{_nm}"] = _where
+for _side in (1, 2):
+    for _nm, _attr in _STATION.items():
+        FIELD_TO_ATTR[f"dcline_station{_side}_{_nm}"] = ("stations", _attr)
+# compared, but in the header of a delta (both grids' values), not in its sections
+HEADER_SETTINGS = {("grid_settings", "ignore_status_global"), ("grid_settings", "synch_status_both_side")}
+
+# the mutations a delta can carry (the line-status flags it refuses to apply)
+MUTS = [m for m in MUTATIONS if (m[0], m[1]) not in HEADER_SETTINGS]
+
+
+def _random_grid(base, rng, nb_max):
+    grid = base.copy()
+    done = []
+    for _ in range(int(rng.integers(1, nb_max + 1))):
+        key, field, mutate = MUTS[int(rng.integers(len(MUTS)))]
+        try:
+            if mutate(grid, rng):
+                done.append((key, field))
+        except Exception:
+            # a mutation the grid refuses in its current state (an LCC asked to regulate...)
+            pass
+    return grid, done
+
+
+class TestFieldLists(unittest.TestCase):
+    def test_delta_fields_are_compare_setpoints(self):
+        """the delta's field list and compare_lsgrid.py's set-point lists cannot drift apart"""
+        self.assertEqual(set(FIELD_TO_ATTR), set(GridDelta.all_fields()))
+        compared = {(key, attr) for key, attrs in SETPOINT_LISTS.items() for attr in attrs}
+        self.assertEqual(set(FIELD_TO_ATTR.values()), compared - HEADER_SETTINGS)
+
+    def test_switch_names(self):
+        names = GridDelta.switch_names()
+        for name in GridDelta.all_fields() + ["load", "gen", "topology", "status", "injections", "slack", "limits"]:
+            self.assertIn(name, names)
+        self.assertEqual(set(GridDelta.switch_fields("topology")),
+                         {nm for nm in GridDelta.all_fields() if nm.endswith(("_bus", "_bus1", "_bus2"))
+                          and "regulated" not in nm} - {"grid_reference_slack_bus"})
+
+
+class TestRoundTrip(unittest.TestCase):
+    def _check(self, g1, g2):
+        delta = GridDelta.from_grids(g1, g2)
+        grid = delta.apply(g1, copy=True)
+        self.assertEqual(compare_network_input(grid, g2, tol=0.), {})
+        return delta
+
+    def _check_each_mutation(self, base):
+        rng = np.random.default_rng(0)
+        for key, field, mutate in MUTS:
+            with self.subTest(key=key, field=field):
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                delta = self._check(base, g2)
+                self.assertGreater(len(delta), 0)
+                self._check(g2, base)
+
+    def test_each_mutation_case14(self):
+        self._check_each_mutation(build_case14_full())
+
+    def test_each_mutation_exotic(self):
+        self._check_each_mutation(build_exotic_full())
+
+    def _check_random(self, base, nb_trials):
+        for seed in range(nb_trials):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                g1, _ = _random_grid(base, rng, 4)
+                g2, _ = _random_grid(g1, rng, 10)
+                self._check(g1, g2)
+                self._check(g2, g1)
+
+    def test_random_case14(self):
+        self._check_random(build_case14_full(), 60)
+
+    def test_random_exotic(self):
+        self._check_random(build_exotic_full(), 60)
+
+    def test_same_grid(self):
+        g1 = build_case14_full()
+        delta = GridDelta.from_grids(g1, g1.copy())
+        self.assertEqual(len(delta), 0)
+        self.assertEqual(delta.fields(), [])
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g1, tol=0.), {})
+
+    def test_below_the_setpoint_tolerance(self):
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        g2.set_setpoint_change_tol(0.)
+        g2.change_p_load(0, np.nextafter(g2.get_loads()[0].target_p_mw, np.inf))
+        g2.set_setpoint_change_tol(g1.get_setpoint_change_tol())
+        self._check(g1, g2)
+
+
+@unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
+class TestNoRegulatedBus(unittest.TestCase):
+    """A regulated bus of -1 (regulates no bus) is what the pypowsybl converter gives a
+    disconnected generator, and a disconnected SVC, which may still be in VOLTAGE mode.
+    apply could not write it: the setters refused -1, and an SVC's mode and regulated bus,
+    written one after the other, could pass through a state set_regulation_mode refuses.
+    Each case below is a change between such a grid and one where the element is back."""
+
+    def setUp(self):
+        net = pypo_network.create_ieee14()
+        net.update_generators(id="B2-G", connected=False)
+        net.update_lines(id="L4-5-1", connected1=False, connected2=False)
+        net.create_static_var_compensators(id="SVC", voltage_level_id="VL3", bus_id="", connectable_bus_id="B3",
+                                           regulation_mode="VOLTAGE", regulating=True, target_v=135.,
+                                           target_q=0., b_min=-0.01, b_max=0.01)
+        # gen 1 and SVC 0 disconnected, each with -1 as its bus and its regulated bus, and a
+        # line with -1 as the bus of both its ends
+        self.off = init_from_pypowsybl(net, gen_slack_id=None, sort_index=True)
+        self.line = [el.id for el in self.off.get_lines() if el.name == "L4-5-1"][0]
+
+    def _both_ways(self, g1, g2):
+        for a, b in ((g1, g2), (g2, g1)):
+            grid = GridDelta.from_grids(a, b).apply(a, copy=True)
+            self.assertEqual(compare_network_input(grid, b, tol=0.), {})
+
+    def test_generator(self):
+        self.assertEqual(self.off.get_generators()[1].regulated_bus_id, -1)
+        on = self.off.copy()
+        bus = on.get_generators()[1].sub_id   # the first busbar of its substation
+        on.change_bus_gen(1, bus)
+        on.reactivate_gen(1)
+        self.assertEqual(on.get_generators()[1].regulated_bus_id, bus)
+        self._both_ways(on, self.off)
+
+    def test_svc_off_mode_with_a_bus(self):
+        svc = self.off.get_svcs()[0]
+        self.assertEqual((svc.regulated_bus_id, int(svc.regulation_mode)), (-1, 1))
+        on = self.off.copy()
+        on.change_bus_svc(0, on.get_svcs()[0].sub_id)
+        on.reactivate_svc(0)
+        on.set_svc_regulation_mode(0, 0)
+        self._both_ways(on, self.off)
+
+    def test_line(self):
+        el = self.off.get_lines()[self.line]
+        self.assertEqual((el.connected_global, el.bus1_id, el.bus2_id), (False, -1, -1))
+        on = self.off.copy()
+        on.change_bus1_powerline(self.line, el.sub1_id)
+        on.change_bus2_powerline(self.line, el.sub2_id)
+        on.reactivate_powerline(self.line)
+        self.assertTrue(on.get_lines()[self.line].connected_global)
+        self._both_ways(on, self.off)
+        # and with one end only opened in the end
+        half = on.copy()
+        half.deactivate_powerline_side1(self.line)
+        self._both_ways(half, self.off)
+
+    def test_status_switched_off(self):
+        """With the status switched off, an element connected in g1 and disconnected in g2 stays
+        connected: the "no bus" (-1) g2 gives it cannot be written, and is dropped, as its bus
+        stays what it was. A delta of a disconnected element's bus alone is still applied."""
+        on = self.off.copy()
+        on.change_bus_gen(1, on.get_generators()[1].sub_id)
+        on.reactivate_gen(1)
+        el = on.get_lines()[self.line]
+        on.change_bus1_powerline(self.line, el.sub1_id)
+        on.change_bus2_powerline(self.line, el.sub2_id)
+        on.reactivate_powerline(self.line)
+        delta = GridDelta.from_grids(on, self.off)
+        grid = delta.apply(on, copy=True, status=False)
+        gen, line = grid.get_generators()[1], grid.get_lines()[self.line]
+        self.assertTrue(gen.connected)
+        self.assertEqual(gen.bus_id, on.get_generators()[1].bus_id)
+        self.assertTrue(line.connected_global)
+        self.assertEqual((line.bus1_id, line.bus2_id), (el.sub1_id, el.sub2_id))
+        # what is left between the result and g2 is the statuses and these buses, nothing else
+        self.assertEqual(sorted(GridDelta.from_grids(grid, self.off).fields()),
+                         ["gen_bus", "gen_status", "line_bus1", "line_bus2",
+                          "line_status", "line_status1", "line_status2"])
+
+    def test_status_switched_off_dense_sections(self):
+        """PR #327: the same with the generators' status or busbar section stored dense (an
+        entry per generator, no ids), as a delta read from a file may be: the "no bus" of the
+        generator whose status is not written is dropped all the same. ``filtered`` read the
+        ids only, and a dense section has none."""
+        on = self.off.copy()
+        on.change_bus_gen(1, on.get_generators()[1].sub_id)
+        on.reactivate_gen(1)
+        sparse = GridDelta.from_grids(on, self.off)
+        expected = sparse.apply(on, copy=True, status=False)
+        self.assertTrue(expected.get_generators()[1].connected)
+        # what the grid it leads to holds, for every generator
+        gens = self.off.get_generators()
+        values = {"gen_status": [int(el.connected) for el in gens],
+                  "gen_bus": [el.bus_id // self.off.get_n_sub() + 1 if el.connected else -1 for el in gens]}
+        for fields in (["gen_status"], ["gen_bus"], ["gen_status", "gen_bus"]):
+            with self.subTest(dense=fields):
+                state = list(sparse.__getstate__())
+                meta, ids, ints = list(state[4]), [list(v) for v in state[5]], [list(v) for v in state[6]]
+                for name in fields:
+                    sec = sparse.fields().index(name)
+                    meta[3 * sec + 2], ids[sec], ints[sec] = 1, [], values[name]
+                state[4], state[5], state[6] = meta, ids, ints
+                dense = GridDelta()
+                dense.__setstate__(tuple(state))
+                self.assertEqual(compare_network_input(dense.apply(on, copy=True), self.off, tol=0.), {})
+                grid = dense.apply(on, copy=True, status=False)
+                self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
+    def test_bus_of_a_disconnected_element_status_off(self):
+        # disconnected in both grids, its bus forgotten in g2: no status change, the bus is written
+        g1 = self.off.copy()
+        g1.change_bus_gen(1, g1.get_generators()[1].sub_id)
+        self.assertFalse(g1.get_generators()[1].connected)
+        grid = GridDelta.from_grids(g1, self.off).apply(g1, copy=True, status=False)
+        self.assertEqual(compare_network_input(grid, self.off, tol=0.), {})
+
+    def test_svc_mode_only(self):
+        # disconnected throughout: VOLTAGE with no regulated bus is what the converter gives
+        other = self.off.copy()
+        other.set_svc_regulation_mode(0, 0)
+        self._both_ways(other, self.off)
+
+    def _with_a_bus_and_no_regulated_bus(self):
+        """gen 1 and SVC 0 still disconnected and regulating, each with a bus of its own again
+        and no regulated bus"""
+        grid = self.off.copy()
+        gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
+        grid.change_bus_gen(1, gen_bus)   # a local regulator: its regulated bus follows...
+        grid.change_bus_svc(0, svc_bus)
+        grid.set_gen_regulated_bus(1, -1)  # ... and is taken away again
+        grid.set_svc_regulated_bus(0, -1)
+        gen, svc = grid.get_generators()[1], grid.get_svcs()[0]
+        # (the stored bus: an element's info shows none while it is disconnected)
+        self.assertEqual((gen.connected, gen.voltage_regulator_on, grid.get_generators().get_bus_id()[1],
+                          gen.regulated_bus_id), (False, True, gen_bus, -1))
+        self.assertEqual((svc.connected, int(svc.regulation_mode), grid.get_svcs().get_bus_id()[0],
+                          svc.regulated_bus_id), (False, 1, svc_bus, -1))
+        return grid, gen_bus, svc_bus
+
+    def test_reconnecting_a_regulator_with_no_regulated_bus_is_refused(self):
+        """PR #327: -1 is accepted as the regulated bus of a disconnected generator or SVC, but
+        the element could then be reconnected as it was, regulating the voltage of no bus: the
+        grid was left invalid, and only the next powerflow said so, far from the call.
+
+        Checks that the reconnection is refused, with the setter to call in the message, that the
+        element is left disconnected, and that it reconnects once it has a regulated bus or no
+        longer regulates."""
+        grid, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
+        with self.assertRaisesRegex(RuntimeError, r"set_gen_regulated_bus\(1, gridmodel_bus_id\) before"):
+            grid.reactivate_gen(1)
+        with self.assertRaisesRegex(RuntimeError, r"set_svc_regulated_bus\(0, gridmodel_bus_id\) before"):
+            grid.reactivate_svc(0)
+        self.assertFalse(grid.get_generators()[1].connected)
+        self.assertFalse(grid.get_svcs()[0].connected)
+        # with a regulated bus: reconnected
+        with_bus = grid.copy()
+        with_bus.set_gen_regulated_bus(1, gen_bus)
+        with_bus.set_svc_regulated_bus(0, svc_bus)
+        with_bus.reactivate_gen(1)
+        with_bus.reactivate_svc(0)
+        self.assertTrue(with_bus.get_generators()[1].connected)
+        self.assertTrue(with_bus.get_svcs()[0].connected)
+        # not regulating: reconnected too, it needs no regulated bus
+        not_regulating = grid.copy()
+        not_regulating.set_gen_voltage_regulator_on(1, False)
+        not_regulating.set_svc_regulation_mode(0, 2)
+        not_regulating.reactivate_gen(1)
+        not_regulating.reactivate_svc(0)
+        self.assertTrue(not_regulating.get_generators()[1].connected)
+        self.assertTrue(not_regulating.get_svcs()[0].connected)
+
+    def test_reconnecting_then_giving_a_bus_still_works(self):
+        """PR #327: the refusal above is not for an element with no bus of its own either, as
+        the converter gives one disconnected in its source grid. LightSimBackend and TopoAction
+        reconnect such an element, then give it a bus, and its regulated bus follows."""
+        grid = self.off.copy()
+        gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
+        self.assertEqual((grid.get_generators().get_bus_id()[1], grid.get_svcs().get_bus_id()[0]), (-1, -1))
+        grid.reactivate_gen(1)
+        grid.change_bus_gen(1, gen_bus)
+        grid.reactivate_svc(0)
+        grid.change_bus_svc(0, svc_bus)
+        gen, svc = grid.get_generators()[1], grid.get_svcs()[0]
+        self.assertEqual((gen.connected, gen.bus_id, gen.regulated_bus_id), (True, gen_bus, gen_bus))
+        self.assertEqual((svc.connected, svc.bus_id, svc.regulated_bus_id), (True, svc_bus, svc_bus))
+
+    def test_apply_reconnects_a_regulator_that_had_no_regulated_bus(self):
+        """PR #327: apply writes a status before a regulation. A generator or an SVC it
+        reconnects, regulating no bus in the grid it starts from, is given the regulation it
+        ends with first: the reconnection would be refused otherwise."""
+        off, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
+        # back, each regulating its own bus
+        on = off.copy()
+        on.set_gen_regulated_bus(1, gen_bus)
+        on.set_svc_regulated_bus(0, svc_bus)
+        on.reactivate_gen(1)
+        on.reactivate_svc(0)
+        self._both_ways(on, off)
+        # back, no longer regulating, still with no regulated bus
+        on = off.copy()
+        on.set_gen_voltage_regulator_on(1, False)
+        on.set_svc_regulation_mode(0, 2)
+        on.reactivate_gen(1)
+        on.reactivate_svc(0)
+        self.assertEqual((on.get_generators()[1].regulated_bus_id, on.get_svcs()[0].regulated_bus_id), (-1, -1))
+        self._both_ways(on, off)
+
+
+class TestSolve(unittest.TestCase):
+    """the grid's setters raise the flags: a solver warm before apply solves g2"""
+
+    def test_warm_solver(self):
+        base = build_case14_full()
+        V0 = np.full(base.total_bus(), 1.04, dtype=complex)
+        nb_same = 0
+        for seed in range(40):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                g2, _ = _random_grid(base, rng, 5)
+                grid = base.copy()
+                grid.ac_pf(V0.copy(), 30, 1e-10)
+                GridDelta.from_grids(base, g2).apply(grid)
+                V = grid.ac_pf(V0.copy(), 30, 1e-10)
+                V_ref = g2.copy().ac_pf(V0.copy(), 30, 1e-10)
+                self.assertEqual(V.shape, V_ref.shape)
+                if V.shape[0]:
+                    nb_same += 1
+                    np.testing.assert_allclose(V, V_ref, rtol=0., atol=1e-8)
+        self.assertGreater(nb_same, 20)
+
+
+class TestApi(unittest.TestCase):
+    def setUp(self):
+        self.g1 = build_case14_full()
+        self.g2 = self.g1.copy()
+        self.g2.change_p_load(0, 11.)
+        self.g2.change_v_gen(1, 1.03)
+        self.delta = GridDelta.from_grids(self.g1, self.g2)
+
+    def test_in_place(self):
+        grid = self.g1.copy()
+        res = self.delta.apply(grid)
+        self.assertIs(res, grid)
+        self.assertEqual(grid.get_loads()[0].target_p_mw, 11.)
+
+    def test_copy(self):
+        before = self.g1.copy()
+        res = self.delta.apply(self.g1, copy=True)
+        self.assertIsNot(res, self.g1)
+        self.assertEqual(compare_network_input(self.g1, before, tol=0.), {})
+        self.assertEqual(res.get_loads()[0].target_p_mw, 11.)
+
+    def test_len_fields_eq(self):
+        self.assertEqual(len(self.delta), 2)
+        self.assertEqual(self.delta.fields(), ["load_p", "gen_v"])
+        self.assertEqual(self.delta, GridDelta.from_grids(self.g1, self.g2))
+        self.assertNotEqual(self.delta, GridDelta.from_grids(self.g2, self.g1))
+        self.assertIn("2 values", repr(self.delta))
+
+    def test_pickle(self):
+        other = pickle.loads(pickle.dumps(self.delta))
+        self.assertEqual(other, self.delta)
+        self.assertEqual(compare_network_input(other.apply(self.g1, copy=True), self.g2, tol=0.), {})
+
+    def test_tolerance_restored(self):
+        grid = self.g1.copy()
+        grid.set_setpoint_change_tol(1e-3)
+        self.delta.apply(grid)
+        self.assertEqual(grid.get_setpoint_change_tol(), 1e-3)
+
+
+class TestRefusals(unittest.TestCase):
+    def setUp(self):
+        self.g1 = build_case14_full()
+        self.g2 = self.g1.copy()
+        self.g2.change_p_load(2, 5.)
+
+    def test_no_substation_id(self):
+        from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
+        raw = build_exotic_elements_case_grid()
+        with self.assertRaisesRegex(RuntimeError, "no substation id"):
+            GridDelta.from_grids(raw, raw.copy())
+
+    def test_other_structure(self):
+        el = self.g2.get_lines()[0]
+        self.g2.update_one_powerline_parameters(0, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
+        with self.assertRaisesRegex(RuntimeError, "structure of line 0"):
+            GridDelta.from_grids(self.g1, self.g2)
+
+    def test_other_elements(self):
+        delta = GridDelta.from_grids(self.g1, self.g2)
+        other = build_exotic_full()
+        with self.assertRaisesRegex(RuntimeError, "other elements"):
+            delta.apply(other)
+
+    def test_line_status_flags(self):
+        self.g2.set_synch_status_both_side(not self.g1.get_synch_status_both_side())
+        delta = GridDelta.from_grids(self.g1, self.g2)
+        with self.assertRaisesRegex(RuntimeError, "not supported yet"):
+            delta.apply(self.g1, copy=True)
+
+    def test_target_line_status_flags(self):
+        delta = GridDelta.from_grids(self.g1, self.g2)
+        target = self.g1.copy()
+        target.set_ignore_status_global(not target.get_ignore_status_global())
+        with self.assertRaisesRegex(RuntimeError, "line-status flags"):
+            delta.apply(target)
+
+    def test_id_out_of_range(self):
+        delta = GridDelta.from_grids(self.g1, self.g2)
+        state = list(delta.__getstate__())
+        # the counts of the header say 1 load more than the grid has: the state is consistent,
+        # the target is not
+        header = list(state[1])
+        header[0] += 1
+        state[1] = header
+        other = GridDelta()
+        other.__setstate__(tuple(state))
+        with self.assertRaisesRegex(RuntimeError, "the grid has"):
+            other.apply(self.g1, copy=True)
+
+    def test_inconsistent_state(self):
+        delta = GridDelta.from_grids(self.g1, self.g2)
+        state = list(delta.__getstate__())
+        ids = [list(v) for v in state[5]]
+        ids[0] = [10_000]
+        state[5] = ids
+        with self.assertRaises(RuntimeError):
+            GridDelta().__setstate__(tuple(state))
+        state = list(delta.__getstate__())
+        state[2] = [0] * len(state[2])  # REAL where the table says otherwise is fine for load_p...
+        state[4] = [0, 0, 0] * len(state[2])  # ... but load_status is a BOOL
+        with self.assertRaisesRegex(RuntimeError, "value type"):
+            GridDelta().__setstate__(tuple(state))
+
+    def test_names(self):
+        with self.assertRaisesRegex(RuntimeError, "store_names"):
+            GridDelta.from_grids(self.g1, self.g2).apply(self.g1, copy=True, names_robust=True)
+
+    def test_integer_out_of_range(self):
+        """PR #327: a tap position, a number of sections or a mode the element cannot take
+        (a delta read from a file, or made for another grid) is refused before anything is
+        written, as an id out of range is. It used to be refused by the setter, once the
+        earlier fields of the delta were already on the grid."""
+        VT_INT = 1  # GridDelta::ValueType::INT
+        seen = set()
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                g2.deactivate_load(0)  # a status: written before any of the integer fields
+                delta = GridDelta.from_grids(base, g2)
+                self.assertIn("load_status", delta.fields())
+                state = delta.__getstate__()
+                for sec, vtype in enumerate(state[2]):
+                    if vtype != VT_INT:
+                        continue
+                    name = delta.fields()[sec]
+                    for bad in (1000, -1000):
+                        with self.subTest(grid=build.__name__, field=name, value=bad):
+                            ints = [list(v) for v in state[6]]
+                            ints[sec] = [bad] * len(ints[sec])
+                            other = GridDelta()
+                            other.__setstate__(tuple(state[:6]) + (ints, ) + tuple(state[7:]))
+                            grid = base.copy()
+                            with self.assertRaisesRegex(RuntimeError, f"cannot be given the {name.split('_', 1)[1]} {bad}"):
+                                other.apply(grid)
+                            self.assertEqual(compare_network_input(grid, base, tol=0.), {})
+                            seen.add(name)
+        self.assertEqual(seen, {"shunt_section_count", "shunt_min_section_count", "svc_regulation_mode",
+                                "trafo_ratio_tap", "trafo_phase_tap", "trafo_phase_regulation_mode",
+                                "trafo_phase_regulated_side", "dcline_converters_mode", "dcline_status_droop"})
+        delta = GridDelta.from_grids(self.g1, self.g2, store_names=True)
+        self.assertTrue(delta.has_names)
+        delta.apply(self.g1, copy=True, names_robust=True)
+        renamed = self.g1.copy()
+        renamed.set_load_names([f"other_{i}" for i in range(len(renamed.get_loads()))])
+        with self.assertRaisesRegex(RuntimeError, "named 'load_2'"):
+            delta.apply(renamed, names_robust=True)
+        # nothing was written
+        self.assertEqual(renamed.get_loads()[2].target_p_mw, self.g1.get_loads()[2].target_p_mw)
+
+
+class TestSelectDrop(unittest.TestCase):
+    """GridDelta.select / drop: part of a delta by field and by element, for counterfactual
+    studies of topological actions (some changes of g2 applied to g1, or all but some).
+    Line 2 goes from substation 1 to substation 2; load 0 is at substation 1, load 1 at 2."""
+    LINE, SUB1, SUB2 = 2, 1, 2
+
+    def setUp(self):
+        self.g1 = build_case14_full()
+        self.n_sub = self.g1.get_n_sub()
+
+    def _check(self, grid, expected):
+        self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
+    def _g2(self, g1):
+        """injections changed, load 0 (at substation 1) and load 1 (at 2) on busbar 2, both
+        ends of line 2 on busbar 2, line 5 opened"""
+        g2 = g1.copy()
+        g2.change_p_load(0, 11.)
+        g2.change_q_load(1, 3.)
+        g2.change_p_gen(1, g2.get_generators()[1].target_p_mw + 5.)
+        g2.change_bus_load(0, self.SUB1 + self.n_sub)
+        g2.change_bus_load(1, self.SUB2 + self.n_sub)
+        g2.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        g2.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+        g2.deactivate_powerline(5)
+        return g2
+
+    def test_fields_alone_as_filtered(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1))
+        for fields in (["load_p"], ["gen", "load_q"], ["topology"], ["status"], ["injections"]):
+            with self.subTest(fields=fields):
+                chosen = {f for name in fields for f in GridDelta.switch_fields(name)}
+                self.assertEqual(delta.select(fields), delta.filtered(**{f: f in chosen for f in GridDelta.all_fields()}))
+                self.assertEqual(delta.drop(fields), delta.filtered(**{f: False for f in chosen}))
+
+    def test_one_line(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        expected = self.g1.copy()
+        expected.deactivate_powerline(5)
+        self._check(delta.select(elements={"line": [5]}).apply(self.g1, copy=True), expected)
+        # the topology only, of one line: the same here
+        self._check(delta.select(["topology", "status"], elements={"line": [5]}).apply(self.g1, copy=True), expected)
+
+    def test_one_substation(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        part = delta.select(["topology", "status"], substations=[self.SUB1], grid=self.g1)
+        expected = self.g1.copy()
+        expected.change_bus_load(0, self.SUB1 + self.n_sub)
+        expected.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)  # its end at substation 1 only
+        self._check(part.apply(self.g1, copy=True), expected)
+
+    def test_select_then_drop_is_the_whole(self):
+        g2 = self._g2(self.g1)
+        delta = GridDelta.from_grids(self.g1, g2)
+        for kw in ({"fields": ["topology"]}, {"elements": {"line": [5], "load": [1]}},
+                   {"fields": ["topology", "status"], "substations": [self.SUB1, self.SUB2], "grid": self.g1},
+                   {"fields": ["injections"], "substations": [self.SUB2], "grid": self.g1}):
+            with self.subTest(kw=list(kw)):
+                for first, second in (("select", "drop"), ("drop", "select")):
+                    grid = getattr(delta, first)(**kw).apply(self.g1, copy=True)
+                    # the grid given is the one the part is applied to
+                    getattr(delta, second)(**(dict(kw, grid=grid) if "grid" in kw else kw)).apply(grid)
+                    self._check(grid, g2)
+
+    def test_one_end_of_a_branch(self):
+        """line 2 opened in g2, split: its statuses at substation 1 only are those of opening its
+        side 1 with the grid's setters, whatever the line-status flags say"""
+        for synch in (True, False):
+            with self.subTest(synch_status_both_side=synch):
+                g1 = self.g1.copy()
+                g1.set_synch_status_both_side(synch)
+                g2 = g1.copy()
+                g2.deactivate_powerline(self.LINE)
+                delta = GridDelta.from_grids(g1, g2)
+                expected = g1.copy()
+                expected.deactivate_powerline_side1(self.LINE)
+                part = delta.select(["status"], substations=[self.SUB1], grid=g1, cut_branches="split")
+                self._check(part.apply(g1, copy=True), expected)
+                # dropping substation 1 keeps its side 2
+                expected = g1.copy()
+                expected.deactivate_powerline_side2(self.LINE)
+                part = delta.drop(["status"], substations=[self.SUB1], grid=g1, cut_branches="split")
+                self._check(part.apply(g1, copy=True), expected)
+
+    def _a_b(self, synch):
+        """grid_a: line 2 closed, both its ends on busbar 2; grid_b: line 2 open at both ends"""
+        grid_a = self.g1.copy()
+        grid_a.set_synch_status_both_side(synch)
+        grid_a.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        grid_a.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+        grid_b = grid_a.copy()
+        grid_b.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side2(self.LINE)
+        line = grid_b.get_lines()[self.LINE]
+        self.assertEqual((line.connected1, line.connected2, line.connected_global), (False, False, False))
+        return grid_a, grid_b
+
+    def test_line_opened_as_a_whole(self):
+        """a line opened at both ends from grid_a to grid_b, cut by a substation: switched as in
+        the delta ("delta") or left as in the grid ("grid"), never half open"""
+        topo = ["topology", "status"]
+        for synch in (True, False):
+            with self.subTest(synch_status_both_side=synch):
+                grid_a, grid_b = self._a_b(synch)
+                a_to_b, b_to_a = GridDelta.from_grids(grid_a, grid_b), GridDelta.from_grids(grid_b, grid_a)
+                for sub in (self.SUB1, self.SUB2):
+                    # every change but those at sub: the line opened, or left closed
+                    self._check(a_to_b.drop(topo, substations=[sub], grid=grid_a).apply(grid_a, copy=True), grid_b)
+                    part = a_to_b.drop(topo, substations=[sub], grid=grid_a, cut_branches="grid")
+                    self.assertEqual(len(part), 0)
+                    # the changes at sub only: the line closed on the busbars of grid_a, or left open
+                    self._check(b_to_a.select(topo, substations=[sub], grid=grid_b).apply(grid_b, copy=True), grid_a)
+                    part = b_to_a.select(topo, substations=[sub], grid=grid_b, cut_branches="grid")
+                    self.assertEqual(len(part), 0)
+                    # the same with the line-status fields named one by one, or a kind
+                    for fields in (["line"], ["line_status", "line_status1", "line_status2", "topology"], None):
+                        part = b_to_a.select(fields, substations=[sub], grid=grid_b)
+                        self._check(part.apply(grid_b, copy=True), grid_a)
+                    # the line counted with the changes at sub: both constructions agree
+                    g1 = a_to_b.drop(topo, substations=[sub], grid=grid_a, cut_branches="grid").apply(grid_a, copy=True)
+                    g2 = b_to_a.select(topo, substations=[sub], grid=grid_b, cut_branches="delta").apply(grid_b, copy=True)
+                    self._check(g1, g2)
+                    # a part and its complement both switch it: one after the other, the whole delta
+                    for cut in ("delta", "split"):
+                        grid = a_to_b.select(topo, substations=[sub], grid=grid_a, cut_branches=cut).apply(grid_a, copy=True)
+                        a_to_b.drop(topo, substations=[sub], grid=grid, cut_branches=cut).apply(grid)
+                        self._check(grid, grid_b)
+
+    def test_line_split_on_request(self):
+        """cut_branches="split", or a field naming one end alone: one end only, the global status
+        following the grid's setters (synch_status_both_side off: closed at substation 1 only)"""
+        grid_a, grid_b = self._a_b(False)
+        b_to_a = GridDelta.from_grids(grid_b, grid_a)
+        expected = grid_b.copy()
+        expected.reactivate_powerline_side1(self.LINE)
+        expected.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        line = expected.get_lines()[self.LINE]
+        self.assertEqual((line.connected1, line.connected2), (True, False))
+        part = b_to_a.select(["topology", "status"], substations=[self.SUB1], grid=grid_b, cut_branches="split")
+        self._check(part.apply(grid_b, copy=True), expected)
+        part = b_to_a.select(["line_status1", "line_bus1"], substations=[self.SUB1], grid=grid_b)
+        self._check(part.apply(grid_b, copy=True), expected)
+        with self.assertRaisesRegex(ValueError, "cut_branches"):
+            b_to_a.select(["status"], substations=[self.SUB1], grid=grid_b, cut_branches="whole")
+
+    def test_drop_forward_or_select_backward(self):
+        """g_t + (delta(t -> t+h) but the topology at a substation) equals g_t+h + (the topology
+        at that substation of delta(t+h -> t)), when no branch has its statuses split"""
+        g_t = self.g1
+        g_th = g_t.copy()
+        g_th.change_p_load(0, 11.)
+        g_th.change_bus_load(0, self.SUB1 + self.n_sub)
+        g_th.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+        # a line opened away from both substations: its statuses are not split
+        far = [el.id for el in g_t.get_lines() if {el.sub1_id, el.sub2_id}.isdisjoint({self.SUB1, self.SUB2})][0]
+        g_th.deactivate_powerline(far)
+        fwd, back = GridDelta.from_grids(g_t, g_th), GridDelta.from_grids(g_th, g_t)
+        for sub in (self.SUB1, self.SUB2):
+            with self.subTest(sub=sub):
+                a = fwd.drop(["topology", "status"], substations=[sub], grid=g_t).apply(g_t, copy=True)
+                b = back.select(["topology", "status"], substations=[sub], grid=g_th).apply(g_th, copy=True)
+                self._check(a, b)
+
+    def test_refusals(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1))
+        with self.assertRaisesRegex(RuntimeError, "needs the grid"):
+            delta.select(substations=[self.SUB1])
+        with self.assertRaisesRegex(RuntimeError, "unknown element kind"):
+            delta.select(elements={"lines": [0]})
+        with self.assertRaisesRegex(RuntimeError, "does not exist"):
+            delta.select(elements={"line": [10 ** 6]})
+        with self.assertRaisesRegex(RuntimeError, "substation 99 does not exist"):
+            delta.select(substations=[99], grid=self.g1)
+        with self.assertRaisesRegex(ValueError, "unknown switch"):
+            delta.select(["no_such_field"])
+        # one end's status alone, without the grid
+        g2 = self.g1.copy()
+        g2.deactivate_powerline(self.LINE)
+        with self.assertRaisesRegex(RuntimeError, "keeps some of its statuses"):
+            GridDelta.from_grids(self.g1, g2).select(["line_status1"])
+        # a grid of another size
+        other = build_exotic_full()
+        with self.assertRaises(RuntimeError):
+            delta.select(substations=[0], grid=other)
+
+    def test_names_kept_for_what_it_writes(self):
+        delta = GridDelta.from_grids(self.g1, self._g2(self.g1), store_names=True)
+        part = delta.select(elements={"line": [5]})
+        self.assertTrue(part.has_names)
+        self._check(part.apply(self.g1, copy=True, names_robust=True), part.apply(self.g1, copy=True))
+
+
+def _entries(delta):
+    """{(kind, field, element): value} of a delta (a bus: its (substation, busbar) pair)"""
+    st = delta._cpp._get_state()
+    header, meta, ids, ints, reals = st[1], st[4], st[5], st[6], st[7]
+    out = {}
+    for i in range(len(meta) // 3):
+        kind, field, dense = meta[3 * i], meta[3 * i + 1], meta[3 * i + 2]
+        els = range(header[kind]) if dense else ids[i]
+        vals = list(reals[i]) if len(reals[i]) else list(ints[i])
+        width = len(vals) // max(len(els), 1)
+        for n, el in enumerate(els):
+            val = tuple(vals[n * width:(n + 1) * width])
+            out[(kind, field, el)] = val[0] if width == 1 else val
+    return out
+
+
+def _same(x, y):
+    return x == y or (isinstance(x, float) and isinstance(y, float) and np.isnan(x) and np.isnan(y))
+
+
+class TestWithout(unittest.TestCase):
+    """d_b.without(d_a): the changes of d_b that d_a does not make as well, both from the same
+    reference grid. Line 2 goes from substation 1 to substation 2; load 0 is at substation 1,
+    load 1 at 2."""
+    LINE, SUB1, SUB2 = 2, 1, 2
+
+    def setUp(self):
+        self.ref = build_case14_full()
+        self.n_sub = self.ref.get_n_sub()
+
+    def _check(self, grid, expected):
+        self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+
+    def _sub1(self, g):
+        """the topology of substation 1 changed: load 0 and the end of line 2 there on busbar 2"""
+        g.change_bus_load(0, self.SUB1 + self.n_sub)
+        g.change_bus1_powerline(self.LINE, self.SUB1 + self.n_sub)
+
+    def _sub2(self, g):
+        g.change_bus_load(1, self.SUB2 + self.n_sub)
+        g.change_bus2_powerline(self.LINE, self.SUB2 + self.n_sub)
+
+    def test_one_substation_beyond_the_other(self):
+        """A changes substation 1, B substations 1 (as A does) and 2: B without A is substation 2,
+        on the reference as on A; A without B is empty"""
+        grid_a, grid_b, only_2 = self.ref.copy(), self.ref.copy(), self.ref.copy()
+        self._sub1(grid_a)
+        self._sub1(grid_b)
+        self._sub2(grid_b)
+        self._sub2(only_2)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self._check(r.apply(self.ref, copy=True), only_2)
+        self._check(r.apply(grid_a, copy=True), grid_b)
+        self.assertEqual(r, GridDelta.from_grids(self.ref, only_2))
+        self.assertEqual(len(d_a.without(d_b)), 0)
+        # a GridDelta like any other
+        self._check(r.select(["topology", "status"]).apply(d_a.apply(self.ref, copy=True)), grid_b)
+
+    def test_setpoints(self):
+        """a set-point both change to the same value is left out, one they change differently is not"""
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        grid_a.change_p_load(0, 11.)
+        grid_b.change_p_load(0, 11.)
+        grid_b.change_q_load(1, 3.)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        self.assertEqual(d_b.without(d_a).fields(), ["load_q"])
+        grid_b.change_p_load(0, 13.)
+        r = GridDelta.from_grids(self.ref, grid_b).without(d_a)
+        self.assertEqual(sorted(r.fields()), ["load_p", "load_q"])
+        self.assertEqual(r.apply(self.ref, copy=True).get_loads()[0].target_p_mw, 13.)
+
+    def test_connection_taken_whole(self):
+        """load 0 disconnected in the reference; A reconnects it on busbar 2, B only moves it
+        there: A without B reconnects it on busbar 2, not on the busbar of the reference"""
+        ref = self.ref
+        ref.deactivate_load(0)
+        grid_a, grid_b = ref.copy(), ref.copy()
+        grid_a.reactivate_load(0)
+        grid_a.change_bus_load(0, self.SUB1 + self.n_sub)
+        grid_b.change_bus_load(0, self.SUB1 + self.n_sub)
+        self.assertFalse(grid_b.get_loads()[0].connected)
+        d_a, d_b = GridDelta.from_grids(ref, grid_a), GridDelta.from_grids(ref, grid_b)
+        self.assertEqual(d_b.fields(), ["load_bus"])
+        self.assertEqual(sorted(d_a.fields()), ["load_bus", "load_status"])
+        r = d_a.without(d_b)
+        self.assertEqual(sorted(r.fields()), ["load_bus", "load_status"])
+        self._check(r.apply(ref, copy=True), grid_a)
+        self.assertEqual(len(d_b.without(d_a)), 0)
+
+    def test_fields_written_together(self):
+        """the fields one setter writes are taken together: the reactive limits of a static
+        generator, a slack participant's weight with its flag"""
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        sgen = self.ref.get_static_generators()[0]
+        grid_a.set_sgen_limits(0, sgen.min_p_mw, sgen.max_p_mw, -10., 10.)
+        grid_b.set_sgen_limits(0, sgen.min_p_mw, sgen.max_p_mw, -20., 10.)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self.assertEqual(sorted(r.fields()), ["sgen_max_q", "sgen_min_q"])
+        self._check(r.apply(self.ref, copy=True), grid_b)
+        # generator 2 joins the slack in A and in B, with different weights: B without A makes
+        # it a participant, with B's weight
+        grid_a, grid_b = self.ref.copy(), self.ref.copy()
+        grid_a.add_gen_slackbus(2, 0.3)
+        grid_b.add_gen_slackbus(2, 0.6)
+        self.assertFalse(self.ref.get_generators()[2].is_slack)
+        d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+        r = d_b.without(d_a)
+        self.assertIn("gen_is_slack", r.fields())
+        self._check(r.apply(self.ref, copy=True), grid_b)
+
+    def _one_end_then_both(self, synch):
+        ref = self.ref
+        ref.set_synch_status_both_side(synch)
+        grid_a, grid_b = ref.copy(), ref.copy()
+        grid_a.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side1(self.LINE)
+        grid_b.deactivate_powerline_side2(self.LINE)
+        return ref, grid_a, grid_b
+
+    def test_line_opened_at_one_end_or_both(self):
+        """A opens one end of line 2, B both: B without A opens it at both ends ("delta"), leaves
+        it closed ("grid"), or opens its other end only ("split")"""
+        ref, grid_a, grid_b = self._one_end_then_both(False)
+        d_a, d_b = GridDelta.from_grids(ref, grid_a), GridDelta.from_grids(ref, grid_b)
+        self._check(d_b.without(d_a).apply(ref, copy=True), grid_b)
+        self._check(d_b.without(d_a, cut_branches="delta").apply(ref, copy=True), grid_b)
+        self.assertEqual(len(d_b.without(d_a, cut_branches="grid")), 0)
+        expected = ref.copy()
+        expected.deactivate_powerline_side2(self.LINE)
+        self._check(d_b.without(d_a, grid=ref, cut_branches="split").apply(ref, copy=True), expected)
+        with self.assertRaisesRegex(RuntimeError, "keeps some of its statuses"):
+            d_b.without(d_a, cut_branches="split")
+        # with synch_status_both_side, opening one end opens the other: nothing left
+        ref, grid_a, grid_b = self._one_end_then_both(True)
+        self.assertEqual(len(GridDelta.from_grids(ref, grid_b).without(GridDelta.from_grids(ref, grid_a))), 0)
+
+    def test_random_grids(self):
+        """the set-points of d_b that d_a does not hold with the same value are in B without A;
+        every set-point it holds is d_b's; it applies to the reference"""
+        names = GridDelta.all_fields()
+        connection = {i for i, nm in enumerate(names) if nm.split("_", 1)[1] in
+                      ("status", "status1", "status2", "bus", "bus1", "bus2")}
+        # the fields are listed kind after kind, in the order of the kinds
+        offsets, seen = {}, []
+        for i, nm in enumerate(names):
+            if nm.split("_", 1)[0] not in seen:
+                seen.append(nm.split("_", 1)[0])
+                offsets[len(seen) - 1] = i
+        for seed in range(30):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                grid_a, _ = _random_grid(self.ref, rng, 8)
+                grid_b, _ = _random_grid(grid_a if seed % 2 else self.ref, rng, 8)
+                d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
+                r = d_b.without(d_a, grid=self.ref)
+                e_a, e_b, e_r = _entries(d_a), _entries(d_b), _entries(r)
+                # what d_a does not hold with the same value is there; a field it does hold the
+                # same can come along with another field written by the same setter
+                for key, val in e_b.items():
+                    if offsets[key[0]] + key[1] in connection:
+                        continue
+                    if key not in e_a or not _same(e_a[key], val):
+                        self.assertIn(key, e_r)
+                for key, val in e_r.items():
+                    if offsets[key[0]] + key[1] not in connection:
+                        self.assertIn(key, e_b)
+                        self.assertTrue(_same(val, e_b[key]))
+                r.apply(self.ref, copy=True)
+                self.assertEqual(len(d_b.without(d_b)), 0)
+                self.assertEqual(d_b.without(GridDelta.from_grids(self.ref, self.ref)), d_b)
+
+    def test_refusals(self):
+        d = GridDelta.from_grids(self.ref, self.ref)
+        other = build_exotic_full()
+        with self.assertRaisesRegex(RuntimeError, "same structure"):
+            d.without(GridDelta.from_grids(other, other))
+        with self.assertRaises(TypeError):
+            d.without(self.ref)
+        with self.assertRaisesRegex(ValueError, "cut_branches"):
+            d.without(d, cut_branches="whole")
+        flags = self.ref.copy()
+        flags.set_synch_status_both_side(not flags.get_synch_status_both_side())
+        with self.assertRaisesRegex(RuntimeError, "same structure"):
+            d.without(GridDelta.from_grids(flags, flags))
+
+
+class TestSwitches(unittest.TestCase):
+    def test_switched_off_fields_are_what_is_left(self):
+        """compare_network_input(apply(g1, d.filtered(S)), g2) reports the fields switched
+        off, and nothing switched on"""
+        base = build_case14_full()
+        names = GridDelta.switch_names()
+        for seed in range(40):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                g2, _ = _random_grid(base, rng, 8)
+                delta = GridDelta.from_grids(base, g2)
+                off = {str(nm): False for nm in rng.choice(names, size=int(rng.integers(1, 4)), replace=False)}
+                grid = delta.apply(base, copy=True, **off)
+                res = compare_network_input(grid, g2, tol=0., what="setpoints")
+                off_fields = {f for nm in off for f in GridDelta.switch_fields(nm)}
+                allowed = {FIELD_TO_ATTR[f] for f in off_fields}
+                # a busbar is written with its status (the coupling), and a station's target
+                # follows its line's set-point: reported or not, both are allowed
+                for key, attr in list(allowed):
+                    if key == "dclines" and attr in ("converters_mode", "p_setpoint_mw"):
+                        allowed.add(("stations", "target_p_mw"))
+                    # an element's info shows no bus while disconnected: a status left as it
+                    # was shows as a bus difference too
+                    if attr in ("connected", "connected_global", "connected1", "connected2"):
+                        allowed.update({(key, "bus_id"), (key, "bus1_id"), (key, "bus2_id")})
+                for key, val in res.items():
+                    for el, diffs in val.items():
+                        for attr in diffs:
+                            attr = attr.replace("stored_", "")
+                            if key == "dclines" and "_station_side_" in el:
+                                key_attr = ("stations", attr)
+                            else:
+                                key_attr = (key, attr)
+                            self.assertIn(key_attr, allowed, f"{key_attr} reported but not switched off ({off})")
+                # each field switched off that the delta holds is still to be applied
+                for field in set(delta.fields()) & off_fields:
+                    key, attr = FIELD_TO_ATTR[field]
+                    if field.endswith(("_bus", "_bus1", "_bus2")) and "regulated" not in field:
+                        continue  # may have been carried by a status
+                    self.assertTrue(reported(res, key, attr), f"{field} switched off but applied ({off})")
+
+    def test_status_on_busbar_off(self):
+        """an element whose status changes keeps its busbar"""
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        n_sub = g2.get_n_sub()
+        bus1 = g2.get_loads()[0].bus_id
+        g2.change_bus_load(0, bus1 + n_sub)
+        g2.deactivate_load(0)
+        bus3 = g2.get_loads()[3].bus_id
+        g2.change_bus_load(3, bus3 + n_sub)       # only moved
+        grid = GridDelta.from_grids(g1, g2).apply(g1, copy=True, topology=False)
+        self.assertFalse(grid.get_loads()[0].connected)
+        self.assertEqual(grid.get_loads().get_bus_id()[0], bus1 + n_sub)
+        self.assertEqual(grid.get_loads()[3].bus_id, bus3)
+
+    def test_status_off_busbar_on(self):
+        """an element stays as it was, connected or not, and gets the busbar"""
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        n_sub = g2.get_n_sub()
+        bus = g2.get_loads()[0].bus_id
+        g2.change_bus_load(0, bus + n_sub)
+        g2.deactivate_load(0)
+        grid = GridDelta.from_grids(g1, g2).apply(g1, copy=True, status=False)
+        self.assertTrue(grid.get_loads()[0].connected)
+        self.assertEqual(grid.get_loads()[0].bus_id, bus + n_sub)
+        # and the other way: disconnected in g1, moved and reconnected in g2: it stays off
+        g3 = g1.copy()
+        g3.deactivate_powerline(0)
+        g4 = g3.copy()
+        g4.reactivate_powerline(0)
+        g4.change_bus1_powerline(0, g4.get_lines()[0].bus1_id + n_sub)
+        # the three statuses of the line (switching off some only may ask for a state the
+        # line-status flags do not allow: with synch_status_both_side, an end follows the other)
+        grid = GridDelta.from_grids(g3, g4).apply(g3, copy=True, line_status=False, line_status1=False,
+                                                  line_status2=False)
+        self.assertFalse(grid.get_lines()[0].connected_global)
+        self.assertEqual(grid.get_lines().get_bus_id_side_1()[0], g4.get_lines()[0].bus1_id)
+
+    def test_dense_status_and_busbar_sections(self):
+        """PR #327: a section that lists every element of its kind may be stored dense, without
+        ids. from_grids never does it for a status or a busbar, but a delta read from a file or
+        a pickle may: ``filtered`` read the ids only, so a dense status lost the coupling with
+        the busbar and a dense busbar was dropped whole. Every load is moved and disconnected,
+        so each section has an entry per load and the dense form says the same as the sparse."""
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        n_sub = g2.get_n_sub()
+        nb_load = len(g2.get_loads())
+        for load_id in range(nb_load):
+            g2.change_bus_load(load_id, g2.get_loads()[load_id].bus_id + n_sub)
+            g2.deactivate_load(load_id)
+        sparse = GridDelta.from_grids(g1, g2)
+        self.assertEqual(sparse.fields(), ["load_status", "load_bus"])
+
+        def densified(delta, fields):
+            state = list(delta.__getstate__())
+            meta, ids = list(state[4]), [list(v) for v in state[5]]
+            for name in fields:
+                sec = delta.fields().index(name)
+                self.assertEqual(ids[sec], list(range(nb_load)))
+                meta[3 * sec + 2], ids[sec] = 1, []
+            state[4], state[5] = meta, ids
+            res = GridDelta()
+            res.__setstate__(tuple(state))
+            return res
+
+        for fields in (["load_status"], ["load_bus"], ["load_status", "load_bus"]):
+            dense = densified(sparse, fields)
+            self.assertEqual(compare_network_input(dense.apply(g1, copy=True), g2, tol=0.), {})
+            for switches in ({"topology": False}, {"status": False}):
+                with self.subTest(dense=fields, switches=switches):
+                    expected = sparse.apply(g1, copy=True, **switches)
+                    grid = dense.apply(g1, copy=True, **switches)
+                    self.assertEqual(compare_network_input(grid, expected, tol=0.), {})
+                    self.assertEqual(sorted(dense.filtered(**switches).fields()), sorted(sparse.filtered(**switches).fields()))
+        # what the two switches give, in the sparse form: the busbar goes with the status ...
+        grid = sparse.apply(g1, copy=True, topology=False)
+        self.assertFalse(any(el.connected for el in grid.get_loads()))
+        np.testing.assert_array_equal(grid.get_loads().get_bus_id(), g2.get_loads().get_bus_id())
+        # ... and is written alone
+        grid = sparse.apply(g1, copy=True, status=False)
+        self.assertTrue(all(el.connected for el in grid.get_loads()))
+        np.testing.assert_array_equal(grid.get_loads().get_bus_id(), g2.get_loads().get_bus_id())
+
+    def test_slack_weight_goes_with_its_flag(self):
+        """PR #327: with only part of ``is_slack`` / ``slack_weight`` /
+        ``can_participate_slack_weight`` kept (a switch, or the fields of ``select`` / ``drop``),
+        a unit the delta puts into the slack was left with a flag and no weight, or a weight and
+        no flag, and one it takes out the other way round: ``apply`` raised halfway, the grid
+        already written.
+
+        Checks that the weights of such a unit follow its flag, kept or dropped with it whatever
+        their own switch, that a weight changing alone still obeys its own switch, and that
+        every way of taking that part of the delta gives the same grid."""
+        g1 = build_case14_full()
+        joins, stays, leaves = 0, 1, 4
+        before = {gen.id: (gen.is_slack, gen.slack_weight) for gen in g1.get_generators()}
+        self.assertEqual([before[g][0] for g in (joins, stays, leaves)], [False, True, True])
+        self.assertFalse(g1.get_storages()[0].is_slack)
+        g2 = g1.copy()
+        g2.add_gen_slackbus(joins, 0.3)
+        g2.add_gen_slackbus(stays, before[stays][1] + 0.3)   # its weight only
+        g2.remove_gen_slackbus(leaves)
+        g2.add_storage_slackbus(0, 0.2)
+        g2.change_p_load(0, g1.get_loads()[0].target_p_mw + 1.)  # written before the slack
+        after = {gen.id: (gen.is_slack, gen.slack_weight) for gen in g2.get_generators()}
+        delta = GridDelta.from_grids(g1, g2)
+
+        def slack(grid):
+            res = {f"gen {gen.id}": (gen.is_slack, gen.slack_weight) for gen in grid.get_generators()
+                   if gen.id in (joins, stays, leaves)}
+            res["storage"] = (grid.get_storages()[0].is_slack, grid.get_storages()[0].slack_weight)
+            return res
+
+        cases = {
+            # the flags without the weights: who is in the slack changes, each with the weight
+            # that makes it so; the unit that stays in keeps its own weight
+            ("gen_slack_weight", "storage_slack_weight"): {
+                f"gen {joins}": after[joins], f"gen {stays}": before[stays], f"gen {leaves}": (False, 0.),
+                "storage": (True, 0.2)},
+            # the weights without the flags: nobody joins or leaves, the unit that stays in
+            # gets its new weight
+            ("gen_is_slack", "storage_is_slack"): {
+                f"gen {joins}": before[joins], f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
+                "storage": (False, 0.)},
+            # the "can participate" weights off: a unit in the slack can always participate
+            ("gen_can_participate_slack_weight", "storage_can_participate_slack_weight"): {
+                f"gen {joins}": after[joins], f"gen {stays}": after[stays], f"gen {leaves}": (False, 0.),
+                "storage": (True, 0.2)},
+        }
+        for off, expected in cases.items():
+            switches = {name: False for name in off}
+            kept = [field for field in delta.fields() if field not in off]
+            ways = {"apply": lambda: delta.apply(g1, copy=True, **switches),
+                    "filtered": lambda: delta.filtered(**switches).apply(g1, copy=True),
+                    "drop": lambda: delta.drop(fields=list(off)).apply(g1, copy=True),
+                    "select": lambda: delta.select(fields=kept).apply(g1, copy=True)}
+            for way, run in ways.items():
+                with self.subTest(off=off, way=way):
+                    grid = run()
+                    self.assertEqual(slack(grid), expected)
+                    self.assertEqual(grid.get_loads()[0].target_p_mw, g2.get_loads()[0].target_p_mw)
+
+    def test_unknown_switch(self):
+        g1 = build_case14_full()
+        with self.assertRaisesRegex(Exception, "unknown switch"):
+            GridDelta.from_grids(g1, g1.copy()).filtered(load_x=False)
+
+
+if __name__ == "__main__":
+    unittest.main()

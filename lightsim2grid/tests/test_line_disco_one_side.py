@@ -77,6 +77,37 @@ class BaseDiscoOneSide:
         assert self.model.get_lines()[el_id].connected1
         assert self.model.get_lines()[el_id].connected2
         
+    @staticmethod
+    def _statuses(el):
+        return el.connected_global, el.connected1, el.connected2
+
+    def _end_by_topo(self, grid, getter, el_id, side, value):
+        el = getattr(grid, getter)()[el_id]
+        change = np.zeros(self.env.dim_topo, dtype=bool)
+        new_values = np.zeros(self.env.dim_topo, dtype=int)
+        pos = el.pos1_topo_vect if side == 1 else el.pos2_topo_vect
+        change[pos] = True
+        new_values[pos] = value
+        grid.update_topo(change, new_values)
+
+    def test_side_setters_as_topo(self):
+        """The per-end setters (deactivate_powerline_side1, reactivate_trafo_side2...) give the
+        statuses a topology update of that end gives, under each line-status flag combination
+        (the other end follows with synch_status_both_side, the global status follows the ends
+        when they agree). They used to change the end alone: the other end never followed, and
+        opening both ends one after the other left the branch globally connected."""
+        for getter, setter in (("get_lines", "powerline"), ("get_trafos", "trafo")):
+            for steps in ([(1, -1)], [(2, -1)], [(1, -1), (2, -1)], [(1, -1), (2, -1), (1, 1)],
+                          [(1, -1), (1, 1)], [(2, -1), (1, -1), (2, 1), (1, 1)]):
+                with self.subTest(element=setter, steps=steps):
+                    by_setter, by_topo = self.model.copy(), self.model.copy()
+                    for side, value in steps:
+                        action = "deactivate" if value < 0 else "reactivate"
+                        getattr(by_setter, f"{action}_{setter}_side{side}")(0)
+                        self._end_by_topo(by_topo, getter, 0, side, value)
+                    self.assertEqual(self._statuses(getattr(by_setter, getter)()[0]),
+                                     self._statuses(getattr(by_topo, getter)()[0]))
+
     def test_gridmodel_line_side1_topo(self):
         """test disconnecting the line side1 when updated from topology"""
         el_id = 0

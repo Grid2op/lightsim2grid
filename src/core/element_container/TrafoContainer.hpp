@@ -211,6 +211,21 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
          */
         int closest_tap_position(bool phase, int el, real_type value) const;
         const TapChangers & get_tap_changers(bool phase) const { return phase ? phase_taps_ : ratio_taps_; }
+        // the neutral values the tap changers and the shift-dependent impedance apply to
+        real_type get_base_r(int el) const { return base_r_.coeff(el); }
+        real_type get_base_x(int el) const { return base_x_.coeff(el); }
+        cplx_type get_base_h1(int el) const { return base_h1_.coeff(el); }
+        cplx_type get_base_h2(int el) const { return base_h2_.coeff(el); }
+        real_type get_base_ratio(int el) const { return base_ratio_.coeff(el); }
+        const RealVect & get_base_r() const { return base_r_; }
+        const RealVect & get_base_x() const { return base_x_; }
+        const CplxVect & get_base_h1() const { return base_h1_; }
+        const CplxVect & get_base_h2() const { return base_h2_; }
+        const RealVect & get_base_ratio() const { return base_ratio_; }
+        // the shift-dependent impedance of set_shift_dependent_rx (empty: none)
+        bool get_shift_dependent_rx() const { return shift_dependent_rx_; }
+        const std::vector<real_type> & get_rx_corr_alpha(int el) const { return rx_corr_alpha_[static_cast<std::size_t>(el)]; }
+        const std::vector<real_type> & get_rx_corr_pct(int el) const { return rx_corr_pct_[static_cast<std::size_t>(el)]; }
 
         /**
          * The pi model coefficients (y11, y12, y21, y22, pu, the raw block of a transformer
@@ -313,13 +328,25 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
     public:
         Eigen::Ref<const RealVect> dc_x_tau_shift() const {return dc_x_tau_shift_;}
 
+        /**
+         * The pi model transformer `el_id` would have with these parameters, without
+         * changing it: r, x, h1, h2 (pu) the NEUTRAL values update_physical_parameters takes
+         * (its tap changers' corrections at their current positions, and the shift-dependent
+         * impedance of set_shift_dependent_rx at `shift_rad`, applied on top), `ratio` and
+         * `shift_rad` what change_ratio / change_shift take. A NaN keeps the transformer's
+         * own value (a complex one when either part is NaN): with every argument NaN,
+         * exactly the coefficients the transformer has.
+         */
+        BranchPiModel pi_model_with(int el_id, real_type r, real_type x, cplx_type h1, cplx_type h2,
+                                    real_type ratio, real_type shift_rad) const;
+
         void change_ratio(
             int el_id,
             real_type new_ratio,
             DualAlgoControl & solver_control){
                 // el_id indexes ratio_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, ratio_, "change_ratio");
-                if(std::abs(ratio_(el_id) - new_ratio) >_tol_equal_float){
+                if(setpoint_changed(ratio_(el_id), new_ratio)){
                     ratio_(el_id) = new_ratio;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 
@@ -340,7 +367,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             DualAlgoControl & solver_control){
                 // el_id indexes shift_ with an unchecked Eigen operator() below (OOB write).
                 _check_in_range(el_id, shift_, "change_shift");
-                if(std::abs(shift_(el_id) - new_shift_rad) >_tol_equal_float){
+                if(setpoint_changed(shift_(el_id), new_shift_rad)){
                     shift_(el_id) = new_shift_rad;
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 
@@ -368,6 +395,13 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             base_x_ = x_;
             base_h1_ = h_side_1_;
             base_h2_ = h_side_2_;
+            solver_control.dc_algo_controler().tell_recompute_sbus();
+        }
+        void _on_physical_parameters_updated_of(int el_id, DualAlgoControl & solver_control) override {
+            base_r_(el_id) = r_(el_id);
+            base_x_(el_id) = x_(el_id);
+            base_h1_(el_id) = h_side_1_(el_id);
+            base_h2_(el_id) = h_side_2_(el_id);
             solver_control.dc_algo_controler().tell_recompute_sbus();
         }
 
@@ -423,6 +457,16 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
         std::vector<std::pair<real_type, real_type> > results_saved_values_;
         std::vector<std::pair<int, int> > results_saved_positions_;
 
+        bool _tapped(int el_id) const { return ratio_taps_.has(el_id) || phase_taps_.has(el_id); }
+        bool _shift_dependent(int el_id) const { return shift_dependent_rx_ && !rx_corr_alpha_[el_id].empty(); }
+        // r, x, h1, h2 (neutral on input) at the tap positions and at the shift `shift`
+        // (the shift-dependent impedance): unchanged for a transformer with neither
+        void _at_taps_and_shift(int el_id, real_type shift, real_type & r, real_type & x,
+                                cplx_type & h1, cplx_type & h2) const;
+        // the pi model (AC and DC) of the given parameters, at the taps already
+        static BranchPiModel _trafo_pi_model(real_type r, real_type x, cplx_type h1, cplx_type h2,
+                                             real_type ratio, real_type shift, bool tap_side1,
+                                             bool ignore_tap_side_for_shift);
         // the AC pi block (y11, y12, y21, y22) of the given parameters
         static std::array<cplx_type, 4> _pi_coeffs(real_type r, real_type x, cplx_type h1, cplx_type h2,
                                                    real_type ratio, real_type shift, bool tap_side1,

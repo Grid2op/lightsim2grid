@@ -40,6 +40,7 @@ LSGrid::LSGrid(const LSGrid & other)
     init_vm_pu_ = other.init_vm_pu_;
     keep_vinit_group_controlled_ = other.keep_vinit_group_controlled_;
     uniform_voltage_start_ = other.uniform_voltage_start_;
+    setpoint_change_tol_ = other.setpoint_change_tol_;  // the containers copied below hold it too
     hold_frozen_regulators_ = other.hold_frozen_regulators_;
     sn_mva_ = other.sn_mva_;
     _has_just_been_init = other._has_just_been_init;
@@ -166,6 +167,39 @@ bool LSGrid::get_resume_outer_state() const
     return !cfg.int_params.empty() && cfg.int_params.back() != 0;
 }
 
+std::shared_ptr<const OuterResumePoint> LSGrid::get_outer_resume_point() const
+{
+    return _algo.supports_outer_loops() ? _algo.get_outer_resume_point() : nullptr;
+}
+
+void LSGrid::set_outer_resume_point(const std::shared_ptr<const OuterResumePoint> & point)
+{
+    if (point == nullptr) {
+        outer_resume_point_.reset();
+        return;
+    }
+    if (!_algo.supports_outer_loops()) {
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the AC algorithm ('" << _algo.get_name()
+             << "') runs no outer loop. Select an NROuter_* algorithm first (change_algorithm).";
+        throw std::runtime_error(exc_.str());
+    }
+    // what the solve indexes by element id without a bound (the targets it carries): a point
+    // taken on another grid would read past this one's units
+    const auto check = [](const std::vector<real_type> & v, int nb, const char * what) {
+        if (v.empty() || static_cast<int>(v.size()) == nb) return;
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_outer_resume_point: the point was taken on a grid with " << v.size() << " "
+             << what << ", this one has " << nb << ". Take it on this grid, or on a copy of it.";
+        throw std::invalid_argument(exc_.str());
+    };
+    check(point->gen_target_p, generators_.nb(), "generators");
+    check(point->gen_input_p, generators_.nb(), "generators");
+    check(point->storage_target_p, storages_.nb(), "storage units");
+    check(point->storage_input_p, storages_.nb(), "storage units");
+    outer_resume_point_ = point;
+}
+
 std::vector<std::shared_ptr<BaseOuterLoop> > LSGrid::get_outer_loops() const
 {
     if (outer_loops_default_) return make_default_outer_loops(*this);
@@ -284,7 +318,8 @@ LSGrid::StateRes LSGrid::get_state() const
                             curve_gen_id,
                             curve_p,
                             curve_min_q,
-                            curve_max_q
+                            curve_max_q,
+                            std::vector<double>{static_cast<double>(setpoint_change_tol_)}
                             );
     return res;
 };
@@ -499,6 +534,18 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
                                       to_eigen(std::get<GEN_CURVE_MIN_Q_ID>(my_state)),
                                       to_eigen(std::get<GEN_CURVE_MAX_Q_ID>(my_state)));
         }
+    }
+
+    // the grid-level real settings, once the containers they are pushed to are restored
+    {
+        const std::vector<double> & settings = std::get<GRID_REAL_SETTINGS_ID>(my_state);
+        // empty: read from a file of binary format 22, written before they existed
+        if (settings.size() > 1) {
+            throw std::runtime_error("LSGrid::set_state: the serialized grid real settings are inconsistent "
+                                     "(expected the set-point change tolerance, or nothing).");
+        }
+        set_setpoint_change_tol(settings.empty() ? BaseConstants::_tol_equal_float
+                                                 : static_cast<real_type>(settings[0]));
     }
 
     // Now that every container has been restored, validate the whole grid: a
@@ -765,6 +812,25 @@ LSGrid LSGrid::load_binary(const std::string & path) {
     return ls2g::load_binary_generic<LSGrid>(path, VERSION_MAJOR, VERSION_MEDIUM, VERSION_MINOR);
 }
 
+void LSGrid::set_setpoint_change_tol(real_type tol)
+{
+    if(!std::isfinite(tol) || tol < 0.){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_setpoint_change_tol: the tolerance must be finite and >= 0, found " << tol << ".";
+        throw std::runtime_error(exc_.str());
+    }
+    setpoint_change_tol_ = tol;
+    for(GenericContainer * container : _all_containers()) container->set_setpoint_change_tol(tol);
+}
+
+void LSGrid::read_binary_state(BinaryArchive & ar, LSGrid::StateRes & state) {
+    if (ar.file_format() == 22) {
+        archive_read_tuple_prefix<GRID_REAL_SETTINGS_ID>(ar, state);
+        return;
+    }
+    archive_read_value(ar, state);
+}
+
 void LSGrid::fixup_binary_state(LSGrid::StateRes & state) {
     // must be defined in this translation unit: the VERSION_* macros here are
     // exactly the ones get_state()/set_state() above are compiled with, so
@@ -959,6 +1025,11 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
 {
     auto timer = CustTimer();
     _invalidate_adjoint();  // whatever happens below, the algorithm's last solve is not the one it was
+    // a resume point (set_outer_resume_point) is for this solve only, whatever happens to it:
+    // taken off the grid before anything below can throw, the checks of the input included.
+    // An algorithm without outer loops has nothing to resume, and drops it.
+    const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
+    outer_resume_point_.reset();
     check_grid_if_just_init();
     const int nb_bus = static_cast<int>(substations_.nb_bus());
     if(Vinit.size() != nb_bus){
@@ -1025,6 +1096,24 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
         const std::vector<std::shared_ptr<BaseOuterLoop> > loops = get_outer_loops();
         _algo.set_outer_loops(std::vector<std::shared_ptr<const BaseOuterLoop> >(loops.begin(), loops.end()),
                               outer_driver_params_);
+    }
+
+    // the resume point taken above is handed over as a batch row seeded from its "n" solve is:
+    // a row that overrides nothing of the grid, resuming from the point. The algorithm keeps a
+    // pointer to the row, so it is detached on the way out, a throw included.
+    OuterRowView resume_row;
+    struct DetachRow {
+        AlgorithmSelector * algo = nullptr;
+        ~DetachRow() {
+            if (algo == nullptr) return;
+            try { algo->set_outer_row_view(nullptr); } catch (...) {}  // the algorithm is there: it does not throw
+        }
+    } detach_row;
+    if (resume_point != nullptr && _algo.supports_outer_loops()) {
+        resume_row.resume = true;
+        resume_row.resume_from = resume_point.get();
+        _algo.set_outer_row_view(&resume_row);
+        detach_row.algo = &_algo;
     }
 
     // start the solver
@@ -2577,7 +2666,9 @@ void LSGrid::generator_results(bool ac,
                                RealVect & p_mw,
                                RealVect & q_mvar,
                                const std::vector<std::pair<int, int> > & gen_placed,
-                               const std::vector<real_type> & outer_gen_target_p) const
+                               const std::vector<real_type> & outer_gen_target_p,
+                               const SlackWeightOverride * gen_weights,
+                               const SlackWeightOverride * storage_weights) const
 {
     const int nb_gen = static_cast<int>(generators_.nb());
     const auto check_size = [nb_gen](std::size_t size, const char * what){
@@ -2622,8 +2713,9 @@ void LSGrid::generator_results(bool ac,
     }
     const RealVect raw_weights = _raw_slack_weights_solver(static_cast<size_t>(active_mismatch_mw.size()),
                                                            id_me_to_solver, &slack_off,
-                                                           storage_no_slack_share.empty() ? nullptr : &storage_no_slack_share);
-    generators_.add_p_slack(p_mw, active_mismatch_mw, id_me_to_solver, raw_weights, slack_off);
+                                                           storage_no_slack_share.empty() ? nullptr : &storage_no_slack_share,
+                                                           false, gen_weights, storage_weights);
+    generators_.add_p_slack(p_mw, active_mismatch_mw, id_me_to_solver, raw_weights, slack_off, gen_weights);
 
     // ---- Q: what needs no powerflow, the residual shares, the write-back -------------
     q_mvar = RealVect::Zero(nb_gen);
@@ -3376,6 +3468,31 @@ Eigen::SparseMatrix<real_type> LSGrid::get_Bf(){
     return _relabel_matrix(Bf_solver, dc_cache_.id_solver_to_me, false);
 }
 
+void LSGrid::_check_gen_regulates_a_bus(int gen_id, const char * fun_name) const
+{
+    if(gen_id < 0 || gen_id >= static_cast<int>(generators_.nb())) return;
+    if(!generators_.get_voltage_regulator_on(gen_id)) return;
+    if(generators_.get_regulated_bus_id(gen_id) != GenericContainer::_deactivated_bus_id) return;
+    // no bus of its own either: the change_bus that must follow gives it both (see the header)
+    if(generators_.get_bus_id()(gen_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": generator " << gen_id << " regulates the voltage and has no regulated bus. "
+         << "Call set_gen_regulated_bus(" << gen_id << ", gridmodel_bus_id) before reactivating the generator.";
+    throw std::runtime_error(exc_.str());
+}
+
+void LSGrid::_check_svc_regulates_a_bus(int svc_id, const char * fun_name) const
+{
+    if(svc_id < 0 || svc_id >= static_cast<int>(svcs_.nb())) return;
+    if(svcs_.get_regulation_mode(svc_id) != SvcContainer::RegulationMode::VOLTAGE) return;
+    if(svcs_.get_regulated_bus_id(svc_id) != GenericContainer::_deactivated_bus_id) return;
+    if(svcs_.get_bus_id()(svc_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": svc " << svc_id << " is in VOLTAGE mode and has no regulated bus. "
+         << "Call set_svc_regulated_bus(" << svc_id << ", gridmodel_bus_id) before reactivating the SVC.";
+    throw std::runtime_error(exc_.str());
+}
+
 void LSGrid::add_gen_slackbus(int gen_id, real_type weight){
     if(gen_id < 0)
     {
@@ -3472,17 +3589,21 @@ RealVect LSGrid::_raw_slack_weights_solver(size_t nb_bus_solver,
                                            const SolverBusIdVect & id_me_to_solver,
                                            const std::vector<bool> * gen_off,
                                            const std::vector<bool> * storage_off,
-                                           bool can_participate) const{
+                                           bool can_participate,
+                                           const SlackWeightOverride * gen_weights,
+                                           const SlackWeightOverride * storage_weights) const{
     RealVect res = RealVect::Zero(static_cast<Eigen::Index>(nb_bus_solver));
-    generators_.accumulate_slack_weights_solver(res, id_me_to_solver, gen_off, can_participate);
-    storages_.accumulate_slack_weights_solver(res, id_me_to_solver, storage_off, can_participate);
+    generators_.accumulate_slack_weights_solver(res, id_me_to_solver, gen_off, can_participate, gen_weights);
+    storages_.accumulate_slack_weights_solver(res, id_me_to_solver, storage_off, can_participate, storage_weights);
     return res;
 }
 
 RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
                                                   const SolverBusIdVect & id_me_to_solver,
                                                   const std::vector<bool> & gen_off,
-                                                  const std::vector<bool> & storage_off) const{
+                                                  const std::vector<bool> & storage_off,
+                                                  const SlackWeightOverride * gen_weights,
+                                                  const SlackWeightOverride * storage_weights) const{
     if(gen_off.size() != static_cast<std::size_t>(generators_.nb())){
         std::ostringstream exc_;
         exc_ << "LSGrid::get_slack_weights_solver_without: 'gen_off' has " << gen_off.size()
@@ -3496,7 +3617,8 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
         throw std::runtime_error(exc_.str());
     }
     RealVect res = _raw_slack_weights_solver(nb_bus_solver, id_me_to_solver, &gen_off,
-                                             storage_off.empty() ? nullptr : &storage_off);
+                                             storage_off.empty() ? nullptr : &storage_off,
+                                             false, gen_weights, storage_weights);
     const real_type sum_res = res.sum();
     // no participant left: leave the vector at zero rather than dividing by it, and let
     // the caller decide (see BaseBatchSweep::_row_slack_weights)
@@ -4035,10 +4157,11 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
     }
     std::vector<LimitViolation> out;
     if(algo.get_error() != ErrorType::NoError){
-        // the batch's own convention for a row that did not converge
-        out.push_back(LimitViolation{ViolationElementType::GRID, -1, 0, LimitViolationType::DIVERGENCE,
-                                     std::numeric_limits<real_type>::quiet_NaN(),
-                                     std::numeric_limits<real_type>::quiet_NaN()});
+        // the batch's own convention for a row that did not converge: one GRID entry naming
+        // the cause, and for an unrealistic state the buses it rejected
+        const OuterLoopStats stats = algo.get_outer_loop_stats();
+        batch_sweep_detail::append_solver_failure_violations(
+            algo.get_error(), &stats.unrealistic_voltages, substations_.get_bus_vn_kv(), substations_, out);
         return out;
     }
     // the grid IS the row: nothing masked, nothing disconnected "by the contingency"
@@ -4071,6 +4194,8 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
 
     // TODO DEBUG MODE
     if(slack_buses_id.size() == 0) throw std::runtime_error("LSGrid::consider_only_main_component: no slack is defined on your grid. This function cannot be used.");
+    // the angle reference before anything is cut off, to tell the caller whether it moved
+    const int ref_before = _reference_among(slack_buses_id);
     
     // build the graph
     const auto nb_busbars = substations_.nb_bus();
@@ -4202,7 +4327,19 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
         report = redistribute_active_power(lost_mw);
     }
     report.mismatch_mw = lost_mw;
+    // where the angle reference went: a forced one in an island was cleared above, a slack
+    // bus in an island left the slack list (see _slack_bus_id_me)
+    report.ref_slack_bus = _reference_among(_slack_bus_id_me());
+    report.ref_slack_moved = report.ref_slack_bus != ref_before;
     return report;
+}
+
+int LSGrid::_reference_among(const GlobalBusIdVect & slack_buses_me) const {
+    if(slack_buses_me.size() == 0) return -1;
+    for(const auto & el : slack_buses_me){
+        if(el.cast_int() == _forced_ref_slack_bus_id) return _forced_ref_slack_bus_id;
+    }
+    return slack_buses_me[0].cast_int();
 }
 
 } // namespace ls2g

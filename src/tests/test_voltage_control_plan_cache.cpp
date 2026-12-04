@@ -299,6 +299,85 @@ TEST_CASE("an SVC appearing and disappearing retires the plan", "[voltage_contro
     }
 }
 
+namespace {
+
+// the slack on bus 0, a generator on bus 1 and an SVC in VOLTAGE mode on bus 2, regulating it
+LSGrid make_svc_grid()
+{
+    LSGrid grid = make_skeleton();
+    add_gens(grid, {0, 1}, {1.01, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    add_voltage_svc(grid, 2, 1.02);
+    return grid;
+}
+
+// `prepare` then a solve, then `mutate`: the plan is kept or retired as `retires` says, and
+// the next solve is the one of a grid on which both were applied before any solve
+template<class Make, class Prepare, class Mutate>
+void regulated_bus_change(Make make, Prepare prepare, Mutate mutate, bool retires)
+{
+    LSGrid warm = make();
+    prepare(warm);
+    REQUIRE(solve(warm).size() == NB_BUS);
+    mutate(warm);
+    CHECK(warm.get_ac_algo_controler().need_recompute_voltage_control() == retires);
+    const CplxVect v_warm = solve(warm);
+
+    LSGrid cold = make();
+    prepare(cold);
+    mutate(cold);
+    const CplxVect v_cold = solve(cold);
+
+    REQUIRE(v_warm.size() == NB_BUS);
+    REQUIRE(v_cold.size() == v_warm.size());
+    for (Eigen::Index k = 0; k < v_warm.size(); ++k) {
+        CHECK(v_warm(k).real() == Approx(v_cold(k).real()).margin(1e-10));
+        CHECK(v_warm(k).imag() == Approx(v_cold(k).imag()).margin(1e-10));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a regulated bus retires the plan only when the control reads it", "[voltage_control][cache_reuse]")
+{
+    // PR #327: set_svc_regulated_bus retired the plan on every call -- the bus the SVC
+    // already regulates given again, an SVC that regulates no voltage, a disconnected one.
+    // A regulated bus is an input of the plan for a connected element that regulates, and
+    // for no other: reconnecting it, or putting it in VOLTAGE mode, retires the plan by itself.
+    const auto nothing = [](LSGrid &){};
+    SECTION("an SVC given the bus it already regulates") {
+        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ g.set_svc_regulated_bus(0, 2); }, false);
+    }
+    SECTION("an SVC that regulates no voltage") {
+        regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.set_svc_regulation_mode(0, 0); },
+                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, false);
+    }
+    SECTION("a disconnected SVC") {
+        regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.deactivate_svc(0); },
+                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, false);
+    }
+    SECTION("a disconnected generator") {
+        regulated_bus_change(make_group_grid, [](LSGrid & g){ g.deactivate_gen(2); },
+                             [](LSGrid & g){ g.set_gen_regulated_bus(2, 1); }, false);
+    }
+    // ... and it still does whenever the control reads the bus
+    SECTION("an SVC given another bus") {
+        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, true);
+    }
+    SECTION("a disconnected SVC given another bus, then reconnected") {
+        regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.deactivate_svc(0); },
+                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); g.reactivate_svc(0); }, true);
+    }
+    SECTION("an SVC given another bus, then put in VOLTAGE mode") {
+        regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.set_svc_regulation_mode(0, 0); },
+                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); g.set_svc_regulation_mode(0, 1); }, true);
+    }
+    SECTION("a disconnected generator given another bus, then reconnected") {
+        regulated_bus_change(make_group_grid, [](LSGrid & g){ g.deactivate_gen(2); },
+                             [](LSGrid & g){ g.set_gen_regulated_bus(2, 1); g.reactivate_gen(2); }, true);
+    }
+}
+
 TEST_CASE("a DC cache carries no plan", "[voltage_control][cache_reuse]")
 {
     // there is no voltage control in a DC solve: the DC half of the cache must not

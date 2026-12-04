@@ -193,6 +193,25 @@ class OneSideContainer : public GenericContainer
                                    [&]{ res = reactivate_no_bus_tracking(el_id, solver_control); });
             return res;
         }
+        /**
+         * The stored bus of a DISCONNECTED element set to -1 (no bus): what a converter
+         * gives an element disconnected in its source grid, which `change_bus` cannot
+         * write. Throws for a connected element. The counting bracket is kept, as for any
+         * bus change, though a disconnected element holds no bus.
+         */
+        bool forget_bus(int el_id, DualAlgoControl & solver_control, SubstationContainer & substation) {
+            _check_in_range(el_id, status_, "forget_bus");
+            if(status_[el_id]){
+                std::ostringstream exc_;
+                exc_ << "forget_bus: element " << el_id << " is connected, it needs a bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            bool res = false;
+            _apply_and_track_buses(el_id, substation, solver_control, [&]{
+                res = change_bus_no_bus_tracking(el_id, GridModelBusId(_deactivated_bus_id), solver_control);
+            });
+            return res;
+        }
 
     protected:
         /**

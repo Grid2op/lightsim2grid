@@ -85,7 +85,7 @@ class OneSideContainer_PQ : public OneSideContainer
             _check_in_range(el_id, status_, "change_p");
             // notified BEFORE the write: the hooks compare the old and the new value
             _on_change_p(el_id, new_p, solver_control);
-            if (abs(target_p_mw_(el_id) - new_p) > _tol_equal_float) {
+            if (setpoint_changed(target_p_mw_(el_id), new_p)) {
                 target_p_mw_(el_id) = new_p;
             }
         }
@@ -93,7 +93,7 @@ class OneSideContainer_PQ : public OneSideContainer
         {
             _check_in_range(el_id, status_, "change_q");
             _on_change_q(el_id, new_q, solver_control);
-            if (abs(target_q_mvar_(el_id) - new_q) > _tol_equal_float) {
+            if (setpoint_changed(target_q_mvar_(el_id), new_q)) {
                 target_q_mvar_(el_id) = new_q;
             }
         }
@@ -233,12 +233,12 @@ class OneSideContainer_PQ : public OneSideContainer
         }
         // Setpoint changes, notified BEFORE the write (both values are at hand).
         virtual void _on_change_p(int el_id, real_type new_p, DualAlgoControl & solver_control) {
-            if (abs(target_p_mw_(el_id) - new_p) > _tol_equal_float) {
+            if (setpoint_changed(target_p_mw_(el_id), new_p)) {
                 solver_control.tell_recompute_sbus();
             }
         }
         virtual void _on_change_q(int el_id, real_type new_q, DualAlgoControl & solver_control) {
-            if (abs(target_q_mvar_(el_id) - new_q) > _tol_equal_float) {
+            if (setpoint_changed(target_q_mvar_(el_id), new_q)) {
                 solver_control.tell_recompute_sbus();
             }
         }

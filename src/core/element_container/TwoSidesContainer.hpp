@@ -267,6 +267,30 @@ class TwoSidesContainer : public GenericContainer
             return changed;
         }
 
+        /**
+         * Open (`on` false) or close end 1 (`side_1`) or 2 of element `el_id`, then let the
+         * other end and the global status follow (resolve_status), all in ONE per-bus count
+         * bracket: the global status is the gate contribute_to_buses reads first. Nothing
+         * happens, and nothing follows, when the end is already in that state.
+         *
+         * `alone`: the other end stays as it is, whatever `synch_status_both_side_` says (the
+         * global status still follows the two ends once they agree). This is the one
+         * implementation behind both families of per-end setters, xxx_side_N and
+         * xxx_side_N_alone.
+         */
+        void _set_one_side(int el_id, bool side_1, bool on, bool alone, DualAlgoControl & solver_control,
+                           SubstationContainer & substation)
+        {
+            bool changed = false;
+            _apply_and_track_buses(el_id, substation, solver_control, [&]{
+                OneSideType & side = side_1 ? side_1_ : side_2_;
+                changed = on ? side.reactivate_no_bus_tracking(el_id, solver_control)
+                             : side.deactivate_no_bus_tracking(el_id, solver_control);
+                if(changed) resolve_status(el_id, side_1, !alone && synch_status_both_side_, solver_control);
+            });
+            if(changed) _on_connectivity_changed(el_id, solver_control);
+        }
+
         void _disconnect_if_not_in_main_component(std::vector<bool> & busbar_in_main_component, SubstationContainer & substation, DualAlgoControl & solver_control) override {
             const int nb_el = nb();
             const GlobalBusIdVect & bus_side_1_id_ = get_bus_id_side_1();
@@ -427,33 +451,52 @@ class TwoSidesContainer : public GenericContainer
             });
             if(one_changed) _on_connectivity_changed(el_id, solver_control);
         }
+        // one end opened or closed: the other end and the global status then follow the
+        // line-status flags (resolve_status), as for a topology update or a bus change of
+        // that end
         void deactivate_side_1(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "deactivate_side_1");  // before _apply_and_track_buses reads status_global_[el_id]
-            _open_sides(el_id, true, false, false, solver_control, substation);
+            _set_one_side(el_id, true, false, false, solver_control, substation);
         }
         void deactivate_side_2(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "deactivate_side_2");  // before _apply_and_track_buses reads status_global_[el_id]
-            _open_sides(el_id, false, true, false, solver_control, substation);
+            _set_one_side(el_id, false, false, false, solver_control, substation);
         }
         void reactivate_side_1(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "reactivate_side_1");  // before _apply_and_track_buses reads status_global_[el_id]
-            bool changed = false;
-            _apply_and_track_buses(el_id, substation, solver_control, [&]{
-                changed = side_1_.reactivate_no_bus_tracking(el_id, solver_control);
-            });
-            if(changed) _on_connectivity_changed(el_id, solver_control);
+            _set_one_side(el_id, true, true, false, solver_control, substation);
         }
         void reactivate_side_2(int el_id, DualAlgoControl & solver_control,
                                SubstationContainer & substation) {
             _check_in_range(el_id, status_global_, "reactivate_side_2");  // before _apply_and_track_buses reads status_global_[el_id]
-            bool changed = false;
-            _apply_and_track_buses(el_id, substation, solver_control, [&]{
-                changed = side_2_.reactivate_no_bus_tracking(el_id, solver_control);
-            });
-            if(changed) _on_connectivity_changed(el_id, solver_control);
+            _set_one_side(el_id, false, true, false, solver_control, substation);
+        }
+        // the same four, the end ALONE: the other end stays as it is even with
+        // synch_status_both_side, and the global status follows the two ends once they agree
+        // (as the setters above do when the flag is off). For a caller that means one end and
+        // nothing else, on a grid whose flag it does not own: a one-end contingency.
+        void deactivate_side_1_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "deactivate_side_1_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, true, false, true, solver_control, substation);
+        }
+        void deactivate_side_2_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "deactivate_side_2_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, false, false, true, solver_control, substation);
+        }
+        void reactivate_side_1_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "reactivate_side_1_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, true, true, true, solver_control, substation);
+        }
+        void reactivate_side_2_alone(int el_id, DualAlgoControl & solver_control,
+                                     SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "reactivate_side_2_alone");  // before _apply_and_track_buses reads status_global_[el_id]
+            _set_one_side(el_id, false, true, true, solver_control, substation);
         }
 
         /**
@@ -493,6 +536,26 @@ class TwoSidesContainer : public GenericContainer
             _apply_and_track_buses(el_id, substation, solver_control, [&]{
                 one_changed = side_2_.change_bus_no_bus_tracking(el_id, new_gridmodel_bus_id, solver_control);
                 one_changed = resolve_status(el_id, false, solver_control) || one_changed;
+            });
+            if(one_changed) _on_connectivity_changed(el_id, solver_control);
+        }
+        /**
+         * The stored bus of a DISCONNECTED end set to -1 (no bus), as
+         * OneSideContainer::forget_bus. Throws if that end is connected.
+         */
+        void forget_bus_side(int el_id, bool side_1, DualAlgoControl & solver_control, SubstationContainer & substation) {
+            _check_in_range(el_id, status_global_, "forget_bus_side");
+            OneSideType & side = side_1 ? side_1_ : side_2_;
+            if(side.get_status(el_id)){
+                std::ostringstream exc_;
+                exc_ << "forget_bus_side: side " << (side_1 ? 1 : 2) << " of element " << el_id
+                     << " is connected, it needs a bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            bool one_changed = false;
+            _apply_and_track_buses(el_id, substation, solver_control, [&]{
+                one_changed = side.change_bus_no_bus_tracking(el_id, GridModelBusId(_deactivated_bus_id), solver_control);
+                one_changed = resolve_status(el_id, side_1, solver_control) || one_changed;
             });
             if(one_changed) _on_connectivity_changed(el_id, solver_control);
         }
@@ -578,10 +641,14 @@ class TwoSidesContainer : public GenericContainer
         }
 
         bool resolve_status(int el_id, bool side_1_modif, DualAlgoControl & solver_control){
+            return resolve_status(el_id, side_1_modif, synch_status_both_side_, solver_control);
+        }
+        // the same, the caller saying whether the other end follows the modified one (`synch`)
+        bool resolve_status(int el_id, bool side_1_modif, bool synch, DualAlgoControl & solver_control){
             OneSideType & side_modified = side_1_modif ? side_1_: side_2_;
             OneSideType & side_to_update = side_1_modif ? side_2_: side_1_;
             bool res = false;
-            if(synch_status_both_side_){
+            if(synch){
                 if(side_modified.get_status(el_id)){
                     // element has been reconnected
                     // I need to reconnect other side
@@ -618,6 +685,12 @@ class TwoSidesContainer : public GenericContainer
         /// the GLOBAL status of `el_id` is about to flip (the ends have their own hooks)
         virtual void _on_deactivate(int /*el_id*/, DualAlgoControl & /*solver_control*/) {}
         virtual void _on_reactivate(int /*el_id*/, DualAlgoControl & /*solver_control*/) {}
+
+        // the sides are containers of their own, with setters (an HVDC line's stations)
+        void _on_setpoint_change_tol(real_type tol) override {
+            side_1_.set_setpoint_change_tol(tol);
+            side_2_.set_setpoint_change_tol(tol);
+        }
 
         // writable results, for a leaf that computes both ends' flows itself
         Eigen::Ref<RealVect> get_res_theta_side_1() {return side_1_.get_res_theta();}

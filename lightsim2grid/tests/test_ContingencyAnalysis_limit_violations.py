@@ -406,6 +406,38 @@ class TestPythonWrapperRun(unittest.TestCase):
             assert cont.converged is True
             assert len(cont.limit_violations) > 0
 
+    def test_run_reports_the_reference_slack(self):
+        # a leaf bus with a generator made the forced reference: its branch strands it, and the
+        # fallback solves that contingency with another reference, which run() reports
+        from lightsim2grid.contingencyAnalysis import ContingencyAnalysis
+        grid = self.env.backend._grid
+        leaf_bus = 7
+        leaf_gens = [gen.id for gen in grid.get_generators() if gen.bus_id == leaf_bus]
+        branches = list(grid.get_lines()) + list(grid.get_trafos())
+        leaf_branch = [k for k, br in enumerate(branches) if leaf_bus in (br.bus1_id, br.bus2_id)]
+        assert len(leaf_gens) == 1 and len(leaf_branch) == 1, "bus 7 of case14 should be a leaf with a generator"
+        grid.add_gen_slackbus(leaf_gens[0], 1.)
+        grid.set_reference_slack_bus(leaf_bus)
+
+        sa = ContingencyAnalysis(self.env, compute_limit_violations=True)
+        sa.handle_disconnected_grid = True
+        sa.batch_unsupported_fallback = True
+        sa.add_single_contingency(leaf_branch[0])
+        sa.add_single_contingency(0)
+        res = sa.run()
+        ref = res.pre_contingency_result.ref_slack_bus
+        assert ref == leaf_bus
+        leaf_res, other_res = res.post_contingency_results
+        assert leaf_res.converged
+        assert "strands the reference slack bus" in leaf_res.batch_unsupported_reason
+        assert leaf_res.ref_slack_bus not in (-1, leaf_bus)
+        assert other_res.converged
+        assert other_res.ref_slack_bus == ref
+        assert other_res.batch_unsupported_reason == ""
+        # the same, in the C++-side order
+        assert sorted(sa.get_row_ref_slack_bus()) == sorted([leaf_res.ref_slack_bus, ref])
+        assert sa.get_ref_slack_bus() == ref
+
     def test_run_ac_and_run_dc(self):
         from lightsim2grid.contingencyAnalysis import ContingencyAnalysis
         sa = ContingencyAnalysis(self.env, compute_limit_violations=True)
@@ -981,6 +1013,40 @@ class TestViolationThresholdInvalidation(unittest.TestCase):
             assert c1.element_ids == c2.element_ids
             if c1.converged and c2.converged:
                 assert len(c2.limit_violations) >= len(c1.limit_violations)
+
+
+class TestBaseCaseReused(unittest.TestCase):
+    """found while reviewing PR #311: a `compute()` that reuses the base case ("n") recorded
+    its violations from the voltages of the last row solved by the previous call, instead of
+    the ones of the base case."""
+    def setUp(self):
+        import grid2op
+        from lightsim2grid import LightSimBackend
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            self.env = grid2op.make("l2rpn_case14_sandbox", test=True, backend=LightSimBackend())
+        self.env.reset(seed=0, options={"time serie id": 0})
+        self.backend = self.env.backend
+        _set_tight_limits(self.backend._grid)
+
+    def tearDown(self):
+        self.env.close()
+
+    def test_violations_n(self):
+        def compute(SA):
+            SA.compute(self.backend.V, self.backend.max_it, self.backend.tol)
+            return [(v.element_type, v.element_id, v.side, v.violation_type, v.value)
+                    for v in SA.get_violations_n()]
+
+        SA = ContingencyAnalysisCPP(self.backend._grid, True)
+        SA.add_n1(0)
+        first = compute(SA)
+        assert not SA.base_case_was_reused()
+        assert first
+        SA.violation_rel_tol = 0.  # drops the results, keeps the base case
+        again = compute(SA)
+        assert SA.base_case_was_reused()
+        assert again == first
 
 
 if __name__ == "__main__":

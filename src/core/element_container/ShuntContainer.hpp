@@ -27,6 +27,7 @@ class LS2G_API ShuntInfo : public OneSideContainer_PQ::OneSidePQInfo
         bool has_sections;
         int section_count;
         int max_section_count;
+        int min_section_count;
         // what they regulate, data only (see ShuntContainer::set_section_regulation)
         bool regulating;
         real_type target_vm_pu;
@@ -129,6 +130,15 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         bool has_sections(int el) const { return !section_q_mvar_[static_cast<std::size_t>(el)].empty(); }
         int get_section_count(int el) const { return section_count_[static_cast<std::size_t>(el)]; }
         int get_max_section_count(int el) const { return static_cast<int>(section_q_mvar_[static_cast<std::size_t>(el)].size()); }
+        // the section table of set_sections (empty: no sections)
+        const std::vector<real_type> & get_section_p_mw(int el) const { return section_p_mw_[static_cast<std::size_t>(el)]; }
+        const std::vector<real_type> & get_section_q_mvar(int el) const { return section_q_mvar_[static_cast<std::size_t>(el)]; }
+        /// the fewest sections a control may leave on, clamped as set_sections clamps it; nothing a
+        /// powerflow reads
+        void set_min_section_count(int el, int min_section_count){
+            _check_in_range(el, section_count_, "ShuntContainer::set_min_section_count");
+            min_section_count_[static_cast<std::size_t>(el)] = std::max(0, std::min(min_section_count, get_max_section_count(el)));
+        }
         int get_min_section_count(int el) const { return min_section_count_[static_cast<std::size_t>(el)]; }
         bool get_section_regulating(int el) const { return regulating_[static_cast<std::size_t>(el)]; }
         real_type get_section_target_vm_pu(int el) const { return target_vm_pu_[static_cast<std::size_t>(el)]; }
@@ -173,14 +183,14 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         // stamps nothing in AC), so the Sbus flag is raised on the DC family alone
         void _on_change_p(int shunt_id, real_type new_p, DualAlgoControl & solver_control) override
         {
-            if(abs(target_p_mw_(shunt_id) - new_p) > _tol_equal_float){
+            if(setpoint_changed(target_p_mw_(shunt_id), new_p)){
                 solver_control.tell_recompute_ybus();
                 solver_control.dc_algo_controler().tell_recompute_sbus();
             }
         }
         void _on_change_q(int shunt_id, real_type new_q, DualAlgoControl & solver_control) override
         {
-            if(abs(target_q_mvar_(shunt_id) - new_q) > _tol_equal_float){
+            if(setpoint_changed(target_q_mvar_(shunt_id), new_q)){
                 solver_control.tell_recompute_ybus();
             }
         }
@@ -256,6 +266,7 @@ OneSidePQInfo(r_data_shunt, my_id),
 has_sections(false),
 section_count(0),
 max_section_count(0),
+min_section_count(0),
 regulating(false),
 target_vm_pu(0.),
 target_deadband_pu(0.),
@@ -268,6 +279,7 @@ res_section_count(0)
     has_sections = r_data_shunt.has_sections(my_id);
     section_count = r_data_shunt.section_count_[k];
     max_section_count = r_data_shunt.get_max_section_count(my_id);
+    min_section_count = r_data_shunt.get_min_section_count(my_id);
     regulating = r_data_shunt.regulating_[k];
     target_vm_pu = r_data_shunt.target_vm_pu_[k];
     target_deadband_pu = r_data_shunt.target_deadband_pu_[k];

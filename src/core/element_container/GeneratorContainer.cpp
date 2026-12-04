@@ -226,7 +226,7 @@ void GeneratorContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdV
 
 void GeneratorContainer::_on_change_p(int gen_id, real_type new_p, DualAlgoControl & solver_control)
 {
-    if (abs(target_p_mw_(gen_id) - new_p) > _tol_equal_float) {
+    if (setpoint_changed(target_p_mw_(gen_id), new_p)) {
         solver_control.tell_recompute_sbus();
     }
     if(!turnedoff_gen_pv_){

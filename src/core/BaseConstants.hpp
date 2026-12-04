@@ -11,6 +11,7 @@
 
 #include "ls2g_api.hpp"
 #include "Utils.hpp"
+#include <cmath>
 #include "Eigen/Core"
 
 namespace ls2g {
@@ -123,6 +124,17 @@ class LS2G_API BaseConstants
         {
             fix_negative_vm(Vm, Va);
             wrap_va(Va);
+        }
+
+        /// whether a setter replacing `old_v` by `new_v` changes anything: the two are more
+        /// than `tol` apart, or one is NaN and the other is not (see
+        /// GenericContainer::set_setpoint_change_tol)
+        static bool setpoint_differs(real_type old_v, real_type new_v, real_type tol)
+        {
+            const bool old_nan = std::isnan(old_v);
+            const bool new_nan = std::isnan(new_v);
+            if(old_nan || new_nan) return old_nan != new_nan;
+            return std::abs(old_v - new_v) > tol;
         }
 
         static const real_type my_180_pi_;

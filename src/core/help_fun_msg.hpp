@@ -118,6 +118,7 @@ struct LS2G_API DocSolver
     static const std::string NROuter;
     static const std::string NROuterDist;
     static const std::string OuterLoopStats;
+    static const std::string OuterResumePoint;
     static const std::string OuterLoopDriverParams;
     static const std::string OuterDecision;
     static const std::string BaseOuterLoop;
@@ -656,9 +657,13 @@ struct LS2G_API DocLSGrid
     static const std::string set_outer_loop_driver_params;
     static const std::string set_resume_outer_state;
     static const std::string get_resume_outer_state;
+    static const std::string get_outer_resume_point;
+    static const std::string set_outer_resume_point;
     static const std::string get_keep_vinit_at_group_controlled_buses;
     static const std::string set_uniform_voltage_start;
     static const std::string get_uniform_voltage_start;
+    static const std::string set_setpoint_change_tol;
+    static const std::string get_setpoint_change_tol;
     static const std::string set_hold_frozen_regulators;
     static const std::string get_hold_frozen_regulators;
     static const std::string set_sn_mva;
@@ -822,6 +827,10 @@ struct LS2G_API DocLSGrid
     static const std::string set_trafo_to_sub1_id;
     static const std::string set_trafo_to_sub2_id;
     static const std::string set_storage_to_subid;
+    static const std::string set_sgen_to_subid;
+    static const std::string set_svc_to_subid;
+    static const std::string set_dcline_to_sub1_id;
+    static const std::string set_dcline_to_sub2_id;
 
     // bulk container constructors
     static const std::string init_powerlines;
@@ -851,6 +860,8 @@ struct LS2G_API DocTimeSeries
     static const std::string nb_solved;
     static const std::string nb_converged;
     static const std::string converged_mask;
+    static const std::string get_ref_slack_bus;
+    static const std::string get_row_ref_slack_bus;
     static const std::string get_status;
 
     static const std::string compute_Vs;
@@ -883,6 +894,7 @@ struct LS2G_API DocContingencyAnalysis
 
     static const std::string violation_threshold;
     static const std::string violation_rel_tol;
+    static const std::string set_violation_increase_thresholds;
 
     static const std::string preprocessing_time;
     static const std::string modif_Ybus_time;

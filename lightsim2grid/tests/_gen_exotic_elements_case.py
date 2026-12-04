@@ -83,6 +83,7 @@ SKIP_SET = {
     "set_shunt_names", "set_svc_names", "set_dcline_names", "set_storage_names",
     "set_gen_to_subid", "set_load_to_subid", "set_storage_to_subid", "set_shunt_to_subid",
     "set_line_to_sub1_id", "set_line_to_sub2_id", "set_trafo_to_sub1_id", "set_trafo_to_sub2_id",
+    "set_sgen_to_subid", "set_svc_to_subid", "set_dcline_to_sub1_id", "set_dcline_to_sub2_id",
     "tell_solver_need_reset",
 }
 
