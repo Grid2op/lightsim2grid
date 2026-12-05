@@ -1,219 +1,344 @@
 # Refactoring the slack handling
 
-**Design note, not documentation.** Only what "Already fixed" says is implemented. It
-records the root cause behind several slack problems found around the `NROuter_*`
-algorithms, the target model, a plan, and the decisions to take before starting. It is not
-part of the built documentation (`docs/*.rst`); the matching entry is in `CHANGELOG.rst`'s
-`[TODO]` ("The Newton-Raphson conflates two different things under one flag").
+**Design note, not documentation. The model below is decided; none of it is implemented
+yet**, except what "Pieces already in place" says. It is not part of the built
+documentation (`docs/*.rst`): the user-facing page describing the model is one of the
+deliverables (see "Documentation"). The matching entry is in `CHANGELOG.rst`'s `[TODO]`
+("The Newton-Raphson conflates two different things under one flag").
 
-## The root cause: two roles under one set
+`slack_model_prototype.py`, next to this note, is a standalone NumPy Newton (pandapower's
+case14 for `Ybus` / `Sbus`, nothing from lightsim2grid) written on the model below. It
+checks the claims of "The model" numerically: the textbook slack as a special case, the
+angle reference on a bus with nothing on it, the reference with θ and Q fixed, a load
+taking a share, and every generator tripped in turn inside one reserved sparsity pattern.
 
-The grid holds one **slack set**: the generators and storage units tagged slack
-(`SlackParticipation::slackbus_`, with `weight_`). Being in it means two different things
-at once:
+## Why
 
-1. **the reference role** -- a property of a **bus**: its P is free (it has no P equation),
-   its angle is the datum, its magnitude is fixed when a local regulator pins it. A Newton
-   needs exactly one per island;
-2. **participation in the distributed slack** -- a property of a **unit**: it takes a share
-   of the active-power imbalance, by weight and within its limits. Whether that share is
-   computed inside the Newton (`slack_absorbed`) or around it (the `DistributedSlack` outer
-   loop) is the algorithm's business. The bake (`_olf_bake.py`) is the outer loop's result
-   computed *a priori*: the two must not be treated differently.
+### One set, too many roles
 
-What the set means then depends on who reads it:
+The grid holds one set of "slack" units (`SlackParticipation::slackbus_`, with `weight_`),
+and being in it means several things at once:
+
+1. **the angle reference**, a property of a *bus*: its angle is the datum. One per island;
+2. **closing the active balance**: a share of the imbalance (losses included), by weight;
+3. **voltage**, indirectly: a slack bus is left out of the pv / pq split (`fillpv` skips
+   it), and a slack generator is never "pseudo off".
+
+Each algorithm reads the set its own way:
 
 | algorithm | `slack_ids(0)` | the other slack buses | weights |
 |---|---|---|---|
-| `NR_*` (`MultiSlackNRSystem`) | P equation + `slack_absorbed` share | theta + P equation + share | shared by `slack_absorbed` |
-| `NRSing_*` (`SingleSlackNRSystem`) | P-free, angle fixed | **P-free, angle fixed** too | ignored |
-| `NROuter_*` | P-free (the single-slack Newton) | PV, with their P equation (see "Already fixed") | the loop shares on the "can participate" units |
+| `NR_*` (`MultiSlack`) | P equation + `slack_absorbed` share | theta + P equation + share | shared by `slack_absorbed` |
+| `NRSing_*` | P-free, angle fixed | **P-free, angle fixed** too | ignored |
+| `NROuter_*` | P-free (single-slack Newton) | PV, with their P equation | the loop shares on the "can participate" units |
 | FDPF | P-free | PV (`retrieve_pv_with_slack`) | shared when there is more than one slack |
 | Gauss-Seidel | P-free | PV | ignored |
 | DC | removed (reference) | PV | the imbalance is spread by weight |
 
-Everyone but `NRSing_*` already reads `slack_ids(0)` as "the reference" and the rest as
-"participants". `NRSing_*` gives every slack bus the reference role -- what several
-pandapower `ext_grid`s are (`test_multi_slack.py` checks it against `pp.runpp` with two of
-them). `docs/use_solver.rst` describes that; `docs/solvers.rst` says the opposite (the
-others "are treated as PV buses").
+The units the set could not hold got a second flag, "can participate in the slack"
+(`can_participate_weight_`), which itself has two meanings: for the bake, a unit left out
+of the slack only because it sat at an active limit; for `olf_rules` and the outer loop,
+every real participant, kept out of the set *by construction* because the set had to hold
+a single generator standing for OpenLoadFlow's slack bus. That second meaning exists only
+because the angle reference has to be a unit's bus.
 
-The participants the set could not hold were given a second flag, **"can participate in
-the slack"** (`can_participate_weight_`), and that flag has itself ended up with two
-meanings:
+### What it causes
 
-- the bake's (`_aux_add_slack`): a unit it left out of the slack *only because it sat at an
-  active limit* -- it goes back into the slack once moved off that limit;
-- the outer loop's (`_aux_olf_slack_participation`, `olf_rules`): every unit the
-  `DistributedSlack` loop shares on, kept out of the slack set *by construction* because
-  `NROuter_*`'s Newton has a single slack bus -- at any set-point.
+1. **`NROuter_*` lost P equations** (fixed, see "Pieces already in place").
+2. **The rejoin rule fires too widely.** `change_p_*`, a reconnection and `update_topo`
+   call `rejoin_slackbus_if_able`, right for the bake's meaning, wrong for the outer
+   loop's: on an `olf_rules` grid, every unit whose set-point is touched joins the slack
+   set, and with `NR_*` the dispatch then depends on which set-points were changed before.
+3. **The reference moves.** `_slack_bus_id_me` lists the slack buses in generator order,
+   then storage: a unit with a lower id joining the set becomes `slack_ids(0)`.
+4. **No reference without a unit.** OpenLoadFlow's slack bus is a bus, which may carry no
+   generator; `olf_rules` picks a generator as a proxy.
+5. **Only voltage sources can take a share**: a load cannot.
+6. **The reference is not saved**: `_forced_ref_slack_bus_id` and
+   `dc_slack_on_can_participate_` are in neither `get_state` nor the binary format.
+7. **One physical situation, three answers.** With a single slack unit, tripping it:
+   `NR_*` solved one-off fails (`InfiniteValue`: the weights sum to zero and are divided
+   by it); `NRSing_*` solved one-off, and any batch row doing the same, converge with the
+   whole imbalance injected at the reference bus, where nothing is connected any more
+   (`_slack_bus_id_me` keeps a slack bus whose units are off; `_row_slack_weights` puts
+   the share back on the reference when no participant is left). Nothing flags it, not
+   even with `compute_physical_violations`.
+8. **A batch row that strands the reference is not simulated**, and the candidates for the
+   reference are only the slack buses (`_select_ref_slack_and_masks`).
 
-## What it causes
+## The model
 
-1. **`NROuter_*` lost P equations** (fixed, see below): a unit joining the slack set made
-   its bus a second P-free bus of the single-slack Newton; a target the loop moved onto it
-   changed no equation, the next solve converged in zero iterations, and the loop crept
-   towards a wrong dispatch.
-2. **The rejoin rule fires too widely.** `change_p_gen` / `change_p_storage`, a
-   reconnection and `update_topo` call `rejoin_slackbus_if_able`, which adds to the slack
-   set any flagged unit that is out of it, connected and strictly inside its
-   `[min_p, max_p]`. Right for the bake's meaning, wrong for the outer loop's: on an
-   `olf_rules` grid, every unit whose set-point `change_p_gen` touches (the grid2op backend
-   does, every step) joins the slack set, and with `NR_*` the dispatch then depends on
-   which set-points were changed before. The other half of the intended rule -- a unit in
-   the slack that a set-point change puts on a limit leaves it -- is missing: only the
-   redistribution pre-pass (`redistribute_active_power` -> `leave_slackbus`) does that.
-3. **The reference moves.** `LSGrid::_slack_bus_id_me` lists the slack buses in generator
-   order, then storage. A unit with a lower id joining the slack set becomes `slack_ids(0)`:
-   the angle datum moves, and for `NROuter_*` the leftover the loop leaves below its
-   threshold lands on that unit.
-4. **No reference without a unit.** OpenLoadFlow's slack bus is a bus
-   (`slackBusSelectionMode`), which may carry no generator. lightsim2grid's slack is a set
-   of units, so the `olf_rules` loader picks a generator as a proxy for OpenLoadFlow's
-   choice (its own comments call it a poor one) and the OpenLoadFlow comparisons pin
-   `slackBusSelectionMode=NAME` on that generator's bus.
-5. **Participation needs a voltage source.** Only generators and storage units can be in
-   the set, and a slack unit is PV (`_fillpv` skips slack buses, `is_pseudo_off` never
-   holds for one): a load cannot take a share (the `[TODO]` entry).
-6. **The reference is not saved.** `_forced_ref_slack_bus_id` (`set_reference_slack_bus`)
-   and `dc_slack_on_can_participate_` are copied by the copy constructor but are neither in
-   `get_state` / `set_state` nor in the binary format: pickling or `save_binary` loses them.
+Three roles, independent of each other:
 
-## Already fixed
+| role | belongs to | what it is |
+|---|---|---|
+| **angle reference** | one bus per island: `angle_ref_bus` | its angle is fixed: it removes one theta unknown. Pure gauge: flows depend on angle differences only, so this is a choice of origin, not a physical constraint |
+| **active power balancing** | units that `can_join_slack`, with a `slack_weight` | one scalar unknown α per island, `active_power_balancing`, shared by weight: every bus keeps its P equation, `P_i(V) - P_spec_i - w_i α = 0`, `w_i` the normalised sum of the weights of the units on bus `i` |
+| **voltage role** | a bus | PV (\|V\| fixed, Q free) or PQ. Decided by the voltage-control plan alone; the slack has no say in it |
 
-`OuterLoopAlgo::compute_pf` hands its Newton `slack_ids(0)` alone and appends the other
-slack buses to `pv`: they keep their P equation (and, when no local regulator pins them,
-the Vm unknown and Q equation `Base` gives a free-Vm slack bus). Test:
-`test_outer_loops.TestDistributedSlack.test_changed_target_shared_as_a_loaded_one`. This is
-the target model below, applied locally to one algorithm.
+Unknowns: theta at every bus but `angle_ref_bus`, \|V\| at the PQ buses, α. Equations: P at
+every bus (`angle_ref_bus` included), Q at the PQ buses. The count matches.
 
-## Target model
+- **The textbook slack bus** (theta and \|V\| fixed, P and Q free) is the three roles on
+  one bus: angle reference, PV, and `w = e_ref`. α then appears in that bus's P equation
+  only, a trivial 1x1 pivot; eliminating the pair gives the classic "no P equation at the
+  slack". That elimination is all a single-slack Newton is.
+- **The reference needs no unit.** With α it is a gauge on any bus, a load bus or an empty
+  one included; moving it rotates the solution and changes nothing else.
+- **The reference may be PQ** (theta and Q fixed, \|V\| free): the reactive balance is
+  closed by any PV bus of the island, not specifically by the reference.
+- **A unit that can join says nothing about voltage**: a load taking a share stays PQ.
 
-- **The reference** is a bus, one per island, held by the grid on its own: set explicitly
-  (any bus, with or without a unit), otherwise derived once (today's rule: the first slack
-  unit's bus) and kept while the participants change. It is the only P-free bus, for every
-  algorithm.
-- **The participants** are units with a weight. Each is *active* or *parked at a limit*
-  (min or max). Set-point changes follow one rule, whoever makes them (`change_p_*`, a
-  reconnection, `update_topo`, the pre-pass, the bake):
-  - a parked unit moved strictly inside its limits becomes active again;
-  - an active unit put on a limit is parked;
-  - both raise `tell_slack_participate_changed` / `tell_slack_weight_changed`.
+### When nothing can take α
 
-  The bake marks the units it capped as parked (it knows the side: the overshoot it already
-  records). The "can participate" flag disappears: the outer loop shares on the
-  participants, active or parked, within their limits; an in-Newton share
-  (`slack_absorbed`) goes to the active ones only, since it has no bounds.
-- **What the algorithms are handed does not change shape**: `slack_ids` = the reference
-  first, then the buses of the active participants, with `slack_weights` (0 at a reference
-  that carries none). It is already what every family but `NRSing_*` reads (table above),
-  so `BaseAlgo::compute_pf` keeps its signature (plugin ABI); `docs/solver_plugin.rst`
-  states the meaning.
+If no connected unit of the main component can join the slack with a positive weight, α
+goes to `angle_ref_bus`, where it is reported as **`active_power_mismatch`** (OpenLoadFlow's
+`slackBusActivePowerMismatch`): power the grid model cannot account for. In the Newton it is
+the weights set to `e_ref`: values only, no change of pattern.
 
-## Plan
+- If `|active_power_mismatch| <= max_active_power_mismatch_mw` (default 0), the solve is a
+  success.
+- Otherwise it is a **new outcome, not a divergence**: the Newton converged, the voltages
+  are a valid solution, the balance is not met. `ErrorType.ActivePowerUnbalanced` for a
+  single solve, a `LimitViolationType` of the same name for a batch row. A user who
+  knows the mismatch is of the order of the solver tolerance raises the threshold.
 
-Test first at every step (a test failing on the current code, then the change).
+This replaces cause 7 above: the three answers become one, and explicit.
 
-1. **Core state.** `SlackParticipation`: participants + per-unit parked side, replacing
-   `slackbus_` / `can_participate_weight_`; the rejoin / leave rule in the containers'
-   `_on_change_p` / `_on_reactivate` / `update_topo`. `LSGrid`: a reference bus field (in
-   `get_state`, `set_state` and the binary format, with `dc_slack_on_can_participate_`);
-   `_slack_bus_id_me` builds the reference first, then the active participants' buses.
-2. **Algorithms.** `NRSing_*` per decision 1 below. `OuterLoopAlgo::compute_pf`'s local fix
-   stays correct and becomes redundant.
-3. **Results.** A reference bus without a unit: its leftover P is published nowhere today
-   (`SlackParticipation::split` only splits onto units). Expose it (decision 2); the
-   `SLACK_MISMATCH` detection and `GenPCheck` read it instead of the slack generator's P.
-4. **Topology.** `consider_only_main_component` (decision 3), the batch's
-   `_select_ref_slack_and_masks` (candidates are slack buses with a positive weight today),
-   `set_topo_actions`' refusals for slack participants.
-5. **Outer loops.** `TransformerVoltageControlLoop` and `ShuntVoltageControlLoop` count
-   every slack bus as generator-controlled: only the buses a unit pins are.
-6. **Loaders.** `olf_rules`: the participants go into the participant set, the reference is
-   OpenLoadFlow's slack bus (replicate `MostMeshedSlackBusSelector` from OpenLoadFlow
-   v2.3.0, or take the bus it reports). The bake: capped units parked. pandapower /
-   PowerModels: per decision 1.
-7. **Bindings, docs, changelog.** `GenInfo` / `StorageInfo` slack fields;
-   `set_gen_can_participate_slack` and friends deprecated or removed (decision 4);
-   `docs/solvers.rst` and `docs/use_solver.rst` made consistent (DC and FDPF do distribute
-   today, both pages say they do not); `[BREAKING]` entries.
+### Several fixed-phasor buses: explicit opt-in
 
-## A distributed-slack Newton inside the outer loops: `NROuterDist_*`
+Several buses with theta and \|V\| fixed, P and Q free (several pandapower `ext_grid`s,
+infinite buses) is a different model, not a variant of the slack: each extra fixed angle
+removes a P equation, and the balance is closed by those buses' free P, with no α. It stays
+available, as an explicit opt-in (what `NRSing_*` with several slack units does today,
+checked against `pp.runpp` by `test_multi_slack.py`). It is the same mechanism several
+islands will need (each island its own fixed bus), so the two are to be designed together;
+see "Out of scope".
 
-**Implemented**, as a family of its own; `NROuter_*` is untouched and stays the exact
-OpenLoadFlow reproduction. It needed none of the refactor above: everything lives in the
-outer-loop driver and the Newton's `MultiSlack`.
+## Vocabulary
 
-- **The algorithms.** `NROuterDist_*` = `OuterLoopAlgo<NROuterInner<LS, OuterDistNRSystem>>`,
-  `OuterDistNRSystem` = `NRSystem<Base, MultiSlack, VoltageControl, BranchControl,
-  ShuntControl, Hvdc>`. The reference (`slack_ids(0)`) stays the only slack bus, and the
-  other slack buses are PV with their P equation, as in `NROuter_*`.
-- **Participants stay pv / pq buses.** `MultiSlack::set_slack_participant_buses` gives each
-  one an entry in the `slack_absorbed` column, at the P row Base already gave it: no new
-  row or column, so voltage pinning, PV / PQ switching and the TVC / shunt loops see them as
-  before. Their weights are values (`set_slack_weights`), so parking a unit costs no
-  `analyze`. With no participant listed, the layout is `NR_*`'s, bit for bit.
-- **Who sets what.** `DistributedSlack` reserves the buses (`SlackShareControl`, in
-  `declare`): every unit flagged "can participate", on its own bus in the grid and on the
-  one the declaring row places it on. It then hands the units' weights over each solve.
-  The driver normalises them, and gives the reference weight 1 when there is none (no
-  loop, every unit parked): a single slack in the Newton's form, so J is never singular.
-- **Publication.** After every solve the driver moves each unit's share into its target
-  (`OuterLoopAlgo::_fold_slack_share`), and `get_slack_absorbed()` is 0. The share enters
-  the mismatch only through `+ slack_absorbed * weight`, so the mismatch does not change.
-  Whatever reads the solve then reads what it reads after `NROuter_*`: the loops, the
-  results (`get_outer_target_p`), resume points, `GenPCheck`.
-- **The loop.** It shares the same cumulative mismatch as around a single slack, from the
-  initial targets, with `slack_redistribution::distribute`. A unit that this saturates
-  (above `max_p`, below `min_p`, across 0 MW) is set at its bound with weight 0. One that
-  comes back inside its bounds gets its weight back. UNSTABLE when the targets moved, so
-  the loop is stable after the first solve when no unit hits a limit. A resumed solve (a
-  batch row from its "n" solve, a time series' next step) starts with the units the solve
-  it resumes from parked still parked, at their bound: a snapshot's units already at
-  `max_p` are then not pushed past it again by every row's first solve. A batch row also
-  parks the units the share of its lost power (`_share_lost_p`) put at a bound. That one is
-  a bet on the sign of the change in the losses: it saves the re-solve where the
-  contingency raises them, and costs one where it lowers them. On real grid snapshots, it
-  wins clearly overall. When every unit is
-  saturated it is FAILED, or with LEAVE_ON_SLACK_BUS every unit is parked and the
-  reference takes the rest.
-- **Batch.** The reservation holds for every row. A row's off or stranded unit is not
-  among the loop's units, so it gets no weight. Rows are tested against single solves in
-  `test_outer_dist_batch.py`.
+| new | meaning | replaces |
+|---|---|---|
+| `angle_ref_bus` | the bus whose angle is fixed | "reference slack", "ref slack bus", `slack_ids(0)` in user-facing text, `set_reference_slack_bus` |
+| `can_join_slack` | structural: this unit's `slack_weight` may be non-zero. `True` with a weight of 0 reserves its place (in a batch, the sparsity slot of α's column) and takes no share | "slack bus" as a tag on a unit, `slackbus_`, "can participate" (`can_participate_weight_`), `add_gen_slackbus` |
+| `slack_weight` | the unit's raw weight, finite and `>= 0`; kept when `can_join_slack` is switched off, so switching it back loses nothing | `weight_`, `can_participate_weight_` |
+| `active_power_balancing` | α: the total the units that joined absorbed (losses plus set-point imbalance), MW, generator convention | `slack_absorbed` in user-facing text (the C++ member may keep its name) |
+| `active_power_mismatch` | the part of α left on `angle_ref_bus` because no unit could take it | the leftover of a reference without a unit, the phantom injection |
+| `max_active_power_mismatch_mw` | what `active_power_mismatch` may reach before the solve is `ActivePowerUnbalanced` | -- |
+| `prebalance_active_power` | sharing, within the units' bounds, the part of the imbalance known before a solve (what a row takes out) | `redistribute_slack` (batch option), `redistribute_active_power` |
+| `target_p_mw` / `res_p_mw` | input / output of every element that can join: `res_p_mw` includes its share of α | -- (loads and sgens already have both) |
 
-The dispatch differs from OpenLoadFlow's by at most `slackBusPMaxMismatch`, which OpenLoadFlow
-leaves on the reference bus and this variant shares out. The in-Newton alternative to the
-loop (projection rows solved by a semismooth Newton) is in `nr_control_limits.md`
-("Distributed slack with min_p / max_p").
+"Slack" stays only where it names the role itself (`can_join_slack`, `slack_weight`). No
+"reference slack", no "slack participant", no "slack bus" for a unit.
 
-Left open:
+## Rules
 
-- A batch row that places a participant on a bus no row declared: `SlackShareControl::
-  set_units` leaves the unit out of the Newton's share.
-- Detection outside a solve (`LSGrid::get_physical_violations`, a context without
-  controls) keeps the single-slack rule (SLACK_MISMATCH on the reference).
-- A parked unit coming back is handled by construction (each pass shares from the initial
-  targets), but no test builds that case.
+### Who can join, and within which bounds
 
-## Decisions to take first
+- Generators, loads, storage units and static generators. Nothing else for now. All four
+  derive from `OneSideContainer_PQ`, but so do shunts, SVCs and converter stations: the
+  participation is a `SlackParticipation` member the four leaves opt into (as generators
+  and storage units do today), not a property of the base class.
+- A load joining follows the generators' rules: within `[min_p, max_p]`, and a share
+  never makes it cross 0 MW. In load convention, `res_p_mw = target_p_mw - share`.
+- `check_grid` refuses a negative or non-finite `slack_weight` on a unit that can join.
 
-1. **Several P-free buses.** `NRSing_*` with several slack units is how several pandapower
-   `ext_grid`s are solved today. Keep it as an explicit, separate notion ("fixed buses":
-   angle and magnitude fixed, P and Q free), or drop it and make `NRSing_*` read the slack
-   set like every other algorithm?
-2. **The leftover of a reference without a unit**: a getter only (OpenLoadFlow's
-   `slackBusActivePowerMismatch`), or also a published pseudo-injection on the bus?
-3. **A topology change that strands the reference**: pick a new one in the main component
-   (OpenLoadFlow does), or fail / skip the row as a batch does today?
-4. **API**: keep `add_gen_slackbus` / `set_gen_can_participate_slack` as deprecated
-   wrappers mapping onto the new model, or remove them in the same `[BREAKING]` release?
-5. **Loads as participants** (`[TODO]`, problem 5): in this refactor, or later on top of it?
-6. ~~The distributed-slack `NROuter_*` variant~~: done before this refactor, as
-   `NROuterDist_*` (see above).
+### `angle_ref_bus`
 
-Rejected shortcut for problem 4: a dummy 0 MW PQ generator on the bus, tagged slack. It
-needs no C++ change -- the leftover lands on it -- but adds an element users and grid2op
-see (`n_gen` changes).
+- **Kept** while the bus is connected and in the main component. Nothing else moves it: a
+  unit joining or leaving, a weight changing, a set-point changing.
+- **Re-chosen** only when that bus leaves (a topological change empties or disconnects it,
+  `consider_only_main_component` cuts it off). The rule, deterministic: the most meshed bus
+  among the highest nominal voltages (OpenLoadFlow's `MostMeshedSlackBusSelector`); on a tie,
+  the largest total `max_p` of the connected generators on it; then the lowest bus id.
+- **Set by the user** at will, to any bus of the grid.
+- **Saved** in `get_state` / `set_state` and the binary format, and **published** with the
+  results: the bus, and whether it is the user's choice or the rule's.
+- **Fixed for a batch.** A row that strands it stays `NOT_SIMULATED`, with the
+  one-at-a-time fallback as today.
+- In a batch, the candidates are every bus, not only the buses of units that can join.
+
+### Voltage
+
+- `can_join_slack` and `slack_weight` say nothing about voltage. The pv / pq split no
+  longer reads anything about the slack (`fillpv` stops skipping slack buses); the
+  reference is a plain PV or PQ bus without its theta unknown, and the special case
+  `free_vm_slack_buses` disappears.
+- `is_pseudo_off` no longer reads the slack: with `turnedoff_no_pv`, a unit that can join
+  at 0 MW is pseudo off like any other. **Breaking** behaviour change. Removing pseudo-off
+  altogether is a follow-up (see "Out of scope").
+
+### Cache invalidation (`AlgoControl`)
+
+| change | effect on the solve | flag |
+|---|---|---|
+| `can_join_slack` | pattern: a slot in α's column | `tell_slack_participate_changed` |
+| `slack_weight` | values only | `tell_slack_weight_changed` |
+| `angle_ref_bus` | pattern: which theta column goes | a slack-pattern flag (today the same as the first row) |
+
+None of them touches the pv / pq split any more. Today `tell_slack_participate_changed`
+also rebuilds the split because `fillpv` reads the slack set; that coupling goes, and so
+does the cost it carries.
+
+### Algorithms
+
+- **`NR_*`**: every unit that can join enters through the participant path that
+  `NROuterDist_*` already uses (`MultiSlack::set_slack_participant_buses`): its bus stays an
+  ordinary pv / pq bus, its weight a value in α's column. `MultiSlack`'s own slack list
+  shrinks to `angle_ref_bus`.
+- **`NRSing_*`**: α on `angle_ref_bus` only (`w = e_ref`), eliminated. No unit that can
+  join on that bus: `active_power_mismatch` as above. With the fixed-phasor opt-in, today's
+  behaviour with several slack units.
+- **FDPF, Gauss-Seidel, DC** keep their capabilities (FDPF and DC distribute by weight
+  today, Gauss-Seidel does not), on the same inputs; DC's α is `-sum(P_spec)` directly.
+- **Batch**: always the α form, since a row may take the weight off `angle_ref_bus`; one
+  more row and column. A unit a row trips gets weight 0 in that row (values only); the
+  bus it pinned goes PQ through the switchable-Vm slots, as today.
+- **Plugins**: `BaseAlgo::compute_pf` keeps its signature. Its meaning changes:
+  `slack_ids(0)` is `angle_ref_bus` and may carry weight 0; the other entries are the buses
+  with a positive weight. `docs/solver_plugin.rst`, the three example plugins and a
+  `[BREAKING] (C++ / plugins)` entry, per CLAUDE.md.
+
+### `prebalance_active_power`
+
+The batch's `redistribute_slack` pre-pass, renamed, and made one generic function that the
+`DistributedSlack` outer loop calls too (`slack_redistribution::distribute` is already
+shared by both; the function becomes that, under its new name, with the bake-only inputs
+removed). What it reads changes with the model (`can_join_slack`, `slack_weight`, the
+bounds). Its handling of units at a limit is the at_min / at_max question, out of scope.
+
+### Loaders
+
+| source | units that can join | `angle_ref_bus` |
+|---|---|---|
+| pandapower | the `ext_grid` units (and the `gen`s with `slack=True`) | the `ext_grid` bus |
+| MATPOWER | the generators of the REF bus | the REF bus |
+| pypowsybl / iidm | OpenLoadFlow's participants (`olf_rules`) | OpenLoadFlow's slack bus (the one it reports, or the selection rule above) |
+| PowerModels | the generators of the reference bus | the reference bus |
+
+The `olf_rules` proxy generator disappears.
+
+## In scope
+
+1. The three roles and the vocabulary above, in the C++ core, the bindings and Python.
+2. `can_join_slack` / `slack_weight` on generators, loads, storage units and sgens.
+3. `angle_ref_bus`: its rules, its saving and its publication.
+4. `active_power_balancing`, `active_power_mismatch`, `max_active_power_mismatch_mw`,
+   `ActivePowerUnbalanced`.
+5. The Newton on the participant path; `free_vm_slack_buses` removed.
+6. `is_pseudo_off` decoupled from the slack.
+7. The cache flags as above.
+8. The bake-only state removed: `can_participate_overshoot_mw_`, `leave` /
+   `rejoin_if_able`, `dc_slack_on_can_participate_`, the second meaning of "can
+   participate". The bake itself keeps working on the new model until its deprecation.
+9. `prebalance_active_power` as one function, used by the batch and the loop.
+10. The loaders' defaults; `LightSimBackend`.
+11. The user-facing page and the docs below.
+12. A breaking change of the binary format and of the pickled state (both are versioned;
+    no compatibility with earlier versions).
+
+## Out of scope
+
+Each of these needs, **before the implementation starts**, a feature request: a GitHub
+issue when a user can meet it, a dev note when it is internal.
+
+| item | where |
+|---|---|
+| Several islands solved at once (one `angle_ref_bus`, α and mismatch per island), designed with the fixed-phasor opt-in | issue |
+| Moving `angle_ref_bus` per row in a batch (the reference as a row, `sum(c_k theta_k) = 0`, with slots at a few candidates, chosen by value) | issue |
+| The angle held at `angle_ref_bus` (pandapower's `va_degree`) | issue |
+| Deprecating static generators (a view on non-regulating generators) | issue |
+| Deprecating the bake, once every bake rule has an outer-loop equivalent, batches included, and the cost of the outer loops is measured | issue |
+| Removing pseudo-off altogether (and `LightSimBackend`'s `turned_off_pv`) | issue |
+| at_min / at_max: the units parked at a limit, in the `DistributedSlack` loop and in `prebalance_active_power` | dev note |
+| α and `active_power_mismatch` in the outer loops' resume state (with the targets of every unit that can join, loads and sgens included), so that a resumed solve prebalances with them and can skip most of the loop's first pass; a speed claim to measure | dev note |
+
+Compatibility with the earlier binary format and pickles is not a follow-up: it is
+dropped on purpose.
+
+## Regression baselines, written first
+
+Before any change, a test for each edge case met while preparing this note, pinning
+today's behaviour where the refactor keeps it, and marked with the expected new behaviour
+where it changes it (so that the change is a deliberate edit of the test):
+
+1. Plain grids (pandapower case14 / case118, an iidm grid): results of `NR_*`, `NRSing_*`,
+   FDPF and DC unchanged, to floating-point noise.
+2. Tripping the only unit that can join, single solve and batch, for `NR_*` and `NRSing_*`
+   (cause 7): today a failure in one case and an unreported phantom injection in the
+   others; `ActivePowerUnbalanced` everywhere after.
+3. Every generator tripped in turn with a distributed slack, batch against single solves
+   (holds today, must keep holding).
+4. A batch row stranding the reference (the only unit that can join behind a single
+   transformer): `NOT_SIMULATED` today and after.
+5. A reference with theta and Q fixed (a slack bus no local regulator pins): unchanged.
+6. The reference moving when a unit with a lower id joins (cause 3): fixed after.
+7. The forced reference lost by `get_state` / `save_binary` (cause 6): saved after.
+8. A grid2op topology action moving the slack generator to another busbar: today the
+   reference follows the unit; after, it stays on its bus while that bus stays in the main
+   component, and is re-chosen by the rule when it empties.
+9. Several pandapower `ext_grid`s against `pp.runpp`: unchanged with the opt-in.
+10. The rejoin rule on an `olf_rules` grid (cause 2): the dispatch no longer depends on
+    which set-points were changed before.
+
+## Documentation
+
+- **A full user page on the model** (the three roles, the vocabulary, what each algorithm
+  does with it, the mismatch and its threshold, the reference's rules), linked from
+  `use_solver.rst` and `lightsimbackend.rst`.
+- Brought in line with it: `use_solver.rst`, `solvers.rst` (they disagree today on what
+  `NRSing_*` and FDPF do with several slack units), `algorithm_names.rst`,
+  `solver_plugin.rst`, `security_analysis.rst`, `scenario_sweep.rst`,
+  `comparison_with_pypowsybl.rst`, `network.rst`.
+- `[BREAKING]` changelog entries: the API renames, `NRSing_*` and the mismatch outcome,
+  pseudo-off, the plugin meaning of `slack_ids(0)`, the binary format.
+
+## Order of work
+
+Each step test first. Sizes are rough estimates of diff lines (code + tests + docs).
+
+| step | content | size |
+|---|---|---|
+| 0 | the out-of-scope issues and dev notes; the regression baselines | ~600 |
+| 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) | ~450-800 |
+| 2 | core state: `can_join_slack` / `slack_weight` on the four containers, `angle_ref_bus` and its rules, the mismatch outcome, cache flags, pseudo-off decoupling, bake-only state removed | ~2500-3500 |
+| 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~800-1200 |
+| 4 | loaders, `LightSimBackend`, bindings, the user page, docs, changelog | ~1500-2500 |
+
+Step 2 may split into the containers then `LSGrid`.
+
+## Open points to settle before step 2
+
+1. Once the rule has replaced a user's `angle_ref_bus` (it left the grid), is the user's
+   choice forgotten, or restored when that bus comes back? The rule above ("never
+   invalidate a bus still connected") reads as forgotten.
+2. `LightSimBackend`: does grid2op's `load_p` report `target_p_mw` or `res_p_mw` for a load
+   that took a share? An agent may not expect a load it set to come back different.
+3. `NRSing_*` failing where the reference bus has no unit that can join (an iidm grid whose
+   OpenLoadFlow slack bus carries no generator): intended, but worth saying in its
+   `[BREAKING]` entry.
+
+## Pieces already in place
+
+- **`OuterLoopAlgo::compute_pf`** hands its Newton `slack_ids(0)` alone and appends the
+  other slack buses to `pv`, so they keep their P equation. Test:
+  `test_outer_loops.TestDistributedSlack.test_changed_target_shared_as_a_loaded_one`. It is
+  the model above applied locally, and becomes redundant with step 1.
+- **`NROuterDist_*`** (`OuterLoopAlgo<NROuterInner<LS, OuterDistNRSystem>>`): the reference
+  is the only slack bus, the participants stay pv / pq buses with an entry in the
+  `slack_absorbed` column (`MultiSlack::set_slack_participant_buses`), their weights are
+  values, so parking a unit costs no `analyze`. With no participant listed, the layout is
+  `NR_*`'s, bit for bit. After each solve the driver folds each unit's share into its
+  target (`OuterLoopAlgo::_fold_slack_share`). This is step 1's mechanism, already tested
+  in batches (`test_outer_dist_batch.py`). Its dispatch differs from OpenLoadFlow's by at
+  most `slackBusPMaxMismatch`, which OpenLoadFlow leaves on the reference and this variant
+  shares out.
+- **`MultiSlack`** already keeps the reference's P equation and closes the balance through
+  the `slack_absorbed` column: its reference is already only an angle origin.
+- **`Base::register_in`** already gives a slack bus no local regulator pins a Vm unknown
+  and a Q equation: the reference with theta and Q fixed works today.
+- **The batch's switchable-Vm slots** (`set_switchable_vm_buses`, `set_pv_pinned_buses`)
+  already turn a bus PQ by value when a row trips its regulator.
 
 ## Blast radius
 
@@ -229,14 +354,16 @@ there):
   (rejoin), the slack getters.
 - **Containers**: `SlackParticipation` (all of it), `GeneratorContainer` /
   `StorageContainer` (slack API, `StateRes` slots, `Info`, `is_pseudo_off`, `_on_*` hooks),
+  `LoadContainer` / `SGenContainer` (new), `OneSideContainer_PQ`,
   `VoltageSourceContainer::_fillpv`, `SlackRedistribution` (`Participant.in_slack`),
   `GenPCheck`.
 - **`VoltageControlPlan`**: `build_pv_pq`, `build_free_vm_slack`, the controller checks on
   slack buses.
 - **Algorithms**: `NRSystem` `Base` / `MultiSlack`, `NRAlgo`, `BaseAlgo` (input checks,
   `retrieve_pv_with_slack`, `distributes_slack`), FDPF, Gauss-Seidel, DC (and the
-  single-slack PTDF), `OuterLoopAlgo`, `DistributedSlackLoop`, the TVC and shunt loops.
-  `SlackPolicies.hpp/.tpp` is dead code (included nowhere).
+  single-slack PTDF), `OuterLoopAlgo`, `DistributedSlackLoop`, the TVC and shunt loops
+  (they count every slack bus as generator-controlled). `SlackPolicies.hpp/.tpp` is dead
+  code (included nowhere).
 - **Batch**: `BaseBatchSweep` (`_select_ref_slack_and_masks`, `_row_slack_weights`,
   `_masked_slack_weights`, the per-row redistribution, `_record_row_*`, the topology-action
   refusals), `BaseBatchSolverSynch`, `ContinuationSweep`.
@@ -246,16 +373,17 @@ there):
 - **Python**: `from_pypowsybl/_aux_add_slack.py`, `_aux_handle_slack.py`, `initLSGrid.py`,
   `_olf_bake.py`, `_olf_params.py`, `_olf_compare.py`, `_result_network.py`; the pandapower
   and PowerModels slack converters; `lightSimBackend.py` (`_assign_right_solver`,
-  `_handle_dist_slack`); `compare_lsgrid.py`; `pandapower_compat`.
+  `_handle_dist_slack`, `turned_off_pv`); `compare_lsgrid.py`; `pandapower_compat`.
+- **Plugins**: the three examples in `examples/` and their `test_plugin.py`.
 - **Tests**: C++ -- `test_powerflow_algorithm`, `test_slack_redistribution`,
   `test_batch_physical_violations`, `test_lsgrid`, `test_distributed_slack_loop`,
-  `test_cache_reuse`, `test_dc_slack_on_can_participate`, the voltage-control and FDPF
-  ones. Python -- `test_main_component_slack`, `test_can_participate_slack`,
-  `test_batch_redistribute_slack`, `test_multiple_slack`, `test_multi_slack`,
-  `test_storage_distributed_slack`, `test_cap_slack_at_active_limits`, `test_dc_dist_slack`,
-  `test_dist_slack_jacobian`, `test_ScenarioSweep_topology`, `test_ContingencyAnalysis_split`,
-  `test_outer_loops`, `test_solver_control`, `test_physical_violations`,
-  `test_voltage_control_pypowsybl`, `test_continuation_powerflow`.
-- **Docs**: `use_solver.rst`, `solvers.rst`, `algorithm_names.rst`, `solver_plugin.rst`,
-  `security_analysis.rst`, `scenario_sweep.rst`, `comparison_with_pypowsybl.rst`,
-  `lightsimbackend.rst`, `network.rst`.
+  `test_cache_reuse`, `test_dc_slack_on_can_participate`, `test_scenario_sweep_slack_weights`,
+  the voltage-control and FDPF ones. Python -- `test_main_component_slack`,
+  `test_can_participate_slack`, `test_batch_redistribute_slack`, `test_multiple_slack`,
+  `test_multi_slack`, `test_storage_distributed_slack`, `test_cap_slack_at_active_limits`,
+  `test_dc_dist_slack`, `test_dist_slack_jacobian`, `test_dist_slack_backend`,
+  `test_ScenarioSweep_slack_weights`, `test_outer_redistribute_slack`,
+  `test_ScenarioSweep_topology`, `test_ContingencyAnalysis_split`, `test_outer_loops`,
+  `test_solver_control`, `test_physical_violations`, `test_voltage_control_pypowsybl`,
+  `test_continuation_powerflow`.
+- **Docs**: see "Documentation".
