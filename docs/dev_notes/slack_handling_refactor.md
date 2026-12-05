@@ -295,17 +295,77 @@ where it changes it (so that the change is a deliberate edit of the test):
 
 ## Order of work
 
-Each step test first. Sizes are rough estimates of diff lines (code + tests + docs).
+Each step test first. Sizes are diff lines (added + removed), see "Cost estimate".
 
 | step | content | size |
 |---|---|---|
-| 0 | the out-of-scope issues and dev notes; the regression baselines | ~600 |
+| 0 | the out-of-scope issues and dev notes (no code); the regression baselines | ~500-900 |
 | 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) | ~450-800 |
-| 2 | core state: `can_join_slack` / `slack_weight` on the four containers, `angle_ref_bus` and its rules, the mismatch outcome, cache flags, pseudo-off decoupling, bake-only state removed | ~2500-3500 |
-| 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~800-1200 |
-| 4 | loaders, `LightSimBackend`, bindings, the user page, docs, changelog | ~1500-2500 |
+| 2 | core state: `can_join_slack` / `slack_weight` on the four containers, `angle_ref_bus` and its rules, the mismatch outcome, cache flags, pseudo-off decoupling, bake-only state removed | ~3450-5050 |
+| 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~1100-1750 |
+| 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
 
-Step 2 may split into the containers then `LSGrid`.
+Step 2 is too large for one pull request: the containers (`SlackParticipation`, loads and
+sgens joining, the bake-only state removed) first, then `LSGrid` (`angle_ref_bus`, the
+mismatch outcome, the cache flags).
+
+## Cost estimate
+
+Diff lines (added + removed) in this repository's style (a quarter to two fifths of the
+C++ lines are comments). Estimated by reading the code, not by writing it: take them as
+plus or minus half.
+
+| | C++ (core, bindings) | Python (package) | Tests | Docs + changelog | total |
+|---|---|---|---|---|---|
+| step 0 | -- | -- | 500-900 | -- | 500-900 |
+| step 1 | 250-400 | -- | 150-300 | 50-100 | 450-800 |
+| step 2 | 2000-2800 | -- | 1400-2200 | ~50 | 3450-5050 |
+| step 3 | 500-800 | 50-100 | 500-800 | ~50 | 1100-1750 |
+| step 4 | 300-500 | 650-1200 | 400-700 | 650-1050 | 2000-3450 |
+| **total** | **3050-4500** | **700-1300** | **2950-4900** | **800-1250** | **7500-11950** |
+
+Removing the old API instead of keeping deprecated wrappers (open point 4) adds up to
+~1600 to the tests.
+
+What the numbers rest on, measured on the tree this note was written against:
+
+- **Renames.** The names this refactor replaces, outside the tests: "can participate"
+  on ~340 lines, the slack-bus API (`add_gen_slackbus` and friends, `is_slack`,
+  `slackbus_`) on ~200, "reference slack" on ~200, `redistribute_slack` /
+  `redistribute_active_power` on ~90. About ~1200-1600 diff lines of the total are
+  mechanical renames, cheap to review; part of the "can participate" lines are deleted
+  rather than renamed (next item).
+- **Deletions.** The bake-only state (overshoot, rejoin, `leave_all`,
+  `cap_slack_at_active_limits`, DC on can-participate) is read on ~230 lines outside the
+  tests; `SlackParticipation.hpp` (~460 lines) is rewritten at about half its size;
+  `free_vm_slack_buses` (~50 lines) and `OuterLoopAlgo`'s local fix go. Roughly
+  ~1000-1500 diff lines are removals.
+- **Step 2, new logic.** Loads and sgens joining: a generator's slack-specific code
+  (API, `Info`, state, binary, hooks) is ~170 lines, so ~200-300 for the two new
+  containers. `angle_ref_bus` (field, user flag, state, binary, the selection rule,
+  invalidation on topology changes, publication): ~300-450. The mismatch outcome
+  (`ErrorType`, threshold, getters, the phantom injection removed): ~200-300. Cache
+  flags and the two decouplings (`fillpv`, `is_pseudo_off`): ~100-150. The slack-bus
+  list and the weights in `LSGrid`: ~150-250.
+- **Step 2, tests.** New ones (loads and sgens joining, the reference's rules, the
+  mismatch outcome and its threshold, saving, cache flags): ~800-1200. Rewritten:
+  `test_can_participate_slack`, `test_cap_slack_at_active_limits`,
+  `test_dc_slack_on_can_participate`, the reference part of `test_main_component_slack`:
+  ~600-1000.
+- **Step 3.** The reference among all buses, a row left with nothing to take α reported
+  as `ActivePowerUnbalanced` instead of put on the reference, the rename of the
+  prebalancing in the batch and its wrappers; the batch slack tests
+  (`test_batch_redistribute_slack`, `test_ScenarioSweep_slack_weights`) mostly renamed.
+- **Step 4.** The pypowsybl slack code (`_aux_add_slack.py` and `_aux_handle_slack.py`,
+  ~470 lines) rewritten around participants and `angle_ref_bus`, the proxy generator gone:
+  ~300-500. The bake's slack part kept working on the new model: ~100-200. pandapower
+  (`_aux_add_slack.py`, ~175 lines), MATPOWER, PowerModels: ~150-300. `LightSimBackend`:
+  ~100-200. Bindings (new `Info` fields, the `LSGrid` API, the `help_fun_msg.cpp`
+  docstrings): ~300-500. The user page: ~300-500; aligning the other pages and
+  `solver_plugin.rst`: ~300-500.
+
+Not counted: the out-of-scope items, and the plugin examples' rebuild in CI (a change to
+their code, if any, is small).
 
 ## Open points to settle before step 2
 
@@ -317,6 +377,11 @@ Step 2 may split into the containers then `LSGrid`.
 3. `NRSing_*` failing where the reference bus has no unit that can join (an iidm grid whose
    OpenLoadFlow slack bus carries no generator): intended, but worth saying in its
    `[BREAKING]` entry.
+4. The old API (`add_gen_slackbus`, `remove_gen_slackbus`, `set_gen_can_participate_slack`,
+   `set_reference_slack_bus`, the `redistribute_slack` option, ...): kept for a release as
+   deprecated wrappers mapping onto the new model, or removed in the same `[BREAKING]`
+   release? Wrappers cost a little code and let the tests that use those names
+   be renamed later; removal changes them now (see "Cost estimate").
 
 ## Pieces already in place
 
