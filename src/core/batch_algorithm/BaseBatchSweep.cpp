@@ -98,6 +98,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
+                _maybe_keep_row_resume(i, algo);
             }
         } else {
             // generator contingencies: this row's buses that keep a live local voltage
@@ -127,6 +128,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
+                _maybe_keep_row_resume(i, algo);
             }
             if(flips) algo.set_pv_pinned_buses(_switchable_buses_);
         }
@@ -170,7 +172,12 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
             // this single line is the whole difference between the FromSeed and
             // FromPreviousStep instantiations (chained vs. independent steps) --
             // INIT is a compile time constant, only one branch is ever taken.
-            if(INIT == BatchInitKind::FromSeed) V = Vinit_solver;
+            if(INIT == BatchInitKind::FromSeed){
+                // ... or from the row's own seed (ScenarioSweep::set_row_seeds)
+                const CplxVect * seed_v = _row_seed_v(i);
+                if(seed_v != nullptr) V = *seed_v;
+                else V = Vinit_solver;
+            }
 
             bool conv = false;
             bool invertible = true;
@@ -621,6 +628,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         _maybe_reserve_union_pattern(ac_solver_used);
     }
     _maybe_seed_extra_buses(Vinit_solver);
+    // the rows' own seeds on this labelling (set_row_seeds; nothing without)
+    _prepare_row_seeds(Vinit_solver);
     // LSGrid::set_uniform_voltage_start: what the "n" solve and the rows seeded from
     // Vinit start from, withdrawn when this call returns, however it does -- nothing
     // solved on this batch's grid afterwards started from this Vinit
@@ -812,6 +821,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _ref_slack_bus_ = _batch_ref_slack_bus();
     _reset_ref_row_reasons();
     // compute the powerflows, possibly split across several threads
+    // the contingency rows the strategies resume from keep their loops' state (ContingencyAnalysis)
+    _prepare_strategies(nb_steps);
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
     _record_rows_ref_slack_bus();
     // ... and, where asked, the rows the batch does not support -- and the ones that strand its
@@ -822,6 +833,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     for(size_t i = 0; i < _outer_results_.size() && i < _converged_mask_.size(); ++i){
         _outer_results_[i].converged = _converged_mask_[i] != 0;
     }
+    // ... and the remedial actions after their contingencies (ContingencyAnalysis, add_strategy)
+    _maybe_run_strategies(Vinit, max_iter, tol);
 
     _results_stale_ = false;
     _timer_total = timer.duration();

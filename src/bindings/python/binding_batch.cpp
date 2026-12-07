@@ -34,8 +34,8 @@ namespace {
  * adjoint API while the C++ had supported both all along. Anything shared belongs here,
  * where both call sites pick it up.
  */
-template<class T>
-void bind_batch_shared(py::class_<T> & cls)
+template<class T, class... Opts>
+void bind_batch_shared(py::class_<T, Opts...> & cls)
 {
     cls
         .def("get_linear_solver_stats", &T::get_linear_solver_stats,
@@ -481,8 +481,8 @@ void bind_batch_shared(py::class_<T> & cls)
  * get_Ybus / get_dcYbus of one row: only where the admittance matrix varies per row
  * (ScenarioSweepCPP, ContingencyAnalysisCPP).
  */
-template<class T>
-void bind_row_ybus(py::class_<T> & cls)
+template<class T, class... Opts>
+void bind_row_ybus(py::class_<T, Opts...> & cls)
 {
     cls
         // built by the call, so handed over to python rather than copied
@@ -516,8 +516,8 @@ void bind_row_ybus(py::class_<T> & cls)
  * had the old bundled-call API, so binding them unconditionally here would fail to
  * compile for it (the C++ side gates them out via SFINAE).
  */
-template<class T>
-void bind_batch_sweep_common(py::class_<T> & cls)
+template<class T, class... Opts>
+void bind_batch_sweep_common(py::class_<T, Opts...> & cls)
 {
     bind_batch_shared(cls);
     cls
@@ -650,8 +650,8 @@ void bind_batch_sweep_common(py::class_<T> & cls)
  * NOT available on ScenarioSweepCPP -- it never had this call, see
  * bind_batch_sweep_common's own docstring above.
  */
-template<class T>
-void bind_legacy_compute_vs(py::class_<T> & cls)
+template<class T, class... Opts>
+void bind_legacy_compute_vs(py::class_<T, Opts...> & cls)
 {
     cls
         .def("compute_Vs", &T::template compute_Vs<>, py::call_guard<py::gil_scoped_release>(),
@@ -1127,7 +1127,7 @@ void bind_batch(py::module_& m) {
 
     // ScenarioSweepCPP: the 4th instantiation -- varies both the injection AND a
     // contingency (line/trafo disconnection) per row, independently, row-aligned.
-    py::class_<ScenarioSweep> scenario_sweep(m, "ScenarioSweepCPP",
+    py::class_<ScenarioSweep, std::shared_ptr<ScenarioSweep> > scenario_sweep(m, "ScenarioSweepCPP",
         "Batch powerflow varying both the injection AND a contingency per simulation, "
         "row-aligned: row i of every modify_* input is solved together with row i of "
         "set_contingency_lines / set_contingency_trafos. Build up the batch with "
@@ -1194,6 +1194,15 @@ void bind_batch(py::module_& m) {
              py::arg("storage_ids"), py::arg("weights"),
              "The same as set_gen_slack_weights for the storage units `storage_ids` "
              "(LSGrid.add_storage_slackbus).")
+        .def("set_row_seeds", &ScenarioSweep::set_row_seeds<>, py::arg("seeds"), py::arg("row_seed"),
+             "Where each row starts from instead of the batch's own seed: `row_seed[i]` is the "
+             "index in `seeds` (BatchRowSeed) of row i's, -1 for none; several rows may share "
+             "one. A seed gives starting voltages on the grid's buses and, for an algorithm "
+             "running outer loops, the state they resume from (as LSGrid.set_outer_resume_point "
+             "does for a single solve). It changes where a row starts, not what it solves. "
+             "Locks / checks the number of simulations; replaces an earlier call.")
+        .def("get_row_seeds", &ScenarioSweep::get_row_seeds<>,
+             "The seed of each row, as set_row_seeds took it (-1: none).")
         .def("set_topo_actions", &ScenarioSweep::set_topo_actions<>, py::arg("actions"),
              "One topological action (TopoAction, grid2op semantics: set_bus on loads / "
              "generators / storage units / line and trafo ends, set_line_status) per row, "
@@ -1401,6 +1410,87 @@ void bind_batch(py::module_& m) {
     py::class_<ContingencyAnalysis> contingency_analysis(m, "ContingencyAnalysisCPP", DocContingencyAnalysis::ContingencyAnalysis.c_str());
     bind_batch_shared(contingency_analysis);
     bind_row_ybus(contingency_analysis);
+    // remedial actions: a strategy is a contingency followed by a topological action, solved in a
+    // second batch (a ScenarioSweep) once the contingencies are
+    py::class_<BatchRowSeed>(m, "BatchRowSeed",
+        "Where one row of a ScenarioSweep starts from instead of the batch's own seed (see "
+        "ScenarioSweepCPP.set_row_seeds): the state another solve ended in.")
+        .def(py::init<>())
+        .def_readwrite("V", &BatchRowSeed::V,
+                       "The starting voltages, one per bus of the grid (LSGrid.total_bus()), pu. "
+                       "A bus without a finite, nonzero value starts from the batch's seed; empty: "
+                       "the batch's seed everywhere.")
+        .def_property("outer",
+                      [](const BatchRowSeed & self){ return std::const_pointer_cast<OuterResumePoint>(self.outer); },
+                      [](BatchRowSeed & self, std::shared_ptr<OuterResumePoint> point){ self.outer = point; },
+                      "Where the row's outer loops resume (an OuterResumePoint, e.g. "
+                      "LSGrid.get_outer_resume_point()), None for where they would without a seed.")
+        .def_readwrite("lost_p_mw_shared", &BatchRowSeed::lost_p_mw_shared,
+                       "With `outer`: what the solve it comes from already shared of the active power "
+                       "the row loses (MW, generator convention), NaN for nothing. The row shares "
+                       "the rest only.");
+
+    py::enum_<StrategyCondition>(m, "StrategyCondition",
+        "When a ContingencyAnalysisCPP simulates the strategies (add_strategy) of a contingency: "
+        "pypowsybl's operator strategy conditions.")
+        .value("ALWAYS", StrategyCondition::ALWAYS, "every strategy is simulated (pypowsybl's TrueCondition)")
+        .value("ANY_VIOLATION", StrategyCondition::ANY_VIOLATION,
+               "only the strategies of a contingency that converged and left at least one limit "
+               "violation (pypowsybl's AnyViolationCondition); needs compute_limit_violations");
+    contingency_analysis
+        .def("set_remedial_actions", &ContingencyAnalysis::set_remedial_actions<>, py::arg("actions"),
+             "The remedial actions a strategy may apply after its contingency (TopoAction, grid2op "
+             "semantics: set_bus on loads / generators / storage units / line and trafo ends, "
+             "set_line_status), each checked against the grid: a ValueError naming the action is "
+             "raised, nothing registered, if one is invalid. A strategy names one by its index here.")
+        .def("get_remedial_actions", &ContingencyAnalysis::get_remedial_actions<>,
+             "The (checked) remedial actions, see set_remedial_actions.")
+        .def("add_strategy", &ContingencyAnalysis::add_strategy<>, py::arg("action_id"),
+             py::arg("branch_ids") = std::vector<int>(), py::arg("shunt_ids") = std::vector<int>(),
+             py::arg("load_ids") = std::vector<int>(), py::arg("gen_ids") = std::vector<int>(),
+             py::arg("branch_ids_side1") = std::vector<int>(), py::arg("branch_ids_side2") = std::vector<int>(),
+             py::arg("sgen_ids") = std::vector<int>(), py::arg("storage_ids") = std::vector<int>(),
+             py::arg("svc_ids") = std::vector<int>(), py::arg("hvdc_ids") = std::vector<int>(),
+             "A strategy: remedial action `action_id` (set_remedial_actions) applied after the "
+             "contingency tripping these elements (as add_contingency takes them, which registers "
+             "it as well if needed). The same pair twice changes nothing.\n\n"
+             "compute() solves the contingencies, then the strategies in a second batch "
+             "(get_strategy_sweep), on one symbolic analysis. The contingency wins: an element it "
+             "trips stays out whatever the action says of it, the rest of the action applies. With "
+             "strategy_warm_start (default) a strategy starts from its contingency's solution and, "
+             "with outer loops, resumes them from where that solve left them. With "
+             "strategy_condition ANY_VIOLATION only the strategies of a contingency that converged "
+             "with a limit violation are simulated. A strategy whose contingency opens a branch at "
+             "one end only is not simulated (get_strategy_skip_reasons).")
+        .def("clear_strategies", &ContingencyAnalysis::clear_strategies<>, "Forget every strategy (the actions stay).")
+        .def("nb_strategies", &ContingencyAnalysis::nb_strategies<>, "How many strategies are registered.")
+        .def("get_strategies", &ContingencyAnalysis::get_strategies<>,
+             "Every strategy, in the order they were added: (its contingency as my_contingencies "
+             "gives one, its action id).")
+        .def("get_strategy_contingency_rows", &ContingencyAnalysis::get_strategy_contingency_rows<>,
+             "Per strategy, the row of its contingency in this batch (my_contingencies' order), -1 "
+             "if it was removed since.")
+        .def_property("strategy_condition",
+                      [](const ContingencyAnalysis & self){ return self.get_strategy_condition(); },
+                      [](ContingencyAnalysis & self, StrategyCondition val){ self.set_strategy_condition(val); },
+                      "Which strategies compute() simulates (StrategyCondition), ALWAYS by default.")
+        .def_property("strategy_warm_start",
+                      [](const ContingencyAnalysis & self){ return self.get_strategy_warm_start(); },
+                      [](ContingencyAnalysis & self, bool val){ self.set_strategy_warm_start(val); },
+                      "Whether a strategy starts from its contingency's solution, and resumes its outer "
+                      "loops from where that solve left them (True by default). The same solution, in "
+                      "fewer iterations; off, a strategy starts as its contingency did.")
+        .def("get_strategy_rows", [](const ContingencyAnalysis & self){ return self.get_strategy_rows(); },
+             "After compute(), per strategy (in the order they were added): its row in "
+             "get_strategy_sweep(), -1 if it was not simulated.")
+        .def("get_strategy_skip_reasons", [](const ContingencyAnalysis & self){ return self.get_strategy_skip_reasons(); },
+             "After compute(), per strategy: why it was not simulated, an empty string if it was.")
+        .def("has_strategy_sweep", &ContingencyAnalysis::has_strategy_sweep<>,
+             "Whether the last compute() simulated at least one strategy.")
+        .def("get_strategy_sweep", &ContingencyAnalysis::get_strategy_sweep<>,
+             "After compute(): the ScenarioSweepCPP that solved the simulated strategies, one row each "
+             "(get_strategy_rows): read its voltages, flows, violations, ... as on any ScenarioSweepCPP. "
+             "Raises if no strategy was simulated. It stays valid after the next compute().");
     contingency_analysis
         .def(py::init<const LSGrid &, bool>(), py::arg("grid_model"), py::arg("compute_limit_violations") = false)
         .def_property("compute_limit_violations",
