@@ -11,9 +11,8 @@ Change Log
   every outer loop and builds the bus reactive plan once per loop reading it. Reusing the view the row
   was solved with and sharing one plan did not change the timing measurably on the default loop list.
   Follow-up: profile the per-row checks before optimising them.
-- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: an
-  element named in both a ``set_contingency_*`` mask and the action; moving or reactivating a
-  slack participant, a generator on a slack bus, or one in a voltage-control group (disconnecting
+- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: moving or
+  reactivating a slack participant, a generator on a slack bus, or one in a voltage-control group (disconnecting
   them works); a branch with one end open put back on; the DC algorithm; ``keep_jacobian``
   with a generator moved or reactivated.
 - ``NRSing_KLU`` (and the other plain KLU algorithms) give up on some real grid snapshots when a
@@ -232,6 +231,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.3] 20xx-xx-xx
 --------------------
+- [BREAKING] ``ScenarioSweep``: an element both in a row's ``set_contingency_*`` mask and in its
+  ``set_topo_actions`` action stays out, the rest of the action applies ("the contingency wins").
+  Such a row used to be refused.
 
 
 [1.3.2] 2026-12-03

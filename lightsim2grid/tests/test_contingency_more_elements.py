@@ -383,14 +383,20 @@ class TestStorageUnits(_ContingencyMoreElements):
         self.assertFalse(sweep.converged_mask()[0])
         self.assertTrue(sweep.converged_mask()[1])
 
-    def test_scenario_sweep_refuses_a_unit_also_in_the_action(self):
+    def test_scenario_sweep_unit_also_in_the_action_contingency_wins(self):
+        """the mask and the action both take the unit out: the contingency wins, the unit is
+        out once (refused until 1.3.3)"""
         self.grid.set_storage_to_subid(np.array([self.BUS_REGULATING, self.BUS_PQ], dtype=np.int32))
         act = TopoAction()
         act.add_element(ElementType.storage, self.PQ, -1)
         sweep = self._sweep([([self.PQ], [])])
+        sweep.compute(1.0 * self.v0, MAX_IT, TOL)
+        self.assertTrue(sweep.converged_mask()[0])
+        V_mask_only = 1.0 * np.asarray(sweep.get_voltages())
         sweep.set_topo_actions([act])
-        with self.assertRaisesRegex(RuntimeError, "set_contingency_storages"):
-            sweep.compute(1.0 * self.v0, MAX_IT, TOL)
+        sweep.compute(1.0 * self.v0, MAX_IT, TOL)
+        self.assertTrue(sweep.converged_mask()[0])
+        np.testing.assert_allclose(np.asarray(sweep.get_voltages()), V_mask_only, atol=1e-10, rtol=0.)
 
     def test_a_regulating_unit_on_a_group_bus_is_left_out(self):
         # a remote generator holds the bus the unit regulates: their group owns that bus

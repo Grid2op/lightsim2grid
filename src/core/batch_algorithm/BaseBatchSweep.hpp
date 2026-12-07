@@ -233,6 +233,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 _topo_used_buses_me_.clear();
                 _extra_buses_me_.clear();
                 _union_edges_me_.clear();
+                _row_topo_l1_.clear();
                 _row_topo_.clear();
             }
             BaseBatchSolverSynch::clear_grid_results();
@@ -563,7 +564,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          * row, or the grid's) leaves its Sbus; what that changes in the balance is made up
          * by the distributed slack (shared OLF-like before the solve with
          * redistribute_slack). A row naming a load in both this mask and its topological
-         * action is refused.
+         * action keeps it out: the contingency wins (see set_topo_actions).
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
@@ -571,7 +572,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _check_cols_bool(mask, static_cast<Eigen::Index>(_grid_model.get_loads_as_data().nb()), "set_contingency_loads");
             _lock_or_check_nb_steps(mask.rows(), "set_contingency_loads");
             // an injection, as modify_load_p: rebuilt at every compute(), nothing settled
-            // about the batch depends on it
+            // about the batch depends on it -- except, with topological actions, what each
+            // row's action plays (the contingency wins, see _contingency_wins), settled with
+            // the batch inputs (L2)
+            if(!topo_actions_.empty()) clear_batch_inputs();
             sbus_policy_.load_off = mask;
         }
 
@@ -594,7 +598,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          * controller of a bus turns that bus PQ for the row, as set_contingency_gens does it.
          * One standing on a bus a control group holds leaves the row out of the batch
          * (BATCH_UNSUPPORTED). A row naming a unit in both this mask and its topological
-         * action is refused.
+         * action keeps it out: the contingency wins (see set_topo_actions).
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
@@ -654,9 +658,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          * and reconnections and moves between busbars, which create a bus or merge two.
          * The whole sweep keeps one symbolic analysis: the solver labelling holds the
          * union of the buses the rows use, the admittance entries a row writes are
-         * reserved up front, and a row is value edits only. A row naming an element in
-         * both a mask and its action is refused, and so, for now, are the cases listed
-         * at _maybe_resolve_topology (TODO in the changelog).
+         * reserved up front, and a row is value edits only. Refused, for now, are the
+         * cases listed at _maybe_resolve_topology (TODO in the changelog).
+         *
+         * The contingency wins: an element a row's masks (set_contingency_lines / _trafos
+         * / _gens / _loads / _storages) take out stays out whatever the row's action says
+         * of it -- a reconnection, a move, a disconnection -- and the rest of the action
+         * applies (see _contingency_wins). Until 1.3.3 such a row was refused.
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
@@ -4045,8 +4053,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // / storage units it takes off or places (topo_loads_off / _on, topo_storages_off
         // / _on, injections only), and the base buses it leaves empty.
         //
-        // What is refused here, and why, is the frontier of this version: a row naming
-        // an element in both a mask and its action is ambiguous; a slack participant
+        // What is refused here, and why, is the frontier of this version: a slack participant
         // moved or reactivated would change the slack set with the row, a regulating
         // storage unit placed the PV set, with no slot reserved for either;
         // keep_jacobian's gen_v gradient maps a generator to its base bus; the DC path
@@ -4092,12 +4099,16 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
                 return res;
             };
-            if(_row_topo_.size() != nb_steps){
+            if(_row_topo_l1_.size() != nb_steps){
                 std::ostringstream exc_;
-                exc_ << algo_name() << "::set_topo_actions: internal error, " << _row_topo_.size()
+                exc_ << algo_name() << "::set_topo_actions: internal error, " << _row_topo_l1_.size()
                      << " actions were resolved with the grid for a batch of " << nb_steps << " rows.";
                 throw std::runtime_error(exc_.str());
             }
+            // the contingency wins: what a row's masks take out, its action does not touch
+            // (see _contingency_wins)
+            _row_topo_.assign(nb_steps, RowTopoPlan());
+            for(size_t row = 0; row < nb_steps; ++row) _row_topo_[row] = _contingency_wins(row, _row_topo_l1_[row]);
             _row_emptied_buses_.assign(nb_steps, std::vector<int>());
             _row_placed_buses_.assign(nb_steps, std::vector<int>());
             _row_slack_storages_off_.assign(nb_steps, std::vector<int>());
@@ -4134,13 +4145,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
                 // ---- branches: off (as a mask entry), or placed by the row ----------
                 for(const TopoBranchPlacement & br : plan.branches){
-                    const bool is_trafo = br.branch_id >= nb_line;
-                    const int local_id = is_trafo ? br.branch_id - nb_line : br.branch_id;
-                    const char * kind = is_trafo ? "transformer" : "powerline";
-                    const bool masked = is_trafo
-                        ? (ybus_policy_.trafo_mask.rows() > 0 && ybus_policy_.trafo_mask(static_cast<Eigen::Index>(row), local_id))
-                        : (ybus_policy_.line_mask.rows() > 0 && ybus_policy_.line_mask(static_cast<Eigen::Index>(row), local_id));
-                    if(masked) _throw_topo_overlap(row, kind, local_id, is_trafo ? "set_contingency_trafos" : "set_contingency_lines");
                     BranchBusOverride ov;
                     ov.branch_id = br.branch_id;
                     ov.from_me = br.row_bus1_me;
@@ -4164,16 +4168,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 // ---- generators: off (the generator-contingency path), or placed ------
                 for(const TopoElPlacement & g : plan.gens){
                     const bool was_on = g.base_bus_me != BaseConstants::_deactivated_bus_id;
-                    if(sbus_policy_.gen_off.rows() > 0 && sbus_policy_.gen_off(static_cast<Eigen::Index>(row), g.el_id)){
-                        if(was_on) _throw_topo_overlap(row, "generator", g.el_id, "set_contingency_gens");
-                        // off in the base grid: the mask alone changes nothing, but the
-                        // action puts it back on
-                        std::ostringstream exc_;
-                        exc_ << algo_name() << "::set_topo_actions: row " << row << " reactivates generator "
-                             << g.el_id << " through its topological action while set_contingency_gens "
-                                "takes it out. Name it in one of the two only.";
-                        throw std::runtime_error(exc_.str());
-                    }
                     if(g.row_bus_me == BaseConstants::_deactivated_bus_id){
                         gen_off_in_row(row, g.el_id);
                         continue;
@@ -4207,7 +4201,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
                 // ---- loads and storage units: injections only ------------------------
                 for(const TopoElPlacement & l : plan.loads){
-                    // (a load also in set_contingency_loads: _check_topo_load_overlap)
                     if(l.base_bus_me != BaseConstants::_deactivated_bus_id) sbus_policy_.topo_loads_off[row].push_back(l.el_id);
                     if(l.row_bus_me != BaseConstants::_deactivated_bus_id){
                         sbus_policy_.topo_loads_on[row].push_back(std::make_pair(l.el_id, solver_of(l.row_bus_me, row)));
@@ -4276,15 +4269,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _topo_used_buses_me_.clear();
             _union_edges_me_.clear();
             _extra_buses_me_.clear();
+            _row_topo_l1_.clear();
             _row_topo_.clear();
             if(topo_actions_.empty()) return;
             std::set<int> used;
             std::set<std::pair<int, int> > edges;
-            // kept: _maybe_resolve_topology reads the same plans (both levels are rebuilt
-            // with the grid or the actions, see set_topo_actions)
-            _row_topo_.resize(topo_actions_.size());
+            // kept: _maybe_resolve_topology reads the same plans, each filtered by its row's
+            // contingency there (both levels are rebuilt with the grid or the actions, see
+            // set_topo_actions). The union is the one of the unfiltered plans: a superset,
+            // whose buses and entries a row does not use are masked / left at zero.
+            _row_topo_l1_.resize(topo_actions_.size());
             for(size_t row = 0; row < topo_actions_.size(); ++row){
-                RowTopoPlan & plan = _row_topo_[row];
+                RowTopoPlan & plan = _row_topo_l1_[row];
                 resolve_row_topo(topo_actions_[row], _grid_model, plan);
                 for(const TopoElPlacement & el : plan.loads) if(el.row_bus_me >= 0) used.insert(el.row_bus_me);
                 for(const TopoElPlacement & el : plan.gens) if(el.row_bus_me >= 0) used.insert(el.row_bus_me);
@@ -4455,35 +4451,34 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // (every caller runs after it: the connectivity, the masks, the row loops).
         bool _mask_mode() const { return _handle_disconnected_grid || _topology_active_; }
 
-        // A row naming a load both in set_contingency_loads and in its topological action
-        // is refused. Not with the other overlaps in _maybe_resolve_topology: the load
-        // mask is an injection, set without dropping the batch inputs, so a mask set after
-        // a compute() never goes through that resolution again. Checked at every compute().
+        // The contingency wins: a row whose masks (set_contingency_lines / _trafos / _gens /
+        // _loads / _storages) take an element out does not play what its topological action
+        // says of that element -- a branch end moved, a branch or a unit reconnected, a unit
+        // moved or taken out (it already is). The element stays out, the rest of the action
+        // applies. This is what a contingency followed by a remedial action means (an action
+        // does not repair what the contingency tripped), OpenLoadFlow's operator strategies
+        // as well. Returns the plan the row plays.
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
-        void _check_topo_load_overlap() const {
-            if(topo_actions_.empty()) return;
-            for(size_t row = 0; row < _row_topo_.size(); ++row){
-                for(const TopoElPlacement & l : _row_topo_[row].loads){
-                    if(sbus_policy_.load_off_in(static_cast<Eigen::Index>(row), l.el_id))
-                        _throw_topo_overlap(row, "load", l.el_id, "set_contingency_loads");
+        RowTopoPlan _contingency_wins(size_t row, const RowTopoPlan & plan) const {
+            if(plan.empty()) return plan;
+            const Eigen::Index r = static_cast<Eigen::Index>(row);
+            const int nb_line = static_cast<int>(n_line_);
+            auto branch_off = [&](int branch_id){
+                if(branch_id >= nb_line){
+                    return ybus_policy_.trafo_mask.rows() > r && ybus_policy_.trafo_mask(r, branch_id - nb_line);
                 }
-                for(const TopoElPlacement & st : _row_topo_[row].storages){
-                    if(ybus_policy_.tripped_in_row(InjectionTrip::STORAGE, row, st.el_id))
-                        _throw_topo_overlap(row, "storage unit", st.el_id, "set_contingency_storages");
-                }
-            }
-        }
-        template<class Y = YbusPolicy, class S = SbusPolicy,
-                 typename std::enable_if<!(Y::supports_contingency && S::supports_vary), int>::type = 0>
-        void _check_topo_load_overlap() const {}
-
-        [[noreturn]] void _throw_topo_overlap(size_t row, const char * el_kind, int el_id, const char * setter) const {
-            std::ostringstream exc_;
-            exc_ << algo_name() << "::set_topo_actions: row " << row << " disconnects " << el_kind << " "
-                 << el_id << " both through " << setter << " and through its topological action. "
-                    "Name it in one of the two only.";
-            throw std::runtime_error(exc_.str());
+                return ybus_policy_.line_mask.rows() > r && ybus_policy_.line_mask(r, branch_id);
+            };
+            auto gen_off = [&](int gen_id){ return sbus_policy_.gen_off.rows() > r && sbus_policy_.gen_off(r, gen_id); };
+            auto load_off = [&](int load_id){ return sbus_policy_.load_off_in(r, load_id); };
+            auto storage_off = [&](int st_id){ return ybus_policy_.tripped_in_row(InjectionTrip::STORAGE, row, st_id); };
+            RowTopoPlan res;
+            for(const TopoBranchPlacement & br : plan.branches) if(!branch_off(br.branch_id)) res.branches.push_back(br);
+            for(const TopoElPlacement & g : plan.gens) if(!gen_off(g.el_id)) res.gens.push_back(g);
+            for(const TopoElPlacement & l : plan.loads) if(!load_off(l.el_id)) res.loads.push_back(l);
+            for(const TopoElPlacement & st : plan.storages) if(!storage_off(st.el_id)) res.storages.push_back(st);
+            return res;
         }
 
         // what _maybe_resolve_topology wrote into the two policies (2-way: the
@@ -6520,11 +6515,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::vector<int> > _row_slack_storages_off_;
         // topological actions (ScenarioSweep only; plain, always-present state like
         // the above). topo_actions_ is a registration (one checked TopoAction per
-        // row, see set_topo_actions); _row_topo_ is each action resolved against the
-        // grid (L1, _maybe_topo_union) and _topology_active_ what
+        // row, see set_topo_actions); _row_topo_ is the plan each row plays: its action
+        // resolved against the grid (L1, _maybe_topo_union, kept in _row_topo_l1_) less what
+        // its contingency takes out (L2, _contingency_wins), and _topology_active_ what
         // _maybe_resolve_topology made of them for this batch (L2).
         std::vector<TopoAction> topo_actions_;
         std::vector<RowTopoPlan> _row_topo_;
+        // each action resolved against the grid, before its row's contingency filters it
+        // (_contingency_wins): L1, with the union layout it is read off
+        std::vector<RowTopoPlan> _row_topo_l1_;
         bool _topology_active_ = false;
         // whether the policies hold the resolution of the registered actions (see
         // get_row_disconnected_branches): set at the end of _maybe_resolve_topology,
