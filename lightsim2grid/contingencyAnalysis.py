@@ -8,7 +8,8 @@
 
 __all__ = ["ContingencyAnalysisCPP", "LimitViolation", "ViolationElementType",
            "LimitViolationType", "ViolationCategory", "PreContingencyResult",
-           "ContingencyResult", "SecurityAnalysisResult"]
+           "ContingencyResult", "OperatorStrategyResult", "SecurityAnalysisResult",
+           "StrategyCondition"]
 
 import copy
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid._batch_defaults import use_default_batch_algorithm
 from .lightsim2grid_cpp import (ContingencyAnalysisCPP, LimitViolation,
                                  ViolationElementType, LimitViolationType,
-                                 ViolationCategory)
+                                 ViolationCategory, StrategyCondition)
 
 try:
     from lightsim2grid.lightSimBackend import LightSimBackend
@@ -111,11 +112,46 @@ class ContingencyResult:
 
 
 @dataclass
+class OperatorStrategyResult:
+    """Limit violations after a remedial action applied to a contingency (a "strategy", see
+    `ContingencyAnalysis.add_strategy`), modeled after pypowsybl's operator strategy result.
+
+    .. note::
+        ``simulated`` is False for a strategy compute() left out (``skip_reason`` says why: the
+        `strategy_condition` did not call for it, or what it trips is not supported yet); its
+        ``limit_violations`` are then empty and ``converged`` is False. A simulated strategy that
+        did not converge has one ``GRID`` entry in ``limit_violations``, as a
+        `ContingencyResult`.
+    """
+    #: the strategy's index, in the order `add_strategy` registered them
+    strategy_index: int
+    #: user-supplied name, see `add_strategy`
+    strategy_name: Optional[str]
+    #: the index of its contingency in `SecurityAnalysisResult.post_contingency_results`
+    contingency_index: int
+    #: the user-supplied name of its contingency, see `add_single_contingency`
+    contingency_name: Optional[str]
+    #: the index of its action in `set_remedial_actions`
+    action_id: int
+    simulated: bool
+    converged: bool
+    limit_violations: List[LimitViolation]
+    #: see `PreContingencyResult.physical_violations`
+    physical_violations: List[LimitViolation] = field(default_factory=list)
+    #: why it was not simulated, empty if it was
+    skip_reason: str = ""
+    #: why the batch could not solve it (empty if it could)
+    batch_unsupported_reason: str = ""
+
+
+@dataclass
 class SecurityAnalysisResult:
     """Result of `ContingencyAnalysis.run` / `run_ac` / `run_dc`, modeled after pypowsybl's
     security analysis result."""
     pre_contingency_result: PreContingencyResult
     post_contingency_results: List[ContingencyResult]
+    #: one per strategy, in the order `add_strategy` registered them (empty without any)
+    operator_strategy_results: List[OperatorStrategyResult] = field(default_factory=list)
 
 
 class ContingencyAnalysis(object):
@@ -212,6 +248,8 @@ class ContingencyAnalysis(object):
         self.__name_line_to_id = None  # powerline name -> id, see _name_line_to_id
         self._all_contingencies = []
         self._contingency_names = {}  # key: contingency (as tuple), value: user-supplied name (or None)
+        self._remedial_actions = []  # what set_remedial_actions was given, see there
+        self._strategies = []  # (contingency key, action id, name), in the order add_strategy registered them
         self.__computed = False
         self._vs = None
         self._ampss = None
@@ -811,6 +849,8 @@ class ContingencyAnalysis(object):
             self._contingency_order = {}
             self._all_contingencies = []
             self._contingency_names = {}
+            self._remedial_actions = []
+            self._strategies = []
         else:
             self.computer.clear_results_only()
 
@@ -1112,6 +1152,239 @@ class ContingencyAnalysis(object):
         `add_contingency`."""
         self.add_contingency(gens=gens, name=name)
 
+    # ------------------------------------------------------------------ remedial actions
+    def set_remedial_actions(self, actions):
+        """
+        The remedial actions a strategy may apply after its contingency (see `add_strategy`),
+        which names one by its index in `actions`.
+
+        ``actions`` is a list of grid2op actions -- ``set_bus`` and ``set_line_status`` only,
+        see :func:`lightsim2grid.lightEnv.topo_action_from_grid2op` -- or of
+        :class:`lightsim2grid.lightEnv.TopoAction`; mixing both is fine. Every action is
+        checked against the grid: an element that does not exist, a busbar that does not exist,
+        an unsupported modification or a contradiction raises a ``ValueError`` naming the
+        action, and nothing is registered.
+
+        What an action can do is what a :class:`lightsim2grid.scenarioSweep.ScenarioSweep` row
+        plays (see :func:`lightsim2grid.scenarioSweep.ScenarioSweep.set_topo_actions`):
+        disconnections, reconnections, elements moved between busbars.
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
+        from grid2op.Action import BaseAction  # type: ignore
+        converted = []
+        for i, act in enumerate(actions):
+            if isinstance(act, TopoAction):
+                converted.append(act)
+            elif isinstance(act, BaseAction):
+                try:
+                    converted.append(topo_action_from_grid2op(act))
+                except (ValueError, TypeError) as exc_:
+                    raise ValueError(f"ContingencyAnalysis.set_remedial_actions: action {i} is invalid: {exc_}") from exc_
+            else:
+                raise ValueError(f"ContingencyAnalysis.set_remedial_actions: action {i} is invalid: expected a "
+                                 f"grid2op action or a TopoAction, got a {type(act)}")
+        self.computer.set_remedial_actions(converted)
+        self._remedial_actions = list(actions)
+        self.__computed = False
+
+    @property
+    def remedial_actions(self):
+        """The remedial actions, as given to `set_remedial_actions`."""
+        return list(self._remedial_actions)
+
+    def _contingency_key_of(self, contingency):
+        """internal: the key of a registered contingency, given by its index (in the order the
+        contingencies were added, as `run` reports them) or by its name"""
+        if isinstance(contingency, type(self).STR_TYPES):
+            keys = [key for key in self._all_contingencies if self._contingency_names.get(key) == contingency]
+            if not keys:
+                raise RuntimeError(f"No contingency is named \"{contingency}\" (see the `name` argument "
+                                   f"of `add_single_contingency` / `add_contingency`).")
+            return keys[0]
+        idx = int(contingency)
+        if idx < 0 or idx >= len(self._all_contingencies):
+            raise RuntimeError(f"Contingency {idx} does not exist: {len(self._all_contingencies)} are registered "
+                               f"(an index in the order they were added).")
+        return self._all_contingencies[idx]
+
+    @staticmethod
+    def _cpp_args_of_key(key):
+        """internal: the keyword arguments the c++ side takes for the contingency of `key` (see
+        `_cont_key`)"""
+        if len(key) == 0 or not isinstance(key[0], tuple):
+            return {"branch_ids": list(key)}
+        res = {"branch_ids": list(key[0]), "shunt_ids": list(key[1]), "load_ids": list(key[2]),
+               "gen_ids": list(key[3])}
+        if len(key) > 4:
+            res.update(sgen_ids=list(key[4]), storage_ids=list(key[5]), svc_ids=list(key[6]), hvdc_ids=list(key[7]))
+        return res
+
+    def add_strategy(self, contingency, action, name=None):
+        """
+        Simulate remedial action `action` (its index in `set_remedial_actions`) after the
+        contingency `contingency` (its index in the order the contingencies were added, the
+        order `run` reports them in, or the name it was given): a "strategy", pypowsybl's
+        operator strategy.
+
+        `run` (or `compute_V`) solves the contingencies, then the strategies, in a second batch
+        on one symbolic analysis: a strategy is its contingency with its action played on top.
+
+        .. warning:: The contingency wins
+
+            An element the contingency trips stays out, whatever the action says of it: an
+            action reconnecting a line the contingency opens, moving a load it trips to another
+            busbar or disconnecting a generator it already took out leaves that element out, and
+            the rest of the action applies. A remedial action does not repair what the
+            contingency tripped. This is also what OpenLoadFlow does.
+
+        With `strategy_warm_start` (the default) a strategy starts from its contingency's
+        solution and, with an algorithm running outer loops, resumes them from where that
+        solve left them, as OpenLoadFlow's security analysis does. With `strategy_condition`
+        ``StrategyCondition.ANY_VIOLATION`` only the strategies of a contingency that converged
+        and left a limit violation are simulated.
+
+        Registering the same (contingency, action) twice changes nothing. `name` is an
+        optional string reported in `OperatorStrategyResult.strategy_name`.
+
+        Examples
+        --------
+
+        .. code-block:: python
+
+            ca = ContingencyAnalysis(env, compute_limit_violations=True)
+            ca.add_multiple_contingencies(3, 5)
+            ca.set_remedial_actions([env.action_space({"set_line_status": [(7, -1)]}),
+                                     env.action_space({"set_bus": {"loads_id": [(2, 2)],
+                                                                   "lines_or_id": [(6, 2)]}})])
+            ca.add_strategy(0, 1)   # after contingency 0 (line 3), action 1
+            ca.add_strategies([0, 1, 1], [0, 0, 1])
+            res = ca.run()
+            for strat in res.operator_strategy_results:
+                strat.contingency_index, strat.action_id, strat.converged, strat.limit_violations
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        key = self._contingency_key_of(contingency)
+        action_id = int(action)
+        if action_id < 0 or action_id >= len(self._remedial_actions):
+            raise RuntimeError(f"Remedial action {action_id} does not exist: {len(self._remedial_actions)} are "
+                               f"registered (see `set_remedial_actions`).")
+        if any(k == key and a == action_id for k, a, _ in self._strategies):
+            return
+        self.computer.add_strategy(action_id, **self._cpp_args_of_key(key))
+        self._strategies.append((key, action_id, name))
+        self.__computed = False
+
+    def add_strategies(self, contingencies, actions):
+        """
+        Several strategies at once: `add_strategy(contingencies[i], actions[i])` for each `i`.
+        Every (contingency, action) pair of a list of contingencies and of actions, for instance:
+
+        .. code-block:: python
+
+            c_idx, a_idx = np.meshgrid(np.arange(n_contingencies), np.arange(n_actions), indexing="ij")
+            ca.add_strategies(c_idx.ravel(), a_idx.ravel())
+        """
+        contingencies = list(contingencies)
+        actions = list(actions)
+        if len(contingencies) != len(actions):
+            raise RuntimeError(f"add_strategies: {len(contingencies)} contingencies for {len(actions)} actions, "
+                               f"give one of each per strategy.")
+        for cont, act in zip(contingencies, actions):
+            self.add_strategy(cont, act)
+
+    def clear_strategies(self):
+        """Forget every strategy (the remedial actions and the contingencies stay)."""
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        self.computer.clear_strategies()
+        self._strategies = []
+        self.__computed = False
+
+    @property
+    def nb_strategies(self):
+        """How many strategies are registered (see `add_strategy`)."""
+        return len(self._strategies)
+
+    @property
+    def strategy_condition(self):
+        """Which strategies are simulated: ``StrategyCondition.ALWAYS`` (the default) or
+        ``StrategyCondition.ANY_VIOLATION`` (those of a contingency that converged and left a
+        limit violation, which needs `compute_limit_violations`), pypowsybl's operator strategy
+        conditions. A string ("always", "any_violation") is accepted as well."""
+        return self.computer.strategy_condition
+
+    @strategy_condition.setter
+    def strategy_condition(self, val):
+        if isinstance(val, type(self).STR_TYPES):
+            names = {"always": StrategyCondition.ALWAYS, "any_violation": StrategyCondition.ANY_VIOLATION}
+            if str(val).lower() not in names:
+                raise ValueError(f"strategy_condition: \"{val}\" is not one of {list(names)}.")
+            val = names[str(val).lower()]
+        if not isinstance(val, StrategyCondition):
+            raise ValueError(f"strategy_condition: expected a StrategyCondition, got a {type(val)}.")
+        self.computer.strategy_condition = val
+        self.__computed = False
+
+    @property
+    def strategy_warm_start(self):
+        """Whether a strategy starts from its contingency's solution and resumes its outer
+        loops from where that solve left them (True, the default), or starts as its
+        contingency did. The same solution either way, reached in fewer iterations warm."""
+        return self.computer.strategy_warm_start
+
+    @strategy_warm_start.setter
+    def strategy_warm_start(self, val):
+        if not isinstance(val, (bool, np.bool_)):
+            raise ValueError("The `strategy_warm_start` attribute must be a boolean.")
+        self.computer.strategy_warm_start = bool(val)
+        self.__computed = False
+
+    def _strategy_rows(self):
+        """internal: per strategy (registration order), its row in the strategies' sweep, -1
+        if it was not simulated"""
+        if not self.__computed:
+            self.compute_V()
+        return np.asarray(self.computer.get_strategy_rows(), dtype=int)
+
+    def get_strategy_flows(self):
+        """
+        The flows after each strategy, one row per strategy in the order `add_strategy`
+        registered them, as `get_flows` gives them for the contingencies: active power flows
+        (MW) and currents (A) at the origin / high voltage side of every powerline then
+        transformer, and the complex voltages. The row of a strategy that was not simulated is
+        NaN.
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        rows = self._strategy_rows()
+        n_branch = type(self._ls_backend).n_line
+        n_bus = self.computer.get_voltages().shape[1]
+        mws = np.full((rows.shape[0], n_branch), np.nan)
+        amps = np.full((rows.shape[0], n_branch), np.nan)
+        vs = np.full((rows.shape[0], n_bus), np.nan, dtype=complex)
+        if self.computer.has_strategy_sweep():
+            sweep = self.computer.get_strategy_sweep()
+            ok = rows >= 0
+            vs[ok] = np.asarray(sweep.get_voltages())[rows[ok]]
+            amps[ok] = 1e3 * np.asarray(sweep.compute_flows())[rows[ok]]
+            mws[ok] = np.asarray(sweep.compute_power_flows())[rows[ok]]
+        return mws, amps, vs
+
+    def get_strategy_sweep(self):
+        """The :class:`lightsim2grid.scenarioSweep.ScenarioSweepCPP` that solved the simulated
+        strategies (one row each, see `get_strategy_rows`), for whatever the results of `run`
+        and `get_strategy_flows` do not give. Raises if no strategy was simulated."""
+        self._strategy_rows()
+        return self.computer.get_strategy_sweep()
+
+    def get_strategy_rows(self):
+        """Per strategy (in the order `add_strategy` registered them), its row in
+        `get_strategy_sweep`, -1 if it was not simulated."""
+        return self._strategy_rows()
+
     def get_flows(self, *args):
         """
         Retrieve the flows after each contingencies has been simulated.
@@ -1274,7 +1547,39 @@ class ContingencyAnalysis(object):
             )
             for id_me, id_cpp in enumerate(orders_)
         ]
-        return SecurityAnalysisResult(pre_contingency_result, post_contingency_results)
+        return SecurityAnalysisResult(pre_contingency_result, post_contingency_results,
+                                      self._operator_strategy_results(with_phys))
+
+    def _operator_strategy_results(self, with_phys):
+        """internal: the strategies' part of `run`"""
+        if not self._strategies:
+            return []
+        rows = np.asarray(self.computer.get_strategy_rows(), dtype=int)
+        reasons = self.computer.get_strategy_skip_reasons()
+        sweep = self.computer.get_strategy_sweep() if self.computer.has_strategy_sweep() else None
+        if sweep is not None:
+            converged = sweep.converged_mask()
+            violations = sweep.get_violations()
+            phys = sweep.get_physical_violations() if with_phys else None
+            unsupported = sweep.get_batch_unsupported_reasons()
+        res = []
+        for k, (key, action_id, name) in enumerate(self._strategies):
+            row = int(rows[k])
+            simulated = row >= 0
+            res.append(OperatorStrategyResult(
+                strategy_index=k,
+                strategy_name=name,
+                contingency_index=self._contingency_order[key],
+                contingency_name=self._contingency_names.get(key),
+                action_id=action_id,
+                simulated=simulated,
+                converged=bool(converged[row]) if simulated else False,
+                limit_violations=list(violations[row]) if simulated else [],
+                physical_violations=list(phys[row]) if (simulated and phys is not None) else [],
+                skip_reason=str(reasons[k]),
+                batch_unsupported_reason=(str(unsupported[row]) if simulated and row < len(unsupported) else ""),
+            ))
+        return res
 
     def _change_algorithm_family(self, want_dc: bool):
         """internal: switch to a default AC / DC algorithm, but only if the current one is not

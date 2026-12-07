@@ -234,6 +234,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] ``ScenarioSweep``: an element both in a row's ``set_contingency_*`` mask and in its
   ``set_topo_actions`` action stays out, the rest of the action applies ("the contingency wins").
   Such a row used to be refused.
+- [ADDED] ``ContingencyAnalysis``: post-contingency remedial actions ("strategies", pypowsybl's operator
+  strategies): ``set_remedial_actions``, ``add_strategy``, ``strategy_condition``; results in
+  ``run().operator_strategy_results`` and ``get_strategy_flows``. One extra batch, warm started.
+- [ADDED] ``ScenarioSweepCPP.set_row_seeds``: per-row starting voltages and outer-loop resume point.
 
 
 [1.3.2] 2026-12-03
