@@ -1,0 +1,255 @@
+# What the outer loops did, published per element
+
+**Design note, not documentation. The list below is decided; none of it is implemented
+yet.** It is not part of the built documentation (`docs/*.rst`): the user-facing description
+is one of the deliverables (see "Order of work").
+
+Companion notes: `outer_loops_fixed_sparsity.md` (how the outer loops run, "Publishing the
+results" and "Resuming the Newton" in particular) and `slack_handling_refactor.md`, whose
+vocabulary the slack status below follows and whose out-of-scope list this note partly
+answers ("at_min / at_max: the units parked at a limit").
+
+## Why
+
+After an `NROuter_*` solve, part of what the loops decided reaches the results and part does
+not:
+
+- published: the moved active targets (in `res_p_mw`), the reactive output of a unit held at
+  a limit (in `res_q_mvar`), the tap positions and section counts (`res_ratio_tap_position`,
+  `res_phase_tap_position`, `res_section_count`);
+- not published: that a unit stopped regulating and at which limit, that a standby SVC was
+  switched on and at which set-point, that a unit sharing the slack was parked at a bound, the
+  regime of an hvdc line in AC emulation (applied to the flows inside `compute_results`, then
+  dropped), the reactive limits a generator with a capability curve was held to.
+
+What is not published can only be read off `OuterLoopStats::decisions` (a trace, meant for
+diagnostics) or guessed by comparing results with limits. A third party that wants everything
+a powerflow produced has no field to read. The same state is held in four other places, each
+in its own form: the loops' own members, `OuterResumePoint` (clones of the loops), the
+`get_outer_*` hooks of `BaseAlgo`, and `OuterRowResult` for the batches -- which has no
+voltage-control state at all.
+
+The goal: every element a loop can act on carries, next to its input, a result field saying
+where the solve left it. Status fields, not booleans: a boolean "regulates" loses the limit a
+unit is held at, which is what a reader -- and a resumed solve -- needs.
+
+## What each loop leaves behind
+
+At the end of a converged solve, read in the loops' code:
+
+| loop | writes during the solve | still in place at the end | published today |
+|---|---|---|---|
+| DistributedSlack | the target P of generators and storage units (`move_*_target_p`), and with it the target Q of a non-regulating generator (its limits at the new P); the Newton's sharing weights (a unit parked at a bound gets 0) | the targets; which units sit at a bound | the targets, in `res_p_mw` / `res_q_mvar`; the bounds: no |
+| ReactiveLimits | a bus switched PQ with its units' Q at a limit (`set_pq`, `Sbus`), or a group controller held at its limit (`VoltageControllerHold`); in robust mode, held at its target Q instead. Generators, storage units, VSC stations, SVCs | yes | the Q only |
+| VoltageMonitoring | a standby SVC switched on (`StandbySvcControl::switch_on`) at its low or high standby set-point | yes | no |
+| HvdcAcEmulationLimits | the regime of a line in AC emulation (`HvdcRegimeControl`) | yes | no |
+| PhaseControl | the shift's control on, then off; the phase tap moved | the tap | yes |
+| TransformerVoltageControl | the ratio control on, then off; the ratio tap moved; the generators of the regulated buses frozen while it controls | the tap -- the generators are released when it completes (`_release_generators`) | yes |
+| ShuntVoltageControl | the control on, then off; sections switched | the sections | yes |
+
+`reset_vm` / `lift_vm` only choose where the next solve starts its voltages: no state.
+
+## The new result fields
+
+| element | input (exists) | new result field |
+|---|---|---|
+| generator | `voltage_regulator_on` | `res_voltage_control_status` |
+| | `can_participate_slack`, `slack_weight` | `res_slack_status` |
+| | `min_q_mvar`, `max_q_mvar`, capability curve | `res_min_q_mvar`, `res_max_q_mvar` |
+| storage unit | `voltage_regulator_on` | `res_voltage_control_status` |
+| | `can_participate_slack`, `slack_weight` | `res_slack_status` |
+| VSC converter station (each side of a line, on `ConverterStationInfo`) | `voltage_regulator_on` | `res_voltage_control_status` |
+| SVC | `regulation_mode` | `res_voltage_control_status` |
+| | `standby`, its thresholds and set-points | `res_standby_status` |
+| | `b_min`, `b_max` | `res_min_q_mvar`, `res_max_q_mvar` |
+| hvdc line | `status_droop` | `res_status_droop` |
+| transformer | `ratio_tap_position`, `phase_tap_position` | none: `res_ratio_tap_position`, `res_phase_tap_position` exist |
+| shunt | `section_count` | none: `res_section_count` exists |
+| load, static generator, line | -- | none: no loop acts on them |
+
+Thirteen stored vectors (a station counts once per side) and three enum types, each shared by
+the elements that carry it. Results are not serialized (as `res_p_mw` is not): no binary
+format change, no `GridDelta` change. Each field gets a vector getter next to the `Info`
+field, as `res_p_mw` has: reading every element's `Info` from Python is too slow for a whole
+grid.
+
+### `VoltageControlStatus`
+
+| value | meaning |
+|---|---|
+| `NOT_REGULATING` | the solve held no voltage with it: its input does not regulate, the voltage-control plan left it out, or it is disconnected |
+| `REGULATING` | it held its (local or remote) voltage at the end of the solve |
+| `AT_MIN_Q` | held at its lower reactive limit instead (ReactiveLimits) |
+| `AT_MAX_Q` | held at its upper reactive limit |
+| `AT_TARGET_Q` | held at its target Q by the robust mode, not at a limit |
+
+Read off the solve, not off the input: `REGULATING` means the solve did hold a voltage with
+it. ReactiveLimits decides per bus: every unit of a bus frozen through the PV path reads the
+same status; the controllers of a remote group are held one by one, and each reads its own.
+An SVC idle in standby is `NOT_REGULATING`; switched on, it is `REGULATING` or held at a limit
+like any other unit. Without outer loops, `REGULATING` / `NOT_REGULATING` as the solve's
+labelling has it.
+
+### `SlackStatus`
+
+| value | meaning |
+|---|---|
+| `NO_SHARE` | took no share of the imbalance: not able to join, a weight of 0, disconnected, or left out by the loop |
+| `SHARING` | took its share |
+| `AT_LOWER_BOUND` | parked at its lower bound by DistributedSlack |
+| `AT_UPPER_BOUND` | parked at its upper bound |
+
+The bound is the one the loop computes (`DistributedSlackLoop::_bound`): for a unit producing
+at the start, `max(min_p, 0)`, for one consuming, `min(max_p, 0)`. A bound at 0 is not a
+status of its own: which bound it was is read by comparing the unit's P with 0, and a separate
+value would put "at min or at 0" tests everywhere the status is read.
+
+Filled after every solve, whatever the algorithm, so that a third party reads one field: with
+`NR_*` and with the DC, `SHARING` for the units the solve shared the imbalance on (by their
+weights); with `NRSing_*`, for the units that take the slack bus' residual; with `NROuter_*`,
+for DistributedSlack's units not at a bound. The names follow `slack_handling_refactor.md`
+(no "participant"): once loads and static generators can join the slack, they get the field
+too.
+
+### `StandbyStatus` (SVC)
+
+| value | meaning |
+|---|---|
+| `NO_STANDBY` | no standby automaton (`standby` off) |
+| `IDLE` | in standby, not switched on (always, without the VoltageMonitoring loop) |
+| `ON_AT_LOW_SETPOINT` | switched on below its low threshold, regulating at `standby_low_target_vm_pu` |
+| `ON_AT_HIGH_SETPOINT` | switched on above its high threshold, at `standby_high_target_vm_pu` |
+
+Independent of `res_voltage_control_status`: a monitor switched on can then be frozen at a
+limit by ReactiveLimits, which the two fields together say.
+
+### Reactive limits in force
+
+`res_min_q_mvar` / `res_max_q_mvar`, MVar, the limits the solve held the unit to, filled
+after every AC solve (the outer loops' own reading and the physical checks' then agree):
+
+- a generator: its capability curve at its target P in force -- the target DistributedSlack
+  moved it to, its input `target_p_mw` otherwise (`gen_limits_at_outer_target`) -- and its
+  fixed `min_q_mvar` / `max_q_mvar` without a curve. Stored rather than derived: the moved
+  target is not a published field (`res_p_mw` adds the reference bus' residual to it for the
+  units there);
+- an SVC: `b_min` / `b_max` times the square of its own bus' solved voltage, as ReactiveLimits
+  reads them.
+
+Storage units and converter stations have fixed limits: nothing to add. A converter station
+with a capability curve would need them (its P in AC emulation comes out of the solve), if
+such curves are ever modelled.
+
+### `res_status_droop`
+
+The regime the solve left the line in, with the input's encoding: 0 linear (AC emulation),
++1 saturated at `pmax_1to2_mw`, -1 saturated at `pmax_2to1_mw`. Without the loop, the input's.
+
+## Derived, not stored
+
+| quantity | from |
+|---|---|
+| a boolean "regulates" | `res_voltage_control_status == REGULATING` |
+| an SVC's regulation mode after the solve | `res_standby_status` and `res_voltage_control_status` |
+| the set-point a switched-on SVC regulates at | `res_standby_status` and `standby_low/high_target_vm_pu` |
+| the P bound a parked unit sits at | `res_slack_status` and the rule above |
+| which limit a unit is held at | `res_voltage_control_status` |
+
+Python properties where the `Info` holds every input, grid getters computing the vector on
+demand otherwise. Nothing of it is stored.
+
+## Considered and left out
+
+- **The target P after DistributedSlack as a field.** Not a quantity of its own: `res_p_mw`
+  is that target plus the unit's share of its bus' residual, non-zero only at the reference
+  bus after an `NROuter_*` solve. The algorithm keeps the moved targets (`get_outer_target_p`)
+  for a resumed solve; publishing them is a getter, not a field.
+- **A per-unit "slack part" of `res_p_mw`.** The residual is a bus quantity; split over units
+  it is only one term of `res_p_mw`. A per-bus residual vector is a separate, optional output.
+- **"Parked at 0" values in `SlackStatus`.** See above.
+- **Status fields for taps and shunts** (at the lowest / highest tap, within the deadband).
+  Derivable from the result positions, the ranges and the solved voltages: getters if wanted.
+- **`res_ratio` / `res_shift_rad`.** The result taps and the tap tables give them: getters.
+
+## Rules
+
+- **When filled.** By `compute_results`, for every solve that publishes results; cleared with
+  the other results (`has_res`). Disconnected elements read `NOT_REGULATING`, `NO_SHARE`,
+  their standby status as `IDLE` or `NO_STANDBY`, NaN limits.
+- **DC.** `res_slack_status` from the DC's own sharing; the limits NaN. The voltage-control
+  status is open point 4.
+- **Where the state comes from.** One `BaseAlgo` hook returning the outer loops' end state,
+  which replaces `get_outer_hvdc_status`, `get_outer_phase_tap`, `get_outer_ratio_tap`,
+  `get_outer_shunt_sections` and `get_outer_target_p`. A change to `BaseAlgo`'s virtual
+  methods: the example plugins, `docs/solver_plugin.rst` and a `[BREAKING] (C++ / plugins)`
+  entry in the same pull request (see CLAUDE.md).
+- **Batches.** `OuterRowResult` carries the three statuses and the regime, listed -- as its
+  other fields -- only where they differ from what the row's input alone gives
+  (`REGULATING` / `NOT_REGULATING`, `SHARING` / `NO_SHARE`, `IDLE`, the input's regime).
+- **Cache flags.** None: these are results, no setter is added.
+
+## Resuming from them
+
+A loop's resumed state is exactly this list, plus the tap positions and section counts
+already published and the moved targets the algorithm keeps: ReactiveLimits re-freezes its
+units at the limit the status names (at the limit for the new P), VoltageMonitoring switches
+its SVCs back on, HvdcAcEmulationLimits restores its regimes, DistributedSlack parks the same
+units. `OuterResumePoint` becomes plain element-keyed data instead of clones of the loops, so
+it no longer depends on the solver bus labelling, and can be copied and saved.
+
+The pair "input regulates, status `AT_*_Q`" tells a unit a loop froze -- which may be released
+-- from one the user set to not regulate, which is never released: no separate initial-state
+input is needed.
+
+A unit's `res_*` read back as the start of a solve is the next step of this design, not part of
+it (see "Order of work").
+
+## Order of work
+
+1. **Publish.** The three enums and their bindings; the thirteen vectors, their `Info` fields
+   and getters; the `BaseAlgo` hook (with its plugin obligations); `compute_results` filling
+   them for every algorithm; `OuterRowResult`. The user page (`docs/outer_loops.rst`: "what
+   the loops leave behind") and the changelog.
+2. **Resume from the state.** Each loop's resume reads the element-keyed state instead of its
+   own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops` and the
+   per-loop re-keying by grid bus go. Checked against the resume tests already there
+   (`test_outer_resume_point`, `test_backend_outer_loops_persistence`, `test_outer_batch`),
+   which must pass unchanged.
+
+## Cost estimate
+
+Diff lines (added + removed), estimated by reading the code, not by writing it: plus or minus
+half.
+
+| | C++ (core, bindings) | Python (package) | Tests | Docs + changelog | total |
+|---|---|---|---|---|---|
+| step 1 | 800-1300 | 80-150 | 600-1000 | 150-250 | 1600-2700 |
+| step 2 | 500-800 | -- | 200-400 | ~50 | 750-1250 |
+| **total** | **1300-2100** | **80-150** | **800-1400** | **200-300** | **2350-3950** |
+
+What the numbers rest on:
+
+- **A result field** costs storage, an `Info` field, a binding, a docstring and the getter:
+  about 20 to 30 lines, for thirteen vectors. The enums and their bindings, a few tens each.
+- **The hook** replaces five forwarding methods through `BaseAlgo`, `AlgorithmSelector`,
+  `OuterLoopAlgo`, `NROuterInner`, `LSGrid` and the two batch bases.
+- **Filling for every algorithm**: the slack status and the labelling's voltage status
+  without loops, the limits read at the target P: the part of `compute_results` that is new.
+- **Step 2** removes about as much as it adds: the clones, `_take_loops`,
+  `_apply_carried_positions` and the `carried_*` members of `OuterLoopAlgo`, ReactiveLimits'
+  carried state by grid bus, DistributedSlack's `parked_units` hand-off; the loops then keep
+  less state of their own where the controls already hold it (VoltageMonitoring's switched-on
+  SVCs, HvdcAcEmulationLimits' regimes).
+- **Tests**: per loop, the status it leaves on a case that triggers it; the statuses after
+  each algorithm family without loops; the limits read on a curve; the batches' sparse lists.
+
+## Open points
+
+1. **Batches and the limits.** `res_min_q_mvar` / `res_max_q_mvar` per row would be dense in
+   the generators: a getter reading a row's curve at its P, or nothing?
+2. **`DistributedSlackLoop::parked_units`** is read by an external batch solver
+   (gpusim2grid's outer loops): kept as is, or that consumer moved to the new state with step 2?
+3. **`OuterResumePoint` in the Python API** (`lightsim2grid.algorithm`): kept under its name as
+   plain data, or renamed with step 2 (a `[BREAKING]` entry)?
+4. **The voltage-control status after a DC solve**, which solves no voltage: every unit
+   `NOT_REGULATING`, or `REGULATING` for the units whose input regulates?
