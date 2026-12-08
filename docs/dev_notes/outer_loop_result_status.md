@@ -223,18 +223,25 @@ half.
 
 | | C++ (core, bindings) | Python (package) | Tests | Docs + changelog | total |
 |---|---|---|---|---|---|
-| step 1 | 800-1300 | 80-150 | 600-1000 | 150-250 | 1600-2700 |
+| step 1 | 950-1650 | 50-150 | 600-1000 | 150-250 | 1750-3050 |
 | step 2 | 500-800 | -- | 200-400 | ~50 | 750-1250 |
-| **total** | **1300-2100** | **80-150** | **800-1400** | **200-300** | **2350-3950** |
+| **total** | **1450-2450** | **50-150** | **800-1400** | **200-300** | **2500-4300** |
 
 What the numbers rest on:
 
 - **A result field** costs storage, an `Info` field, a binding, a docstring and the getter:
-  about 20 to 30 lines, for thirteen vectors. The enums and their bindings, a few tens each.
+  about 20 to 30 lines, for thirteen vectors (~260-390). The three enums and their bindings:
+  ~60-120.
 - **The hook** replaces five forwarding methods through `BaseAlgo`, `AlgorithmSelector`,
-  `OuterLoopAlgo`, `NROuterInner`, `LSGrid` and the two batch bases.
-- **Filling for every algorithm**: the slack status and the labelling's voltage status
-  without loops, the limits read at the target P: the part of `compute_results` that is new.
+  `OuterLoopAlgo`, `NROuterInner`, `LSGrid` and the two batch bases: ~150-250.
+- **The loops reporting their end state**: ReactiveLimits per bus projected onto its units,
+  DistributedSlack's bounds, VoltageMonitoring's set-points; the hvdc regimes are there
+  already: ~150-250.
+- **Filling for every algorithm**: the voltage status from the solve's labelling and
+  controller list, the slack status per algorithm family, the limits read at the target P:
+  the part of `compute_results` that is new, ~230-430.
+- **Batches**: `OuterRowResult`, its binding and the batch wrappers: ~100-200 C++, the Python
+  side in the Python column.
 - **Step 2** removes about as much as it adds: the clones, `_take_loops`,
   `_apply_carried_positions` and the `carried_*` members of `OuterLoopAlgo`, ReactiveLimits'
   carried state by grid bus, DistributedSlack's `parked_units` hand-off; the loops then keep
