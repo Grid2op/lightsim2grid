@@ -232,6 +232,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.3] 20xx-xx-xx
 --------------------
+- [FIXED] with ``set_synch_status_both_side(False)``, a branch opened at both ends then closed at
+  one stayed globally disconnected, out of the solver. A branch is now on while one end is (#337).
 
 
 [1.3.2] 2026-12-03

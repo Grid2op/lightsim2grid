@@ -274,7 +274,7 @@ class TwoSidesContainer : public GenericContainer
          * happens, and nothing follows, when the end is already in that state.
          *
          * `alone`: the other end stays as it is, whatever `synch_status_both_side_` says (the
-         * global status still follows the two ends once they agree). This is the one
+         * global status still follows the two ends: on while one of them is). This is the one
          * implementation behind both families of per-end setters, xxx_side_N and
          * xxx_side_N_alone.
          */
@@ -475,7 +475,7 @@ class TwoSidesContainer : public GenericContainer
             _set_one_side(el_id, false, true, false, solver_control, substation);
         }
         // the same four, the end ALONE: the other end stays as it is even with
-        // synch_status_both_side, and the global status follows the two ends once they agree
+        // synch_status_both_side, and the global status follows the two ends (on while one is)
         // (as the setters above do when the flag is off). For a caller that means one end and
         // nothing else, on a grid whose flag it does not own: a one-end contingency.
         void deactivate_side_1_alone(int el_id, DualAlgoControl & solver_control,
@@ -662,10 +662,14 @@ class TwoSidesContainer : public GenericContainer
             }
             if(ignore_status_global_) status_global_[el_id] = true;  // always true in this case
             else{
-                if(side_modified.get_status(el_id) == side_to_update.get_status(el_id)){
-                    res = res || (status_global_[el_id] != side_modified.get_status(el_id));
-                    status_global_[el_id] = side_modified.get_status(el_id);
-                }
+                // on as long as one end is (a half-open branch), off once both are: a function
+                // of the two ends alone, never of the order they were switched in. Updating it
+                // only when the ends agreed kept the previous value for a half-open branch, so
+                // opening both ends then closing one left the branch out of the solver, while
+                // opening that one end alone kept it in (issue #337).
+                const bool new_global = side_modified.get_status(el_id) || side_to_update.get_status(el_id);
+                res = res || (status_global_[el_id] != new_global);
+                status_global_[el_id] = new_global;
             }
             return res;
         }

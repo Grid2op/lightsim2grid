@@ -93,8 +93,8 @@ class BaseDiscoOneSide:
     def test_side_setters_as_topo(self):
         """The per-end setters (deactivate_powerline_side1, reactivate_trafo_side2...) give the
         statuses a topology update of that end gives, under each line-status flag combination
-        (the other end follows with synch_status_both_side, the global status follows the ends
-        when they agree). They used to change the end alone: the other end never followed, and
+        (the other end follows with synch_status_both_side, the global status is on while one
+        end is). They used to change the end alone: the other end never followed, and
         opening both ends one after the other left the branch globally connected."""
         for getter, setter in (("get_lines", "powerline"), ("get_trafos", "trafo")):
             for steps in ([(1, -1)], [(2, -1)], [(1, -1), (2, -1)], [(1, -1), (2, -1), (1, 1)],
@@ -904,3 +904,64 @@ class TestImportHalfOpen(unittest.TestCase):
 
 # TODO trafo with alpha (phase shift)
 # TODO FDPF powerflow too
+
+
+class TestHalfOpenPathIndependence(unittest.TestCase):
+    """issue #337: a branch left half-open by the per-end setters had a global status that
+    depended on how the ends got there. Opening side 2 of a closed branch kept it globally
+    connected, but opening both ends and closing side 1 again left it globally disconnected:
+    the global status only followed the ends when they agreed, so it kept whatever value it
+    had before. The solver then dropped the branch, and the charging of its energised end.
+
+    Checks, with ``synch_status_both_side`` off, that every path to the same pair of end
+    statuses gives the same flags (globally connected, as one end is) and the same load
+    flow, for a line and a transformer."""
+
+    # a path is a list of steps: (1 or 2, True / False) closes / opens one end, and
+    # ("whole", False) opens the whole branch
+    PATHS = {
+        (True, False): ([(2, False)],
+                        [(2, False), (1, False), (1, True)],
+                        [(1, False), (2, False), (1, True)],
+                        [("whole", False), (1, True)]),
+        (False, True): ([(1, False)],
+                        [(1, False), (2, False), (2, True)],
+                        [(2, False), (1, False), (2, True)],
+                        [("whole", False), (2, True)]),
+    }
+
+    @staticmethod
+    def _grid():
+        grid = init_from_pypowsybl(pp_network.create_ieee14())
+        grid.set_synch_status_both_side(False)
+        return grid
+
+    @staticmethod
+    def _apply(grid, setter, steps):
+        for side, on in steps:
+            if side == "whole":
+                getattr(grid, f"deactivate_{setter}")(0)
+                continue
+            action = "reactivate" if on else "deactivate"
+            getattr(grid, f"{action}_{setter}_side{side}")(0)
+
+    def test_same_ends_same_state(self):
+        for getter, setter in (("get_lines", "powerline"), ("get_trafos", "trafo")):
+            for ends, paths in self.PATHS.items():
+                ref_V, ref_res = None, None
+                for steps in paths:
+                    with self.subTest(element=setter, ends=ends, steps=steps):
+                        grid = self._grid()
+                        self._apply(grid, setter, steps)
+                        el = getattr(grid, getter)()[0]
+                        self.assertEqual((el.connected1, el.connected2), ends)
+                        self.assertTrue(el.connected_global)
+                        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 20, 1e-8)
+                        self.assertGreater(V.shape[0], 0)
+                        el = getattr(grid, getter)()[0]
+                        res = np.array([el.res_p1_mw, el.res_q1_mvar, el.res_p2_mw, el.res_q2_mvar])
+                        if ref_V is None:
+                            ref_V, ref_res = V, res
+                            continue
+                        np.testing.assert_allclose(V, ref_V, rtol=0., atol=1e-8)
+                        np.testing.assert_allclose(res, ref_res, rtol=0., atol=1e-6)
