@@ -252,6 +252,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   for started from the caller's ``Vinit``, not from the "n" solve.
 - [FIXED] ``ContingencyAnalysis`` strategies with a distributed slack: a warm start could turn the
   strategy's voltages by a constant angle, the seed measured from another reference bus than the batch's.
+- [FIXED] ``ContingencyAnalysis.add_strategy`` / ``add_strategies``: registering n strategies took a time
+  growing as n^2 (each new one compared with every registered one, in Python and in C++).
 
 
 [1.3.2] 2026-12-03

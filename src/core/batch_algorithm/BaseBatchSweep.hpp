@@ -370,6 +370,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_seed_of_.clear();
             _remedial_actions_.clear();
             _strategies_.clear();
+            _strategy_actions_.clear();
             _strategy_rows_.clear();
             _strategy_skip_reasons_.clear();
             _strategy_sweep_.reset();
@@ -1128,15 +1129,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 clear_batch_inputs();
                 ybus_policy_.li_defaults.insert(cont);
             }
-            const std::pair<ContingencyElements, int> strategy(cont, action_id);
-            if(std::find(_strategies_.begin(), _strategies_.end(), strategy) != _strategies_.end()) return;
-            _strategies_.push_back(strategy);
+            if(!_strategy_actions_[cont].insert(action_id).second) return;  // registered already
+            _strategies_.push_back(std::make_pair(cont, action_id));
             clear_batch_outputs();
         }
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
         void clear_strategies(){
             _strategies_.clear();
+            _strategy_actions_.clear();
             clear_batch_outputs();
         }
         template<class Y = YbusPolicy, class S = SbusPolicy,
@@ -1157,14 +1158,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
         std::vector<int> get_strategy_contingency_rows() const {
-            std::vector<int> res;
-            res.reserve(_strategies_.size());
-            for(const auto & strategy : _strategies_){
-                const auto it = ybus_policy_.li_defaults.find(strategy.first);
-                res.push_back(it == ybus_policy_.li_defaults.end() ? -1
-                              : static_cast<int>(std::distance(ybus_policy_.li_defaults.begin(), it)));
-            }
-            return res;
+            return _strategy_contingency_rows();
         }
 
         // which strategies are simulated (see StrategyCondition)
@@ -3298,11 +3292,28 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(!_strategy_warm_start_ || !_algo.supports_outer_loops()) return;
             _keep_row_resume_.assign(nb_steps, 0);
             _row_resume_points_.assign(nb_steps, nullptr);
-            for(const auto & strategy : _strategies_){
-                const auto it = ybus_policy_.li_defaults.find(strategy.first);
-                if(it == ybus_policy_.li_defaults.end()) continue;
-                _keep_row_resume_[static_cast<size_t>(std::distance(ybus_policy_.li_defaults.begin(), it))] = 1;
+            for(int row : _strategy_contingency_rows()){
+                if(row >= 0) _keep_row_resume_[static_cast<size_t>(row)] = 1;
             }
+        }
+
+        // per strategy (in the order they were added), the row of its contingency in this
+        // batch (as my_contingencies orders them), -1 for one no longer registered: the rows
+        // numbered in one walk over the contingencies, not one walk per strategy
+        template<class Y = YbusPolicy, class S = SbusPolicy,
+                 typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
+        std::vector<int> _strategy_contingency_rows() const {
+            const auto & conts = ybus_policy_.li_defaults;
+            std::map<const ContingencyElements *, int> row_of;  // a set's elements do not move
+            int row = 0;
+            for(const ContingencyElements & cont : conts) row_of.emplace(&cont, row++);
+            std::vector<int> res;
+            res.reserve(_strategies_.size());
+            for(const auto & strategy : _strategies_){
+                const auto it = conts.find(strategy.first);
+                res.push_back(it == conts.end() ? -1 : row_of.find(&*it)->second);
+            }
+            return res;
         }
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<!(Y::supports_contingency && !S::supports_vary), int>::type = 0>
@@ -3336,14 +3347,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // which strategies run, and the contingency row of each
             std::vector<size_t> run;
             std::vector<size_t> cont_row_of_run;
+            const std::vector<int> cont_rows = _strategy_contingency_rows();
             for(size_t k = 0; k < _strategies_.size(); ++k){
                 const ContingencyElements & cont = _strategies_[k].first;
-                const auto it = ybus_policy_.li_defaults.find(cont);
-                if(it == ybus_policy_.li_defaults.end()){
+                if(cont_rows[k] < 0){
                     _strategy_skip_reasons_[k] = "its contingency is no longer registered";
                     continue;
                 }
-                const size_t row = static_cast<size_t>(std::distance(ybus_policy_.li_defaults.begin(), it));
+                const size_t row = static_cast<size_t>(cont_rows[k]);
                 if(!cont.branches_side1.empty() || !cont.branches_side2.empty()){
                     _strategy_skip_reasons_[k] = "its contingency opens a branch at one end only, which a "
                                                  "strategy does not support yet";
@@ -7146,6 +7157,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // action) pairs, in the order they were added
         std::vector<TopoAction> _remedial_actions_;
         std::vector<std::pair<ContingencyElements, int> > _strategies_;
+        // the same pairs, per contingency its actions: what add_strategy checks a new one
+        // against, in a lookup rather than a scan of _strategies_ (one contingency copy each)
+        std::map<ContingencyElements, std::set<int> > _strategy_actions_;
         StrategyCondition _strategy_condition_ = StrategyCondition::ALWAYS;
         bool _strategy_warm_start_ = true;
         // results of the last compute(): per strategy, its row in _strategy_sweep_ (-1: not

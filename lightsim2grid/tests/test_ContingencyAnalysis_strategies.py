@@ -22,8 +22,10 @@ Covered with a plain Newton-Raphson and with an algorithm running outer loops.
 """
 
 import copy
+import itertools
 import os
 import sys
+import time
 import unittest
 import warnings
 
@@ -780,6 +782,44 @@ class TestStrategiesPython(_Case14Sandbox):
         res = ca.run()
         self.assertEqual([s.action_id for s in res.operator_strategy_results], [0, 2])
         self.assertTrue(all(s.simulated and s.converged for s in res.operator_strategy_results))
+
+    def test_registering_strategies_scales_linearly(self):
+        """PR #334: registering a strategy compared it with every strategy already registered,
+        in Python and again in C++, so registering n strategies took a time growing as n^2 --
+        minutes for the every-contingency x every-action grid add_strategies' docstring shows.
+        4x more strategies must take about 4x longer, not about 16x: the ratio is checked
+        against twice the linear one, on the fastest of three runs."""
+        conts = list(itertools.combinations(range(self.n_line), 2))
+
+        def python_side(nb_act):
+            ca = ContingencyAnalysis(self.env)
+            for cont in conts:
+                ca.add_contingency(lines=list(cont))
+            ca.set_remedial_actions([_line_topo(a % self.n_line) for a in range(nb_act)])
+            c_idx, a_idx = np.meshgrid(np.arange(len(conts)), np.arange(nb_act), indexing="ij")
+            beg = time.perf_counter()
+            ca.add_strategies(c_idx.ravel(), a_idx.ravel())
+            res = time.perf_counter() - beg
+            self.assertEqual(ca.nb_strategies, len(conts) * nb_act)
+            return res
+
+        def cpp_side(nb_act):
+            ca = ContingencyAnalysisCPP(self.grid)
+            ca.set_remedial_actions([_line_topo(a % self.n_line) for a in range(nb_act)])
+            args = [list(cont) for cont in conts]
+            beg = time.perf_counter()
+            for cont in args:
+                for a in range(nb_act):
+                    ca.add_strategy(a, branch_ids=cont)
+            res = time.perf_counter() - beg
+            self.assertEqual(ca.nb_strategies(), len(conts) * nb_act)
+            return res
+
+        for name, register, nb_act in (("python", python_side, 20), ("c++", cpp_side, 40)):
+            with self.subTest(name):
+                small = min(register(nb_act) for _ in range(3))
+                big = min(register(4 * nb_act) for _ in range(3))
+                self.assertLess(big / small, 8., f"{name}: {small:.4f}s, then {big:.4f}s for 4x more strategies")
 
     def test_condition_as_string(self):
         ca = self._ca()

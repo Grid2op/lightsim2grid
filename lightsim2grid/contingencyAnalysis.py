@@ -251,6 +251,7 @@ class ContingencyAnalysis(object):
         self._contingency_names = {}  # key: contingency (as tuple), value: user-supplied name (or None)
         self._remedial_actions = []  # what set_remedial_actions was given, see there
         self._strategies = []  # (contingency key, action id, name), in the order add_strategy registered them
+        self._strategy_keys = set()  # the (contingency key, action id) of each: add_strategy's duplicate check
         self.__computed = False
         self._vs = None
         self._ampss = None
@@ -852,6 +853,7 @@ class ContingencyAnalysis(object):
             self._contingency_names = {}
             self._remedial_actions = []
             self._strategies = []
+            self._strategy_keys = set()
         else:
             self.computer.clear_results_only()
 
@@ -1274,10 +1276,11 @@ class ContingencyAnalysis(object):
         if action_id < 0 or action_id >= len(self._remedial_actions):
             raise RuntimeError(f"Remedial action {action_id} does not exist: {len(self._remedial_actions)} are "
                                f"registered (see `set_remedial_actions`).")
-        if any(k == key and a == action_id for k, a, _ in self._strategies):
+        if (key, action_id) in self._strategy_keys:
             return
         self.computer.add_strategy(action_id, **self._cpp_args_of_key(key))
         self._strategies.append((key, action_id, name))
+        self._strategy_keys.add((key, action_id))
         self.__computed = False
 
     def add_strategies(self, contingencies, actions):
@@ -1304,6 +1307,7 @@ class ContingencyAnalysis(object):
             raise RuntimeError("This is closed, you cannot use it.")
         self.computer.clear_strategies()
         self._strategies = []
+        self._strategy_keys = set()
         self.__computed = False
 
     @property
