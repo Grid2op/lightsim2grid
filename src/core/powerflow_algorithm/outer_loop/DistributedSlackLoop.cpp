@@ -423,7 +423,11 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
         }
     }
     const real_type residue = units_.empty() ? remaining : report.not_distributed_mw;
-    if (params_.fail_on_residue && std::abs(residue) > params_.p_residue_eps_mw) {
+    // a failure only where OpenLoadFlow shares at all: the mismatch its slack bus would hold
+    // (what is to be shared from the initial targets) above the threshold. Below it, what the
+    // units cannot take stays on the reference bus, as around a single-slack Newton
+    if (params_.fail_on_residue && std::abs(remaining) > params_.slack_bus_p_max_mismatch_mw &&
+        std::abs(residue) > params_.p_residue_eps_mw) {
         ctx.record("FAIL_RESIDUE", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
                    residue, params_.p_residue_eps_mw);
         return OuterLoopStatus::FAILED;

@@ -364,6 +364,29 @@ class TestDistributedSlack(unittest.TestCase):
                         self.assertEqual(stats.failed_loop, "DistributedSlack")
                         self.assertEqual(stats.nb_outer_iterations, 0)
 
+    def test_residue_below_the_threshold_is_no_failure(self):
+        """Every unit at its max_p, more load than their targets: what they cannot take is a
+        failure (fail_on_residue) only above slack_bus_p_max_mismatch_mw, as OpenLoadFlow does not
+        share a mismatch below it. Around the distributed-slack Newton the check failed whatever
+        the threshold."""
+        from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
+        net = self._net()
+        net.update_loads(id="B3-L", p0=150.)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pypowsybl(net, olf_rules=True, gen_slack_id="B1-G")
+        gens = grid.get_generators()
+        grid.set_gen_p_limits(np.array([gen.min_p_mw for gen in gens]), np.array([gen.target_p_mw for gen in gens]))
+        for algo in (OUTER, DIST):
+            for threshold, expected in ((1e6, OuterLoopStatus.STABLE), (1., OuterLoopStatus.FAILED)):
+                with self.subTest(algo=algo, threshold=threshold):
+                    grid.change_algorithm(algo)
+                    grid.clear_outer_loops()
+                    grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=threshold, fail_on_residue=True))
+                    V = _solve(grid)
+                    self.assertEqual(grid.get_algo().get_outer_loop_stats().status, expected)
+                    self.assertEqual(V.shape[0] > 0, expected == OuterLoopStatus.STABLE)
+
     def test_changed_target_shared_as_a_loaded_one(self):
         """A unit's target changed on the grid (change_p_gen, what the grid2op backend does every
         step) is shared like the same target loaded from the network: the unit, flagged "can

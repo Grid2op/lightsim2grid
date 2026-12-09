@@ -232,6 +232,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.3] 20xx-xx-xx
 --------------------
+- [FIXED] ``NROuterDist_*``: the ``DistributedSlack`` loop failed on what the units could not take
+  even below ``slack_bus_p_max_mismatch_mw``; as around ``NROuter_*``, it now stays on the slack bus.
 
 
 [1.3.2] 2026-12-03
