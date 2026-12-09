@@ -1199,7 +1199,9 @@ void bind_batch(py::module_& m) {
              "index in `seeds` (BatchRowSeed) of row i's, -1 for none; several rows may share "
              "one. A seed gives starting voltages on the grid's buses and, for an algorithm "
              "running outer loops, the state they resume from (as LSGrid.set_outer_resume_point "
-             "does for a single solve). It changes where a row starts, not what it solves. "
+             "does for a single solve). It changes where a row starts, not what it solves: the "
+             "voltages are turned so that the batch's reference bus starts at the angle the "
+             "batch's own seed gives it, the angles of every row measured alike. "
              "Locks / checks the number of simulations; replaces an earlier call.")
         .def("get_row_seeds", &ScenarioSweep::get_row_seeds<>,
              "The seed of each row, as set_row_seeds took it (-1: none).")

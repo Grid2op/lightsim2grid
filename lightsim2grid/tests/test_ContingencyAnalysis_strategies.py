@@ -195,6 +195,30 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         np.testing.assert_array_equal(np.asarray(warm.converged_mask(), dtype=bool), ok)
         np.testing.assert_allclose(warm.get_voltages()[ok], cold.get_voltages()[ok], rtol=0., atol=1e-7)
 
+    def test_warm_and_cold_same_angles_with_a_distributed_slack(self):
+        """PR #334: a distributed slack holds the angle of one bus, the reference, at where the
+        row starts. A warm strategy started from its contingency's solution, whose angles are
+        measured from the contingency analysis' reference, while the strategies' batch may
+        pick another slack bus as its own: there the warm row kept its contingency's angle,
+        the cold one the batch seed's, and the whole solution came out turned by a constant
+        angle. Same flows, other voltages: not "the same solution" the docs promise."""
+        from lightsim2grid.algorithm import AlgorithmType
+        acts = [_line_topo(7), _line_topo(12, 14)]
+        pairs = [(c, a) for c in range(len(self.CONTS)) for a in range(len(acts))]
+        # each slack bus in turn has the largest weight
+        for w0, w5 in ((2., 1.), (1., 2.)):
+            with self.subTest(w0=w0, w5=w5):
+                grid = copy.deepcopy(self.grid)
+                grid.change_algorithm(AlgorithmType.NR_KLU)
+                grid.add_gen_slackbus(0, w0)
+                grid.add_gen_slackbus(5, w5)
+                warm = self._ca(warm=True, pairs=pairs, actions=acts, grid=grid).get_strategy_sweep()
+                cold = self._ca(warm=False, pairs=pairs, actions=acts, grid=grid).get_strategy_sweep()
+                self.assertTrue(np.all(cold.converged_mask()))
+                self.assertTrue(np.all(warm.converged_mask()))
+                np.testing.assert_allclose(warm.compute_flows(), cold.compute_flows(), rtol=0., atol=1e-7)
+                np.testing.assert_allclose(warm.get_voltages(), cold.get_voltages(), rtol=0., atol=1e-7)
+
     def test_the_contingencies_are_unchanged(self):
         """adding strategies does not change what the contingencies give"""
         with_strat = self._ca()

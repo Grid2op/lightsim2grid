@@ -250,6 +250,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``compute()`` raise, losing every result. Only its strategy is left out now (``BATCH_UNSUPPORTED``).
 - [FIXED] ``ScenarioSweep.set_row_seeds`` with ``init_from_n_powerflow``: a bus a seed gave no value
   for started from the caller's ``Vinit``, not from the "n" solve.
+- [FIXED] ``ContingencyAnalysis`` strategies with a distributed slack: a warm start could turn the
+  strategy's voltages by a constant angle, the seed measured from another reference bus than the batch's.
 
 
 [1.3.2] 2026-12-03

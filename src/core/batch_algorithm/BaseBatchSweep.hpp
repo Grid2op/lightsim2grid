@@ -3478,16 +3478,37 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         // every seed on this compute()'s labelling, once, before the rows run: its value where
         // it holds a finite, nonzero one, the batch's seed elsewhere -- an extra bus of the union
-        // layout from its substation's first busbar, as _maybe_seed_extra_buses does it
+        // layout from its substation's first busbar, as _maybe_seed_extra_buses does it.
+        // Turned so that the batch's reference bus starts at the angle the batch's seed gives
+        // it: the solve holds that angle where the row starts, so a seed measured from another
+        // reference (a contingency analysis may pick another slack bus than its strategies'
+        // sweep) would come out turned by a constant angle -- the same flows, other voltages.
         void _prepare_row_seeds(const CplxVect & Vinit_solver){
             _row_seed_solver_.clear();
             if(_row_seed_of_.empty()) return;
             const auto & me_to_solver = active_layout().id_me_to_solver;
             const auto & solver_to_me = active_layout().id_solver_to_me;
+            const auto & slack_solver = active_layout().slack_bus_id_solver;
+            const int ref = slack_solver.size() > 0 ? slack_solver[0].cast_int() : -1;
+            auto is_value = [](const cplx_type & v){
+                return std::isfinite(v.real()) && std::isfinite(v.imag()) && std::abs(v) > 0.;
+            };
             _row_seed_solver_.reserve(_row_seeds_.size());
             for(const BatchRowSeed & seed : _row_seeds_){
                 CplxVect V = Vinit_solver;
                 if(seed.V.size() > 0){
+                    // the turn putting the seed's reference angle on the batch's (none where
+                    // either gives the reference bus no value)
+                    cplx_type turn(1., 0.);
+                    if(ref >= 0 && ref < Vinit_solver.size()){
+                        const int ref_me = solver_to_me[ref].cast_int();
+                        if(ref_me >= 0 && ref_me < seed.V.size() && is_value(seed.V(ref_me)) &&
+                           is_value(Vinit_solver(ref))){
+                            const cplx_type to = Vinit_solver(ref) / std::abs(Vinit_solver(ref));
+                            const cplx_type from = seed.V(ref_me) / std::abs(seed.V(ref_me));
+                            turn = to * std::conj(from);
+                        }
+                    }
                     for(int bus_me : _extra_buses_me_){
                         const int b = me_to_solver[bus_me].cast_int();
                         if(b >= 0 && b < V.size()) V(b) = cplx_type(0., 0.);
@@ -3496,7 +3517,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         const int me = solver_to_me[static_cast<int>(b)].cast_int();
                         if(me < 0 || me >= seed.V.size()) continue;
                         const cplx_type v = seed.V(me);
-                        if(std::isfinite(v.real()) && std::isfinite(v.imag()) && std::abs(v) > 0.) V(b) = v;
+                        if(is_value(v)) V(b) = v * turn;
                     }
                     _maybe_seed_extra_buses(V);
                 }
