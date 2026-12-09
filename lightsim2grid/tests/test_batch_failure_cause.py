@@ -190,8 +190,8 @@ class TestUnrealisticStateOfTheNCase(unittest.TestCase):
 
 
 class TestOuterLoopFailed(unittest.TestCase):
-    """A row whose DistributedSlack loop fails (no unit takes part, fail_on_residue) is
-    OUTER_LOOP_FAILED, not DIVERGENCE."""
+    """A row whose DistributedSlack loop fails (nothing can take the mismatch, fail_on_residue)
+    is OUTER_LOOP_FAILED, not DIVERGENCE."""
 
     def test_row(self):
         grid = _case14(PLAIN)
@@ -202,6 +202,11 @@ class TestOuterLoopFailed(unittest.TestCase):
         grid.change_p_gen(slack, grid.get_generators()[slack].res_p_mw)
         nb_gen = len(grid.get_generators())
         grid.set_gen_can_participate_slack([False] * nb_gen, np.ones(nb_gen))
+        # the slack unit keeps its flag and takes part (#336): at its max_p, it takes no more
+        gens = grid.get_generators()
+        max_p = np.array([gen.max_p_mw for gen in gens])
+        max_p[slack] = gens[slack].target_p_mw
+        grid.set_gen_p_limits(np.array([gen.min_p_mw for gen in gens]), max_p)
         grid.change_algorithm(OUTER)
         grid.clear_outer_loops()
         grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=1., fail_on_residue=True,

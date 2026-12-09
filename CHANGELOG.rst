@@ -234,6 +234,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 --------------------
 - [FIXED] ``NROuterDist_*``: the ``DistributedSlack`` loop failed on what the units could not take
   even below ``slack_bus_p_max_mismatch_mw``; as around ``NROuter_*``, it now stays on the slack bus.
+- [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when
+  every unit flagged "can participate in the slack" sat on the slack bus: they now take the
+  mismatch, within their limits (#336).
 
 
 [1.3.2] 2026-12-03

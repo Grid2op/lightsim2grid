@@ -332,9 +332,11 @@ class TestDistributedSlack(unittest.TestCase):
         self.assertLess(np.abs(p - p_ref).max(), 2e-3)
 
     def test_run_without_participant(self):
-        """No unit takes part but the slack one (#269): with run_without_participant the loop runs
-        anyway and, as OpenLoadFlow with distributedSlack on, fails at its first check when the
-        slack bus' mismatch is above the threshold; without it the single slack is kept."""
+        """No unit takes part but the slack one (#269). That one carries the "can participate in
+        the slack" flag (a slack unit keeps it), so with run_without_participant the loop runs and
+        it takes the mismatch, as any flagged unit does (#336). When it cannot (at its max_p), the
+        loop fails at its first check, as OpenLoadFlow with distributedSlack on and nothing to
+        share on; without run_without_participant the single slack is kept, whatever its limits."""
         from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
         net = self._net()
         net.update_loads(id="B3-L", p0=150.)
@@ -343,11 +345,19 @@ class TestDistributedSlack(unittest.TestCase):
             grid = init_from_pypowsybl(net, gen_slack_id=0)
         n_gen = len(grid.get_generators())
         grid.set_gen_can_participate_slack([False] * n_gen, np.ones(n_gen))
+        self.assertTrue(grid.get_generators()[0].can_participate_slack)
+        min_p = np.array([gen.min_p_mw for gen in grid.get_generators()])
+        max_p = np.array([gen.max_p_mw for gen in grid.get_generators()])
+        at_max_p = max_p.copy()
+        at_max_p[0] = grid.get_generators()[0].target_p_mw
         for algo in (OUTER, DIST):
-            for run, fail, expected in ((False, True, OuterLoopStatus.STABLE),
-                                        (True, False, OuterLoopStatus.STABLE),
-                                        (True, True, OuterLoopStatus.FAILED)):
-                with self.subTest(algo=algo, run=run, fail=fail):
+            for capped, run, fail, expected in ((False, False, True, OuterLoopStatus.STABLE),
+                                                (False, True, True, OuterLoopStatus.STABLE),
+                                                (True, False, True, OuterLoopStatus.STABLE),
+                                                (True, True, False, OuterLoopStatus.STABLE),
+                                                (True, True, True, OuterLoopStatus.FAILED)):
+                with self.subTest(algo=algo, capped=capped, run=run, fail=fail):
+                    grid.set_gen_p_limits(min_p, at_max_p if capped else max_p)
                     loop = DistributedSlack(slack_bus_p_max_mismatch_mw=1., fail_on_residue=fail,
                                             run_without_participant=run)
                     self.assertEqual(loop.run_without_participant, run)
@@ -386,6 +396,80 @@ class TestDistributedSlack(unittest.TestCase):
                     V = _solve(grid)
                     self.assertEqual(grid.get_algo().get_outer_loop_stats().status, expected)
                     self.assertEqual(V.shape[0] > 0, expected == OuterLoopStatus.STABLE)
+
+    def _olf_and_ls(self, net_fun, names):
+        """OpenLoadFlow's P of `names` on `net_fun()`, and lightsim2grid's with NR_*, NROuter_*
+        and NROuterDist_* on the same network loaded with OpenLoadFlow's rules and outer loops."""
+        import pypowsybl as pp
+        from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
+        params = pp.loadflow.Parameters()
+        net = net_fun()
+        self.assertEqual(pp.loadflow.run_ac(net, params)[0].status.name, "CONVERGED")
+        olf = (-net.get_generators()["p"]).loc[names].to_numpy(float)
+        res = {}
+        for algo in (SING.replace("NRSing", "NR"), OUTER, DIST):
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore")
+                grid = init_from_pypowsybl(net_fun(), olf_rules=True, olf_parameters=params)
+            cfg = grid.get_ac_algo_config()
+            grid.change_algorithm(algo)
+            grid.set_ac_algo_config(cfg)
+            V = grid.ac_pf(np.full(grid.total_bus(), grid.get_init_vm_pu() + 0j), 30, 1e-8)
+            p = dict(zip([gen.name for gen in grid.get_generators()], grid.get_gen_res()[0]))
+            res[algo] = (V.shape[0] > 0, grid.get_algo(), np.array([p[name] for name in names]))
+        return olf, res
+
+    def _check_shared_on_the_slack_bus(self, olf, res):
+        for algo, (converged, algo_obj, p) in res.items():
+            with self.subTest(algo=algo):
+                self.assertTrue(converged)
+                if algo != SING.replace("NRSing", "NR"):
+                    stats = algo_obj.get_outer_loop_stats()
+                    self.assertEqual(stats.status, OuterLoopStatus.STABLE)
+                    # a move on the slack bus changes no equation: its re-solve takes no Newton
+                    # iteration and settles the loop (#264), it does not cycle to the budget
+                    self.assertLessEqual(stats.nb_outer_iterations, 1)
+                # OpenLoadFlow leaves at most its slackBusPMaxMismatch on the slack bus
+                self.assertLess(np.abs(p - olf).max(), 1.)
+                self.assertLess(abs(p.sum() - olf.sum()), 1e-2)
+
+    def test_units_on_the_slack_bus_take_part(self):
+        """Issue #336 without hvdc: every unit OpenLoadFlow shares the slack on sits on the slack
+        bus (two of them here). They were left out of the DistributedSlack loop, which then found
+        no participant at all and failed (FAIL_RESIDUE) on a mismatch those units can take; flagged
+        "can participate in the slack", they take it, as with OpenLoadFlow."""
+        def net_():
+            net = self._net()
+            gen = net.get_generators()
+            net.create_generators(id="B1-G2", voltage_level_id="VL1", bus_id="B1", min_p=0., max_p=300.,
+                                  target_p=50., target_v=gen.loc["B1-G", "target_v"], voltage_regulator_on=True)
+            net.update_generators(id="B1-G", target_p=gen.loc["B1-G", "target_p"] - 50.)
+            # more load than the targets: a mismatch above slackBusPMaxMismatch
+            net.update_loads(id="B3-L", p0=net.get_loads().loc["B3-L", "p0"] + 10.)
+            gen = net.get_generators()
+            net.create_extensions("activePowerControl", id=list(gen.index), droop=[4.] * len(gen),
+                                  participate=[gen_id in ("B1-G", "B1-G2") for gen_id in gen.index])
+            return net
+        try:
+            olf, res = self._olf_and_ls(net_, ["B1-G", "B1-G2"])
+        except ImportError:
+            self.skipTest("pypowsybl is not installed")
+        self._check_shared_on_the_slack_bus(olf, res)
+
+    def test_issue_336(self):
+        """Issue #336: on pypowsybl's four-substation network with LINE_S3S4 open, the units
+        sharing the slack in the main synchronous component (GH1, GH2, GH3) all sit on its slack
+        bus. NROuterDist_* failed (FAIL_RESIDUE) where OpenLoadFlow and NR_* converge."""
+        def net_():
+            import pypowsybl.network as pn_
+            net = pn_.create_four_substations_node_breaker_network()
+            net.disconnect("LINE_S3S4")
+            return net
+        try:
+            olf, res = self._olf_and_ls(net_, ["GH1", "GH2", "GH3"])
+        except ImportError:
+            self.skipTest("pypowsybl is not installed")
+        self._check_shared_on_the_slack_bus(olf, res)
 
     def test_changed_target_shared_as_a_loaded_one(self):
         """A unit's target changed on the grid (change_p_gen, what the grid2op backend does every

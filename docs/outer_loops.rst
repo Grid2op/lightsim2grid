@@ -151,9 +151,9 @@ reaches a bound leaves the sharing for this solve. The loop reports ``FAILED`` w
 - ``moved_fraction``: a unit counts as moved when it moved by more than this fraction of
   ``p_residue_eps_mw``.
 - ``run_without_participant``: run the loop even when no unit off the slack bus takes part, as
-  OpenLoadFlow does with ``distributedSlack`` on. The units of the slack bus then count as no
-  participant (a slack generator always keeps its flag), so with ``fail_on_residue`` a mismatch
-  above ``slack_bus_p_max_mismatch_mw`` fails the solve at the first check.
+  OpenLoadFlow does with ``distributedSlack`` on. The flagged units of the slack bus then take the
+  mismatch, within their limits; when they cannot, ``fail_on_residue`` fails the solve at the
+  first check.
 
 Unless ``run_without_participant`` is set, the loop only exists on a grid where at least one unit is flagged "can participate in the slack".
 On a grid with none, the single slack generator absorbs everything, as OpenLoadFlow does with its

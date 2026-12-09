@@ -136,14 +136,10 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
     std::vector<ParkedUnit> was_parked;
     if (ctx.resume) was_parked = parked_units();
     _solve_units(ctx);
+    // every unit flagged "can participate" takes part, the ones on the slack bus included: run
+    // without a unit off it (run_without_participant), they are the ones that take the mismatch
     units_ = solve_units_;
     unit_solver_bus_ = solve_unit_bus_;
-    // run without a unit off the slack bus: no participant, its own units would only take what
-    // it already absorbs (and a slack unit keeps its flag: the grid cannot say it takes no part)
-    if (!_off_slack_bus(unit_solver_bus_, ctx.slack_bus)) {
-        units_.clear();
-        unit_solver_bus_.clear();
-    }
     sn_mva_ = ctx.grid->get_sn_mva();
     // a unit starts from its target in force: the one a solve resumed from left it at (a batch
     // row from its "n" solve, as OpenLoadFlow's contingencies start from the targetP of the

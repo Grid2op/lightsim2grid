@@ -952,9 +952,9 @@ const std::string DocSolver::DistributedSlackLoop = R"mydelimiter(
     ``p_residue_eps_mw`` (what is left to share below it is nothing), ``moved_fraction``
     (the units moved when they moved by more than this fraction of ``p_residue_eps_mw``) and
     ``run_without_participant`` (run even when no unit off the slack bus takes part, as
-    OpenLoadFlow does with ``distributedSlack`` on; with ``fail_on_residue`` the solve then fails
-    when the slack mismatch is above the threshold. Off by default: such a grid keeps its single
-    slack).
+    OpenLoadFlow does with ``distributedSlack`` on: the flagged units of the slack bus then take
+    the mismatch, within their limits, and with ``fail_on_residue`` the solve fails when they
+    cannot. Off by default: such a grid keeps its single slack).
 
 )mydelimiter";
 
