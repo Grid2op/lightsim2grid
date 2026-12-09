@@ -232,6 +232,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.3] 20xx-xx-xx
 --------------------
+- [ADDED] where a solve left each voltage source and slack unit: ``res_voltage_control_status``,
+  ``res_slack_status``, ``res_standby_status`` (SVC), the reactive limits in force
+  (``res_min_q_mvar`` / ``res_max_q_mvar``) and an hvdc line's ``res_status_droop``, with vector
+  getters on the containers (``lightsim2grid.elements``).
 
 
 [1.3.2] 2026-12-03

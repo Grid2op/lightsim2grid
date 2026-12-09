@@ -1901,6 +1901,134 @@ const std::string DocIterator::has_res = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocIterator::res_voltage_control_status = R"mydelimiter(
+    Where the last solve left the voltage control of this element, a
+    :class:`lightsim2grid.elements.VoltageControlStatus`. Read off the solve, not off the input:
+    ``REGULATING`` means the solve did hold a voltage with it, so an element whose input regulates
+    reads ``NOT_REGULATING`` when it is disconnected, outside the solved grid or left out of the
+    voltage-control plan. A DC solve holds no voltage: ``NOT_REGULATING`` for every element.
+
+    ``AT_MIN_Q``, ``AT_MAX_Q`` and ``AT_TARGET_Q`` are for a unit an outer loop froze at a
+    reactive limit (or, in the robust mode, at its target Q). ``NOT_REGULATING`` before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::res_slack_status = R"mydelimiter(
+    Whether the last solve gave this unit a share of the active imbalance, a
+    :class:`lightsim2grid.elements.SlackStatus`. ``SHARING`` for the units the solve shared it on:
+    by their weights for an algorithm that distributes the slack (``NR_*``, the fast-decoupled
+    ones, the DC), the units of the buses left without an active power equation otherwise (every
+    slack bus for ``NRSing_*``, the reference bus for the others). ``NO_SHARE`` for every other
+    unit, and before any solve.
+
+    ``AT_LOWER_BOUND`` and ``AT_UPPER_BOUND`` are for a unit the ``DistributedSlack`` outer loop
+    parked at a bound.
+
+)mydelimiter";
+
+const std::string DocIterator::res_standby_status = R"mydelimiter(
+    Where the last solve left the standby automaton of this SVC, a
+    :class:`lightsim2grid.elements.StandbyStatus`: ``NO_STANDBY`` without one, ``IDLE`` for an SVC
+    in standby that was not switched on (always, without the ``VoltageMonitoring`` outer loop),
+    ``ON_AT_LOW_SETPOINT`` / ``ON_AT_HIGH_SETPOINT`` for one that loop switched on.
+
+    Independent of ``res_voltage_control_status``: an SVC switched on can then be held at a
+    reactive limit, which the two fields say together.
+
+)mydelimiter";
+
+const std::string DocIterator::gen_res_min_q_mvar = R"mydelimiter(
+    The lower reactive limit (MVAr) the last AC solve held this generator to: its capability curve
+    (``LSGrid.set_gen_capability_curves``) at the target active power an outer loop moved it to,
+    its ``min_q_mvar`` otherwise -- the limits the ``ReactiveLimits`` outer loop reads. NaN when it
+    is disconnected or outside the solved grid, after a DC solve, and before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::gen_res_max_q_mvar = R"mydelimiter(
+    The upper reactive limit (MVAr) the last AC solve held this generator to, see
+    ``res_min_q_mvar``.
+
+)mydelimiter";
+
+const std::string DocIterator::svc_res_min_q_mvar = R"mydelimiter(
+    The lower end of this SVC's reactive range at the last AC solve (MVAr, generator convention):
+    ``b_min`` times the square of its own bus' solved voltage, as the ``ReactiveLimits`` outer
+    loop reads it. NaN when it is disconnected or outside the solved grid, after a DC solve, and
+    before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::svc_res_max_q_mvar = R"mydelimiter(
+    The upper end of this SVC's reactive range at the last AC solve (MVAr), ``b_max`` times the
+    square of its own bus' solved voltage, see ``res_min_q_mvar``.
+
+)mydelimiter";
+
+const std::string DocIterator::res_status_droop = R"mydelimiter(
+    The regime the last solve left this hvdc line in, with the encoding of ``status_droop``: 0
+    linear (AC emulation), +1 saturated at ``pmax_1to2_mw``, -1 saturated at ``pmax_2to1_mw``. The
+    one an outer loop (``HvdcAcEmulationLimits``) chose where it chose one, ``status_droop``
+    otherwise; its flows are published in that regime.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_voltage_control_status = R"mydelimiter(
+    The ``res_voltage_control_status`` of every element, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.VoltageControlStatus`): compare with
+    ``int(VoltageControlStatus.REGULATING)``, for example. A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_slack_status = R"mydelimiter(
+    The ``res_slack_status`` of every element, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.SlackStatus`). A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_standby_status = R"mydelimiter(
+    The ``res_standby_status`` of every SVC, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.StandbyStatus`). A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_min_q_mvar = R"mydelimiter(
+    The ``res_min_q_mvar`` of every element (MVAr, NaN where there is none). A view, refreshed by
+    each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_max_q_mvar = R"mydelimiter(
+    The ``res_max_q_mvar`` of every element (MVAr, NaN where there is none). A view, refreshed by
+    each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_status_droop = R"mydelimiter(
+    The ``res_status_droop`` of every hvdc line, as a numpy integer vector. A view, refreshed by
+    each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::VoltageControlStatus = R"mydelimiter(
+    Where a solve left the voltage control of one voltage source (a generator, a storage unit, a
+    converter station, an SVC): the ``res_voltage_control_status`` of its ``Info``.
+
+)mydelimiter";
+
+const std::string DocIterator::SlackStatus = R"mydelimiter(
+    Whether a solve gave one generator or storage unit a share of the active imbalance: the
+    ``res_slack_status`` of its ``Info``. A unit parked at 0 MW reads ``AT_LOWER_BOUND`` or
+    ``AT_UPPER_BOUND``; the sign of its active power says which.
+
+)mydelimiter";
+
+const std::string DocIterator::StandbyStatus = R"mydelimiter(
+    Where a solve left the standby automaton of one SVC: the ``res_standby_status`` of its
+    ``SvcInfo``.
+
+)mydelimiter";
+
 const std::string DocIterator::GeneratorContainer = R"mydelimiter(
     This class allows to iterate through the generators of the :class:`lightsim2grid.network.LSGrid` easily, as if they were
     in a python list.

@@ -3801,6 +3801,21 @@ class LS2G_API LSGrid final
                                       const IntVect & ctrl_elem);
 
         static void _throw_unknown_controller_kind(const std::string & fun_name, int kind);
+
+        /**
+         * Where the solve left each element an outer loop can act on, besides its p, q and v:
+         * the voltage-control and slack statuses, the generators' reactive limits in force (see
+         * ResultStatus.hpp). Read off the solve's labelling, its controller list (`ctrl_kind`,
+         * `ctrl_elem`, empty in DC) and the targets the outer loops moved; called by
+         * compute_results once the containers published theirs.
+         */
+        void _compute_result_status(bool ac,
+                                    const SolverBusIdVect & id_me_to_solver,
+                                    const IntVect & ctrl_kind,
+                                    const IntVect & ctrl_elem);
+        /// the solver buses whose units took a share of the active imbalance in that solve
+        /// (one entry per solver bus), see SlackStatus
+        std::vector<bool> _slack_sharing_buses(bool ac) const;
         /**
         reset the results in case of divergence of the powerflow.
         **/

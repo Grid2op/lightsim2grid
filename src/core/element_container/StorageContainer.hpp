@@ -47,6 +47,10 @@ class LS2G_API StorageInfo : public OneSideContainer_PQ::OneSidePQInfo
         // LSGrid::set_storage_can_participate_slack_overshoot)
         real_type can_participate_slack_overshoot_mw;
 
+        // where the last solve left it (results, see ResultStatus.hpp)
+        VoltageControlStatus res_voltage_control_status;
+        SlackStatus res_slack_status;
+
         inline StorageInfo(const StorageContainer & r_data_storage, int my_id) noexcept;
 };
 
@@ -314,6 +318,16 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
                          "StorageContainer::set_p_slack", can_participate);
         }
 
+        // ---- where the last solve left them, besides p, q and v (see ResultStatus.hpp) ----
+        /// one entry per storage unit: a SlackStatus, stored as an int
+        Eigen::Ref<const IntVect> get_res_slack_status() const {return res_slack_status_;}
+        /// fill res_slack_status (see SlackParticipation::fill_status), LSGrid::compute_results
+        void compute_res_slack_status(const SolverBusIdVect & id_grid_to_solver,
+                                      const std::vector<bool> & sharing_bus,
+                                      bool can_participate){
+            slack_.fill_status(res_slack_status_, status_, bus_id_, id_grid_to_solver, sharing_bus, can_participate);
+        }
+
     protected:
         // ---- what VoltageSourceContainer asks of its leaf -------------------------
         static real_type _vm_scale(real_type target_vm, real_type current_vm) { return (1.0 / current_vm) * target_vm; }
@@ -340,6 +354,11 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
     protected:
         bool _in_topo_vect() const override { return true; }
 
+        void _reset_extra_results() override {
+            VoltageSourceContainer<StorageContainer>::_reset_extra_results();
+            _reset_int_result(res_slack_status_, nb(), static_cast<int>(SlackStatus::NO_SHARE));
+        }
+
     private:
         // reactive range (MVAr, generator convention), read by the reactive-residual split
         RealVect min_q_;
@@ -351,6 +370,9 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
 
         // distributed slack participation
         SlackParticipation slack_;
+
+        // results (not serialized, as res_p_ is not), see compute_res_slack_status
+        IntVect res_slack_status_;
 };
 
 inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_id) noexcept:
@@ -366,7 +388,9 @@ inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_
         slack_weight(-1.0),
         can_participate_slack(false),
         can_participate_slack_weight(0.),
-        can_participate_slack_overshoot_mw(0.)
+        can_participate_slack_overshoot_mw(0.),
+        res_voltage_control_status(VoltageControlStatus::NOT_REGULATING),
+        res_slack_status(SlackStatus::NO_SHARE)
 {
     if((my_id >= 0) && (my_id < r_data_storage.nb()))
     {
@@ -382,6 +406,9 @@ inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_
         can_participate_slack_weight = r_data_storage.slack_.can_participate_weight(my_id);
         can_participate_slack_overshoot_mw = r_data_storage.slack_.can_participate_overshoot(my_id);
         slack_weight = r_data_storage.slack_.weight(my_id);
+        res_voltage_control_status = r_data_storage._res_voltage_control_status_of(my_id);
+        if(my_id < r_data_storage.res_slack_status_.size())
+            res_slack_status = static_cast<SlackStatus>(r_data_storage.res_slack_status_(my_id));
     }
 }
 

@@ -168,6 +168,24 @@ struct LS2G_API DocIterator
     static const std::string target_vm_pu;
     static const std::string target_q_mvar;
     static const std::string has_res;
+    // where the last solve left an element an outer loop can act on (see ResultStatus.hpp)
+    static const std::string res_voltage_control_status;
+    static const std::string res_slack_status;
+    static const std::string res_standby_status;
+    static const std::string gen_res_min_q_mvar;
+    static const std::string gen_res_max_q_mvar;
+    static const std::string svc_res_min_q_mvar;
+    static const std::string svc_res_max_q_mvar;
+    static const std::string res_status_droop;
+    static const std::string get_res_voltage_control_status;
+    static const std::string get_res_slack_status;
+    static const std::string get_res_standby_status;
+    static const std::string get_res_min_q_mvar;
+    static const std::string get_res_max_q_mvar;
+    static const std::string get_res_status_droop;
+    static const std::string VoltageControlStatus;
+    static const std::string SlackStatus;
+    static const std::string StandbyStatus;
     static const std::string res_p_mw;
     static const std::string res_q_mvar;
     static const std::string res_theta_deg;

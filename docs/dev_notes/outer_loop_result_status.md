@@ -128,9 +128,9 @@ limit by ReactiveLimits, which the two fields together say.
 `res_min_q_mvar` / `res_max_q_mvar`, MVar, the limits the solve held the unit to, filled
 after every AC solve (the outer loops' own reading and the physical checks' then agree):
 
-- a generator: its capability curve at its target P in force -- the target DistributedSlack
-  moved it to, its input `target_p_mw` otherwise (`gen_limits_at_outer_target`) -- and its
-  fixed `min_q_mvar` / `max_q_mvar` without a curve. Stored rather than derived: the moved
+- a generator: its capability curve at the target P DistributedSlack moved it to
+  (`gen_limits_at_outer_target`), its `min_q_mvar` / `max_q_mvar` otherwise (the limits at its
+  input target, as ReactiveLimits reads them). Stored rather than derived: the moved
   target is not a published field (`res_p_mw` adds the reference bus' residual to it for the
   units there);
 - an SVC: `b_min` / `b_max` times the square of its own bus' solved voltage, as ReactiveLimits

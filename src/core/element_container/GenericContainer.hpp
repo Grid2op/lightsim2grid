@@ -560,6 +560,12 @@ class LS2G_API GenericContainer : public BaseConstants
             if(res.size() != nb_el) res.resize(nb_el);
             res.setConstant(std::numeric_limits<real_type>::quiet_NaN());
         }
+        /// the same for an integer result (a status), filled with `value`
+        static void _reset_int_result(IntVect & res, int nb_el, int value)
+        {
+            if(res.size() != nb_el) res.resize(nb_el);
+            res.setConstant(value);
+        }
 
         /**
         compute the amps from the p, the q and the v (v should NOT be pair unit)

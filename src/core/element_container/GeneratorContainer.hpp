@@ -55,6 +55,14 @@ class LS2G_API GenInfo : public OneSideContainer_PQ::OneSidePQInfo
         int regulated_bus_id;   // grid bus id whose voltage is regulated (== bus_id for local control)
         real_type reactive_key; // reactive sharing key, NaN when there is none
 
+        // where the last solve left it (results, see ResultStatus.hpp)
+        VoltageControlStatus res_voltage_control_status;
+        SlackStatus res_slack_status;
+        // the reactive limits the solve held it to, MVar: its capability curve at the target P an
+        // outer loop moved it to, min_q / max_q otherwise (NaN: disconnected, or a DC solve)
+        real_type res_min_q_mvar;
+        real_type res_max_q_mvar;
+
         inline GenInfo(const GeneratorContainer & r_data_gen, int my_id) noexcept;
 };
 
@@ -236,6 +244,25 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
             slack_.split(res_p_, 1., node_mismatch, bus_raw_total, status_, bus_id_, id_grid_to_solver,
                          "GeneratorContainer::set_p_slack", can_participate);
         }
+
+        // ---- where the last solve left them, besides p, q and v (see ResultStatus.hpp) ----
+        /// one entry per generator: a SlackStatus, stored as an int
+        Eigen::Ref<const IntVect> get_res_slack_status() const {return res_slack_status_;}
+        /// the reactive limits the last AC solve held each generator to, MVar (NaN: none)
+        Eigen::Ref<const RealVect> get_res_min_q_mvar() const {return res_min_q_mvar_;}
+        Eigen::Ref<const RealVect> get_res_max_q_mvar() const {return res_max_q_mvar_;}
+        /// fill res_slack_status (see SlackParticipation::fill_status), LSGrid::compute_results
+        void compute_res_slack_status(const SolverBusIdVect & id_grid_to_solver,
+                                      const std::vector<bool> & sharing_bus,
+                                      bool can_participate){
+            slack_.fill_status(res_slack_status_, status_, bus_id_, id_grid_to_solver, sharing_bus, can_participate);
+        }
+        /// write the reactive limits a solve held `gen_id` to (LSGrid::compute_results, which
+        /// reads the capability curves); the results are NaN until then
+        void set_res_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar){
+            res_min_q_mvar_(gen_id) = min_q_mvar;
+            res_max_q_mvar_(gen_id) = max_q_mvar;
+        }
         /**
          * set_p_slack, for a state the caller solved itself and keeps outside this
          * container (a batch row): adds each participant's share to `res_p` instead of
@@ -416,6 +443,13 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
 
         bool _in_topo_vect() const override { return true; }
 
+        void _reset_extra_results() override {
+            VoltageSourceContainer<GeneratorContainer>::_reset_extra_results();
+            _reset_int_result(res_slack_status_, nb(), static_cast<int>(SlackStatus::NO_SHARE));
+            _reset_result(res_min_q_mvar_, nb());
+            _reset_result(res_max_q_mvar_, nb());
+        }
+
         // the voltage-source checks plus the generator-specific ones -- slack weights
         void _check_valid(int nb_bus,
                           int nb_sub,
@@ -445,6 +479,11 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         // which generators take part in the distributed slack, and with what weight
         SlackParticipation slack_;
 
+        // results (not serialized, as res_p_ is not), see compute_res_slack_status / set_res_q_limits
+        IntVect res_slack_status_;
+        RealVect res_min_q_mvar_;
+        RealVect res_max_q_mvar_;
+
         // different parameter of the behaviour of the class
         bool turnedoff_gen_pv_;  // are turned off generators (including one with p=0) pv ?
 };
@@ -464,7 +503,11 @@ can_participate_slack(false),
 can_participate_slack_weight(0.),
 can_participate_slack_overshoot_mw(0.),
 regulated_bus_id(-1),
-reactive_key(std::numeric_limits<real_type>::quiet_NaN())
+reactive_key(std::numeric_limits<real_type>::quiet_NaN()),
+res_voltage_control_status(VoltageControlStatus::NOT_REGULATING),
+res_slack_status(SlackStatus::NO_SHARE),
+res_min_q_mvar(std::numeric_limits<real_type>::quiet_NaN()),
+res_max_q_mvar(std::numeric_limits<real_type>::quiet_NaN())
 {
     if((my_id >= 0) && (my_id < r_data_gen.nb()))
     {
@@ -483,6 +526,11 @@ reactive_key(std::numeric_limits<real_type>::quiet_NaN())
         can_be_pv = r_data_gen.can_be_pv_[my_id];
         regulated_bus_id = r_data_gen.regulated_bus_id_(my_id);
         reactive_key = r_data_gen.reactive_key_.coeff(my_id);
+        res_voltage_control_status = r_data_gen._res_voltage_control_status_of(my_id);
+        if(my_id < r_data_gen.res_slack_status_.size())
+            res_slack_status = static_cast<SlackStatus>(r_data_gen.res_slack_status_(my_id));
+        if(my_id < r_data_gen.res_min_q_mvar_.size()) res_min_q_mvar = r_data_gen.res_min_q_mvar_(my_id);
+        if(my_id < r_data_gen.res_max_q_mvar_.size()) res_max_q_mvar = r_data_gen.res_max_q_mvar_(my_id);
     }
 }
 
