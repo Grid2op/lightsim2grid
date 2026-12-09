@@ -519,6 +519,26 @@ class TestRowSeeds(_Case14Sandbox):
         np.testing.assert_allclose(seeded.get_voltages(), Vs, rtol=0., atol=1e-10)
         self.assertTrue(np.all(np.asarray(seeded.get_row_nb_iter()) < nb_it_cold))
 
+    def test_a_seed_hole_starts_from_the_n_solve(self):
+        """PR #334: a bus a seed gives no value for starts from the batch's seed, which with
+        init_from_n_powerflow is the "n" solve's voltages. The seeds were put on the solver
+        labelling before that solve replaced the caller's Vinit, so such a bus started from the
+        caller's Vinit instead. A seed with no value at all must start its row where an
+        unseeded row starts: same iterations, same voltages."""
+        from lightsim2grid.lightsim2grid_cpp import BatchRowSeed
+        # two rows, both the "n" case: one started from the "n" solve has nothing left to do
+        sweep = ScenarioSweepCPP(self.grid)
+        sweep.init_from_n_powerflow = True
+        seed = BatchRowSeed()
+        seed.V = np.full(self.grid.total_bus(), np.nan + 1j * np.nan)
+        sweep.set_row_seeds([seed], [-1, 0])
+        # a flat start: far from the "n" solve
+        sweep.compute(np.ones(self.grid.total_bus(), dtype=complex), self.max_it, self.tol)
+        self.assertTrue(np.all(sweep.converged_mask()))
+        nb_it = np.asarray(sweep.get_row_nb_iter())
+        self.assertEqual(nb_it[1], nb_it[0])
+        np.testing.assert_allclose(sweep.get_voltages()[1], sweep.get_voltages()[0], rtol=0., atol=1e-12)
+
 
 class TestStrategiesOuterLoops(unittest.TestCase):
     """the same, with an algorithm running outer loops (ReactiveLimits and DistributedSlack on

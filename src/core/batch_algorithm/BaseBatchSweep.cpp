@@ -628,8 +628,6 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         _maybe_reserve_union_pattern(ac_solver_used);
     }
     _maybe_seed_extra_buses(Vinit_solver);
-    // the rows' own seeds on this labelling (set_row_seeds; nothing without)
-    _prepare_row_seeds(Vinit_solver);
     // LSGrid::set_uniform_voltage_start: what the "n" solve and the rows seeded from
     // Vinit start from, withdrawn when this call returns, however it does -- nothing
     // solved on this batch's grid afterwards started from this Vinit
@@ -726,6 +724,10 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v
     );
+    // the rows' own seeds on this labelling (set_row_seeds; nothing without), filled with the
+    // batch's seed where they give no value: after the "n" solve, which init_from_n_powerflow
+    // makes that seed
+    _prepare_row_seeds(Vinit_solver);
     // a remote regulator / SVC border zeroes diagonal pivots a row's Ybus edit can hit
     // (see _has_voltage_control_groups); the plan exists once the "n" solve has run
     if(ac_solver_used && _has_voltage_control_groups()) _algo.set_refactor_fallback(true);

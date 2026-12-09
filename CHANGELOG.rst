@@ -248,6 +248,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   even when the row's contingency trips that branch, which then simply stays out.
 - [FIXED] ``ContingencyAnalysis`` strategies: one remedial action the batch does not support yet made
   ``compute()`` raise, losing every result. Only its strategy is left out now (``BATCH_UNSUPPORTED``).
+- [FIXED] ``ScenarioSweep.set_row_seeds`` with ``init_from_n_powerflow``: a bus a seed gave no value
+  for started from the caller's ``Vinit``, not from the "n" solve.
 
 
 [1.3.2] 2026-12-03
