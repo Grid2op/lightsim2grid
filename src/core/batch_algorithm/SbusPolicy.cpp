@@ -176,8 +176,9 @@ void SbusPolicy::Vary::fill_row(Eigen::Index i, CplxVect & row) const
             row(load_bus_[static_cast<size_t>(l)]) += BaseConstants::my_i * cplx_type(q, 0.);
         }
     }
-    // the loads the load contingency mask disconnects: the same, given back (a row
-    // naming a load in both the mask and its action is refused upstream)
+    // the loads the load contingency mask disconnects: the same, given back (a load a row
+    // names in both the mask and its action is dropped from the action upstream, the
+    // contingency wins: see BaseBatchSweep::_contingency_wins)
     if(load_off.rows() > 0 && i < load_off.rows()){
         for(size_t l = 0; l < load_bus_.size(); ++l){
             const Eigen::Index load_id = static_cast<Eigen::Index>(l);

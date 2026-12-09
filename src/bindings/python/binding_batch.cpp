@@ -1277,7 +1277,7 @@ void bind_batch(py::module_& m) {
              "injection and its share of the distributed slack; the last controller of a bus turns "
              "that bus PQ. A step tripping one on a bus a control group holds is left out of the "
              "batch (LimitViolationType.BATCH_UNSUPPORTED). A step naming a unit in both this mask "
-             "and its topological action is refused.")
+             "and its topological action keeps it out: the contingency wins (see set_topo_actions).")
         .def("set_contingency_svcs", &ScenarioSweep::set_contingency_svcs<>, py::arg("mask"),
              "Per-step static var compensator contingency mask, shape (n_simul, n_svc), dtype bool. "
              "True means 'disconnect this SVC for this simulation': its fixed reactive injection "
@@ -1296,7 +1296,7 @@ void bind_batch(py::module_& m) {
              "(modify_load_p / modify_load_q, or the grid's) leaves its injection, and "
              "the distributed slack makes up the balance (redistribute_slack shares it "
              "OLF-like before the solve). A step naming a load in both this mask and its "
-             "topological action is refused.")
+             "topological action keeps it out: the contingency wins (see set_topo_actions).")
 
         // limit violations + "handle disconnected grid": same names/semantics as
         // ContingencyAnalysisCPP (see below), now also available here. Deliberately

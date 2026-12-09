@@ -221,7 +221,8 @@ struct LS2G_API YbusPolicy
         // per row, the branches (gridmodel numbering, lines then trafos, sorted) that
         // the row's topological action disconnects on top of the masks (ScenarioSweep
         // set_topo_actions; see BaseBatchSweep::_maybe_resolve_topology, which fills it
-        // once per compute() and refuses a branch named by both a mask and the action).
+        // once per compute(), less the branches the row's masks take out: the contingency
+        // wins, see BaseBatchSweep::_contingency_wins).
         // Empty (0 rows) means "no topological action". Read wherever the masks are:
         // branch_ids_for_row merges the two.
         std::vector<std::vector<int> > topo_branches_off;

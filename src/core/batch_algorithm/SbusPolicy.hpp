@@ -131,8 +131,9 @@ struct LS2G_API SbusPolicy
         // ---- what a row's topological action disconnects (ScenarioSweep
         // set_topo_actions; filled once per compute() by
         // BaseBatchSweep::_maybe_resolve_topology, empty otherwise) ----------------
-        // generators, same shape and meaning as gen_off (a row disconnecting a
-        // generator through both is refused upstream, so the two never overlap)
+        // generators, same shape and meaning as gen_off (a generator a row names in both
+        // is dropped from the action upstream -- the contingency wins, see
+        // BaseBatchSweep::_contingency_wins -- so the two never overlap)
         BoolMat topo_gen_off;
         // per row, the loads / storage units (ids, sorted) the row disconnects: their
         // injection is taken back out of the row (a load's p and q; a storage unit's
