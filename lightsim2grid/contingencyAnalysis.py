@@ -121,7 +121,8 @@ class OperatorStrategyResult:
         `strategy_condition` did not call for it, or what it trips is not supported yet); its
         ``limit_violations`` are then empty and ``converged`` is False. A simulated strategy that
         did not converge has one ``GRID`` entry in ``limit_violations``, as a
-        `ContingencyResult`.
+        `ContingencyResult`: so does one whose action the batch does not support yet, with a
+        ``batch_unsupported_reason``.
     """
     #: the strategy's index, in the order `add_strategy` registered them
     strategy_index: int

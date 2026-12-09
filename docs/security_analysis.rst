@@ -755,7 +755,8 @@ least one limit violation (pypowsybl's ``AnyViolationCondition``), which needs
     Not supported: the DC algorithm, ``keep_jacobian``, and a contingency opening a branch at
     one end only (its strategies are skipped, with a reason). A strategy's action is subject to
     what ``ScenarioSweep.set_topo_actions`` refuses (see the warning in
-    :doc:`scenario_sweep`).
+    :doc:`scenario_sweep`): such an action leaves its own strategy out, ``converged`` False with
+    a ``batch_unsupported_reason``, and the rest of the analysis runs.
 
 .. _sa_benchmarks:
 

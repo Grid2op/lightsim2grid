@@ -246,6 +246,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   out entirely failed to factorize, the busbars those actions name left unmasked by the workers.
 - [FIXED] ``ScenarioSweep`` / strategies: an action putting back a branch open at one end was refused
   even when the row's contingency trips that branch, which then simply stays out.
+- [FIXED] ``ContingencyAnalysis`` strategies: one remedial action the batch does not support yet made
+  ``compute()`` raise, losing every result. Only its strategy is left out now (``BATCH_UNSUPPORTED``).
 
 
 [1.3.2] 2026-12-03

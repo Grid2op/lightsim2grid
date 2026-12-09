@@ -205,6 +205,10 @@ struct SlackWeightTable {
 template<class YbusPolicy, class SbusPolicy, BatchInitKind INIT>
 class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
 {
+    // a ContingencyAnalysis configures its strategies' sweep, another instantiation
+    // (_maybe_run_strategies)
+    template<class, class, BatchInitKind> friend class BaseBatchSweep;
+
     public:
         // per-instance boolean mask matrix type, nested here (not at namespace
         // scope) for the same reason SbusPolicy::Vary::RealMat/CplxMat are nested.
@@ -285,6 +289,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _base_masked_.clear();
             _row_emptied_buses_.clear();
             _row_placed_buses_.clear();
+            _row_topo_refusal_.clear();
             _reset_topo_policy_state();
             if(_batch_inputs_valid_){
                 // the workers go with the member algorithm the base drops: each holds a
@@ -1093,6 +1098,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          *    converged and left a limit violation are simulated.
          *  - not simulated (see get_strategy_skip_reasons): a strategy whose contingency opens a
          *    branch at one end only.
+         *  - an action the strategies' batch does not support yet (a generator taking part in the
+         *    distributed slack moved, ...) leaves its strategy alone out of it: that row of
+         *    get_strategy_sweep() is BATCH_UNSUPPORTED, its reason in get_batch_unsupported_reasons.
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
@@ -3360,6 +3368,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const int n_line = static_cast<int>(n_line_);
             std::shared_ptr<StrategySweep> sweep = std::make_shared<StrategySweep>(_grid_model);
             _configure_strategy_sweep(*sweep);
+            // an action the sweep does not support yet leaves its own row out, not the batch
+            sweep->_topo_refusals_per_row_ = true;
 
             // the rows: the contingency's elements as masks, the action on top
             std::vector<TopoAction> actions;
@@ -4606,7 +4616,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // is not wired; a half-open branch put on (_branch_placement_refusal, on the plan
         // the row plays: its contingency may take the branch out). Refused elsewhere: a
         // generator reactivated on a slack bus or held remotely
-        // (_maybe_prepare_gen_contingency).
+        // (_maybe_prepare_gen_contingency). A refusal raises, but on a ContingencyAnalysis'
+        // strategies it leaves that row alone out (_refuse_row_topo); the DC path always raises.
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
         void _maybe_resolve_topology(size_t nb_steps){
@@ -4617,6 +4628,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_placed_buses_.clear();
             _row_slack_storages_off_.clear();
             _row_branch_overrides_.clear();
+            _row_topo_refusal_.clear();
             _reset_topo_policy_state();
             if(topo_actions_.empty()){
                 _topo_resolved_ = true;
@@ -4656,6 +4668,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // (see _contingency_wins). What was dropped still left its base bus: read by
             // _emptied_buses
             _row_topo_.assign(nb_steps, RowTopoPlan());
+            _row_topo_refusal_.assign(nb_steps, std::string());
             std::vector<RowTopoPlan> dropped(nb_steps);
             for(size_t row = 0; row < nb_steps; ++row) _row_topo_[row] = _contingency_wins(row, _row_topo_l1_[row], &dropped[row]);
             _row_emptied_buses_.assign(nb_steps, std::vector<int>());
@@ -4682,11 +4695,23 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 // resolved by _maybe_topo_union, with the grid
                 const RowTopoPlan & plan = _row_topo_[row];
                 if(plan.empty() && dropped[row].empty()) continue;
-                // what the row cannot place (_branch_placement_refusal), once its contingency
-                // took out what it trips
-                for(const TopoBranchPlacement & br : plan.branches){
-                    const std::string refusal = _branch_placement_refusal(row, br);
-                    if(!refusal.empty()) throw std::runtime_error(refusal);
+                if(!plan.empty() && !_algo.ac_solver_used()){
+                    std::ostringstream exc_;
+                    exc_ << algo_name() << "::set_topo_actions: row " << row << " carries a topological "
+                            "action, which the DC algorithm does not support yet. Use an AC "
+                            "Newton-Raphson algorithm (change_algorithm), or an action that changes nothing.";
+                    throw std::runtime_error(exc_.str());
+                }
+                // what the row cannot play yet, once its contingency took out what it trips:
+                // checked before anything is written for it, so a row left out
+                // (_refuse_row_topo) plays nothing -- its contingency alone, in what reads it
+                {
+                    const std::string refusal = _topo_plan_refusal(row, plan);
+                    if(!refusal.empty()){
+                        _refuse_row_topo(row, refusal);
+                        _row_topo_[row] = RowTopoPlan();
+                        continue;
+                    }
                 }
                 // the busbars the action leaves with nothing on (what the masks took out of
                 // it included: it is on no bus at all). Cut off and masked by design, which
@@ -4711,13 +4736,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
                 _topology_active_ = true;
                 _row_placed_buses_[row] = _placed_buses(plan, solver_of, row);
-                if(!_algo.ac_solver_used()){
-                    std::ostringstream exc_;
-                    exc_ << algo_name() << "::set_topo_actions: row " << row << " carries a topological "
-                            "action, which the DC algorithm does not support yet. Use an AC "
-                            "Newton-Raphson algorithm (change_algorithm), or an action that changes nothing.";
-                    throw std::runtime_error(exc_.str());
-                }
                 // ---- branches: off (as a mask entry), or placed by the row ----------
                 for(const TopoBranchPlacement & br : plan.branches){
                     BranchBusOverride ov;
@@ -4749,24 +4767,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     }
                     // placed on a bus (back on its last one, or moved): what a bus's
                     // label costs per row is handled by _maybe_prepare_gen_contingency;
-                    // what cannot move per row is refused here
-                    if(abs(generators.get_gen_slack_weight(g.el_id)) > BaseConstants::_tol_equal_float){
-                        std::ostringstream exc_;
-                        exc_ << algo_name() << "::set_topo_actions: the action of row " << row
-                             << (was_on ? " moves" : " reactivates") << " generator " << g.el_id
-                             << ", which takes part in the distributed slack. The slack set would change "
-                                "with the row: not supported yet (see the TODO in the changelog).";
-                        throw std::runtime_error(exc_.str());
-                    }
-                    if(_keep_jacobian_){
-                        std::ostringstream exc_;
-                        exc_ << algo_name() << "::set_topo_actions: the action of row " << row
-                             << (was_on ? " moves" : " reactivates") << " generator " << g.el_id
-                             << ", which `keep_jacobian` does not support yet (the gen_v gradient maps "
-                                "every generator to the bus it holds in the base grid, see "
-                                "get_gen_v_target_bus). Turn it off.";
-                        throw std::runtime_error(exc_.str());
-                    }
+                    // what cannot move per row was refused above (_topo_plan_refusal)
                     if(was_on) gen_off_in_row(row, g.el_id);   // gone from its base bus
                     typename SbusPolicy::Vary::GenOn gen_on;
                     gen_on.gen_id = g.el_id;
@@ -4782,26 +4783,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     }
                 }
                 for(const TopoElPlacement & st : plan.storages){
-                    if(st.row_bus_me != BaseConstants::_deactivated_bus_id && storages.get_voltage_regulator_on(st.el_id)){
-                        std::ostringstream exc_;
-                        exc_ << algo_name() << "::set_topo_actions: the action of row " << row
-                             << " places storage unit " << st.el_id << ", which regulates voltage: not supported yet.";
-                        throw std::runtime_error(exc_.str());
-                    }
                     // a share of the distributed slack: taken out, the row's weights are
                     // re-derived without it (_row_slack_weights); placed, it would take
-                    // its share on another bus -- the slack set would change with the row,
-                    // refused as for a generator
+                    // its share on another bus (refused, _topo_plan_refusal)
                     if(abs(storages.get_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
-                        if(st.row_bus_me != BaseConstants::_deactivated_bus_id){
-                            const bool was_on = st.base_bus_me != BaseConstants::_deactivated_bus_id;
-                            std::ostringstream exc_;
-                            exc_ << algo_name() << "::set_topo_actions: the action of row " << row
-                                 << (was_on ? " moves" : " reactivates") << " storage unit " << st.el_id
-                                 << ", which takes part in the distributed slack. The slack set would change "
-                                    "with the row: not supported yet (see the TODO in the changelog).";
-                            throw std::runtime_error(exc_.str());
-                        }
                         _row_slack_storages_off_[row].push_back(st.el_id);
                     }
                     if(st.base_bus_me != BaseConstants::_deactivated_bus_id) sbus_policy_.topo_storages_off[row].push_back(st.el_id);
@@ -4885,6 +4870,60 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // on the plan the row plays (_maybe_resolve_topology): a branch its contingency takes
         // out is not placed, so not refused either. Returns why, empty for a placement the
         // row can play.
+        // What row `row`'s plan (the one it plays: its contingency took out what it trips)
+        // asks that the batch does not support yet, in the order _maybe_resolve_topology used to
+        // refuse it: a branch it cannot place (_branch_placement_refusal); a slack participant
+        // moved or reactivated -- the slack set would change with the row --, or a generator
+        // with keep_jacobian (its gen_v gradient maps it to its base bus); a regulating storage
+        // unit placed -- the PV set would change, with no slot reserved. Returns why, empty for a
+        // plan the batch can play.
+        std::string _topo_plan_refusal(size_t row, const RowTopoPlan & plan) const {
+            for(const TopoBranchPlacement & br : plan.branches){
+                std::string refusal = _branch_placement_refusal(row, br);
+                if(!refusal.empty()) return refusal;
+            }
+            const auto & generators = _grid_model.get_generators();
+            for(const TopoElPlacement & g : plan.gens){
+                if(g.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
+                const bool was_on = g.base_bus_me != BaseConstants::_deactivated_bus_id;
+                std::ostringstream exc_;
+                if(abs(generators.get_gen_slack_weight(g.el_id)) > BaseConstants::_tol_equal_float){
+                    exc_ << algo_name() << "::set_topo_actions: the action of row " << row
+                         << (was_on ? " moves" : " reactivates") << " generator " << g.el_id
+                         << ", which takes part in the distributed slack. The slack set would change "
+                            "with the row: not supported yet (see the TODO in the changelog).";
+                    return exc_.str();
+                }
+                if(_keep_jacobian_){
+                    exc_ << algo_name() << "::set_topo_actions: the action of row " << row
+                         << (was_on ? " moves" : " reactivates") << " generator " << g.el_id
+                         << ", which `keep_jacobian` does not support yet (the gen_v gradient maps "
+                            "every generator to the bus it holds in the base grid, see "
+                            "get_gen_v_target_bus). Turn it off.";
+                    return exc_.str();
+                }
+            }
+            const auto & storages = _grid_model.get_storages();
+            for(const TopoElPlacement & st : plan.storages){
+                if(st.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
+                std::ostringstream exc_;
+                if(storages.get_voltage_regulator_on(st.el_id)){
+                    exc_ << algo_name() << "::set_topo_actions: the action of row " << row
+                         << " places storage unit " << st.el_id << ", which regulates voltage: not supported yet.";
+                    return exc_.str();
+                }
+                if(abs(storages.get_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
+                    const bool was_on = st.base_bus_me != BaseConstants::_deactivated_bus_id;
+                    exc_ << algo_name() << "::set_topo_actions: the action of row " << row
+                         << (was_on ? " moves" : " reactivates") << " storage unit " << st.el_id
+                         << ", which takes part in the distributed slack. The slack set would change "
+                            "with the row: not supported yet (see the TODO in the changelog).";
+                    return exc_.str();
+                }
+            }
+            return std::string();
+        }
+
         std::string _branch_placement_refusal(size_t row, const TopoBranchPlacement & br) const {
             if(!br.row_on) return std::string();
             const bool is_trafo = br.branch_id >= static_cast<int>(n_line_);
@@ -5147,6 +5186,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // reserves nothing in the Jacobian. The reason is the row's (get_batch_unsupported_reasons).
         void _reset_batch_unsupported_rows(size_t nb_steps){
             _row_batch_unsupported_reason_.assign(nb_steps, std::string());
+            // the actions _maybe_resolve_topology left out, which runs before (it wins over
+            // a connectivity check of the row, which no longer sees its action)
+            for(size_t row = 0; row < nb_steps && row < _row_topo_refusal_.size(); ++row){
+                _row_batch_unsupported_reason_[row] = _row_topo_refusal_[row];
+            }
+        }
+        // An action the batch does not support yet in row `row`: raises, or, with
+        // _topo_refusals_per_row_ (a ContingencyAnalysis' strategies), leaves that row out of
+        // the batch -- BATCH_UNSUPPORTED, `why` its reason. The first reason is kept. The caller
+        // then stops building the row.
+        void _refuse_row_topo(size_t row, const std::string & why){
+            if(!_topo_refusals_per_row_) throw std::runtime_error(why);
+            if(row < _row_topo_refusal_.size() && _row_topo_refusal_[row].empty()) _row_topo_refusal_[row] = why;
+            // once the topology is resolved (_maybe_prepare_gen_contingency), the unsupported rows
+            // are settled: at once there too (before, _reset_batch_unsupported_rows folds it in)
+            if(_topo_resolved_ && row < _row_batch_unsupported_reason_.size() &&
+               _row_batch_unsupported_reason_[row].empty()){
+                _row_batch_unsupported_reason_[row] = why;
+            }
         }
         bool _row_is_batch_unsupported(size_t row) const {
             return row < _row_batch_unsupported_reason_.size() && !_row_batch_unsupported_reason_[row].empty();
@@ -5812,6 +5870,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 for(size_t step = 0; step < nb_steps && step < topo_gens_on.size(); ++step){
                     if(_row_is_batch_unsupported(step)) continue;
                     std::vector<int> & to_pq = _row_pv_to_pq_[step];
+                    // what the batch cannot do with this row's generators (_refuse_row_topo:
+                    // raises, or leaves the row out -- it then pins and seeds nothing)
+                    std::string refusal;
                     for(const auto & gen_on : topo_gens_on[step]){
                         const int gen_id = gen_on.gen_id;
                         const int bus_solver = gen_on.bus_solver;
@@ -5825,7 +5886,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                      << " reactivates generator " << gen_id << ", which regulates the voltage "
                                         "of a remote bus. Only generators regulating their own bus can be "
                                         "reactivated for now.";
-                                throw std::runtime_error(exc_.str());
+                                refusal = exc_.str();
+                                break;
                             }
                             continue;
                         }
@@ -5836,13 +5898,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                  << " reactivates generator " << gen_id << " on a bus whose voltage a control "
                                     "group holds (a remote generator, an SVC or an HVDC converter station): "
                                     "not supported yet.";
-                            throw std::runtime_error(exc_.str());
+                            refusal = exc_.str();
+                            break;
                         }
                         if(std::find(slack_solver.begin(), slack_solver.end(), bus_solver) != slack_solver.end()){
                             std::ostringstream exc_;
                             exc_ << algo_name() << "::set_topo_actions: the action of row " << step
                                  << " reactivates generator " << gen_id << " on a slack bus: not supported yet.";
-                            throw std::runtime_error(exc_.str());
+                            refusal = exc_.str();
+                            break;
                         }
                         // the magnitude this generator asks of the bus
                         const real_type vm = gen_vm_in_row(step, gen_id);
@@ -5884,7 +5948,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                          << " reactivates generator " << gen_id << " (set-point " << vm
                                          << " pu) on a bus " << holder_kind << " " << holder << " holds at " << bus_vm
                                          << " pu. A bus has one magnitude: give them the same set-point.";
-                                    throw std::runtime_error(exc_.str());
+                                    refusal = exc_.str();
+                                    break;
                                 }
                                 continue;
                             }
@@ -5902,11 +5967,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                 exc_ << algo_name() << "::set_topo_actions: the action of row " << step
                                      << " reactivates two generators on one bus with different set-points ("
                                      << seed.second << " and " << vm << " pu). A bus has one magnitude.";
-                                throw std::runtime_error(exc_.str());
+                                refusal = exc_.str();
+                                break;
                             }
                         }
+                        if(!refusal.empty()) break;
                         if(!seeded) _row_vm_seed_[step].push_back(std::make_pair(bus_solver, vm));
                         if(!base_pv) extra_pv[step].insert(bus_solver);
+                    }
+                    if(!refusal.empty()){
+                        _refuse_row_topo(step, refusal);
+                        _row_vm_seed_[step].clear();
+                        extra_pv[step].clear();
                     }
                 }
             }
@@ -7147,6 +7219,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // (_contingency_wins): L1, with the union layout it is read off
         std::vector<RowTopoPlan> _row_topo_l1_;
         bool _topology_active_ = false;
+        // a row whose action the batch does not support yet: refused (the whole compute()
+        // raises) unless _topo_refusals_per_row_, which a ContingencyAnalysis sets on its
+        // strategies' sweep -- that row alone is then left out, BATCH_UNSUPPORTED with the
+        // reason (_refuse_row_topo). Per row, the reason (empty: none), sized by
+        // _maybe_resolve_topology
+        bool _topo_refusals_per_row_ = false;
+        std::vector<std::string> _row_topo_refusal_;
         // whether the policies hold the resolution of the registered actions (see
         // get_row_disconnected_branches): set at the end of _maybe_resolve_topology,
         // dropped with the batch inputs

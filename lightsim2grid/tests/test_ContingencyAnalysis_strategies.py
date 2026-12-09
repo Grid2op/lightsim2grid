@@ -300,6 +300,57 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
         np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
 
+    def test_an_action_the_batch_cannot_play_leaves_only_its_strategy_out(self):
+        """PR #334: an action the strategies' batch does not support yet raised out of compute(),
+        losing the contingencies and every other strategy. Only its own strategy is left out now:
+        reported BATCH_UNSUPPORTED with the reason, as a contingency the batch does not support
+        is. Two such actions, refused at two stages of the batch: one moves a generator that
+        takes part in the distributed slack, the other puts a generator back on a bus another
+        one holds at another magnitude."""
+        slack_grid = copy.deepcopy(self.grid)
+        slack_grid.add_gen_slackbus(0, 0.5)  # generator 0 now takes part in the slack
+        moved = self._act({"set_bus": {"generators_id": [(0, 2)], "lines_or_id": [(4, 2)]}})
+        # generators 2 and 3 share a bus: 3 off, with a set-point of its own
+        vm_grid = copy.deepcopy(self.grid)
+        vm_grid.change_v_gen(3, vm_grid.get_generators()[2].target_vm_pu + 0.02)
+        vm_grid.deactivate_gen(3)
+        back = self._act({"set_bus": {"generators_id": [(3, 1)]}})
+        for name, grid, act, why in (("slack participant moved", slack_grid, moved, "distributed slack"),
+                                     ("two set-points on a bus", vm_grid, back, "one magnitude")):
+            with self.subTest(name):
+                self._check_left_out(grid, act, why)
+
+    def _check_left_out(self, grid, refused, why):
+        conts = [{"branch_ids": [3]}, {"branch_ids": [5]}]
+        acts = [refused, _line_topo(7)]
+        pairs = [(0, 0), (1, 1), (0, 1)]
+        ca = self._ca(warm=False, pairs=pairs, conts=conts, actions=acts, grid=grid)
+
+        # the contingencies: as without strategies
+        alone = ContingencyAnalysisCPP(grid)
+        for cont in conts:
+            alone.add_contingency(**cont)
+        alone.compute(self.Vinit, self.max_it, self.tol)
+        np.testing.assert_array_equal(ca.converged_mask(), alone.converged_mask())
+        np.testing.assert_allclose(ca.get_voltages(), alone.get_voltages(), rtol=0., atol=1e-12)
+
+        rows = ca.get_strategy_rows()
+        self.assertTrue(all(r >= 0 for r in rows))
+        self.assertTrue(all(r == "" for r in ca.get_strategy_skip_reasons()))
+        sweep = ca.get_strategy_sweep()
+        # the refused one
+        self.assertFalse(sweep.converged_mask()[rows[0]])
+        self.assertIn(why, sweep.get_batch_unsupported_reasons()[rows[0]])
+        # the others: the one-off solves
+        for k in (1, 2):
+            c, a = pairs[k]
+            self.assertEqual(sweep.get_batch_unsupported_reasons()[rows[k]], "")
+            self.assertTrue(sweep.converged_mask()[rows[k]])
+            ref_V, ref_flows, ref_grid = self._reference(conts[c], acts[a], warm=False, grid=grid)
+            buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
+            np.testing.assert_allclose(sweep.get_voltages()[rows[k]][buses], ref_V[buses], rtol=0., atol=1e-8)
+            np.testing.assert_allclose(sweep.compute_flows()[rows[k]], ref_flows, rtol=1e-7, atol=1e-8)
+
     def test_condition_any_violation(self):
         """only the strategies of a contingency that converged and left a violation are solved"""
         watched = 4
