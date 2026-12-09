@@ -115,8 +115,8 @@ class TestStrategiesPlainNR(_Case14Sandbox):
     # (contingency, action) pairs, deliberately not in the contingencies' order
     PAIRS = [(1, 0), (0, 2), (2, 1), (0, 0), (3, 2), (1, 1), (2, 0)]
 
-    def _ca(self, warm=True, pairs=None, conts=None, actions=None):
-        ca = ContingencyAnalysisCPP(self.grid)
+    def _ca(self, warm=True, pairs=None, conts=None, actions=None, grid=None):
+        ca = ContingencyAnalysisCPP(self.grid if grid is None else grid)
         conts = self.CONTS if conts is None else conts
         for cont in conts:
             ca.add_contingency(**cont)
@@ -140,15 +140,16 @@ class TestStrategiesPlainNR(_Case14Sandbox):
     def _cpp_key_of(c):
         return tuple(tuple(sorted(c[i])) for i in range(4))
 
-    def _reference(self, cont, topo, warm):
+    def _reference(self, cont, topo, warm, grid=None):
+        grid0 = self.grid if grid is None else grid
         if warm:
-            grid_c = copy.deepcopy(self.grid)
+            grid_c = copy.deepcopy(grid0)
             _apply_contingency(grid_c, cont)
             v_start = grid_c.ac_pf(1. * self.Vinit, self.max_it, self.tol)
             self.assertGreater(v_start.size, 0)
         else:
             v_start = 1. * self.Vinit
-        grid = copy.deepcopy(self.grid)
+        grid = copy.deepcopy(grid0)
         _apply_strategy(grid, cont, topo)
         V = grid.ac_pf(v_start, self.max_it, self.tol)
         if V.size == 0:
@@ -222,20 +223,25 @@ class TestStrategiesPlainNR(_Case14Sandbox):
     def test_contingency_wins(self):
         """an action touching an element the contingency trips leaves it out, the rest applies"""
         line_c = 3
-        acts = [
+        # PR #334: for the reconnection, line_c is out in the base grid. In service, putting it
+        # back changes nothing: resolving the action against the grid drops it before the
+        # contingency is looked at, and the sub-test passed whatever the contingency did of it.
+        grid_off = copy.deepcopy(self.grid)
+        grid_off.deactivate_powerline(line_c)
+        cases = [
             # reconnect what the contingency opens, and open another line
-            self._act({"set_line_status": [(line_c, 1), (7, -1)]}),
+            (grid_off, self._act({"set_line_status": [(line_c, 1), (7, -1)]})),
             # move the contingency's line end to busbar 2, along with another branch
-            self._act({"set_bus": {"lines_or_id": [(6, 2), (line_c, 2)], "lines_ex_id": [(1, 2)]}}),
+            (self.grid, self._act({"set_bus": {"lines_or_id": [(6, 2), (line_c, 2)], "lines_ex_id": [(1, 2)]}})),
         ]
         conts = [{"branch_ids": [line_c]}]
-        for a, act in enumerate(acts):
+        for a, (grid, act) in enumerate(cases):
             with self.subTest(action=a):
-                ca = self._ca(warm=False, pairs=[(0, a)], conts=conts, actions=acts)
+                ca = self._ca(warm=False, pairs=[(0, 0)], conts=conts, actions=[act], grid=grid)
                 sweep = ca.get_strategy_sweep()
                 row = ca.get_strategy_rows()[0]
                 self.assertTrue(sweep.converged_mask()[row])
-                ref_V, ref_flows, ref_grid = self._reference(conts[0], act, warm=False)
+                ref_V, ref_flows, ref_grid = self._reference(conts[0], act, warm=False, grid=grid)
                 buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
                 np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
                 self.assertEqual(sweep.compute_flows()[row][line_c], 0.)
