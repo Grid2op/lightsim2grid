@@ -1173,6 +1173,8 @@ class ContingencyAnalysis(object):
             raise RuntimeError("This is closed, you cannot use it.")
         from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
         from grid2op.Action import BaseAction  # type: ignore
+        # read twice below (converted, then kept): a one-shot iterable would be empty the second time
+        actions = list(actions)
         converted = []
         for i, act in enumerate(actions):
             if isinstance(act, TopoAction):

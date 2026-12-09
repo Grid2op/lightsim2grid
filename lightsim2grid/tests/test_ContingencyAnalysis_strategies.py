@@ -594,6 +594,19 @@ class TestStrategiesPython(_Case14Sandbox):
         with self.assertRaises(RuntimeError):
             ca.add_strategies([0, 1], [0])
 
+    def test_actions_given_as_a_generator(self):
+        """PR #334: set_remedial_actions read `actions` once to convert them, then stored
+        `list(actions)`. A one-shot iterator was exhausted by then: the c++ side held every
+        action, the Python side none, and add_strategy refused them all."""
+        ca = self._ca()
+        ca.set_remedial_actions(act for act in self._g2op_actions())
+        self.assertEqual(len(ca.remedial_actions), len(self._g2op_actions()))
+        ca.add_strategy(0, 0)
+        ca.add_strategy(1, 2)
+        res = ca.run()
+        self.assertEqual([s.action_id for s in res.operator_strategy_results], [0, 2])
+        self.assertTrue(all(s.simulated and s.converged for s in res.operator_strategy_results))
+
     def test_condition_as_string(self):
         ca = self._ca()
         ca.strategy_condition = "any_violation"
