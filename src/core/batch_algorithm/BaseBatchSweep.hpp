@@ -4603,8 +4603,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // moved or reactivated would change the slack set with the row, a regulating
         // storage unit placed the PV set, with no slot reserved for either;
         // keep_jacobian's gen_v gradient maps a generator to its base bus; the DC path
-        // is not wired. Refused elsewhere: a half-open branch put on (_maybe_topo_union),
-        // a generator reactivated on a slack bus or held remotely
+        // is not wired; a half-open branch put on (_branch_placement_refusal, on the plan
+        // the row plays: its contingency may take the branch out). Refused elsewhere: a
+        // generator reactivated on a slack bus or held remotely
         // (_maybe_prepare_gen_contingency).
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
@@ -4681,6 +4682,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 // resolved by _maybe_topo_union, with the grid
                 const RowTopoPlan & plan = _row_topo_[row];
                 if(plan.empty() && dropped[row].empty()) continue;
+                // what the row cannot place (_branch_placement_refusal), once its contingency
+                // took out what it trips
+                for(const TopoBranchPlacement & br : plan.branches){
+                    const std::string refusal = _branch_placement_refusal(row, br);
+                    if(!refusal.empty()) throw std::runtime_error(refusal);
+                }
                 // the busbars the action leaves with nothing on (what the masks took out of
                 // it included: it is on no bus at all). Cut off and masked by design, which
                 // the masked loop does: a row emptying one runs there, even if its masks
@@ -4854,8 +4861,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 for(const TopoElPlacement & el : plan.gens) if(el.row_bus_me >= 0) used.insert(el.row_bus_me);
                 for(const TopoElPlacement & el : plan.storages) if(el.row_bus_me >= 0) used.insert(el.row_bus_me);
                 for(const TopoBranchPlacement & br : plan.branches){
-                    if(!br.row_on) continue;
-                    _check_branch_placement(row, br);
+                    // a placement the row cannot play reserves nothing: refused with the
+                    // row's plan (_maybe_resolve_topology), unless its contingency takes the
+                    // branch out -- the contingency wins
+                    if(!br.row_on || !_branch_placement_refusal(row, br).empty()) continue;
                     used.insert(br.row_bus1_me);
                     used.insert(br.row_bus2_me);
                     edges.insert(std::make_pair(std::min(br.row_bus1_me, br.row_bus2_me),
@@ -4872,25 +4881,26 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // TopoAction::apply_to_gridmodel closes it on the bus it was last on, even for a
         // set_line_status the plan would otherwise read as a no-op. Taking such a branch
         // out is well defined (its effective block goes) and stays allowed. And a branch
-        // with no bus recorded on an end it goes back to: there is no bus to stamp.
-        void _check_branch_placement(size_t row, const TopoBranchPlacement & br) const {
+        // with no bus recorded on an end it goes back to: there is no bus to stamp. Checked
+        // on the plan the row plays (_maybe_resolve_topology): a branch its contingency takes
+        // out is not placed, so not refused either. Returns why, empty for a placement the
+        // row can play.
+        std::string _branch_placement_refusal(size_t row, const TopoBranchPlacement & br) const {
+            if(!br.row_on) return std::string();
             const bool is_trafo = br.branch_id >= static_cast<int>(n_line_);
             const int local_id = is_trafo ? br.branch_id - static_cast<int>(n_line_) : br.branch_id;
             const char * kind = is_trafo ? "transformer" : "powerline";
+            std::ostringstream exc_;
             if(br.base_half_open()){
-                std::ostringstream exc_;
                 exc_ << algo_name() << "::set_topo_actions: the action of row " << row << " puts " << kind << " "
                      << local_id << " on, one end of which is open in the base grid: closing that end is not "
                         "supported yet. Disconnecting it is.";
-                throw std::runtime_error(exc_.str());
-            }
-            if(br.row_bus1_me < 0 || br.row_bus2_me < 0){
-                std::ostringstream exc_;
+            } else if(br.row_bus1_me < 0 || br.row_bus2_me < 0){
                 exc_ << algo_name() << "::set_topo_actions: the action of row " << row << " reconnects " << kind << " "
                      << local_id << ", which has no bus recorded on side " << (br.row_bus1_me < 0 ? 1 : 2)
                      << ": give that end a busbar in the action.";
-                throw std::runtime_error(exc_.str());
             }
+            return exc_.str();
         }
 
         // The base buses (solver ids, sorted) a row's action leaves with no element at all:

@@ -277,6 +277,29 @@ class TestStrategiesPlainNR(_Case14Sandbox):
                 np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
                 np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
 
+    def test_contingency_wins_over_a_half_open_branch_put_back(self):
+        """PR #334: the action puts back a line open at one end in the base grid, which the
+        contingency trips. Closing that end is not supported, but the contingency wins: the line
+        stays out and the rest of the action applies. The placement was checked on the action
+        before the contingency was looked at, and the whole compute() raised."""
+        half_open = 5
+        grid = copy.deepcopy(self.grid)
+        # one end opened alone: with synch_status_both_side the other end would follow
+        grid.set_synch_status_both_side(False)
+        grid.deactivate_powerline_side2(half_open)
+        grid.set_synch_status_both_side(True)
+        self.assertTrue(grid.get_lines_status()[half_open])
+        conts = [{"branch_ids": [half_open]}]
+        act = self._act({"set_line_status": [(half_open, 1), (7, -1)]})
+        ca = self._ca(warm=False, pairs=[(0, 0)], conts=conts, actions=[act], grid=grid)
+        row = ca.get_strategy_rows()[0]
+        sweep = ca.get_strategy_sweep()
+        self.assertTrue(sweep.converged_mask()[row])
+        ref_V, ref_flows, ref_grid = self._reference(conts[0], act, warm=False, grid=grid)
+        buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
+        np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
+        np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
+
     def test_condition_any_violation(self):
         """only the strategies of a contingency that converged and left a violation are solved"""
         watched = 4
