@@ -5019,12 +5019,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
         }
 
-        // the masked row loop runs where handle_disconnected_grid says so, and where a
-        // row's topological action does something (its extra buses are masked when
-        // unused). Actions that all change nothing leave plain rows, on any algorithm.
-        // Read from _maybe_resolve_topology on, which is what settles _topology_active_
-        // (every caller runs after it: the connectivity, the masks, the row loops).
-        bool _mask_mode() const { return _handle_disconnected_grid || _topology_active_; }
+        // the masked row loop runs where handle_disconnected_grid says so, where a row's
+        // topological action does something, and where the union layout holds buses to mask
+        // (_base_masked_: every action may have been taken out by its row's contingency, the
+        // buses they name are in the labelling all the same, and every worker has to mask
+        // them -- only the masked loop hands them the mask). Actions that all change nothing
+        // leave plain rows, on any algorithm. Read from _maybe_resolve_topology on, which is
+        // what settles both (every caller runs after it: the connectivity, the masks, the
+        // row loops).
+        bool _mask_mode() const { return _handle_disconnected_grid || _topology_active_ || !_base_masked_.empty(); }
 
         // The contingency wins: a row whose masks (set_contingency_lines / _trafos / _gens /
         // _loads / _storages) take an element out does not play what its topological action

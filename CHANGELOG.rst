@@ -242,6 +242,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   side, so ``add_strategy`` refused them all.
 - [FIXED] ``ScenarioSweep`` / strategies: an action emptying a busbar, the element its contingency trips
   included, left that busbar counted as occupied, so the row was skipped as a split.
+- [FIXED] ``ScenarioSweep`` / strategies with several threads: rows whose actions the contingencies took
+  out entirely failed to factorize, the busbars those actions name left unmasked by the workers.
 
 
 [1.3.2] 2026-12-03

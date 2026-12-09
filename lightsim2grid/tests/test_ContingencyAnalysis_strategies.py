@@ -115,7 +115,7 @@ class TestStrategiesPlainNR(_Case14Sandbox):
     # (contingency, action) pairs, deliberately not in the contingencies' order
     PAIRS = [(1, 0), (0, 2), (2, 1), (0, 0), (3, 2), (1, 1), (2, 0)]
 
-    def _ca(self, warm=True, pairs=None, conts=None, actions=None, grid=None):
+    def _ca(self, warm=True, pairs=None, conts=None, actions=None, grid=None, nb_thread=1):
         ca = ContingencyAnalysisCPP(self.grid if grid is None else grid)
         conts = self.CONTS if conts is None else conts
         for cont in conts:
@@ -124,6 +124,7 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         for c, a in (self.PAIRS if pairs is None else pairs):
             ca.add_strategy(a, **conts[c])
         ca.strategy_warm_start = warm
+        ca.nb_thread = nb_thread
         ca.compute(self.Vinit, self.max_it, self.tol)
         return ca
 
@@ -391,6 +392,26 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         ca.compute(self.Vinit, self.max_it, self.tol)
         np.testing.assert_allclose(ca.get_strategy_sweep().get_voltages(),
                                    one.get_strategy_sweep().get_voltages(), rtol=0., atol=1e-10)
+
+    def test_two_threads_when_the_contingencies_take_out_every_action(self):
+        """PR #334: each strategy's action only moves, to an empty busbar, the line its own
+        contingency trips, so nothing of it is left. The busbars the actions name are still in
+        the solver labelling, empty, masked by the member algorithm alone: the batch did not run
+        the masked loop, and the workers of a multi-threaded run never masked them -- singular."""
+        conts = [{"branch_ids": [3]}, {"branch_ids": [5]}]
+        acts = [self._act({"set_bus": {"lines_or_id": [(3, 2)]}}),
+                self._act({"set_bus": {"lines_or_id": [(5, 2)]}})]
+        for nb_thread in (1, 2):
+            with self.subTest(nb_thread=nb_thread):
+                ca = self._ca(warm=False, pairs=[(0, 0), (1, 1)], conts=conts, actions=acts, nb_thread=nb_thread)
+                sweep = ca.get_strategy_sweep()
+                for k in range(2):
+                    row = ca.get_strategy_rows()[k]
+                    self.assertTrue(sweep.converged_mask()[row])
+                    ref_V, ref_flows, ref_grid = self._reference(conts[k], acts[k], warm=False)
+                    buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
+                    np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
+                    np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
 
     def test_clear_strategies(self):
         ca = self._ca()
