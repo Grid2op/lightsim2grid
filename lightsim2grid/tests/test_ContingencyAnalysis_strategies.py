@@ -247,6 +247,35 @@ class TestStrategiesPlainNR(_Case14Sandbox):
                 self.assertEqual(sweep.compute_flows()[row][line_c], 0.)
                 np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
 
+    def test_contingency_wins_on_a_busbar_it_empties(self):
+        """PR #334: the action moves every element of a busbar to the other one, the end of the
+        line the contingency trips included. The tripped end stays out, so the busbar is left
+        empty, as in the one-off solve. It was counted as still standing there: the busbar,
+        cut off with nothing on it, read as a split and the strategy was not simulated."""
+        cases = {
+            # substation 9: load 6, line 12's origin, line 10's extremity
+            "the rest of the action applies": (
+                {"branch_ids": [12]},
+                self._act({"set_bus": {"loads_id": [(6, 2)], "lines_or_id": [(12, 2)], "lines_ex_id": [(10, 2)]}})),
+            # substation 7: generator 4 and line 18's extremity, both tripped: nothing of the
+            # action is left, the busbar is emptied all the same
+            "nothing of the action is left": (
+                {"branch_ids": [18], "gen_ids": [4]},
+                self._act({"set_bus": {"generators_id": [(4, 2)], "lines_ex_id": [(18, 2)]}})),
+        }
+        for name, (cont, act) in cases.items():
+            with self.subTest(name):
+                ca = self._ca(warm=False, pairs=[(0, 0)], conts=[cont], actions=[act])
+                row = ca.get_strategy_rows()[0]
+                self.assertGreaterEqual(row, 0)
+                sweep = ca.get_strategy_sweep()
+                ref_V, ref_flows, ref_grid = self._reference(cont, act, warm=False)
+                self.assertIsNotNone(ref_V)
+                self.assertTrue(sweep.converged_mask()[row])
+                buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
+                np.testing.assert_allclose(sweep.get_voltages()[row][buses], ref_V[buses], rtol=0., atol=1e-8)
+                np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-7, atol=1e-8)
+
     def test_condition_any_violation(self):
         """only the strategies of a contingency that converged and left a violation are solved"""
         watched = 4

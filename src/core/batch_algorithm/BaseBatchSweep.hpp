@@ -4652,9 +4652,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 throw std::runtime_error(exc_.str());
             }
             // the contingency wins: what a row's masks take out, its action does not touch
-            // (see _contingency_wins)
+            // (see _contingency_wins). What was dropped still left its base bus: read by
+            // _emptied_buses
             _row_topo_.assign(nb_steps, RowTopoPlan());
-            for(size_t row = 0; row < nb_steps; ++row) _row_topo_[row] = _contingency_wins(row, _row_topo_l1_[row]);
+            std::vector<RowTopoPlan> dropped(nb_steps);
+            for(size_t row = 0; row < nb_steps; ++row) _row_topo_[row] = _contingency_wins(row, _row_topo_l1_[row], &dropped[row]);
             _row_emptied_buses_.assign(nb_steps, std::vector<int>());
             _row_placed_buses_.assign(nb_steps, std::vector<int>());
             _row_slack_storages_off_.assign(nb_steps, std::vector<int>());
@@ -4678,9 +4680,29 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(size_t row = 0; row < nb_steps; ++row){
                 // resolved by _maybe_topo_union, with the grid
                 const RowTopoPlan & plan = _row_topo_[row];
-                if(plan.empty()) continue;
+                if(plan.empty() && dropped[row].empty()) continue;
+                // the busbars the action leaves with nothing on (what the masks took out of
+                // it included: it is on no bus at all). Cut off and masked by design, which
+                // the masked loop does: a row emptying one runs there, even if its masks
+                // took out all its action had to place
+                _row_emptied_buses_[row] = _emptied_buses(plan, dropped[row], base_count, solver_of, row);
+                if(!_row_emptied_buses_[row].empty()) _topology_active_ = true;
+                // what the masks took out of the action is out of the row, as a disconnection of
+                // its own: its end may stand on a bus the row empties, whose voltage reads 0
+                for(const TopoBranchPlacement & br : dropped[row].branches){
+                    BranchBusOverride ov;
+                    ov.branch_id = br.branch_id;
+                    ov.from_me = BaseConstants::_deactivated_bus_id;
+                    ov.to_me = BaseConstants::_deactivated_bus_id;
+                    ov.connected = false;
+                    _row_branch_overrides_[row].push_back(ov);
+                }
+                if(plan.empty()){
+                    std::sort(_row_branch_overrides_[row].begin(), _row_branch_overrides_[row].end(),
+                              [](const BranchBusOverride & a, const BranchBusOverride & b){ return a.branch_id < b.branch_id; });
+                    continue;
+                }
                 _topology_active_ = true;
-                _row_emptied_buses_[row] = _emptied_buses(plan, base_count, solver_of, row);
                 _row_placed_buses_[row] = _placed_buses(plan, solver_of, row);
                 if(!_algo.ac_solver_used()){
                     std::ostringstream exc_;
@@ -4875,24 +4897,31 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // the busbar a merge empties. Counted off the base grid's per-bus element counts,
         // each element the plan takes off a bus and puts on another moved accordingly (a
         // branch end counts where it is closed). Only the action's own moves count, so a
-        // row without one keeps the answer the masks always gave.
+        // row without one keeps the answer the masks always gave. `dropped` is what the
+        // action named and the row's masks take out (_contingency_wins): gone from its base
+        // bus as the action said, and on no bus at all -- an action moving every element of
+        // a busbar, the one the contingency trips included, empties that busbar.
         template<class SolverOf>
-        std::vector<int> _emptied_buses(const RowTopoPlan & plan, const std::vector<std::size_t> & base_count,
+        std::vector<int> _emptied_buses(const RowTopoPlan & plan, const RowTopoPlan & dropped,
+                                        const std::vector<std::size_t> & base_count,
                                         const SolverOf & solver_of, size_t row) const {
             std::map<int, long> change;
             auto move = [&change](int bus_me, long delta){ if(bus_me >= 0) change[bus_me] += delta; };
-            for(const TopoBranchPlacement & br : plan.branches){
-                if(br.base_on && br.base_on1) move(br.base_bus1_me, -1);
-                if(br.base_on && br.base_on2) move(br.base_bus2_me, -1);
-                if(br.row_on){
-                    move(br.row_bus1_me, 1);
-                    move(br.row_bus2_me, 1);
+            for(const RowTopoPlan * p : {&plan, &dropped}){
+                const bool placed = p == &plan;
+                for(const TopoBranchPlacement & br : p->branches){
+                    if(br.base_on && br.base_on1) move(br.base_bus1_me, -1);
+                    if(br.base_on && br.base_on2) move(br.base_bus2_me, -1);
+                    if(placed && br.row_on){
+                        move(br.row_bus1_me, 1);
+                        move(br.row_bus2_me, 1);
+                    }
                 }
-            }
-            for(const std::vector<TopoElPlacement> * els : {&plan.loads, &plan.gens, &plan.storages}){
-                for(const TopoElPlacement & el : *els){
-                    move(el.base_bus_me, -1);
-                    move(el.row_bus_me, 1);
+                for(const std::vector<TopoElPlacement> * els : {&p->loads, &p->gens, &p->storages}){
+                    for(const TopoElPlacement & el : *els){
+                        move(el.base_bus_me, -1);
+                        if(placed) move(el.row_bus_me, 1);
+                    }
                 }
             }
             std::vector<int> res;
@@ -5003,10 +5032,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // moved or taken out (it already is). The element stays out, the rest of the action
         // applies. This is what a contingency followed by a remedial action means (an action
         // does not repair what the contingency tripped), OpenLoadFlow's operator strategies
-        // as well. Returns the plan the row plays.
+        // as well. Returns the plan the row plays; `dropped`, if given, receives the rest.
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
-        RowTopoPlan _contingency_wins(size_t row, const RowTopoPlan & plan) const {
+        RowTopoPlan _contingency_wins(size_t row, const RowTopoPlan & plan, RowTopoPlan * dropped = nullptr) const {
+            if(dropped != nullptr) *dropped = RowTopoPlan();
             if(plan.empty()) return plan;
             const Eigen::Index r = static_cast<Eigen::Index>(row);
             const int nb_line = static_cast<int>(n_line_);
@@ -5020,10 +5050,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             auto load_off = [&](int load_id){ return sbus_policy_.load_off_in(r, load_id); };
             auto storage_off = [&](int st_id){ return ybus_policy_.tripped_in_row(InjectionTrip::STORAGE, row, st_id); };
             RowTopoPlan res;
-            for(const TopoBranchPlacement & br : plan.branches) if(!branch_off(br.branch_id)) res.branches.push_back(br);
-            for(const TopoElPlacement & g : plan.gens) if(!gen_off(g.el_id)) res.gens.push_back(g);
-            for(const TopoElPlacement & l : plan.loads) if(!load_off(l.el_id)) res.loads.push_back(l);
-            for(const TopoElPlacement & st : plan.storages) if(!storage_off(st.el_id)) res.storages.push_back(st);
+            RowTopoPlan out;
+            for(const TopoBranchPlacement & br : plan.branches) (branch_off(br.branch_id) ? out : res).branches.push_back(br);
+            for(const TopoElPlacement & g : plan.gens) (gen_off(g.el_id) ? out : res).gens.push_back(g);
+            for(const TopoElPlacement & l : plan.loads) (load_off(l.el_id) ? out : res).loads.push_back(l);
+            for(const TopoElPlacement & st : plan.storages) (storage_off(st.el_id) ? out : res).storages.push_back(st);
+            if(dropped != nullptr) *dropped = std::move(out);
             return res;
         }
 

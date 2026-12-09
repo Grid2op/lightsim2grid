@@ -240,6 +240,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``ScenarioSweepCPP.set_row_seeds``: per-row starting voltages and outer-loop resume point.
 - [FIXED] ``ContingencyAnalysis.set_remedial_actions`` given a generator kept no action on the Python
   side, so ``add_strategy`` refused them all.
+- [FIXED] ``ScenarioSweep`` / strategies: an action emptying a busbar, the element its contingency trips
+  included, left that busbar counted as occupied, so the row was skipped as a split.
 
 
 [1.3.2] 2026-12-03
