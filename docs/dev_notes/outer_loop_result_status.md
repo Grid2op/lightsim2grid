@@ -176,8 +176,8 @@ demand otherwise. Nothing of it is stored.
 - **When filled.** By `compute_results`, for every solve that publishes results; cleared with
   the other results (`has_res`). Disconnected elements read `NOT_REGULATING`, `NO_SHARE`,
   their standby status as `IDLE` or `NO_STANDBY`, NaN limits.
-- **DC.** `res_slack_status` from the DC's own sharing; the limits NaN. The voltage-control
-  status is open point 4.
+- **DC.** `res_slack_status` from the DC's own sharing; the limits NaN; every unit
+  `NOT_REGULATING`: a DC solve holds no voltage, and `REGULATING` means the solve did.
 - **Where the state comes from.** One `BaseAlgo` hook returning the outer loops' end state,
   which replaces `get_outer_hvdc_status`, `get_outer_phase_tap`, `get_outer_ratio_tap`,
   `get_outer_shunt_sections` and `get_outer_target_p`. A change to `BaseAlgo`'s virtual
@@ -186,7 +186,21 @@ demand otherwise. Nothing of it is stored.
 - **Batches.** `OuterRowResult` carries the three statuses and the regime, listed -- as its
   other fields -- only where they differ from what the row's input alone gives
   (`REGULATING` / `NOT_REGULATING`, `SHARING` / `NO_SHARE`, `IDLE`, the input's regime).
+  Not the reactive limits: dense in the generators, and a row's curve at its P is what the
+  row already gives.
 - **Cache flags.** None: these are results, no setter is added.
+- **The units at a bound, in both of DistributedSlack's modes.** Around a distributed-slack
+  Newton (`NROuterDist_*`) the loop records the units it parks (`parked_`, weight 0 in the
+  Newton). Around a single-slack Newton (`NROuter_*`) it does not: `distribute` clamps them,
+  the moved targets are published, and which units sat at a bound (its local `saturated`) is
+  dropped. The loop keeps one per-unit "at a bound, which side" vector, filled in both modes,
+  and `res_slack_status` is read off it.
+- **`DistributedSlackLoop::parked_units()`** stays, deprecated in its doc comment (C++ only:
+  it has no binding and no page) with a `[DEPRECATED]` changelog entry: an external batch
+  solver reads it (gpusim2grid's outer loops). It is re-implemented on the vector above, so it
+  lists the units at a bound in both modes, the single-slack one included, where it listed none.
+  Its replacement is `res_slack_status` (`AT_LOWER_BOUND` / `AT_UPPER_BOUND`), or a batch row's
+  `OuterRowResult` list.
 
 ## Resuming from them
 
@@ -206,13 +220,22 @@ it (see "Order of work").
 
 ## Order of work
 
-1. **Publish.** The three enums and their bindings; the thirteen vectors, their `Info` fields
-   and getters; the `BaseAlgo` hook (with its plugin obligations); `compute_results` filling
-   them for every algorithm; `OuterRowResult`. The user page (`docs/outer_loops.rst`: "what
-   the loops leave behind") and the changelog.
+1. **Publish**, in three pull requests:
+   - **the fields**, filled from the solve alone: the three enums and their bindings; the
+     thirteen vectors, their `Info` fields and getters; `compute_results` filling them for
+     every algorithm, without outer loops (no `BaseAlgo` change);
+   - **the loops' end state**: the `BaseAlgo` hook (with its plugin obligations), each loop
+     reporting its end state, `compute_results` reading it, `parked_units()` deprecated and
+     re-implemented on it; the user page (`docs/outer_loops.rst`: "what the loops leave
+     behind");
+   - **the batches**: `OuterRowResult`, its binding and the batch wrappers.
+
+   Each with its changelog entry.
 2. **Resume from the state.** Each loop's resume reads the element-keyed state instead of its
    own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops` and the
-   per-loop re-keying by grid bus go. Checked against the resume tests already there
+   per-loop re-keying by grid bus go. `OuterResumePoint` keeps its name (no `[BREAKING]`
+   entry); its `loop_names` property, read off the clones today, is read off the loop list
+   instead. Checked against the resume tests already there
    (`test_outer_resume_point`, `test_backend_outer_loops_persistence`, `test_outer_batch`),
    which must pass unchanged.
 
@@ -244,19 +267,21 @@ What the numbers rest on:
   side in the Python column.
 - **Step 2** removes about as much as it adds: the clones, `_take_loops`,
   `_apply_carried_positions` and the `carried_*` members of `OuterLoopAlgo`, ReactiveLimits'
-  carried state by grid bus, DistributedSlack's `parked_units` hand-off; the loops then keep
+  carried state by grid bus, DistributedSlack's resume reading its own clone (`_keep_parked`
+  reads `res_slack_status`; `parked_units()` stays, deprecated); the loops then keep
   less state of their own where the controls already hold it (VoltageMonitoring's switched-on
   SVCs, HvdcAcEmulationLimits' regimes).
 - **Tests**: per loop, the status it leaves on a case that triggers it; the statuses after
   each algorithm family without loops; the limits read on a curve; the batches' sparse lists.
 
-## Open points
+## Decided points
 
-1. **Batches and the limits.** `res_min_q_mvar` / `res_max_q_mvar` per row would be dense in
-   the generators: a getter reading a row's curve at its P, or nothing?
-2. **`DistributedSlackLoop::parked_units`** is read by an external batch solver
-   (gpusim2grid's outer loops): kept as is, or that consumer moved to the new state with step 2?
-3. **`OuterResumePoint` in the Python API** (`lightsim2grid.algorithm`): kept under its name as
-   plain data, or renamed with step 2 (a `[BREAKING]` entry)?
-4. **The voltage-control status after a DC solve**, which solves no voltage: every unit
-   `NOT_REGULATING`, or `REGULATING` for the units whose input regulates?
+The points left open when the list was decided, and their answers.
+
+1. **Batches and the limits.** Not published per row: `OuterRowResult` carries the statuses
+   and the regime only.
+2. **`DistributedSlackLoop::parked_units`.** Kept, deprecated, re-implemented on the new
+   per-unit state (see "Rules"). Not removed with step 2.
+3. **`OuterResumePoint` in the Python API.** Kept under its name, as plain data with step 2:
+   no `[BREAKING]` entry.
+4. **The voltage-control status after a DC solve.** Every unit `NOT_REGULATING`.
