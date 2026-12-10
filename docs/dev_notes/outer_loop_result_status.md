@@ -1,8 +1,10 @@
 # What the outer loops did, published per element
 
-**Design note, not documentation. The list below is decided; none of it is implemented
-yet.** It is not part of the built documentation (`docs/*.rst`): the user-facing description
-is one of the deliverables (see "Order of work").
+**Design note, not documentation. The list below is decided; the first of its three pull
+requests (the fields filled from the solve alone, see "Order of work") is implemented, the
+two others are not yet** -- see "Until the loops report their end state" for what that leaves
+wrong in between. It is not part of the built documentation (`docs/*.rst`): the user-facing
+description is one of the deliverables.
 
 Companion notes: `outer_loops_fixed_sparsity.md` (how the outer loops run, "Publishing the
 results" and "Resuming the Newton" in particular) and `slack_handling_refactor.md`, whose
@@ -67,8 +69,9 @@ At the end of a converged solve, read in the loops' code:
 | shunt | `section_count` | none: `res_section_count` exists |
 | load, static generator, line | -- | none: no loop acts on them |
 
-Thirteen stored vectors (a station counts once per side) and three enum types, each shared by
-the elements that carry it. Results are not serialized (as `res_p_mw` is not): no binary
+Thirteen stored vectors (a station counts once per side) and four enum types, each shared by
+the elements that carry it (`HvdcDroopStatus` names the values of `res_status_droop`, an
+integer as its input twin `status_droop` is). Results are not serialized (as `res_p_mw` is not): no binary
 format change, no `GridDelta` change. Each field gets a vector getter next to the `Info`
 field, as `res_p_mw` has: reading every element's `Info` from Python is too slow for a whole
 grid.
@@ -104,12 +107,26 @@ at the start, `max(min_p, 0)`, for one consuming, `min(max_p, 0)`. A bound at 0 
 status of its own: which bound it was is read by comparing the unit's P with 0, and a separate
 value would put "at min or at 0" tests everywhere the status is read.
 
-Filled after every solve, whatever the algorithm, so that a third party reads one field: with
-`NR_*` and with the DC, `SHARING` for the units the solve shared the imbalance on (by their
-weights); with `NRSing_*`, for the units that take the slack bus' residual; with `NROuter_*`,
-for DistributedSlack's units not at a bound. The names follow `slack_handling_refactor.md`
-(no "participant"): once loads and static generators can join the slack, they get the field
-too.
+Filled after every solve, whatever the algorithm, so that a third party reads one field.
+Two layers:
+
+- **The Newton's (or the algorithm's) own sharing**, read in `compute_results`: by weight for
+  an algorithm that distributes the slack (`distributes_slack()`: `NR_*`, the fast-decoupled
+  ones, the DC, and `NROuterDist_*`, whose `OuterLoopAlgo` forwards it to its Newton), every
+  weighted unit `SHARING`; otherwise the units of the slack buses left without an active power
+  equation (every slack bus for `NRSing_*`, the reference bus for `NROuter_*`'s Newton and
+  Gauss-Seidel).
+- **What DistributedSlack changes on top**, reported with its end state. It removes and adds:
+  around a distributed-slack Newton (`NROuterDist_*`) the units it parks go from `SHARING` to
+  `AT_LOWER_BOUND` / `AT_UPPER_BOUND`; around a single-slack Newton (`NROuter_*`), which shares
+  on the reference bus alone, the units whose target it moved become `SHARING` and the ones it
+  clamped `AT_*_BOUND`. The loop reports the set itself rather than `LSGrid` re-deriving it
+  from the weights: with `run_without_participant` it distributes on the "can participate"
+  units (#336), not the weighted ones. Both modes then end with the same statuses, as they end
+  with the same P (`test_same_as_the_newton_distributed_slack`).
+
+The names follow `slack_handling_refactor.md` (no "participant"): once loads and static
+generators can join the slack, they get the field too.
 
 ### `StandbyStatus` (SVC)
 
@@ -133,8 +150,11 @@ after every AC solve (the outer loops' own reading and the physical checks' then
   input target, as ReactiveLimits reads them). Stored rather than derived: the moved
   target is not a published field (`res_p_mw` adds the reference bus' residual to it for the
   units there);
-- an SVC: `b_min` / `b_max` times the square of its own bus' solved voltage, as ReactiveLimits
-  reads them.
+- an SVC: `b_min + b0` / `b_max + b0` times the square of its own bus' solved voltage: the
+  range of the `res_q_mvar` it publishes, which includes the output of its `b0` shunt. The
+  ReactiveLimits loop and the physical check (`BusQCheck`) work on the regulating part alone,
+  `b0` (a shunt in `Ybus`) out of both the reactive power and the range: the same verdicts,
+  both sides shifted by the same amount.
 
 Storage units and converter stations have fixed limits: nothing to add. A converter station
 with a capability curve would need them (its P in AC emulation comes out of the solve), if
@@ -142,8 +162,12 @@ such curves are ever modelled.
 
 ### `res_status_droop`
 
-The regime the solve left the line in, with the input's encoding: 0 linear (AC emulation),
-+1 saturated at `pmax_1to2_mw`, -1 saturated at `pmax_2to1_mw`. Without the loop, the input's.
+The regime the solve published the line's flows in. For a line whose angle droop is in force,
+the input's encoding: 0 linear (AC emulation), +1 saturated at `pmax_1to2_mw`, -1 saturated at
+`pmax_2to1_mw`; without the loop, the input's. `NO_DROOP` (2) for a line whose droop set no
+flow -- off in the input, baked by an outer loop (`ac_emulation_frozen`), half-open (which
+drops the droop, #337) or disconnected: its flows are its fixed set-point, whatever its
+`status_droop` says.
 
 ## Derived, not stored
 
@@ -175,7 +199,8 @@ demand otherwise. Nothing of it is stored.
 
 - **When filled.** By `compute_results`, for every solve that publishes results; cleared with
   the other results (`has_res`). Disconnected elements read `NOT_REGULATING`, `NO_SHARE`,
-  their standby status as `IDLE` or `NO_STANDBY`, NaN limits.
+  their standby status as `IDLE` or `NO_STANDBY`, NaN limits. `NO_STANDBY` always means "no
+  automaton": `set_svc_standby` keeps it so between two solves.
 - **DC.** `res_slack_status` from the DC's own sharing; the limits NaN; every unit
   `NOT_REGULATING`: a DC solve holds no voltage, and `REGULATING` means the solve did.
 - **Where the state comes from.** One `BaseAlgo` hook returning the outer loops' end state,
@@ -201,6 +226,23 @@ demand otherwise. Nothing of it is stored.
   lists the units at a bound in both modes, the single-slack one included, where it listed none.
   Its replacement is `res_slack_status` (`AT_LOWER_BOUND` / `AT_UPPER_BOUND`), or a batch row's
   `OuterRowResult` list.
+
+## Until the loops report their end state
+
+The first pull request fills the fields from the solve alone; the loops' end state comes with
+the second, which lands before the release that ships the first. In between, after an
+`NROuter_*` solve the fields say what the inner Newton's labelling says, not what the loops
+did:
+
+- a unit ReactiveLimits froze at a limit reads `REGULATING`: the loop switches its bus inside
+  the algorithm (`set_pq`, a `VoltageControllerHold`), out of sight of the pv list and the
+  controller list `compute_results` reads;
+- around `NROuter_*`, the units DistributedSlack moved read `NO_SHARE` (the reference bus'
+  units alone read `SHARING`); around `NROuterDist_*`, the units it parked read `SHARING`;
+- an SVC VoltageMonitoring switched on reads `IDLE`;
+- `AT_MIN_Q` / `AT_MAX_Q` / `AT_TARGET_Q` and `AT_*_BOUND` are never produced.
+
+The user documentation already describes the end state: it is the one the release ships.
 
 ## Resuming from them
 
