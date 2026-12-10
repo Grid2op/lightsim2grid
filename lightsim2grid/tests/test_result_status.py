@@ -162,6 +162,25 @@ class TestVoltageControlStatus(unittest.TestCase):
         np.testing.assert_array_equal(gens.get_res_voltage_control_status(), NOT_REGULATING)
         self.assertTrue(np.all(np.isnan(gens.get_res_min_q_mvar())))
 
+    def test_frozen_unit_reads_the_newton_until_part_b(self):
+        # Part A reads the inner Newton's labelling. ReactiveLimits freezes generator 0 at its
+        # upper limit, switching its bus to PQ inside the algorithm, out of sight of the pv list
+        # compute_results reads: it reads REGULATING although its bus is off its target. The
+        # loop reports the units it froze with its end state, part B of
+        # docs/dev_notes/outer_loop_result_status.md. Part B changes this test: AT_MAX_Q.
+        net = pn.case14()
+        net.gen.loc[0, ["min_q_mvar", "max_q_mvar"]] = [-1., 1.]  # pandapower gen 0 -> generator 0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            grid = init_from_pandapower(net)
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                V = _ac(grid, algo)
+                gen = grid.get_generators()[0]
+                self.assertAlmostEqual(gen.res_q_mvar, gen.max_q_mvar, places=6)
+                self.assertGreater(abs(abs(V[gen.bus_id]) - gen.target_vm_pu), 1e-3)
+                self.assertEqual(gen.res_voltage_control_status, VoltageControlStatus.REGULATING)
+
 
 @unittest.skipIf(not PP_AVAILABLE, "pandapower is not installed")
 class TestSlackStatus(unittest.TestCase):
@@ -319,6 +338,27 @@ class TestSvc(unittest.TestCase):
         self.assertEqual(svc.res_standby_status, StandbyStatus.IDLE)
         self.assertEqual(svc.res_voltage_control_status, VoltageControlStatus.NOT_REGULATING)
         np.testing.assert_array_equal(grid.get_svcs().get_res_standby_status(), [int(StandbyStatus.IDLE)])
+
+    def test_switched_on_svc_reads_the_newton_until_part_b(self):
+        # Part A reads the inner Newton's labelling. VoltageMonitoring switches the SVC on above
+        # its high threshold, by value, as a held controller the controller list compute_results
+        # reads leaves out: it reads NOT_REGULATING and IDLE although it holds its bus at its high
+        # set-point. The loop reports the SVCs it switched on with its end state, part B of
+        # docs/dev_notes/outer_loop_result_status.md. Part B changes this test: REGULATING and
+        # ON_AT_HIGH_SETPOINT.
+        grid = _svc_feeder(OFF_MODE)
+        vm = abs(_ac(grid)[2])
+        high_target = vm - 0.02
+        grid.set_svc_standby(np.array([True]), np.array([vm - 0.05]), np.array([vm - 0.01]),
+                             np.array([vm - 0.06]), np.array([high_target]))
+        grid.reset_outer_loops()
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                V = _ac(grid, algo)
+                self.assertAlmostEqual(abs(V[2]), high_target, places=6)
+                svc = grid.get_svcs()[0]
+                self.assertEqual(svc.res_voltage_control_status, VoltageControlStatus.NOT_REGULATING)
+                self.assertEqual(svc.res_standby_status, StandbyStatus.IDLE)
 
     def test_range_holds_the_b0_output(self):
         # PR 338 review: res_q_mvar holds the output of the SVC's fixed susceptance b0, so its

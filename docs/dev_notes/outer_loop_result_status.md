@@ -239,13 +239,17 @@ say what the inner Newton's labelling says, not what the loops did:
   controller list `compute_results` reads;
 - around `NROuter_*`, the units DistributedSlack moved read `NO_SHARE` (the reference bus'
   units alone read `SHARING`); around `NROuterDist_*`, the units it parked read `SHARING`;
-- an SVC VoltageMonitoring switched on reads `IDLE`;
-- `AT_MIN_Q` / `AT_MAX_Q` / `AT_TARGET_Q` and `AT_*_BOUND` are never produced.
+- an SVC VoltageMonitoring switched on reads `IDLE`, and `NOT_REGULATING`: the loop switches
+  it on by value, as a held controller, which the controller list `compute_results` reads
+  leaves out;
+- `AT_MIN_Q` / `AT_MAX_Q` / `AT_TARGET_Q`, `ON_AT_*_SETPOINT` and `AT_*_BOUND` are never
+  produced.
 
 The user documentation describes the end state, the one the release ships. Where part A
-falls short of it for the slack status, a note says so and names part B: in
-`DocIterator::res_slack_status` and `DocIterator::SlackStatus` (`help_fun_msg.cpp`) and in the
-comment of `SlackStatus` (`ResultStatus.hpp`). Part B removes them (see "Order of work").
+falls short of it, a note says so and names part B: in `help_fun_msg.cpp`, the `DocIterator`
+entries `res_voltage_control_status`, `res_slack_status`, `res_standby_status`,
+`VoltageControlStatus`, `SlackStatus` and `StandbyStatus`; in `ResultStatus.hpp`, the comments
+of the same three enums. Part B removes them (see "Order of work").
 
 ## Resuming from them
 
@@ -280,12 +284,16 @@ state, part D resumes from it.
     `AT_LOWER_BOUND` or `AT_UPPER_BOUND` -- on top of the Newton's own sharing (see
     `SlackStatus`), so that `NROuter_*` with DistributedSlack and `NROuterDist_*` end with the
     same statuses, as they end with the same P;
-  - `test_single_slack_outer_loops_read_the_newton_until_part_b` (`test_result_status.py`),
-    which pins part A's reading around `NROuter_*` (the reference bus' unit alone `SHARING`),
-    changes to the units the loop moved `SHARING`, as around `NROuterDist_*`, and is renamed;
-  - the "until part B" notes go: `DocIterator::res_slack_status`, `DocIterator::SlackStatus`,
-    the comment of `SlackStatus`, and the section "Until the loops report their end state
-    (part B)" of this note.
+  - ReactiveLimits' frozen units read `AT_MIN_Q` / `AT_MAX_Q` (`AT_TARGET_Q` in the robust
+    mode), VoltageMonitoring's switched-on SVCs `REGULATING` and `ON_AT_*_SETPOINT`;
+  - three tests in `test_result_status.py` pin part A's reading and change with part B, then
+    get renamed: `test_single_slack_outer_loops_read_the_newton_until_part_b` (the units the
+    loop moved `SHARING`, as around `NROuterDist_*`, not the reference bus' unit alone),
+    `test_frozen_unit_reads_the_newton_until_part_b` (`AT_MAX_Q`, not `REGULATING`) and
+    `test_switched_on_svc_reads_the_newton_until_part_b` (`REGULATING` and
+    `ON_AT_HIGH_SETPOINT`, not `NOT_REGULATING` and `IDLE`);
+  - the "until part B" notes go: the six `DocIterator` entries and three enum comments listed
+    in "Until the loops report their end state (part B)", and that section of this note.
 - **Part C -- the batches**: `OuterRowResult`, its binding and the batch wrappers.
 - **Part D -- resume from the state.** Each loop's resume reads the element-keyed state
   instead of its own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops`

@@ -1913,6 +1913,13 @@ const std::string DocIterator::res_voltage_control_status = R"mydelimiter(
     ``AT_MIN_Q``, ``AT_MAX_Q`` and ``AT_TARGET_Q`` are for a unit an outer loop froze at a
     reactive limit (or, in the robust mode, at its target Q). ``NOT_REGULATING`` before any solve.
 
+    .. note::
+        The outer loops' own changes come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``). Until then a solve with outer loops
+        reads the labelling of its inner Newton: a unit the ``ReactiveLimits`` loop froze at a
+        reactive limit reads ``REGULATING``, an SVC the ``VoltageMonitoring`` loop switched on
+        ``NOT_REGULATING``; no unit reads ``AT_MIN_Q``, ``AT_MAX_Q`` or ``AT_TARGET_Q``.
+
 )mydelimiter";
 
 const std::string DocIterator::res_slack_status = R"mydelimiter(
@@ -1944,6 +1951,12 @@ const std::string DocIterator::res_standby_status = R"mydelimiter(
 
     Independent of ``res_voltage_control_status``: an SVC switched on can then be held at a
     reactive limit, which the two fields say together.
+
+    .. note::
+        The outer loops' own changes come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``). Until then an SVC the
+        ``VoltageMonitoring`` loop switched on reads ``IDLE``: no SVC reads
+        ``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``.
 
 )mydelimiter";
 
@@ -2045,6 +2058,10 @@ const std::string DocIterator::VoltageControlStatus = R"mydelimiter(
     Where a solve left the voltage control of one voltage source (a generator, a storage unit, a
     converter station, an SVC): the ``res_voltage_control_status`` of its ``Info``.
 
+    .. note::
+        ``AT_MIN_Q``, ``AT_MAX_Q`` and ``AT_TARGET_Q`` come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``): no solve produces them yet.
+
 )mydelimiter";
 
 const std::string DocIterator::SlackStatus = R"mydelimiter(
@@ -2071,6 +2088,10 @@ const std::string DocIterator::HvdcDroopStatus = R"mydelimiter(
 const std::string DocIterator::StandbyStatus = R"mydelimiter(
     Where a solve left the standby automaton of one SVC: the ``res_standby_status`` of its
     ``SvcInfo``.
+
+    .. note::
+        ``ON_AT_LOW_SETPOINT`` and ``ON_AT_HIGH_SETPOINT`` come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``): no solve produces them yet.
 
 )mydelimiter";
 

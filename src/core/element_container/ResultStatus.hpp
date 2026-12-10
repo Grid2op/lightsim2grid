@@ -26,6 +26,11 @@ namespace ls2g {
  * reactive limit reads AT_MIN_Q / AT_MAX_Q (AT_TARGET_Q in the robust mode). A DC solve holds no
  * voltage: every element reads NOT_REGULATING there.
  *
+ * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
+ * report their end state, a solve with outer loops reads its inner Newton's labelling (a unit
+ * ReactiveLimits froze reads REGULATING, an SVC VoltageMonitoring switched on NOT_REGULATING),
+ * and nothing produces AT_MIN_Q / AT_MAX_Q / AT_TARGET_Q.
+ *
  * Stored as an int in the vectors (see the containers' get_res_voltage_control_status).
  */
 enum class VoltageControlStatus : int {
@@ -70,6 +75,10 @@ enum class SlackStatus : int {
  * Where a solve left the standby automaton of one SVC: its `res_standby_status`. Independent of
  * its VoltageControlStatus: an SVC switched on can then be held at a limit, which the two say
  * together.
+ *
+ * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
+ * report their end state, an SVC VoltageMonitoring switched on reads IDLE, and nothing produces
+ * ON_AT_LOW_SETPOINT / ON_AT_HIGH_SETPOINT.
  *
  * Stored as an int in the vectors (see SvcContainer::get_res_standby_status).
  */
