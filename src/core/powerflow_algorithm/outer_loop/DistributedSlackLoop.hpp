@@ -198,6 +198,9 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // the units the row's lost-power share (_share_lost_p) put at a bound, and on which side
         std::vector<char> lost_p_saturated_;
         bool lost_p_high_ = false;
+        // what that share moved the units by in total, MW (0 without one): the slack bus of a
+        // single-slack Newton no longer holds it at the first check
+        real_type lost_p_shared_mw_ = 0.;
         real_type sn_mva_ = 0.;  // the grid's, at the last initialize
 
         const Params params_;

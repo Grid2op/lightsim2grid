@@ -255,7 +255,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] ``ContingencyAnalysis.add_strategy`` / ``add_strategies``: registering n strategies took a time
   growing as n^2 (each new one compared with every registered one, in Python and in C++).
 - [FIXED] ``NROuterDist_*``: the ``DistributedSlack`` loop failed on what the units could not take
-  even below ``slack_bus_p_max_mismatch_mw``; as around ``NROuter_*``, it now stays on the slack bus.
+  even below ``slack_bus_p_max_mismatch_mw`` (in a batch row, once its lost power was shared); as
+  around ``NROuter_*``, it now stays on the slack bus.
 - [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when
   every unit flagged "can participate in the slack" sat on the slack bus: they now take the
   mismatch, within their limits (#336).
