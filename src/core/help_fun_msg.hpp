@@ -178,6 +178,8 @@ struct LS2G_API DocIterator
     static const std::string svc_res_max_q_mvar;
     static const std::string res_status_droop;
     static const std::string get_res_voltage_control_status;
+    static const std::string get_res_voltage_control_status_side_1;
+    static const std::string get_res_voltage_control_status_side_2;
     static const std::string get_res_slack_status;
     static const std::string get_res_standby_status;
     static const std::string get_res_min_q_mvar;

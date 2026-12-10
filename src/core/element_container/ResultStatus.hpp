@@ -41,11 +41,16 @@ enum class VoltageControlStatus : int {
  * `res_slack_status`.
  *
  * SHARING for the units the solve shared the imbalance on: by their weights for an algorithm
- * that distributes the slack (NR_*, the fast-decoupled ones, the DC), the units of the buses
- * left without an active power equation otherwise (every slack bus for NRSing_*, the reference
- * bus for the others). A bound is the DistributedSlack loop's (a unit producing at the start
- * never goes below max(min_p, 0), one consuming never above min(max_p, 0)): a unit parked at 0
- * reads AT_LOWER_BOUND or AT_UPPER_BOUND, and the sign of its P says which.
+ * that distributes the slack (NR_*, NROuterDist_*, the fast-decoupled ones, the DC), the units
+ * the DistributedSlack loop distributed it on around a single-slack Newton (NROuter_*), the
+ * units of the buses left without an active power equation otherwise (every slack bus for
+ * NRSing_*, the reference bus for the others).
+ *
+ * A bound is the DistributedSlack loop's, which keeps the sign a unit starts with: a unit
+ * producing at the start never goes below max(min_p, 0), one consuming never above
+ * min(max_p, 0). A producing unit stopped at 0 MW therefore reads AT_LOWER_BOUND, a consuming
+ * one AT_UPPER_BOUND; whether the bound a unit sits at is its own limit or 0 is read off its
+ * P, there is no status of its own for 0.
  *
  * Stored as an int in the vectors (see the containers' get_res_slack_status).
  */

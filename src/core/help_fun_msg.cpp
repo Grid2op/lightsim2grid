@@ -1918,10 +1918,11 @@ const std::string DocIterator::res_voltage_control_status = R"mydelimiter(
 const std::string DocIterator::res_slack_status = R"mydelimiter(
     Whether the last solve gave this unit a share of the active imbalance, a
     :class:`lightsim2grid.elements.SlackStatus`. ``SHARING`` for the units the solve shared it on:
-    by their weights for an algorithm that distributes the slack (``NR_*``, the fast-decoupled
-    ones, the DC), the units of the buses left without an active power equation otherwise (every
-    slack bus for ``NRSing_*``, the reference bus for the others). ``NO_SHARE`` for every other
-    unit, and before any solve.
+    by their weights for an algorithm that distributes the slack (``NR_*``, ``NROuterDist_*``, the
+    fast-decoupled ones, the DC), the units the ``DistributedSlack`` outer loop distributed it on
+    around a single-slack Newton (``NROuter_*``), the units of the buses left without an active
+    power equation otherwise (every slack bus for ``NRSing_*``, the reference bus for the
+    others). ``NO_SHARE`` for every other unit, and before any solve.
 
     ``AT_LOWER_BOUND`` and ``AT_UPPER_BOUND`` are for a unit the ``DistributedSlack`` outer loop
     parked at a bound.
@@ -1990,6 +1991,19 @@ const std::string DocIterator::get_res_voltage_control_status = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocIterator::get_res_voltage_control_status_side_1 = R"mydelimiter(
+    The ``res_voltage_control_status`` of each line's side 1 converter station, as a numpy integer
+    vector (the values of :class:`lightsim2grid.elements.VoltageControlStatus`). A view, refreshed
+    by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_voltage_control_status_side_2 = R"mydelimiter(
+    The ``res_voltage_control_status`` of each line's side 2 converter station, see
+    ``get_res_voltage_control_status_side_1``.
+
+)mydelimiter";
+
 const std::string DocIterator::get_res_slack_status = R"mydelimiter(
     The ``res_slack_status`` of every element, as a numpy integer vector (the values of
     :class:`lightsim2grid.elements.SlackStatus`). A view, refreshed by each solve.
@@ -2028,8 +2042,10 @@ const std::string DocIterator::VoltageControlStatus = R"mydelimiter(
 
 const std::string DocIterator::SlackStatus = R"mydelimiter(
     Whether a solve gave one generator or storage unit a share of the active imbalance: the
-    ``res_slack_status`` of its ``Info``. A unit parked at 0 MW reads ``AT_LOWER_BOUND`` or
-    ``AT_UPPER_BOUND``; the sign of its active power says which.
+    ``res_slack_status`` of its ``Info``. The ``DistributedSlack`` outer loop keeps the sign a unit
+    starts with, so 0 MW is a bound too: a producing unit stopped at 0 MW reads
+    ``AT_LOWER_BOUND``, a consuming one ``AT_UPPER_BOUND``. Whether the bound a unit sits at is its
+    own limit or 0 is read off its active power.
 
 )mydelimiter";
 

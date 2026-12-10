@@ -551,9 +551,9 @@ void bind_containers(py::module_& m) {
         .def("get_bus_id_side_2", &HvdcLineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal)
         .def("get_res_status_droop", &HvdcLineContainer::get_res_status_droop, DocIterator::get_res_status_droop.c_str(), py::return_value_policy::reference_internal)
         .def("get_res_voltage_control_status_side_1", &HvdcLineContainer::get_res_voltage_control_status_side_1,
-             "The ``res_voltage_control_status`` of each line's side 1 converter station, as a numpy integer vector (the values of :class:`lightsim2grid.elements.VoltageControlStatus`). A view, refreshed by each solve.", py::return_value_policy::reference_internal)
+             DocIterator::get_res_voltage_control_status_side_1.c_str(), py::return_value_policy::reference_internal)
         .def("get_res_voltage_control_status_side_2", &HvdcLineContainer::get_res_voltage_control_status_side_2,
-             "The ``res_voltage_control_status`` of each line's side 2 converter station, as a numpy integer vector (the values of :class:`lightsim2grid.elements.VoltageControlStatus`). A view, refreshed by each solve.", py::return_value_policy::reference_internal);
+             DocIterator::get_res_voltage_control_status_side_2.c_str(), py::return_value_policy::reference_internal);
     add_pickle(dcline_cls, "HvdcLineContainer");
     add_binary_serialization(dcline_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
