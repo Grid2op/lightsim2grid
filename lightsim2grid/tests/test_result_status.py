@@ -189,6 +189,25 @@ class TestSlackStatus(unittest.TestCase):
         status = grid.get_generators().get_res_slack_status()
         self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0, 4])
 
+    def test_outer_loops_keep_the_newton_sharing(self):
+        # PR 338 review: around a distributed-slack Newton (NROuterDist_*) the units the Newton
+        # shares the imbalance on are its weighted participants, as with NR_*. They read
+        # NO_SHARE, all of them: OuterLoopAlgo did not forward distributes_slack(), so the
+        # status took the single-slack reading, which finds no slack bus without an active
+        # power equation in that Newton.
+        grid = _case14()
+        _ac(grid, "NROuterDist_SparseLU")
+        status = grid.get_generators().get_res_slack_status()
+        np.testing.assert_array_equal(status == SHARING, _moved(grid))
+        self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0, 4])
+        # around a single-slack Newton (NROuter_*), the Newton shares on the reference bus
+        # alone. The units the DistributedSlack loop moves on top are the loop's to report
+        # (its end state, see docs/dev_notes/outer_loop_result_status.md): this changes then.
+        grid = _case14()
+        _ac(grid, "NROuter_SparseLU")
+        status = grid.get_generators().get_res_slack_status()
+        self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0])
+
     def test_storage_unit(self):
         grid = _case14()
         grid.init_storages(np.array([10.]), np.array([0.]), np.array([9], dtype=np.int32))
