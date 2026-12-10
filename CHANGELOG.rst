@@ -263,8 +263,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when
   every unit flagged "can participate in the slack" sat on the slack bus: they now take the
   mismatch, within their limits (#336). A slack unit always carries the flag: see [TODO] for #269.
-- [FIXED] with ``set_synch_status_both_side(False)``, a branch opened at both ends then closed at
-  one stayed globally disconnected, out of the solver. A branch is now on while one end is (#337).
+- [FIXED] a branch opened at both ends then closed at one stayed out of the solver: a line or
+  transformer with ``set_synch_status_both_side(False)``, an HVDC line always. It is now on while
+  one end is; an HVDC line then drops its angle droop, as when one station is opened (#337).
 
 
 [1.3.2] 2026-12-03

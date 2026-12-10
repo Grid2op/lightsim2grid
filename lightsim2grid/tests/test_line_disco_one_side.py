@@ -29,6 +29,7 @@ from test_match_with_pypowsybl.utils_for_slack import (
     get_pypowsybl_parameters,
     get_same_slack
 )
+from _aux_make_hvdc import make_case14_hvdc
 
 class BaseDiscoOneSide:      
     """Test the information are correctly computed on the gridmodel side in all 4 cases"""  
@@ -960,6 +961,46 @@ class TestHalfOpenPathIndependence(unittest.TestCase):
                         self.assertGreater(V.shape[0], 0)
                         el = getattr(grid, getter)()[0]
                         res = np.array([el.res_p1_mw, el.res_q1_mvar, el.res_p2_mw, el.res_q2_mvar])
+                        if ref_V is None:
+                            ref_V, ref_res = V, res
+                            continue
+                        np.testing.assert_allclose(V, ref_V, rtol=0., atol=1e-8)
+                        np.testing.assert_allclose(res, ref_res, rtol=0., atol=1e-6)
+
+    # an HVDC line: its stations are independent by default, no flag to set
+    HVDC_PATHS = (["deactivate_dcline_side2"],
+                  ["deactivate_dcline_side2", "deactivate_dcline_side1", "reactivate_dcline_side1"],
+                  ["deactivate_dcline_side1", "deactivate_dcline_side2", "reactivate_dcline_side1"],
+                  ["deactivate_dcline", "reactivate_dcline_side1"])
+
+    def test_hvdc_same_ends_same_state(self):
+        """The same for an HVDC line, station 1 closed and station 2 open. With the angle
+        droop on, a half-open line falls back to its fixed setpoint (the droop needs both
+        remote angles), whatever the path: opening the whole line then closing one station
+        used to leave the droop on, and every solve then refused the line. Each path is also
+        taken after a first solve, so that the solver has something cached to invalidate."""
+        for droop in (False, True):
+            ref_V, ref_res = None, None
+            for steps in self.HVDC_PATHS:
+                for warm in (False, True):
+                    with self.subTest(droop=droop, steps=steps, warm=warm):
+                        _, grid = make_case14_hvdc(droop_enabled=droop)
+                        V0 = np.full(grid.total_bus(), 1.04 + 0j)
+                        if warm:
+                            self.assertGreater(grid.ac_pf(V0, 20, 1e-8).shape[0], 0)
+                            self.assertGreater(grid.dc_pf(V0, 20, 1e-8).shape[0], 0)
+                        for step in steps:
+                            getattr(grid, step)(0)
+                        el = grid.get_dclines()[0]
+                        self.assertEqual((el.connected_global, el.connected1, el.connected2), (True, True, False))
+                        self.assertFalse(el.droop_enabled)
+                        res = []
+                        for pf in (grid.dc_pf, grid.ac_pf):
+                            V = pf(V0, 20, 1e-8)
+                            self.assertGreater(V.shape[0], 0)
+                            el = grid.get_dclines()[0]
+                            res.append([el.res_p1_mw, el.res_q1_mvar, el.res_p2_mw])
+                        res = np.array(res)
                         if ref_V is None:
                             ref_V, ref_res = V, res
                             continue
