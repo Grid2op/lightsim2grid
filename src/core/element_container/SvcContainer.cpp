@@ -324,8 +324,10 @@ void SvcContainer::_compute_res_pq(
     const int nb_svc = nb();
     if(res_q_b0_.size() != nb_svc) res_q_b0_ = RealVect::Zero(nb_svc);
     // without the VoltageMonitoring loop, a standby SVC is never switched on (the outer loops
-    // report the ones they switched on); its range is read at its own bus' voltage, as the
-    // ReactiveLimits loop reads it
+    // report the ones they switched on). Its range is read at its own bus' voltage, and holds
+    // the b0 shunt's output as res_q does: the range of the reactive power it publishes. The
+    // ReactiveLimits loop and BusQCheck read the regulating part alone, b0 out of both sides,
+    // which gives the same verdicts.
     _reset_svc_results();
     for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
         res_p_(svc_id) = 0.;  // an SVC has no active power
@@ -334,8 +336,9 @@ void SvcContainer::_compute_res_pq(
             const int bus_solver = id_grid_to_solver[bus_id_(svc_id).cast_int()].cast_int();
             if(bus_solver != _deactivated_bus_id){
                 const real_type v2_sn = Vm(bus_solver) * Vm(bus_solver) * sn_mva;
-                res_min_q_mvar_(svc_id) = b_min_.coeff(svc_id) * v2_sn;
-                res_max_q_mvar_(svc_id) = b_max_.coeff(svc_id) * v2_sn;
+                const real_type b0 = b0_pu_.coeff(svc_id);
+                res_min_q_mvar_(svc_id) = (b_min_.coeff(svc_id) + b0) * v2_sn;
+                res_max_q_mvar_(svc_id) = (b_max_.coeff(svc_id) + b0) * v2_sn;
             }
         }
         if(!ac){

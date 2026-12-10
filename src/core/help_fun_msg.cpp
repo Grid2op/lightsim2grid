@@ -1955,15 +1955,19 @@ const std::string DocIterator::gen_res_max_q_mvar = R"mydelimiter(
 
 const std::string DocIterator::svc_res_min_q_mvar = R"mydelimiter(
     The lower end of this SVC's reactive range at the last AC solve (MVAr, generator convention):
-    ``b_min`` times the square of its own bus' solved voltage, as the ``ReactiveLimits`` outer
-    loop reads it. NaN when it is disconnected or outside the solved grid, after a DC solve, and
+    ``b_min + b0`` times the square of its own bus' solved voltage. It holds the output of the
+    fixed susceptance ``b0`` (``LSGrid.set_svc_b0``), as ``res_q_mvar`` does, so that
+    ``res_min_q_mvar <= res_q_mvar <= res_max_q_mvar`` for an SVC within its range. The
+    ``ReactiveLimits`` outer loop and the physical check (``LSGrid.get_physical_violations``)
+    read the regulating part alone, ``b0`` left out of the reactive power and of the range: the
+    same verdicts. NaN when it is disconnected or outside the solved grid, after a DC solve, and
     before any solve.
 
 )mydelimiter";
 
 const std::string DocIterator::svc_res_max_q_mvar = R"mydelimiter(
-    The upper end of this SVC's reactive range at the last AC solve (MVAr), ``b_max`` times the
-    square of its own bus' solved voltage, see ``res_min_q_mvar``.
+    The upper end of this SVC's reactive range at the last AC solve (MVAr), ``b_max + b0`` times
+    the square of its own bus' solved voltage, see ``res_min_q_mvar``.
 
 )mydelimiter";
 

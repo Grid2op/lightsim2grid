@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lightsim2grid.network import LSGrid  # noqa: E402
 from lightsim2grid.elements import VoltageControlStatus, SlackStatus, StandbyStatus, HvdcDroopStatus  # noqa: E402
+from lightsim2grid.lightsim2grid_cpp import LimitViolationType  # noqa: E402
 
 try:
     import pandapower.networks as pn
@@ -320,6 +321,36 @@ class TestSvc(unittest.TestCase):
         self.assertEqual(svc.res_standby_status, StandbyStatus.IDLE)
         self.assertEqual(svc.res_voltage_control_status, VoltageControlStatus.NOT_REGULATING)
         np.testing.assert_array_equal(grid.get_svcs().get_res_standby_status(), [int(StandbyStatus.IDLE)])
+
+    def test_range_holds_the_b0_output(self):
+        # PR 338 review: res_q_mvar holds the output of the SVC's fixed susceptance b0, so its
+        # range does too. Without it, an SVC within its range published a res_q_mvar above its
+        # res_max_q_mvar. Here the regulating part needs less than b_max, the total more.
+        grid = _svc_feeder(VOLTAGE_MODE, b_min=-1., b_max=0.6)
+        grid.set_svc_b0(np.array([0.3]))
+        V = _ac(grid)
+        svc = grid.get_svcs()[0]
+        v2_sn = abs(V[2]) ** 2 * 100.
+        self.assertGreater(svc.res_q_mvar, 0.6 * v2_sn)  # beyond b_max alone: b0 is needed
+        self.assertAlmostEqual(svc.res_min_q_mvar, (-1. + 0.3) * v2_sn, places=9)
+        self.assertAlmostEqual(svc.res_max_q_mvar, (0.6 + 0.3) * v2_sn, places=9)
+        self.assertLessEqual(svc.res_min_q_mvar, svc.res_q_mvar)
+        self.assertLessEqual(svc.res_q_mvar, svc.res_max_q_mvar)
+
+    def test_b0_raises_no_reactive_violation(self):
+        # the physical check reads the regulating part alone, b0 out of both sides: an SVC whose
+        # published res_q_mvar is beyond b_max only because of b0 is within its range ...
+        q_types = (LimitViolationType.LOW_Q, LimitViolationType.HIGH_Q)
+        grid = _svc_feeder(VOLTAGE_MODE, b_min=-1., b_max=0.6)
+        grid.set_svc_b0(np.array([0.3]))
+        _ac(grid)
+        self.assertEqual([v for v in grid.get_physical_violations() if v.violation_type in q_types], [])
+        # ... and one whose regulating part needs more than b_max is reported, b0 or not
+        grid = _svc_feeder(VOLTAGE_MODE, b_min=-1., b_max=0.2)
+        grid.set_svc_b0(np.array([0.3]))
+        _ac(grid)
+        self.assertEqual([v.violation_type for v in grid.get_physical_violations() if v.violation_type in q_types],
+                         [LimitViolationType.HIGH_Q])
 
     def test_dc(self):
         grid = _svc_feeder(VOLTAGE_MODE)

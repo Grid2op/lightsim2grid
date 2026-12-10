@@ -43,8 +43,8 @@ class LS2G_API SvcInfo : public OneSideContainer_PQ::OneSidePQInfo
         // where the last solve left it (results, see ResultStatus.hpp)
         VoltageControlStatus res_voltage_control_status;
         StandbyStatus res_standby_status;
-        // its reactive range at the last AC solve, MVar: b_min / b_max times the square of its own
-        // bus' voltage (NaN: disconnected, or a DC solve)
+        // its reactive range at the last AC solve, MVar: b_min + b0 / b_max + b0 times the square
+        // of its own bus' voltage, the range of res_q_mvar (NaN: disconnected, or a DC solve)
         real_type res_min_q_mvar;
         real_type res_max_q_mvar;
 
