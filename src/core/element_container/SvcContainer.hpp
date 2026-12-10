@@ -304,6 +304,8 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         void _derive_voltage_regulator_on();
         // the standby status and the reactive range, before a solve fills them
         void _reset_svc_results();
+        // the standby status after set_standby changed the flags, until the next solve
+        void _keep_standby_status_in_step();
 
         IntVect regulation_mode_;             // RegulationMode, per SVC
         RealVect slope_pu_;                   // VOLTAGE mode (0 = no slope)

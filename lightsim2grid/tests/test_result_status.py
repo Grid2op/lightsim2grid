@@ -352,6 +352,22 @@ class TestSvc(unittest.TestCase):
         self.assertEqual([v.violation_type for v in grid.get_physical_violations() if v.violation_type in q_types],
                          [LimitViolationType.HIGH_Q])
 
+    def test_standby_status_follows_set_svc_standby(self):
+        # PR 338 review: set_svc_standby did not touch the standby status, so an SVC put in
+        # standby read NO_STANDBY until the next solve, and one taken out of it kept IDLE.
+        # NO_STANDBY means "no automaton", whatever was solved since.
+        grid = _svc_feeder(OFF_MODE)
+        self.assertEqual(grid.get_svcs()[0].res_standby_status, StandbyStatus.NO_STANDBY)
+        grid.set_svc_standby(np.array([True]), np.array([0.95]), np.array([1.05]))
+        self.assertEqual(grid.get_svcs()[0].res_standby_status, StandbyStatus.IDLE)
+        np.testing.assert_array_equal(grid.get_svcs().get_res_standby_status(), [int(StandbyStatus.IDLE)])
+        _ac(grid)
+        self.assertEqual(grid.get_svcs()[0].res_standby_status, StandbyStatus.IDLE)
+        grid.set_svc_standby(np.array([False]), np.array([0.95]), np.array([1.05]))
+        self.assertEqual(grid.get_svcs()[0].res_standby_status, StandbyStatus.NO_STANDBY)
+        # the other results of that solve are kept, as a setter keeps them
+        self.assertTrue(np.isfinite(grid.get_svcs()[0].res_min_q_mvar))
+
     def test_dc(self):
         grid = _svc_feeder(VOLTAGE_MODE)
         _dc(grid)

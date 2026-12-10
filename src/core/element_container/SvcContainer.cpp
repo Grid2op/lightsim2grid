@@ -107,6 +107,26 @@ void SvcContainer::set_standby(const std::vector<bool> & standby,
     standby_high_vm_pu_ = high;
     standby_low_target_vm_pu_ = low_target;
     standby_high_target_vm_pu_ = high_target;
+    _keep_standby_status_in_step();
+}
+
+void SvcContainer::_keep_standby_status_in_step()
+{
+    // NO_STANDBY means "no automaton", whatever was solved since: an SVC put in standby
+    // reads IDLE until a solve switches it on, one taken out of it NO_STANDBY at once. The
+    // status a solve left on an SVC still in standby is kept, as its other results are.
+    const int nb_svc = nb();
+    if(res_standby_status_.size() != nb_svc){
+        _reset_svc_results();
+        return;
+    }
+    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
+        if(!standby_[svc_id]){
+            res_standby_status_(svc_id) = static_cast<int>(StandbyStatus::NO_STANDBY);
+        } else if(res_standby_status_(svc_id) == static_cast<int>(StandbyStatus::NO_STANDBY)){
+            res_standby_status_(svc_id) = static_cast<int>(StandbyStatus::IDLE);
+        }
+    }
 }
 
 void SvcContainer::set_b0(const Eigen::Ref<const RealVect> & b0_pu)
