@@ -136,14 +136,10 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
     std::vector<ParkedUnit> was_parked;
     if (ctx.resume) was_parked = parked_units();
     _solve_units(ctx);
+    // every unit flagged "can participate" takes part, the ones on the slack bus included: run
+    // without a unit off it (run_without_participant), they are the ones that take the mismatch
     units_ = solve_units_;
     unit_solver_bus_ = solve_unit_bus_;
-    // run without a unit off the slack bus: no participant, its own units would only take what
-    // it already absorbs (and a slack unit keeps its flag: the grid cannot say it takes no part)
-    if (!_off_slack_bus(unit_solver_bus_, ctx.slack_bus)) {
-        units_.clear();
-        unit_solver_bus_.clear();
-    }
     sn_mva_ = ctx.grid->get_sn_mva();
     // a unit starts from its target in force: the one a solve resumed from left it at (a batch
     // row from its "n" solve, as OpenLoadFlow's contingencies start from the targetP of the
@@ -160,6 +156,7 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
     for(std::size_t k = 0; k < units_.size(); ++k) current_mw_[k] = units_[k].injection_mw;
     initial_mw_ = current_mw_;
     lost_p_saturated_.clear();
+    lost_p_shared_mw_ = 0.;
     _share_lost_p(ctx);
     // every unit takes its share in the Newton to start with, but those a resumed solve kept out,
     // and those the row's lost power put at a bound: where the losses grow with the contingency,
@@ -297,6 +294,7 @@ void DistributedSlackLoop::_share_lost_p(OuterContext & ctx)
         }
         // the base (units_[k].injection_mw) stays the targets the row started from: the checks
         // share the cumulative mismatch from there, as OpenLoadFlow resets to initialTargetP
+        lost_p_shared_mw_ += new_mw[k] - units_[k].injection_mw;
         current_mw_[k] = new_mw[k];
     }
     ctx.record("SHARE_LOST_P", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
@@ -423,7 +421,13 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
         }
     }
     const real_type residue = units_.empty() ? remaining : report.not_distributed_mw;
-    if (params_.fail_on_residue && std::abs(residue) > params_.p_residue_eps_mw) {
+    // a failure only where OpenLoadFlow shares at all: the mismatch its slack bus would hold at
+    // its first check above the threshold. That is what is to be shared from the initial targets,
+    // less what the share of a batch row's lost power moved before the first solve (OpenLoadFlow's
+    // security analysis shares it ahead of its load flow, and _check meets only the rest). Below
+    // it, what the units cannot take stays on the reference bus, as around a single-slack Newton
+    if (params_.fail_on_residue && std::abs(remaining - lost_p_shared_mw_) > params_.slack_bus_p_max_mismatch_mw &&
+        std::abs(residue) > params_.p_residue_eps_mw) {
         ctx.record("FAIL_RESIDUE", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
                    residue, params_.p_residue_eps_mw);
         return OuterLoopStatus::FAILED;

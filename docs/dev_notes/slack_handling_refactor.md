@@ -65,6 +65,18 @@ because the angle reference has to be a unit's bus.
    even with `compute_physical_violations`.
 8. **A batch row that strands the reference is not simulated**, and the candidates for the
    reference are only the slack buses (`_select_ref_slack_and_masks`).
+9. **"Can participate" is not what the caller said.** It should be a property of the problem,
+   "this unit may have a non-zero slack weight", set by the loader or the user and never
+   changed by a solve. It is forced on every slack unit instead (`SlackParticipation::add`,
+   and `set_can_participate` whatever `flags` says of them), and rewritten by `leave` /
+   `rejoin_if_able`: the bake keeps in it which units were in the slack set. A reader can
+   therefore not tell a unit the caller flagged from one flagged only because it is the
+   slack. The `DistributedSlack` loop worked around it by leaving out every unit on the slack
+   bus when none stood elsewhere, and failed on a mismatch those units could take (#336,
+   fixed, see "Pieces already in place"). The fix counts the flag as given, so a unit
+   flagged only because it is the slack now takes part too: with `run_without_participant`,
+   a grid OpenLoadFlow has no participant on (#269, or `olf_rules`' fallback slack) converges
+   where OpenLoadFlow fails, unless that unit is at a limit. `can_join_slack` fixes both.
 
 ## The model
 
@@ -142,6 +154,11 @@ see "Out of scope".
 - A load joining follows the generators' rules: within `[min_p, max_p]`, and a share
   never makes it cross 0 MW. In load convention, `res_p_mw = target_p_mw - share`.
 - `check_grid` refuses a negative or non-finite `slack_weight` on a unit that can join.
+- `can_join_slack` is a property of the problem: written by the caller (a loader, the user)
+  only. Nothing a solve, an outer loop, the bake or the unit's other roles does changes it: no
+  unit carries it because it is on `angle_ref_bus`, none loses it at a limit (a unit parked at
+  a bound is the loop's state, `DistributedSlackLoop::parked_`, not the grid's).
+- A unit that can join takes part wherever it sits, on `angle_ref_bus` included.
 
 ### `angle_ref_bus`
 
@@ -230,7 +247,8 @@ The `olf_rules` proxy generator disappears.
 7. The cache flags as above.
 8. The bake-only state removed: `can_participate_overshoot_mw_`, `leave` /
    `rejoin_if_able`, `dc_slack_on_can_participate_`, the second meaning of "can
-   participate". The bake itself keeps working on the new model until its deprecation.
+   participate", and the flag forced on slack units (cause 9). The bake itself keeps working
+   on the new model until its deprecation.
 9. `prebalance_active_power` as one function, used by the batch and the loop.
 10. The loaders' defaults; `LightSimBackend`.
 11. The user-facing page and the docs below.
@@ -280,6 +298,11 @@ where it changes it (so that the change is a deliberate edit of the test):
 9. Several pandapower `ext_grid`s against `pp.runpp`: unchanged with the opt-in.
 10. The rejoin rule on an `olf_rules` grid (cause 2): the dispatch no longer depends on
     which set-points were changed before.
+11. Every unit that can join on `angle_ref_bus` (#336): they share the mismatch, single solve
+    and batch, `NR_*` and the outer loops alike (holds since the fix, must keep holding).
+12. No unit the caller flagged, only the slack unit (#269, cause 9): today it takes the
+    mismatch; after, nothing can join, `active_power_mismatch` and `ActivePowerUnbalanced`
+    as with OpenLoadFlow.
 
 ## Documentation
 
@@ -398,6 +421,12 @@ their code, if any, is small).
   in batches (`test_outer_dist_batch.py`). Its dispatch differs from OpenLoadFlow's by at
   most `slackBusPMaxMismatch`, which OpenLoadFlow leaves on the reference and this variant
   shares out.
+- **`DistributedSlackLoop`** counts every flagged unit, those on the reference bus included
+  (#336): run without a unit off that bus (`run_without_participant`), they take the mismatch
+  within their limits instead of the loop failing at once. Tests:
+  `test_outer_loops.TestDistributedSlack.test_units_on_the_slack_bus_take_part`,
+  `test_issue_336`, and the C++ case "run without a participant off the slack bus". Until
+  step 2 it reads the forced flag (cause 9).
 - **`MultiSlack`** already keeps the reference's P equation and closes the balance through
   the `slack_absorbed` column: its reference is already only an angle origin.
 - **`Base::register_in`** already gives a slack bus no local regulator pins a Vm unknown

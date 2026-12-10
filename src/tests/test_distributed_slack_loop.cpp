@@ -244,9 +244,10 @@ TEST_CASE("without any unit flagged, the loop has nothing to do", "[outer_loop][
 TEST_CASE("run without a participant: the whole mismatch is residue (#269)", "[outer_loop][distributed_slack]")
 {
     // OpenLoadFlow with distributedSlack on and no unit to share the slack on: its loop runs and
-    // fails at the first check. The slack unit keeps its flag, but on the slack bus it is none.
+    // fails at the first check. The slack unit keeps its flag, so it takes part like any flagged
+    // unit (#336): it is at its max_p here, nothing can take the mismatch.
     const auto run = [](bool in_newton, bool fail_on_residue, real_type threshold_mw){
-        LSGrid grid = make_grid({1., 2., 3.});
+        LSGrid grid = make_grid({1., 2., 3.}, {50., 1000., 1000.});
         grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
         grid.change_algorithm(in_newton ? "NROuterDist_SparseLU" : "NROuter_SparseLU");
         grid.clear_outer_loops();
@@ -278,6 +279,31 @@ TEST_CASE("run without a participant: the whole mismatch is residue (#269)", "[o
             LSGrid grid = run(in_newton, true, 1e6);
             REQUIRE(solve(grid).size() == 4);
             CHECK(grid.get_algo().get_outer_loop_stats().status == OuterLoopStatus::STABLE);
+        }
+    }
+}
+
+TEST_CASE("run without a participant off the slack bus: the flagged units on it take the mismatch (#336)",
+          "[outer_loop][distributed_slack]")
+{
+    // every unit flagged "can participate" sits on the slack bus: the slack unit's share is the
+    // whole mismatch, within its limits. It used to be left out, and the mismatch failed as residue.
+    for (bool in_newton : {false, true}) {
+        DYNAMIC_SECTION("in the Newton: " << (in_newton ? "yes" : "no")) {
+            LSGrid grid = make_grid({1., 2., 3.});
+            grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
+            grid.change_algorithm(in_newton ? "NROuterDist_SparseLU" : "NROuter_SparseLU");
+            grid.clear_outer_loops();
+            DistributedSlackLoop::Params params;
+            params.slack_bus_p_max_mismatch_mw = 1.;
+            params.run_without_participant = true;
+            grid.add_outer_loop(std::make_shared<DistributedSlackLoop>(params));
+            REQUIRE(solve(grid).size() == 4);
+            CHECK(grid.get_algo().get_outer_loop_stats().status == OuterLoopStatus::STABLE);
+            const RealVect p = gen_p(grid);
+            CHECK(p(0) > 50.);
+            CHECK(p(1) == Approx(40.));
+            CHECK(p(2) == Approx(60.));
         }
     }
 }
