@@ -592,7 +592,7 @@ class ScenarioSweep:
         :func:`modify_load_q`, or the grid's) leaves its injection, and the distributed
         slack makes up the balance (``redistribute_slack`` shares it OLF-like before the
         solve). A step naming a load in both this mask and its topological action
-        (:func:`set_topo_actions`) is refused.
+        (:func:`set_topo_actions`) keeps it out: the contingency wins (see there).
         """
         mask = self._check_2d(mask, "mask").astype(dtype=bool, copy=False)
         if mask.shape[1] != self.grid2op_env.n_load:
@@ -813,7 +813,8 @@ class ScenarioSweep:
         It leaves the step's injection and its share of the distributed slack; the last
         controller of a bus turns that bus PQ for the step. A step tripping one on a bus a
         control group holds is left out of the batch (``LimitViolationType.BATCH_UNSUPPORTED``),
-        and a step naming a unit in both this mask and its topological action is refused.
+        and a step naming a unit in both this mask and its topological action keeps it out: the
+        contingency wins (see :func:`set_topo_actions`).
         """
         self._set_element_mask("set_contingency_storages", mask, self.grid2op_env.backend._grid.get_storages(),
                                "storage units")
@@ -858,8 +859,10 @@ class ScenarioSweep:
         ``set_bus`` ``-1``), reconnections and moves between busbars (``set_bus`` to a
         busbar, ``set_line_status`` ``1``): a bus created or merged. A disconnection is
         played exactly as :func:`set_contingency_lines` / :func:`set_contingency_trafos`
-        / :func:`set_contingency_gens` do it, and :func:`compute` raises if a row names
-        an element in both a mask and its action.
+        / :func:`set_contingency_gens` do it. An element a row names in both a mask and
+        its action stays out, whatever the action says of it, and the rest of the action
+        applies: the contingency wins (a remedial action does not repair what the
+        contingency tripped).
 
         The whole sweep keeps running on one symbolic analysis: the solver labelling is
         built for the union of the buses the rows use, the admittance entries a row

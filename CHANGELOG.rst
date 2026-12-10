@@ -11,9 +11,8 @@ Change Log
   every outer loop and builds the bus reactive plan once per loop reading it. Reusing the view the row
   was solved with and sharing one plan did not change the timing measurably on the default loop list.
   Follow-up: profile the per-row checks before optimising them.
-- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: an
-  element named in both a ``set_contingency_*`` mask and the action; moving or reactivating a
-  slack participant, a generator on a slack bus, or one in a voltage-control group (disconnecting
+- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: moving or
+  reactivating a slack participant, a generator on a slack bus, or one in a voltage-control group (disconnecting
   them works); a branch with one end open put back on; the DC algorithm; ``keep_jacobian``
   with a generator moved or reactivated.
 - ``NRSing_KLU`` (and the other plain KLU algorithms) give up on some real grid snapshots when a
@@ -232,6 +231,29 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.3.3] 20xx-xx-xx
 --------------------
+- [BREAKING] ``ScenarioSweep``: an element both in a row's ``set_contingency_*`` mask and in its
+  ``set_topo_actions`` action stays out, the rest of the action applies ("the contingency wins").
+  Such a row used to be refused.
+- [ADDED] ``ContingencyAnalysis``: post-contingency remedial actions ("strategies", pypowsybl's operator
+  strategies): ``set_remedial_actions``, ``add_strategy``, ``strategy_condition``; results in
+  ``run().operator_strategy_results`` and ``get_strategy_flows``. One extra batch, warm started.
+- [ADDED] ``ScenarioSweepCPP.set_row_seeds``: per-row starting voltages and outer-loop resume point.
+- [FIXED] ``ContingencyAnalysis.set_remedial_actions`` given a generator kept no action on the Python
+  side, so ``add_strategy`` refused them all.
+- [FIXED] ``ScenarioSweep`` / strategies: an action emptying a busbar, the element its contingency trips
+  included, left that busbar counted as occupied, so the row was skipped as a split.
+- [FIXED] ``ScenarioSweep`` / strategies with several threads: rows whose actions the contingencies took
+  out entirely failed to factorize, the busbars those actions name left unmasked by the workers.
+- [FIXED] ``ScenarioSweep`` / strategies: an action putting back a branch open at one end was refused
+  even when the row's contingency trips that branch, which then simply stays out.
+- [FIXED] ``ContingencyAnalysis`` strategies: one remedial action the batch does not support yet made
+  ``compute()`` raise, losing every result. Only its strategy is left out now (``BATCH_UNSUPPORTED``).
+- [FIXED] ``ScenarioSweep.set_row_seeds`` with ``init_from_n_powerflow``: a bus a seed gave no value
+  for started from the caller's ``Vinit``, not from the "n" solve.
+- [FIXED] ``ContingencyAnalysis`` strategies with a distributed slack: a warm start could turn the
+  strategy's voltages by a constant angle, the seed measured from another reference bus than the batch's.
+- [FIXED] ``ContingencyAnalysis.add_strategy`` / ``add_strategies``: registering n strategies took a time
+  growing as n^2 (each new one compared with every registered one, in Python and in C++).
 - [FIXED] ``NROuterDist_*``: the ``DistributedSlack`` loop failed on what the units could not take
   even below ``slack_bus_p_max_mismatch_mw``; as around ``NROuter_*``, it now stays on the slack bus.
 - [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when

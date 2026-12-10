@@ -407,7 +407,8 @@ Shunt and load contingencies
 
 What that changes in the balance is made up by the distributed slack, and with
 `redistribute_slack = True` it is shared OpenLoadFlow-style before the solve, as for a
-generator. A row naming a load in both the mask and its topological action is refused.
+generator. A row naming a load in both the mask and its topological action keeps it out:
+:ref:`the contingency wins <ss_contingency_wins>`.
 
 `set_contingency_sgens(mask)` (shape `(n_simul, n_sgen)`) does the same for the static generators:
 the row's active power (`modify_sgen_p`, or the grid's) and the reactive setpoint leave its injection.
@@ -459,8 +460,7 @@ A row plays:
   its ends), a generator, a load or a storage unit (``set_bus -1``). A branch or a generator is
   disconnected exactly as the ``set_contingency_*`` masks do it -- the same admittance edit,
   the same PV -> PQ handling -- so a row is free to combine an action with injections and
-  masks, as long as it does not name one element in both a mask and its action (``compute``
-  refuses that);
+  masks, including on the same element (see the warning below);
 - **reconnections and moves**: an element put on a busbar (``set_bus`` to it), a branch
   reconnected (``set_line_status 1``, or ``set_bus`` on its ends). This is what creates a bus
   (a busbar nothing stood on, now used) or merges two (a busbar left empty).
@@ -477,6 +477,27 @@ is: without ``handle_disconnected_grid`` the row is ``NOT_SIMULATED``, as for a 
 that strands a bus; with it, the bus is masked and the element's injection left out. A busbar
 the row leaves with no element at all (a merge), or does not use, strands nothing: it is
 masked, and the row solved, in either mode.
+
+.. _ss_contingency_wins:
+
+.. warning::
+
+    **The contingency wins.** Where a row's ``set_contingency_*`` mask and its action name the
+    same element, the element stays **out**, whatever the action says of it, and the rest of the
+    action applies:
+
+    - an action reconnecting a line the row's mask opens leaves it open;
+    - an action moving to another busbar a load, a generator, a storage unit or a branch end the
+      mask trips leaves it disconnected (the other elements it moves do move);
+    - an action disconnecting an element the mask already trips changes nothing more.
+
+    The mask is the contingency, the action what is played after it: a remedial action does not
+    repair what the contingency tripped. This is what OpenLoadFlow's security analysis does with
+    its operator strategies, and what
+    :ref:`the remedial actions of a ContingencyAnalysis <ca_remedial_actions>` rely on.
+
+    Until version 1.3.3 ``compute`` refused such a row. A code that registered both on purpose
+    to have the action win must now apply the action to the grid before building the sweep.
 
 .. _ss_angle_reference:
 
