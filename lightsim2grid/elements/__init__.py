@@ -32,6 +32,7 @@ __all__ = ["GeneratorContainer",
            "VoltageControlStatus",
            "SlackStatus",
            "StandbyStatus",
+           "HvdcDroopStatus",
            ]
 
 from ..lightsim2grid_cpp import GeneratorContainer # type: ignore
@@ -59,6 +60,7 @@ from ..lightsim2grid_cpp import SubstationInfo # type: ignore
 from ..lightsim2grid_cpp import VoltageControlStatus # type: ignore
 from ..lightsim2grid_cpp import SlackStatus # type: ignore
 from ..lightsim2grid_cpp import StandbyStatus # type: ignore
+from ..lightsim2grid_cpp import HvdcDroopStatus # type: ignore
 
 # deprecated aliases (the "dc lines" are modelled as hvdc lines since lightsim2grid 0.12)
 DCLineContainer = HvdcLineContainer

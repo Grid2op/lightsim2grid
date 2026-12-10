@@ -70,6 +70,22 @@ enum class StandbyStatus : int {
     ON_AT_HIGH_SETPOINT = 3   ///< switched on above its high threshold, at standby_high_target_vm_pu
 };
 
+/**
+ * The regime a solve published one hvdc line's flows in: its `res_status_droop`. The three
+ * regimes of the angle droop keep the integers of the input `status_droop`, so that the two
+ * compare as they are; NO_DROOP is for a line whose angle droop set no flow -- droop off
+ * (in the input, or baked by an outer loop, see `ac_emulation_frozen`), the line half-open
+ * or disconnected -- whose flows are its fixed set-point (none when disconnected).
+ *
+ * Stored as an int (see HvdcLineContainer::get_res_status_droop), as `status_droop` is.
+ */
+enum class HvdcDroopStatus : int {
+    SATURATED_2TO1 = -1,  ///< the droop, saturated at pmax_2to1_mw
+    LINEAR = 0,           ///< the droop, linear (AC emulation)
+    SATURATED_1TO2 = 1,   ///< the droop, saturated at pmax_1to2_mw
+    NO_DROOP = 2          ///< no angle droop in force: the fixed set-point
+};
+
 }  // namespace ls2g
 
 #endif  // LS2G_RESULT_STATUS_H

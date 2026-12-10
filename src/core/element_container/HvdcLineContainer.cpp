@@ -580,10 +580,12 @@ void HvdcLineContainer::_compute_results(const Eigen::Ref<const RealVect> & Va,
 {
     TwoSidesContainer<ConverterStationContainer>::_compute_results(Va, Vm, V, id_grid_to_solver, bus_vn_kv, sn_mva, ac);
 
-    // the regime each line is published in: an outer loop's, where it set one
+    // the regime each line is published in: an outer loop's, where it set one (on a line
+    // whose droop is in force: the others are at their set-point, NO_DROOP)
     _reset_status_droop_result();
     const int nb_override = static_cast<int>(std::min<std::size_t>(results_status_override_.size(), static_cast<std::size_t>(nb())));
     for(int hvdc_id = 0; hvdc_id < nb_override; ++hvdc_id){
+        if(!is_droop_active(hvdc_id)) continue;
         const int over = results_status_override_[static_cast<std::size_t>(hvdc_id)];
         if(over >= -1 && over <= 1) res_status_droop_(hvdc_id) = over;
     }
@@ -645,8 +647,19 @@ void HvdcLineContainer::_reset_status_droop_result()
     const int nb_hvdc = nb();
     if(res_status_droop_.size() != nb_hvdc) res_status_droop_.resize(nb_hvdc);
     for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
-        res_status_droop_(hvdc_id) = hvdc_id < status_droop_.size() ? status_droop_(hvdc_id) : 0;
+        res_status_droop_(hvdc_id) = _input_status_droop_result(hvdc_id);
     }
+}
+
+int HvdcLineContainer::_input_status_droop_result(int hvdc_id) const
+{
+    // a line whose droop is not in force publishes its set-point, whatever its status_droop
+    // says: off, or left half-open (#337 drops the droop then), or disconnected
+    const bool droop = static_cast<std::size_t>(hvdc_id) < droop_enabled_.size() &&
+                       static_cast<std::size_t>(hvdc_id) < status_global_.size() &&
+                       is_droop_active(hvdc_id);
+    if(!droop || hvdc_id >= status_droop_.size()) return static_cast<int>(HvdcDroopStatus::NO_DROOP);
+    return status_droop_(hvdc_id);
 }
 
 void HvdcLineContainer::save_binary(const std::string & path, bool atomic) const {

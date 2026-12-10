@@ -25,7 +25,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lightsim2grid.network import LSGrid  # noqa: E402
-from lightsim2grid.elements import VoltageControlStatus, SlackStatus, StandbyStatus  # noqa: E402
+from lightsim2grid.elements import VoltageControlStatus, SlackStatus, StandbyStatus, HvdcDroopStatus  # noqa: E402
 
 try:
     import pandapower.networks as pn
@@ -38,6 +38,7 @@ REGULATING = int(VoltageControlStatus.REGULATING)
 NOT_REGULATING = int(VoltageControlStatus.NOT_REGULATING)
 SHARING = int(SlackStatus.SHARING)
 NO_SHARE = int(SlackStatus.NO_SHARE)
+NO_DROOP = int(HvdcDroopStatus.NO_DROOP)
 
 # the algorithms solving the grid on their own (no outer loop), by how they share the slack
 DISTRIBUTING = ("NR_SparseLU", "NR_KLU", "FDPF_XB_SparseLU", "FDPF_BX_SparseLU")
@@ -357,6 +358,36 @@ class TestHvdc(unittest.TestCase):
         self.assertEqual(line.status_droop, 1)
         self.assertEqual(line.res_status_droop, 1)
         np.testing.assert_array_equal(grid.get_dclines().get_res_status_droop(), [1])
+
+    def test_enum_keeps_the_input_encoding(self):
+        # res_status_droop stays an integer, comparable with status_droop as it is
+        self.assertEqual([int(v) for v in (HvdcDroopStatus.SATURATED_2TO1, HvdcDroopStatus.LINEAR,
+                                           HvdcDroopStatus.SATURATED_1TO2, HvdcDroopStatus.NO_DROOP)],
+                         [-1, 0, 1, 2])
+
+    def test_half_open_line_has_no_droop(self):
+        # PR 338 review, with #337: a droop line left half-open loses its angle droop and
+        # publishes its fixed set-point, but res_status_droop read its input regime, as if its
+        # flows were the saturated droop's. It reads NO_DROOP; the input is left as it is.
+        grid = self._grid(droop_enabled=True)
+        grid.set_status_droop_hvdc(0, 1)
+        _ac(grid)
+        self.assertEqual(grid.get_dclines()[0].res_status_droop, 1)
+        grid.deactivate_dcline_side2(0)
+        _ac(grid)
+        line = grid.get_dclines()[0]
+        self.assertEqual(line.status_droop, 1)
+        self.assertEqual(line.res_status_droop, NO_DROOP)
+        np.testing.assert_array_equal(grid.get_dclines().get_res_status_droop(), [NO_DROOP])
+
+    def test_line_without_droop(self):
+        # a line with no angle droop in the input publishes its set-point: NO_DROOP, before any
+        # solve as after one (its status_droop, 0 by default, says nothing about its flows)
+        grid = self._grid(droop_enabled=False)
+        self.assertEqual(grid.get_dclines()[0].res_status_droop, NO_DROOP)
+        _ac(grid)
+        self.assertEqual(grid.get_dclines()[0].res_status_droop, NO_DROOP)
+        np.testing.assert_array_equal(grid.get_dclines().get_res_status_droop(), [NO_DROOP])
 
 
 @unittest.skipIf(not PP_AVAILABLE, "pandapower is not installed")

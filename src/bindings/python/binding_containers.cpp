@@ -43,6 +43,11 @@ void bind_containers(py::module_& m) {
         .value("IDLE", StandbyStatus::IDLE, "In standby, not switched on")
         .value("ON_AT_LOW_SETPOINT", StandbyStatus::ON_AT_LOW_SETPOINT, "Switched on below its low threshold, at standby_low_target_vm_pu")
         .value("ON_AT_HIGH_SETPOINT", StandbyStatus::ON_AT_HIGH_SETPOINT, "Switched on above its high threshold, at standby_high_target_vm_pu");
+    py::enum_<HvdcDroopStatus>(m, "HvdcDroopStatus", DocIterator::HvdcDroopStatus.c_str(), py::arithmetic())
+        .value("SATURATED_2TO1", HvdcDroopStatus::SATURATED_2TO1, "The angle droop, saturated at pmax_2to1_mw (status_droop -1)")
+        .value("LINEAR", HvdcDroopStatus::LINEAR, "The angle droop, linear: AC emulation (status_droop 0)")
+        .value("SATURATED_1TO2", HvdcDroopStatus::SATURATED_1TO2, "The angle droop, saturated at pmax_1to2_mw (status_droop +1)")
+        .value("NO_DROOP", HvdcDroopStatus::NO_DROOP, "No angle droop in force (off, half-open or disconnected): the fixed set-point");
 
     auto gen_cls = py::class_<GeneratorContainer>(m, "GeneratorContainer", DocIterator::GeneratorContainer.c_str())
         .def("__len__", [](const GeneratorContainer & data) { return data.nb(); })

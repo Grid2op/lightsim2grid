@@ -186,6 +186,7 @@ struct LS2G_API DocIterator
     static const std::string VoltageControlStatus;
     static const std::string SlackStatus;
     static const std::string StandbyStatus;
+    static const std::string HvdcDroopStatus;
     static const std::string res_p_mw;
     static const std::string res_q_mvar;
     static const std::string res_theta_deg;

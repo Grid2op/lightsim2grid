@@ -1968,10 +1968,14 @@ const std::string DocIterator::svc_res_max_q_mvar = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::res_status_droop = R"mydelimiter(
-    The regime the last solve left this hvdc line in, with the encoding of ``status_droop``: 0
-    linear (AC emulation), +1 saturated at ``pmax_1to2_mw``, -1 saturated at ``pmax_2to1_mw``. The
-    one an outer loop (``HvdcAcEmulationLimits``) chose where it chose one, ``status_droop``
-    otherwise; its flows are published in that regime.
+    The regime the last solve published this hvdc line's flows in, the value of a
+    :class:`lightsim2grid.elements.HvdcDroopStatus`. For a line whose angle droop is in force,
+    the encoding of ``status_droop`` (0 linear, +1 saturated at ``pmax_1to2_mw``, -1 saturated at
+    ``pmax_2to1_mw``): the one an outer loop (``HvdcAcEmulationLimits``) chose where it chose
+    one, ``status_droop`` otherwise. ``NO_DROOP`` (2) for a line whose angle droop set no flow --
+    droop off (``ac_emulation_frozen`` says when an outer loop baked it), half-open, or
+    disconnected --, whose flows are its fixed set-point, whatever its ``status_droop`` says.
+    Kept an integer, as ``status_droop`` is, so that the two compare as they are.
 
 )mydelimiter";
 
@@ -2007,8 +2011,8 @@ const std::string DocIterator::get_res_max_q_mvar = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::get_res_status_droop = R"mydelimiter(
-    The ``res_status_droop`` of every hvdc line, as a numpy integer vector. A view, refreshed by
-    each solve.
+    The ``res_status_droop`` of every hvdc line, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.HvdcDroopStatus`). A view, refreshed by each solve.
 
 )mydelimiter";
 
@@ -2022,6 +2026,14 @@ const std::string DocIterator::SlackStatus = R"mydelimiter(
     Whether a solve gave one generator or storage unit a share of the active imbalance: the
     ``res_slack_status`` of its ``Info``. A unit parked at 0 MW reads ``AT_LOWER_BOUND`` or
     ``AT_UPPER_BOUND``; the sign of its active power says which.
+
+)mydelimiter";
+
+const std::string DocIterator::HvdcDroopStatus = R"mydelimiter(
+    The regime a solve published one hvdc line's flows in: the ``res_status_droop`` of its
+    ``HvdcLineInfo``. ``LINEAR``, ``SATURATED_1TO2`` and ``SATURATED_2TO1`` keep the integers of the
+    input ``status_droop`` (0, +1, -1); ``NO_DROOP`` is for a line whose angle droop is not in
+    force, which publishes its fixed set-point.
 
 )mydelimiter";
 

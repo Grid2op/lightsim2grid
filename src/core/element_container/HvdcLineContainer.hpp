@@ -52,8 +52,9 @@ class LS2G_API HvdcLineInfo final : public TwoSidesContainer<ConverterStationCon
         // an outer loop froze this angle-droop line at its active power limit (droop off,
         // set-point at the limit): see LSGrid::set_hvdc_ac_emulation_frozen
         bool ac_emulation_frozen;
-        // the regime the last solve left the line in, with status_droop's encoding: an outer
-        // loop's where one set it, status_droop otherwise (a result)
+        // the regime the last solve published the line's flows in (a result, an
+        // HvdcDroopStatus): status_droop's encoding for a line whose droop is in force (an
+        // outer loop's where one set it), NO_DROOP for the others
         int res_status_droop;
 
         ConverterStationInfo station_side_1;
@@ -376,8 +377,9 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         void set_results_status_override(const std::vector<int> & status){
             results_status_override_ = status;
         }
-        /// the regime each line's flows were published in by the last compute_results (see
-        /// set_results_status_override), status_droop before any solve
+        /// the regime each line's flows were published in by the last compute_results, an
+        /// HvdcDroopStatus: an outer loop's (set_results_status_override) or status_droop for a
+        /// line whose droop is in force, NO_DROOP for the others; the same before any solve
         Eigen::Ref<const IntVect> get_res_status_droop() const {return res_status_droop_;}
 
         // ---- the converter stations' voltage control, where the last solve left it ----
@@ -626,6 +628,9 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         // result (not serialized, as res_p_ is not): see get_res_status_droop
         IntVect res_status_droop_;
         void _reset_status_droop_result();
+        // what res_status_droop reads without an outer loop: status_droop, NO_DROOP for a line
+        // whose droop is not in force
+        int _input_status_droop_result(int hvdc_id) const;
         IntVect status_droop_;      // INPUT: 0 linear, +1 sat 1->2, -1 sat 2->1
 };
 
@@ -675,7 +680,8 @@ inline HvdcLineInfo::HvdcLineInfo(const HvdcLineContainer & r_data_hvdc, int my_
     pmax_2to1_mw = r_data_hvdc.pmax_2to1_mw_(my_id);
     status_droop = r_data_hvdc.status_droop_(my_id);
     ac_emulation_frozen = r_data_hvdc.ac_emulation_frozen_[my_id];
-    res_status_droop = my_id < r_data_hvdc.res_status_droop_.size() ? r_data_hvdc.res_status_droop_(my_id) : status_droop;
+    res_status_droop = my_id < r_data_hvdc.res_status_droop_.size() ? r_data_hvdc.res_status_droop_(my_id)
+                                                                     : r_data_hvdc._input_status_droop_result(my_id);
 }
 
 } // namespace ls2g
