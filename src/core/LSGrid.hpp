@@ -3770,12 +3770,14 @@ class LS2G_API LSGrid final
         void _fill_bus_mismatch_dc(Eigen::Index nb_bus_solver, RealVect & active_mismatch) const;
 
         /// flag, per element, the ones whose reactive output the ALGORITHM solved for,
-        /// straight from the controller list it hands back
+        /// straight from the controller list it hands back (the vectors sized by the caller);
+        /// the SVCs too when `svc_solved` is given (nullable)
         void _mark_q_solved_by_algo(const IntVect & ctrl_kind,
                                     const IntVect & ctrl_elem,
                                     std::vector<bool> & gen_solved,
                                     std::vector<bool> & hvdc1_solved,
-                                    std::vector<bool> & hvdc2_solved) const;
+                                    std::vector<bool> & hvdc2_solved,
+                                    std::vector<bool> * svc_solved = nullptr) const;
 
         /// the machines that take a share of their bus' reactive residual, as a flat list.
         /// `gen_off` (null, or one entry per generator): generators to leave out as if
@@ -3807,14 +3809,16 @@ class LS2G_API LSGrid final
         /**
          * Where the solve left each element an outer loop can act on, besides its p, q and v:
          * the voltage-control and slack statuses, the generators' reactive limits in force (see
-         * ResultStatus.hpp). Read off the solve's labelling, its controller list (`ctrl_kind`,
-         * `ctrl_elem`, empty in DC) and the targets the outer loops moved; called by
-         * compute_results once the containers published theirs.
+         * ResultStatus.hpp). Read off the solve's labelling, the elements its controller list
+         * names (`*_solved`, see _mark_q_solved_by_algo; empty in DC) and the targets the outer
+         * loops moved; called by compute_results once the containers published theirs.
          */
         void _compute_result_status(bool ac,
                                     const SolverBusIdVect & id_me_to_solver,
-                                    const IntVect & ctrl_kind,
-                                    const IntVect & ctrl_elem);
+                                    const std::vector<bool> & gen_solved,
+                                    const std::vector<bool> & svc_solved,
+                                    const std::vector<bool> & hvdc1_solved,
+                                    const std::vector<bool> & hvdc2_solved);
         /// the solver buses whose units took a share of the active imbalance in that solve
         /// (one entry per solver bus), see SlackStatus
         std::vector<bool> _slack_sharing_buses(bool ac) const;

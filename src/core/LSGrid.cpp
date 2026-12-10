@@ -2611,11 +2611,15 @@ void LSGrid::compute_results(bool ac){
     hvdc_lines_.set_q(ac);
     storages_.set_q(ac);
 
+    // the elements the algorithm solved the voltage control of, off its controller list
+    // (none in DC): read by the reactive split below and by the voltage-control status
+    std::vector<bool> gen_solved, svc_solved, hvdc1_solved, hvdc2_solved;
     if(ac){
-        std::vector<bool> gen_solved(generators_.nb(), false);
-        std::vector<bool> hvdc1_solved(hvdc_lines_.nb(), false);
-        std::vector<bool> hvdc2_solved(hvdc_lines_.nb(), false);
-        _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved);
+        gen_solved.assign(static_cast<std::size_t>(generators_.nb()), false);
+        svc_solved.assign(static_cast<std::size_t>(svcs_.nb()), false);
+        hvdc1_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+        hvdc2_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+        _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved, &svc_solved);
 
         if(reactive_mismatch.size() > 0){
             _split_q_residual_per_bus(_collect_q_residual_shares(gen_solved, hvdc1_solved, hvdc2_solved,
@@ -2624,14 +2628,16 @@ void LSGrid::compute_results(bool ac){
         }
         _write_back_controller_q(ctrl_q, ctrl_kind, ctrl_elem);
     }
-    _compute_result_status(ac, id_me_to_solver, ctrl_kind, ctrl_elem);
+    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved);
     results_gen_target_p_.clear();
 }
 
 void LSGrid::_compute_result_status(bool ac,
                                     const SolverBusIdVect & id_me_to_solver,
-                                    const IntVect & ctrl_kind,
-                                    const IntVect & ctrl_elem)
+                                    const std::vector<bool> & gen_solved,
+                                    const std::vector<bool> & svc_solved,
+                                    const std::vector<bool> & hvdc1_solved,
+                                    const std::vector<bool> & hvdc2_solved)
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
@@ -2641,7 +2647,7 @@ void LSGrid::_compute_result_status(bool ac,
     // a local regulator holds its own bus when the solve pinned its magnitude (a PV bus, or a
     // slack bus); the others the algorithm solved for itself, which its controller list says.
     // A DC solve holds no voltage: every status stays NOT_REGULATING.
-    std::vector<bool> vm_pinned, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved;
+    std::vector<bool> vm_pinned;
     if(ac){
         vm_pinned.assign(static_cast<std::size_t>(nb_bus_solver), false);
         auto pin = [&](int bus_solver){
@@ -2649,21 +2655,6 @@ void LSGrid::_compute_result_status(bool ac,
         };
         for(std::size_t k = 0; k < layout.bus_pv.size(); ++k) pin(layout.bus_pv[k].cast_int());
         for(std::size_t k = 0; k < layout.slack_bus_id_solver.size(); ++k) pin(layout.slack_bus_id_solver[k].cast_int());
-        auto mark = [](std::vector<bool> & solved, int el_id, int nb_el){
-            if(el_id < 0 || el_id >= nb_el) return;
-            if(solved.empty()) solved.assign(static_cast<std::size_t>(nb_el), false);
-            solved[static_cast<std::size_t>(el_id)] = true;
-        };
-        for(Eigen::Index i = 0; i < ctrl_kind.size() && i < ctrl_elem.size(); ++i){
-            const int el_id = ctrl_elem(i);
-            switch(ctrl_kind(i)){
-                case VoltageControlSolverData::GEN: mark(gen_solved, el_id, generators_.nb()); break;
-                case VoltageControlSolverData::SVC: mark(svc_solved, el_id, svcs_.nb()); break;
-                case VoltageControlSolverData::HVDC_SIDE_1: mark(hvdc1_solved, el_id, hvdc_lines_.nb()); break;
-                case VoltageControlSolverData::HVDC_SIDE_2: mark(hvdc2_solved, el_id, hvdc_lines_.nb()); break;
-                default: _throw_unknown_controller_kind("LSGrid::_compute_result_status", ctrl_kind(i));
-            }
-        }
     }
     const std::vector<bool> none;
     generators_.compute_res_voltage_control_status(vm_pinned, gen_solved, id_me_to_solver, ac);
@@ -2968,7 +2959,8 @@ void LSGrid::_mark_q_solved_by_algo(const IntVect & ctrl_kind,
                                     const IntVect & ctrl_elem,
                                     std::vector<bool> & gen_solved,
                                     std::vector<bool> & hvdc1_solved,
-                                    std::vector<bool> & hvdc2_solved) const
+                                    std::vector<bool> & hvdc2_solved,
+                                    std::vector<bool> * svc_solved) const
 {
     for(int i = 0; i < static_cast<int>(ctrl_kind.size()); ++i){
         const int elem_id = ctrl_elem(i);
@@ -2987,7 +2979,11 @@ void LSGrid::_mark_q_solved_by_algo(const IntVect & ctrl_kind,
                     hvdc2_solved[elem_id] = true;
                 break;
             case VoltageControlSolverData::SVC:
-                break;  // an SVC never takes part in the redistribution
+                // an SVC never takes part in the reactive redistribution: marked only for
+                // the caller that asks (the voltage-control status)
+                if(svc_solved != nullptr && elem_id >= 0 && elem_id < static_cast<int>(svc_solved->size()))
+                    (*svc_solved)[static_cast<std::size_t>(elem_id)] = true;
+                break;
             default:
                 _throw_unknown_controller_kind("LSGrid::_mark_q_solved_by_algo", ctrl_kind(i));
         }
