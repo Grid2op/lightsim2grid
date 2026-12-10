@@ -192,8 +192,8 @@ With ``cut_branches="split"``, or when a field names one end alone (``"line_stat
 that keeps the status of one end and not of the other ends with the statuses the grid's own
 setters give under its line-status flags (:func:`LSGrid.set_synch_status_both_side`), worked
 out on a copy of ``grid``. With ``synch_status_both_side`` off, the line above is then closed at
-``s1`` and open at ``s2``, and its global status (whether it is in the grid at all) is the one
-it had in the grid it is applied to: the two constructions above no longer agree on it.
+``s1``, open at ``s2``, and in the grid (a branch is, while one of its ends is closed): the two
+constructions above give the same grid.
 
 The changes of one delta that another does not make
 ---------------------------------------------------

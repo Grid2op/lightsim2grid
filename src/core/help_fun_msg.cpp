@@ -4182,6 +4182,9 @@ const std::string DocLSGrid::set_synch_status_both_side = R"mydelimiter(
     Synchronize the status of each side of a powerline / transformer: if you disconnect one side,
     the other side is also disconnected. Default: ``True``.
 
+    With ``False``, a branch can be connected at one side only ("half-open"): it stays globally
+    connected as long as one of its sides is, whatever order the sides were switched in.
+
 )mydelimiter";
 
 const std::string DocLSGrid::get_line_names = R"mydelimiter(

@@ -2233,7 +2233,9 @@ class LS2G_API LSGrid final
             hvdc_lines_.deactivate_side_2(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);
         }
-        // reconnect one converter station; the angle droop a disconnection disabled stays off
+        // reconnect one converter station; the angle droop a disconnection disabled stays off.
+        // A station closed on a line open at both ends leaves it half-open, so without
+        // droop either (HvdcLineContainer::_on_connectivity_changed)
         void reactivate_dcline_side1(int dcline_id) {hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_); }
         void reactivate_dcline_side2(int dcline_id) {hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_); }
         void change_p_dcline(int dcline_id, real_type new_p) {hvdc_lines_.change_p(dcline_id, new_p, algo_controler_); }

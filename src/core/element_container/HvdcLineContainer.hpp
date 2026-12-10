@@ -217,6 +217,21 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
                          );
 
     protected:
+        // A half-open line has no angle droop (it needs both remote angles, see
+        // disable_droop): it falls back to its fixed setpoint however it got there. One
+        // station opened goes through LSGrid::deactivate_dcline_side1/2, but the whole line
+        // opened and one station closed again reaches the same state (the global status is
+        // on while one station is, see TwoSidesContainer::resolve_status), so the rule is
+        // kept here, after every change of either end. The flags are those of
+        // set_droop_enabled: Sbus takes the setpoint back, the Jacobian loses the droop.
+        void _on_connectivity_changed(int el_id, DualAlgoControl & solver_control) override {
+            if(!droop_enabled_[el_id] || !status_global_[el_id]) return;
+            if(get_connected_side_1(el_id) && get_connected_side_2(el_id)) return;
+            disable_droop(el_id);
+            solver_control.tell_recompute_sbus();
+            solver_control.tell_pv_changed();
+        }
+
         // (an HVDC line adds no edge to the AC graph -- `_get_graph` keeps the base
         // no-op -- buses only connected through it are not in the same synchronous
         // component)
@@ -367,7 +382,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         // "half-open" HVDC, see deactivate_side_1/2 and
         // disconnect_if_not_in_main_component, which does the same for the
         // main-component case) -- fall back to the fixed power setpoint. Called by
-        // LSGrid::deactivate_dcline_side1/2; without it, fill_hvdc_droop_solver_data
+        // _on_connectivity_changed whenever a line is left half-open (and by
+        // LSGrid::deactivate_dcline_side1/2); without it, fill_hvdc_droop_solver_data
         // would try to resolve the now-disconnected (-1) side's bus and read out of
         // bounds.
         void disable_droop(int hvdc_id) { droop_enabled_[hvdc_id] = false; }
