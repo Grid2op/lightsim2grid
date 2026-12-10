@@ -153,9 +153,12 @@ reaches a bound leaves the sharing for this solve. The loop reports ``FAILED`` w
 - ``run_without_participant``: run the loop even when no unit off the slack bus takes part, as
   OpenLoadFlow does with ``distributedSlack`` on. The flagged units of the slack bus then take the
   mismatch, within their limits; when they cannot, ``fail_on_residue`` fails the solve at the
-  first check.
+  first check. A unit of the slack (``is_slack``) always carries the flag, whatever
+  ``set_gen_can_participate_slack`` says, so on a grid where the caller flagged no unit it still
+  takes the mismatch, where OpenLoadFlow finds no participant and fails.
 
-Unless ``run_without_participant`` is set, the loop only exists on a grid where at least one unit is flagged "can participate in the slack".
+Unless ``run_without_participant`` is set, the loop only exists on a grid where at least one unit
+off the slack bus is flagged "can participate in the slack".
 On a grid with none, the single slack generator absorbs everything, as OpenLoadFlow does with its
 ``distributedSlack`` parameter off. The moved targets are published in the results (generator and
 storage ``P``), and in the batch results (``OuterRowResult.gen_target_p``).

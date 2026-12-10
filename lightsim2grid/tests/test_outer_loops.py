@@ -336,7 +336,12 @@ class TestDistributedSlack(unittest.TestCase):
         the slack" flag (a slack unit keeps it), so with run_without_participant the loop runs and
         it takes the mismatch, as any flagged unit does (#336). When it cannot (at its max_p), the
         loop fails at its first check, as OpenLoadFlow with distributedSlack on and nothing to
-        share on; without run_without_participant the single slack is kept, whatever its limits."""
+        share on; without run_without_participant the single slack is kept, whatever its limits.
+
+        Uncapped, with run_without_participant and fail_on_residue, OpenLoadFlow fails where this
+        converges: its slack unit has no flag. A known difference until the flag is the caller's
+        only (docs/dev_notes/slack_handling_refactor.md, cause 9 and regression baseline 12); that
+        sub-test then expects FAILED."""
         from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
         net = self._net()
         net.update_loads(id="B3-L", p0=150.)

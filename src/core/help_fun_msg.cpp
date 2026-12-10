@@ -954,7 +954,9 @@ const std::string DocSolver::DistributedSlackLoop = R"mydelimiter(
     ``run_without_participant`` (run even when no unit off the slack bus takes part, as
     OpenLoadFlow does with ``distributedSlack`` on: the flagged units of the slack bus then take
     the mismatch, within their limits, and with ``fail_on_residue`` the solve fails when they
-    cannot. Off by default: such a grid keeps its single slack).
+    cannot. A unit of the slack always carries the flag, so it takes the mismatch even where the
+    caller flagged no unit, where OpenLoadFlow fails. Off by default: such a grid keeps its single
+    slack).
 
 )mydelimiter";
 

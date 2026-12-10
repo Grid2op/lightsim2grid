@@ -3,6 +3,9 @@ Change Log
 
 [TODO]
 --------
+- ``DistributedSlack`` with ``run_without_participant`` (``olf_rules``): a slack unit carries the "can
+  participate" flag whatever the caller set, so a grid with no OpenLoadFlow participant (#269)
+  converges where OpenLoadFlow fails. Follow-up: step 2 of ``docs/dev_notes/slack_handling_refactor.md``.
 - Batches with ``init_from_n_powerflow``: the "n" solve's resume point clones every outer loop, the ones
   that did not run in that solve too, so a row needing one resumes it from what an earlier solve left in
   it. Not reproduced: no built-in loop is idle in the base case yet needed in a row. Follow-up: carry a
@@ -259,7 +262,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   around ``NROuter_*``, it now stays on the slack bus.
 - [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when
   every unit flagged "can participate in the slack" sat on the slack bus: they now take the
-  mismatch, within their limits (#336).
+  mismatch, within their limits (#336). A slack unit always carries the flag: see [TODO] for #269.
 
 
 [1.3.2] 2026-12-03
