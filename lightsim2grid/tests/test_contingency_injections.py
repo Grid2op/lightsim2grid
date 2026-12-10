@@ -275,20 +275,28 @@ class TestScenarioSweep(_Base):
         for row, ref in enumerate(refs):
             np.testing.assert_allclose(V[row], ref, atol=1e-8, rtol=0.)
 
-    def test_a_load_in_the_mask_and_the_action_is_refused(self):
+    def test_a_load_in_the_mask_and_the_action_contingency_wins(self):
+        """the mask trips load 2, the action moves it (with line 6's origin, so that its new
+        bus stays connected) or takes it out: the contingency wins, the load stays out and the
+        rest of the action applies (refused until 1.3.3)"""
         load_off = np.zeros((1, self.env.n_load), dtype=bool)
         load_off[0, 2] = True
-        act = self.env.action_space({"set_bus": {"loads_id": [(2, -1)]}})
-        sweep = ScenarioSweep(self.env)
-        sweep.set_contingency_loads(load_off)
-        sweep.set_topo_actions([act])
-        with self.assertRaises(RuntimeError):
-            sweep.compute()
+        for set_bus, rest in (({"loads_id": [(2, 2)], "lines_or_id": [(6, 2)]}, {"lines_or_id": [(6, 2)]}),
+                              ({"loads_id": [(2, -1)]}, {})):
+            with self.subTest(set_bus=set_bus):
+                both = ScenarioSweep(self.env)
+                both.set_contingency_loads(load_off)
+                both.set_topo_actions([self.env.action_space({"set_bus": set_bus})])
+                both.compute()
+                # the same row, the load out by its mask only, the rest of the action kept
+                ref = ScenarioSweep(self.env)
+                ref.set_contingency_loads(load_off)
+                ref.set_topo_actions([self.env.action_space({"set_bus": rest} if rest else {})])
+                ref.compute()
+                np.testing.assert_allclose(both.get_voltages(), ref.get_voltages(), atol=1e-10, rtol=0.)
 
-    def test_a_load_in_the_mask_set_after_a_compute_is_refused(self):
-        # the action moves load 2 (with line 6's origin, so that its new bus stays connected)
-        # or takes it out, a first compute() settles it, then the mask trips the same load in
-        # the same row: refused all the same
+    def test_a_load_in_the_mask_set_after_a_compute_contingency_wins(self):
+        """a mask set after a compute() is played as well: the action's resolution is redone"""
         for set_bus in ({"loads_id": [(2, 2)], "lines_or_id": [(6, 2)]},
                         {"loads_id": [(2, -1)]}):
             with self.subTest(set_bus=set_bus):
@@ -296,12 +304,19 @@ class TestScenarioSweep(_Base):
                 sweep = ScenarioSweep(self.env)
                 sweep.set_topo_actions([act])
                 sweep.compute()
+                V_action = 1.0 * sweep.get_voltages()
                 load_off = np.zeros((1, self.env.n_load), dtype=bool)
                 load_off[0, 2] = True
                 sweep.set_contingency_loads(load_off)
-                with self.assertRaises(RuntimeError):
-                    sweep.compute()
-
+                sweep.compute()
+                fresh = ScenarioSweep(self.env)
+                fresh.set_contingency_loads(load_off)
+                fresh.set_topo_actions([act])
+                fresh.compute()
+                np.testing.assert_allclose(sweep.get_voltages(), fresh.get_voltages(), atol=1e-10, rtol=0.)
+                if "lines_or_id" not in set_bus:
+                    # taking the load out twice is taking it out once
+                    np.testing.assert_allclose(sweep.get_voltages(), V_action, atol=1e-10, rtol=0.)
 
 if __name__ == "__main__":
     unittest.main()

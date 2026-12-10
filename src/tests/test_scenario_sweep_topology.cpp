@@ -187,7 +187,7 @@ TEST_CASE("a row's disconnections through a TopoAction match a one-off powerflow
     REQUIRE(amps(0, 3) != 0.);
 }
 
-TEST_CASE("an action and a mask on one row: both apply, the same element twice is refused",
+TEST_CASE("an action and a mask on one row: both apply, the contingency wins on a shared element",
           "[batch][scenario_sweep][topo]")
 {
     LSGrid grid = make_grid();
@@ -209,10 +209,32 @@ TEST_CASE("an action and a mask on one row: both apply, the same element twice i
     require_row_matches(sweep, 1, grid, actions[1]);
     REQUIRE(sweep.get_row_disconnected_branches(0) == std::vector<int>{3});
 
-    // line 3 both masked and in the action of row 1
+    // line 3 both masked and in the action of row 1: out once, the contingency wins
     line_mask(1, 3) = true;
     sweep.set_contingency_lines(line_mask);
-    REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+    sweep.compute(flat_start(grid), 30, 1e-10);
+    REQUIRE(sweep.get_status() == 1);
+    require_row_matches(sweep, 1, grid, actions[1]);
+    REQUIRE(sweep.get_row_disconnected_branches(1) == std::vector<int>{3});
+
+    // an action reconnecting a line the row's mask takes out: the line stays out
+    LSGrid grid_off = make_grid();
+    grid_off.deactivate_powerline(3);
+    std::vector<TopoAction> reco(2);
+    reco[0].set_line_status(3, 1);
+    reco[0].add_element(ElementType::load, 0, -1);
+    reco[1].set_line_status(3, 1);
+    BoolMat mask_reco = BoolMat::Constant(2, 4, false);
+    mask_reco(0, 3) = true;
+    ScenarioSweep sweep_reco(grid_off);
+    sweep_reco.set_contingency_lines(mask_reco);
+    sweep_reco.set_topo_actions(reco);
+    sweep_reco.compute(flat_start(grid_off), 30, 1e-10);
+    REQUIRE(sweep_reco.get_status() == 1);
+    TopoAction load_only;
+    load_only.add_element(ElementType::load, 0, -1);
+    require_row_matches(sweep_reco, 0, grid_off, load_only);
+    require_row_matches(sweep_reco, 1, grid_off, reco[1]);
 }
 
 TEST_CASE("what this version refuses: moves, reconnections, DC, invalid actions",

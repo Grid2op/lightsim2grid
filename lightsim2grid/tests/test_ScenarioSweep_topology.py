@@ -204,20 +204,41 @@ class TestScenarioSweepTopology(_TopoSweepBase):
                 self._assert_row_matches(sweep, row, both[row])
         self.assertEqual(list(sweep.get_row_disconnected_branches(0)), [3, 5])
 
-    def test_mask_and_action_on_the_same_element_refused(self):
+    def test_mask_and_action_on_the_same_element_contingency_wins(self):
+        """a row whose mask and action name the same element: the contingency wins, the
+        element stays out and the rest of the action applies (refused until 1.3.3)"""
         # generator 2 is on in every base grid these tests use (generator 1 is not)
-        actions = [self._act({"set_line_status": [(3, -1)]}),
-                   self._act({"set_bus": {"generators_id": [(2, -1)]}})]
+        actions = [self._act({"set_line_status": [(3, -1), (5, -1)]}),
+                   self._act({"set_bus": {"generators_id": [(2, -1)]}, "set_line_status": [(7, -1)]})]
         line_mask = np.zeros((2, self.n_line), dtype=bool)
         line_mask[0, 3] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_lines=line_mask)
-        self.assertIn("row 0", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_lines=line_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, actions[0])
+        self._assert_row_matches(sweep, 1, actions[1])
+        self.assertEqual(list(sweep.get_row_disconnected_branches(0)), [3, 5])
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[1, 2] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_gens=gen_mask)
-        self.assertIn("row 1", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_gens=gen_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, actions[0])
+        self._assert_row_matches(sweep, 1, actions[1])
+
+    def test_mask_wins_over_a_reconnection(self):
+        """the action puts back a line the row's mask takes out: the line stays out"""
+        grid = copy.deepcopy(self.grid)
+        grid.deactivate_powerline(3)
+        actions = [self._act({"set_line_status": [(3, 1), (5, -1)]}),
+                   self._act({"set_line_status": [(3, 1)]})]
+        line_mask = np.zeros((2, self.n_line), dtype=bool)
+        line_mask[0, 3] = True
+        sweep = self._sweep(actions, grid=grid, set_contingency_lines=line_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        # row 0: line 3 stays off, line 5 goes; row 1 (no mask): line 3 is back
+        self._assert_row_matches(sweep, 0, self._act({"set_line_status": [(5, -1)]}), grid=grid)
+        self._assert_row_matches(sweep, 1, actions[1], grid=grid)
+        self.assertEqual(sweep.compute_flows()[0, 3], 0.)
+        self.assertNotEqual(sweep.compute_flows()[1, 3], 0.)
 
     def test_no_op_reconnection_is_a_plain_row(self):
         sweep = self._sweep([self._act({"set_line_status": [(3, 1)]})])
@@ -423,17 +444,16 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
         return self._act({"set_bus": {"generators_id": [(self.gen_off, 1)]}})
 
     # the stage 1 tests run again on this base grid (inherited); on top of them:
-    def test_mask_on_a_reactivated_generator_refused(self):
+    def test_mask_on_a_reactivated_generator_contingency_wins(self):
         """set_contingency_gens takes the generator out of a row whose action puts it back:
-        the two contradict each other, refused as for a generator on in the base grid"""
+        the contingency wins, the generator stays off (refused until 1.3.3)"""
         actions = [self._reco(), self._act()]
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[0, self.gen_off] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_gens=gen_mask)
-        self.assertIn("row 0", str(cm.exception))
-        self.assertIn(f"generator {self.gen_off}", str(cm.exception))
-        self.assertIn("set_contingency_gens", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_gens=gen_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, self._act())
+        self.assertNotAlmostEqual(abs(sweep.get_voltages()[0][self.bus_off]), self.vm_set, places=3)
         # the mask alone on a generator off in the base grid changes nothing
         gen_mask[0, self.gen_off] = False
         gen_mask[1, self.gen_off] = True

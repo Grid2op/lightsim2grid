@@ -98,6 +98,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
+                _maybe_keep_row_resume(i, algo);
             }
         } else {
             // generator contingencies: this row's buses that keep a live local voltage
@@ -127,6 +128,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
+                _maybe_keep_row_resume(i, algo);
             }
             if(flips) algo.set_pv_pinned_buses(_switchable_buses_);
         }
@@ -170,7 +172,12 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
             // this single line is the whole difference between the FromSeed and
             // FromPreviousStep instantiations (chained vs. independent steps) --
             // INIT is a compile time constant, only one branch is ever taken.
-            if(INIT == BatchInitKind::FromSeed) V = Vinit_solver;
+            if(INIT == BatchInitKind::FromSeed){
+                // ... or from the row's own seed (ScenarioSweep::set_row_seeds)
+                const CplxVect * seed_v = _row_seed_v(i);
+                if(seed_v != nullptr) V = *seed_v;
+                else V = Vinit_solver;
+            }
 
             bool conv = false;
             bool invertible = true;
@@ -676,9 +683,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     }
 
     // the injections, on the other hand, are exactly what a second compute() came to
-    // change: always rebuilt (a no-op where Sbus does not vary). A load they trip must
-    // not be one the row's topological action places as well.
-    _check_topo_load_overlap();
+    // change: always rebuilt (a no-op where Sbus does not vary)
     _prepare_sbus_varying(ac_solver_used, static_cast<Eigen::Index>(nb_steps));
     // ... and with them the buses several generators regulate at once, which is what a
     // per-row gen_v has to agree on (see _row_gen_v_conflicts)
@@ -719,6 +724,10 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v
     );
+    // the rows' own seeds on this labelling (set_row_seeds; nothing without), filled with the
+    // batch's seed where they give no value: after the "n" solve, which init_from_n_powerflow
+    // makes that seed
+    _prepare_row_seeds(Vinit_solver);
     // a remote regulator / SVC border zeroes diagonal pivots a row's Ybus edit can hit
     // (see _has_voltage_control_groups); the plan exists once the "n" solve has run
     if(ac_solver_used && _has_voltage_control_groups()) _algo.set_refactor_fallback(true);
@@ -814,6 +823,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _ref_slack_bus_ = _batch_ref_slack_bus();
     _reset_ref_row_reasons();
     // compute the powerflows, possibly split across several threads
+    // the contingency rows the strategies resume from keep their loops' state (ContingencyAnalysis)
+    _prepare_strategies(nb_steps);
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
     _record_rows_ref_slack_bus();
     // ... and, where asked, the rows the batch does not support -- and the ones that strand its
@@ -824,6 +835,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     for(size_t i = 0; i < _outer_results_.size() && i < _converged_mask_.size(); ++i){
         _outer_results_[i].converged = _converged_mask_[i] != 0;
     }
+    // ... and the remedial actions after their contingencies (ContingencyAnalysis, add_strategy)
+    _maybe_run_strategies(Vinit, max_iter, tol);
 
     _results_stale_ = false;
     _timer_total = timer.duration();
