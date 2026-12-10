@@ -52,6 +52,11 @@ enum class VoltageControlStatus : int {
  * one AT_UPPER_BOUND; whether the bound a unit sits at is its own limit or 0 is read off its
  * P, there is no status of its own for 0.
  *
+ * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
+ * report their end state, a solve with outer loops reads its inner Newton's sharing (the
+ * reference bus' units alone around NROuter_*, by weight around NROuterDist_*), and nothing
+ * produces AT_LOWER_BOUND / AT_UPPER_BOUND.
+ *
  * Stored as an int in the vectors (see the containers' get_res_slack_status).
  */
 enum class SlackStatus : int {

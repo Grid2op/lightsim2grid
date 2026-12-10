@@ -41,8 +41,12 @@ SHARING = int(SlackStatus.SHARING)
 NO_SHARE = int(SlackStatus.NO_SHARE)
 NO_DROOP = int(HvdcDroopStatus.NO_DROOP)
 
-# the algorithms solving the grid on their own (no outer loop), by how they share the slack
-DISTRIBUTING = ("NR_SparseLU", "NR_KLU", "FDPF_XB_SparseLU", "FDPF_BX_SparseLU")
+# the algorithms by how they share the slack. NROuterDist_* runs its outer loops around a
+# distributed-slack Newton, which shares as NR_* does; on case14 no loop changes a thing (no
+# unit at a reactive limit, none parked), so it reads the same. PR 338 review: it read NO_SHARE
+# for every unit, OuterLoopAlgo not forwarding distributes_slack() to its Newton.
+DISTRIBUTING = ("NR_SparseLU", "NR_KLU", "FDPF_XB_SparseLU", "FDPF_BX_SparseLU",
+                "NROuterDist_SparseLU")
 SINGLE_SLACK = ("NRSing_SparseLU", "NRSing_KLU", "GaussSeidel")
 
 # SvcContainer.RegulationMode
@@ -173,7 +177,8 @@ class TestSlackStatus(unittest.TestCase):
                 np.testing.assert_array_equal(status == SHARING, _moved(grid))
 
     def test_per_family(self):
-        expected = {"NR_SparseLU": [0, 4], "NRSing_SparseLU": [0, 4], "FDPF_XB_SparseLU": [0, 4]}
+        expected = {"NR_SparseLU": [0, 4], "NRSing_SparseLU": [0, 4], "FDPF_XB_SparseLU": [0, 4],
+                    "NROuterDist_SparseLU": [0, 4]}
         for algo, sharing in expected.items():
             with self.subTest(algo=algo):
                 grid = _case14()
@@ -191,22 +196,15 @@ class TestSlackStatus(unittest.TestCase):
         status = grid.get_generators().get_res_slack_status()
         self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0, 4])
 
-    def test_outer_loops_keep_the_newton_sharing(self):
-        # PR 338 review: around a distributed-slack Newton (NROuterDist_*) the units the Newton
-        # shares the imbalance on are its weighted participants, as with NR_*. They read
-        # NO_SHARE, all of them: OuterLoopAlgo did not forward distributes_slack(), so the
-        # status took the single-slack reading, which finds no slack bus without an active
-        # power equation in that Newton.
-        grid = _case14()
-        _ac(grid, "NROuterDist_SparseLU")
-        status = grid.get_generators().get_res_slack_status()
-        np.testing.assert_array_equal(status == SHARING, _moved(grid))
-        self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0, 4])
-        # around a single-slack Newton (NROuter_*), the Newton shares on the reference bus
-        # alone. The units the DistributedSlack loop moves on top are the loop's to report
-        # (its end state, see docs/dev_notes/outer_loop_result_status.md): this changes then.
+    def test_single_slack_outer_loops_read_the_newton_until_part_b(self):
+        # Part A reads the inner Newton's sharing alone. Around a single-slack Newton (NROuter_*)
+        # that is the reference bus' unit, although the DistributedSlack loop moved generator 4
+        # too: the loop reports the units it moved and parked with its end state, part B of
+        # docs/dev_notes/outer_loop_result_status.md. Part B changes this test: generators 0 and
+        # 4 SHARING, as around NROuterDist_* (see DISTRIBUTING).
         grid = _case14()
         _ac(grid, "NROuter_SparseLU")
+        self.assertEqual(np.flatnonzero(_moved(grid)).tolist(), [0, 4])
         status = grid.get_generators().get_res_slack_status()
         self.assertEqual(np.flatnonzero(status == SHARING).tolist(), [0])
 

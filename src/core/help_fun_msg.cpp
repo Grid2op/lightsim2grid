@@ -1927,6 +1927,13 @@ const std::string DocIterator::res_slack_status = R"mydelimiter(
     ``AT_LOWER_BOUND`` and ``AT_UPPER_BOUND`` are for a unit the ``DistributedSlack`` outer loop
     parked at a bound.
 
+    .. note::
+        The outer loops' own changes come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``). Until then a solve with outer loops
+        reads the sharing of its inner Newton: the reference bus' units alone around
+        ``NROuter_*``, although the ``DistributedSlack`` loop moved others, and by weight around
+        ``NROuterDist_*``; no unit reads ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND``.
+
 )mydelimiter";
 
 const std::string DocIterator::res_standby_status = R"mydelimiter(
@@ -2046,6 +2053,10 @@ const std::string DocIterator::SlackStatus = R"mydelimiter(
     starts with, so 0 MW is a bound too: a producing unit stopped at 0 MW reads
     ``AT_LOWER_BOUND``, a consuming one ``AT_UPPER_BOUND``. Whether the bound a unit sits at is its
     own limit or 0 is read off its active power.
+
+    .. note::
+        ``AT_LOWER_BOUND`` and ``AT_UPPER_BOUND`` come with part B of this work
+        (``docs/dev_notes/outer_loop_result_status.md``): no solve produces them yet.
 
 )mydelimiter";
 

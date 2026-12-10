@@ -1,10 +1,10 @@
 # What the outer loops did, published per element
 
-**Design note, not documentation. The list below is decided; the first of its three pull
-requests (the fields filled from the solve alone, see "Order of work") is implemented, the
-two others are not yet** -- see "Until the loops report their end state" for what that leaves
-wrong in between. It is not part of the built documentation (`docs/*.rst`): the user-facing
-description is one of the deliverables.
+**Design note, not documentation. The list below is decided and comes in four parts (see
+"Order of work"): part A, the fields filled from the solve alone, is implemented (#338);
+parts B to D are not yet** -- see "Until the loops report their end state (part B)" for
+what that leaves wrong in between. It is not part of the built documentation (`docs/*.rst`):
+the user-facing description is one of the deliverables.
 
 Companion notes: `outer_loops_fixed_sparsity.md` (how the outer loops run, "Publishing the
 results" and "Resuming the Newton" in particular) and `slack_handling_refactor.md`, whose
@@ -116,7 +116,8 @@ Two layers:
   weighted unit `SHARING`; otherwise the units of the slack buses left without an active power
   equation (every slack bus for `NRSing_*`, the reference bus for `NROuter_*`'s Newton and
   Gauss-Seidel).
-- **What DistributedSlack changes on top**, reported with its end state. It removes and adds:
+- **What DistributedSlack changes on top**, reported with its end state -- **part B**, not
+  there yet (see "Until the loops report their end state (part B)"). It removes and adds:
   around a distributed-slack Newton (`NROuterDist_*`) the units it parks go from `SHARING` to
   `AT_LOWER_BOUND` / `AT_UPPER_BOUND`; around a single-slack Newton (`NROuter_*`), which shares
   on the reference bus alone, the units whose target it moved become `SHARING` and the ones it
@@ -227,12 +228,11 @@ demand otherwise. Nothing of it is stored.
   Its replacement is `res_slack_status` (`AT_LOWER_BOUND` / `AT_UPPER_BOUND`), or a batch row's
   `OuterRowResult` list.
 
-## Until the loops report their end state
+## Until the loops report their end state (part B)
 
-The first pull request fills the fields from the solve alone; the loops' end state comes with
-the second, which lands before the release that ships the first. In between, after an
-`NROuter_*` solve the fields say what the inner Newton's labelling says, not what the loops
-did:
+Part A fills the fields from the solve alone; the loops' end state comes with part B, which
+lands before the release that ships part A. In between, after an `NROuter_*` solve the fields
+say what the inner Newton's labelling says, not what the loops did:
 
 - a unit ReactiveLimits froze at a limit reads `REGULATING`: the loop switches its bus inside
   the algorithm (`set_pq`, a `VoltageControllerHold`), out of sight of the pv list and the
@@ -242,7 +242,10 @@ did:
 - an SVC VoltageMonitoring switched on reads `IDLE`;
 - `AT_MIN_Q` / `AT_MAX_Q` / `AT_TARGET_Q` and `AT_*_BOUND` are never produced.
 
-The user documentation already describes the end state: it is the one the release ships.
+The user documentation describes the end state, the one the release ships. Where part A
+falls short of it for the slack status, a note says so and names part B: in
+`DocIterator::res_slack_status` and `DocIterator::SlackStatus` (`help_fun_msg.cpp`) and in the
+comment of `SlackStatus` (`ResultStatus.hpp`). Part B removes them (see "Order of work").
 
 ## Resuming from them
 
@@ -257,29 +260,40 @@ The pair "input regulates, status `AT_*_Q`" tells a unit a loop froze -- which m
 -- from one the user set to not regulate, which is never released: no separate initial-state
 input is needed.
 
-A unit's `res_*` read back as the start of a solve is the next step of this design, not part of
-it (see "Order of work").
+A unit's `res_*` read back as the start of a solve is part D of this design, not part of
+parts A to C (see "Order of work").
 
 ## Order of work
 
-1. **Publish**, in three pull requests:
-   - **the fields**, filled from the solve alone: the three enums and their bindings; the
-     thirteen vectors, their `Info` fields and getters; `compute_results` filling them for
-     every algorithm, without outer loops (no `BaseAlgo` change);
-   - **the loops' end state**: the `BaseAlgo` hook (with its plugin obligations), each loop
-     reporting its end state, `compute_results` reading it, `parked_units()` deprecated and
-     re-implemented on it; the user page (`docs/outer_loops.rst`: "what the loops leave
-     behind");
-   - **the batches**: `OuterRowResult`, its binding and the batch wrappers.
+Four parts, each its own pull request with its changelog entry. Parts A to C publish the
+state, part D resumes from it.
 
-   Each with its changelog entry.
-2. **Resume from the state.** Each loop's resume reads the element-keyed state instead of its
-   own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops` and the
-   per-loop re-keying by grid bus go. `OuterResumePoint` keeps its name (no `[BREAKING]`
-   entry); its `loop_names` property, read off the clones today, is read off the loop list
-   instead. Checked against the resume tests already there
-   (`test_outer_resume_point`, `test_backend_outer_loops_persistence`, `test_outer_batch`),
-   which must pass unchanged.
+- **Part A -- the fields** (#338, implemented), filled from the solve alone: the four enums
+  and their bindings; the vectors, their `Info` fields and getters; `compute_results` filling
+  them for every algorithm, without outer loops (no `BaseAlgo` change). Around an outer loop
+  the fields read the inner Newton (see "Until the loops report their end state (part B)").
+- **Part B -- the loops' end state.** The `BaseAlgo` hook (with its plugin obligations), each
+  loop reporting its end state, `compute_results` reading it, `parked_units()` deprecated and
+  re-implemented on it; the user page (`docs/outer_loops.rst`: "what the loops leave
+  behind"). For the slack status in particular:
+  - the hook carries the DistributedSlack loop's per-unit result -- `SHARING`,
+    `AT_LOWER_BOUND` or `AT_UPPER_BOUND` -- on top of the Newton's own sharing (see
+    `SlackStatus`), so that `NROuter_*` with DistributedSlack and `NROuterDist_*` end with the
+    same statuses, as they end with the same P;
+  - `test_single_slack_outer_loops_read_the_newton_until_part_b` (`test_result_status.py`),
+    which pins part A's reading around `NROuter_*` (the reference bus' unit alone `SHARING`),
+    changes to the units the loop moved `SHARING`, as around `NROuterDist_*`, and is renamed;
+  - the "until part B" notes go: `DocIterator::res_slack_status`, `DocIterator::SlackStatus`,
+    the comment of `SlackStatus`, and the section "Until the loops report their end state
+    (part B)" of this note.
+- **Part C -- the batches**: `OuterRowResult`, its binding and the batch wrappers.
+- **Part D -- resume from the state.** Each loop's resume reads the element-keyed state
+  instead of its own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops`
+  and the per-loop re-keying by grid bus go. `OuterResumePoint` keeps its name (no `[BREAKING]`
+  entry); its `loop_names` property, read off the clones today, is read off the loop list
+  instead. Checked against the resume tests already there
+  (`test_outer_resume_point`, `test_backend_outer_loops_persistence`, `test_outer_batch`),
+  which must pass unchanged.
 
 ## Cost estimate
 
@@ -288,8 +302,8 @@ half.
 
 | | C++ (core, bindings) | Python (package) | Tests | Docs + changelog | total |
 |---|---|---|---|---|---|
-| step 1 | 950-1650 | 50-150 | 600-1000 | 150-250 | 1750-3050 |
-| step 2 | 500-800 | -- | 200-400 | ~50 | 750-1250 |
+| parts A to C | 950-1650 | 50-150 | 600-1000 | 150-250 | 1750-3050 |
+| part D | 500-800 | -- | 200-400 | ~50 | 750-1250 |
 | **total** | **1450-2450** | **50-150** | **800-1400** | **200-300** | **2500-4300** |
 
 What the numbers rest on:
@@ -307,7 +321,7 @@ What the numbers rest on:
   the part of `compute_results` that is new, ~230-430.
 - **Batches**: `OuterRowResult`, its binding and the batch wrappers: ~100-200 C++, the Python
   side in the Python column.
-- **Step 2** removes about as much as it adds: the clones, `_take_loops`,
+- **Part D** removes about as much as it adds: the clones, `_take_loops`,
   `_apply_carried_positions` and the `carried_*` members of `OuterLoopAlgo`, ReactiveLimits'
   carried state by grid bus, DistributedSlack's resume reading its own clone (`_keep_parked`
   reads `res_slack_status`; `parked_units()` stays, deprecated); the loops then keep
@@ -323,7 +337,7 @@ The points left open when the list was decided, and their answers.
 1. **Batches and the limits.** Not published per row: `OuterRowResult` carries the statuses
    and the regime only.
 2. **`DistributedSlackLoop::parked_units`.** Kept, deprecated, re-implemented on the new
-   per-unit state (see "Rules"). Not removed with step 2.
-3. **`OuterResumePoint` in the Python API.** Kept under its name, as plain data with step 2:
+   per-unit state (see "Rules"). Not removed with part D.
+3. **`OuterResumePoint` in the Python API.** Kept under its name, as plain data with part D:
    no `[BREAKING]` entry.
 4. **The voltage-control status after a DC solve.** Every unit `NOT_REGULATING`.
