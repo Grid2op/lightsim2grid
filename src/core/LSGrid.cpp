@@ -1332,10 +1332,9 @@ void LSGrid::fill_hvdc_droop_solver_data(HvdcDroopSolverData & data, bool ac) co
     for(int pos = 0; pos < nb_droop; ++pos){
         const int hvdc_id = indices[pos];
         // angle-droop ("AC emulation") needs both remote angles: this must never
-        // happen (both call sites that can half-open an hvdc line --
-        // LSGrid::deactivate_dcline_side1/2 and
-        // HvdcLineContainer::disconnect_if_not_in_main_component -- call
-        // disable_droop at the same time), but enforce it explicitly rather than
+        // happen (HvdcLineContainer::_on_connectivity_changed drops the droop of
+        // a line left half-open, whatever the path, and
+        // disconnect_if_not_in_main_component does the same), but enforce it explicitly rather than
         // silently indexing id_me_to_solver with the open side's bus id (-1) below.
         if(!hvdc_lines_.get_connected_side_1(hvdc_id) || !hvdc_lines_.get_connected_side_2(hvdc_id)){
             std::ostringstream exc_;

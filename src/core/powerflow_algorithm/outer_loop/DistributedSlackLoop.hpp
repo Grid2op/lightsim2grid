@@ -41,9 +41,9 @@ class LSGrid;
  * they would only take what that bus already absorbs, the same solution, so the loop neither
  * runs nor fails on their limits -- such a unit past its active range is GenPCheck's LOW_P /
  * HIGH_P. `Params::run_without_participant` runs it on such a grid all the same, as OpenLoadFlow
- * does with distributedSlack on, with no participant at all (the slack bus' units are left out:
- * a slack unit keeps its flag, so the grid cannot tell whether OpenLoadFlow would count it). A
- * mismatch above the threshold is then all residue: FAILED with `fail_on_residue`.
+ * does with distributedSlack on: the flagged units on the slack bus are then the participants, and
+ * take the mismatch within their limits (#336). What they cannot take is residue: FAILED with
+ * `fail_on_residue`.
  * A batch row whose contingency loses active power (OuterRowView::lost_p_mw, a batch's
  * `redistribute_slack`) has it shared on the participants before its first solve, the same
  * way: OpenLoadFlow's security analysis (its Default ContingencyActivePowerLossDistribution)
@@ -89,9 +89,9 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
             real_type moved_fraction = 0.9;
             /// run (is_needed, and detection mode) even without a unit off the slack bus taking
             /// part: OpenLoadFlow with distributedSlack on, whose loop exists whatever the
-            /// participants. The slack bus' own units are then no participant (see the class
-            /// comment): with `fail_on_residue`, a mismatch above the threshold fails the solve at
-            /// the first check. Off (the default), such a grid keeps its single slack.
+            /// participants. The slack bus' own flagged units then take the mismatch within their
+            /// limits (see the class comment); with `fail_on_residue`, what they cannot take fails
+            /// the solve at the first check. Off (the default), such a grid keeps its single slack.
             bool run_without_participant = false;
         };
 
@@ -198,6 +198,9 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // the units the row's lost-power share (_share_lost_p) put at a bound, and on which side
         std::vector<char> lost_p_saturated_;
         bool lost_p_high_ = false;
+        // what that share moved the units by in total, MW (0 without one): the slack bus of a
+        // single-slack Newton no longer holds it at the first check
+        real_type lost_p_shared_mw_ = 0.;
         real_type sn_mva_ = 0.;  // the grid's, at the last initialize
 
         const Params params_;

@@ -546,10 +546,9 @@ void HvdcLineContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdVe
             if(!droop_enabled_[hvdc_id] || !status_global_[hvdc_id]) continue;
             if(status_droop_(hvdc_id) == 0) continue;  // linear: theta-dependent, handled by the DC algorithm
             // angle-droop ("AC emulation") needs both remote angles: this must
-            // never happen (both call sites that can half-open an hvdc line --
-            // LSGrid::deactivate_dcline_side1/2 and
-            // disconnect_if_not_in_main_component -- call disable_droop at the
-            // same time), but enforce it explicitly rather than silently
+            // never happen (_on_connectivity_changed drops the droop of a line left
+            // half-open, whatever the path, and disconnect_if_not_in_main_component
+            // does the same), but enforce it explicitly rather than silently
             // indexing id_grid_to_solver with the open side's bus id (-1) below.
             if(!get_connected_side_1(hvdc_id) || !get_connected_side_2(hvdc_id)){
                 std::ostringstream exc_;
@@ -598,8 +597,8 @@ void HvdcLineContainer::_compute_results(const Eigen::Ref<const RealVect> & Va,
     for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
         if(!droop_enabled_[hvdc_id] || !status_global_[hvdc_id]) continue;
         // same invariant as HvdcLineContainer::fillSbus: a droop-enabled line
-        // must never be half-open (disable_droop is called wherever a side can
-        // be opened) -- enforce it rather than silently indexing with -1 below.
+        // must never be half-open (_on_connectivity_changed drops the droop of a
+        // line left half-open) -- enforce it rather than silently indexing with -1 below.
         if(!get_connected_side_1(hvdc_id) || !get_connected_side_2(hvdc_id)){
             std::ostringstream exc_;
             exc_ << "HvdcLineContainer::compute_results: hvdc line with id ";

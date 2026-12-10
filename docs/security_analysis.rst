@@ -681,6 +681,83 @@ it even when they change the injections.
     When comparing the results with pypowsybl, currents are in kA here and in A there, and sides are
     ``1`` / ``2`` here and ``ONE`` / ``TWO`` there.
 
+.. _ca_remedial_actions:
+
+Remedial actions (operator strategies)
+---------------------------------------
+
+A contingency can be followed by a **remedial action**, a topological action played after it:
+a line opened, elements moved between busbars, an element disconnected. One contingency with
+one remedial action is a **strategy**, pypowsybl's operator strategy:
+
+.. code-block:: python
+
+    import numpy as np
+    import grid2op
+    from lightsim2grid import LightSimBackend
+    from lightsim2grid.contingencyAnalysis import ContingencyAnalysis, StrategyCondition
+
+    env = grid2op.make("l2rpn_case14_sandbox", backend=LightSimBackend())
+    ca = ContingencyAnalysis(env, compute_limit_violations=True)
+    ca.add_single_contingency(3, name="line 3")
+    ca.add_single_contingency(5, name="line 5")
+
+    ca.set_remedial_actions([
+        env.action_space({"set_line_status": [(7, -1)]}),
+        env.action_space({"set_bus": {"lines_or_id": [(6, 2)], "lines_ex_id": [(1, 2)]}}),
+    ])
+    ca.add_strategy("line 3", 1)            # after the contingency named "line 3", action 1
+    ca.add_strategies([0, 1], [0, 0])       # contingency 0 and 1 (order added), action 0
+    ca.strategy_condition = StrategyCondition.ANY_VIOLATION   # optional, see below
+
+    res = ca.run()
+    for strat in res.operator_strategy_results:
+        print(strat.contingency_name, strat.action_id, strat.simulated, strat.converged,
+              strat.limit_violations)
+    mws, amps, vs = ca.get_strategy_flows()   # one row per strategy, NaN if not simulated
+
+A remedial action is a grid2op action (``set_bus`` and ``set_line_status``) or a
+:class:`lightsim2grid.lightEnv.TopoAction`; it plays what a
+:ref:`ScenarioSweep topological action <ss_contingency_wins>` plays. A contingency is named by
+its index in the order it was added, or by its name.
+
+``run`` (or ``compute_V``) solves the contingencies first, then every strategy in a **second
+batch**, a :class:`lightsim2grid.scenarioSweep.ScenarioSweep` built from the contingency
+analysis' settings (algorithm, threads, limits, ``handle_disconnected_grid``, ...) on one
+symbolic analysis: each of its rows is the strategy's contingency, as a mask, with the action
+on top. ``ca.get_strategy_sweep()`` gives it, for any result the strategy results do not
+carry.
+
+.. warning::
+
+    **The contingency wins.** An element the contingency trips stays out, whatever the action
+    says of it: an action reconnecting a line the contingency opens, moving a load it trips to
+    another busbar or disconnecting a generator it already took out leaves that element out,
+    and the rest of the action applies. A remedial action does not repair what the contingency
+    tripped. This is what OpenLoadFlow does too. See :ref:`the same rule in ScenarioSweep <ss_contingency_wins>`.
+
+**Warm start.** With ``strategy_warm_start`` (the default) a strategy starts from the solution
+of its contingency rather than from the batch's seed and, with an algorithm running
+:doc:`outer loops <outer_loops>`, resumes them from where its contingency's solve left them
+(the reactive limits switches, the slack shared, ...), as OpenLoadFlow's security analysis does.
+The solution is the one a cold start finds, reached in fewer iterations. A strategy whose
+contingency did not converge starts cold.
+
+**Condition.** ``strategy_condition`` decides which strategies are simulated:
+``StrategyCondition.ALWAYS`` (the default, pypowsybl's ``TrueCondition``) or
+``StrategyCondition.ANY_VIOLATION``, only those of a contingency that converged and left at
+least one limit violation (pypowsybl's ``AnyViolationCondition``), which needs
+``compute_limit_violations``. A strategy left out is reported with ``simulated`` False and a
+``skip_reason``.
+
+.. note::
+
+    Not supported: the DC algorithm, ``keep_jacobian``, and a contingency opening a branch at
+    one end only (its strategies are skipped, with a reason). A strategy's action is subject to
+    what ``ScenarioSweep.set_topo_actions`` refuses (see the warning in
+    :doc:`scenario_sweep`): such an action leaves its own strategy out, ``converged`` False with
+    a ``batch_unsupported_reason``, and the rest of the analysis runs.
+
 .. _sa_benchmarks:
 
 Benchmarks (Contingency Analysis)
