@@ -699,7 +699,10 @@ void bind_batch(py::module_& m) {
     py::class_<OuterRowResult>(m, "OuterRowResult",
         "What the outer loops did on one row of a batch (see get_outer_results): how it ended, "
         "and, by element id, what it settled on that the grid does not say -- only what differs "
-        "from the grid is listed.")
+        "from the grid is listed. The statuses are the ones a solve of the row's own grid "
+        "publishes (res_voltage_control_status, res_slack_status, res_standby_status), listed where "
+        "they say more than the row's input: never REGULATING / NOT_REGULATING, SHARING / "
+        "NO_SHARE, NO_STANDBY or IDLE.")
         .def_readonly("converged", &OuterRowResult::converged,
                       "Whether the row converged (as converged_mask()): False for a row whose Newton "
                       "diverged or that was never solved.")
@@ -720,13 +723,33 @@ void bind_batch(py::module_& m) {
         .def_readonly("storage_target_p", &OuterRowResult::storage_target_p,
                       "(storage id, MW, load convention): the same for the storage units.")
         .def_readonly("hvdc_regime", &OuterRowResult::hvdc_regime,
-                      "(hvdc line id, regime) where AcHvdcAcEmulationLimits changed it.")
+                      "(hvdc line id, regime) where AcHvdcAcEmulationLimits left it in another regime than "
+                      "the line's status_droop.")
         .def_readonly("phase_tap", &OuterRowResult::phase_tap,
                       "(transformer id, position) of the phase taps PhaseControl moved.")
         .def_readonly("ratio_tap", &OuterRowResult::ratio_tap,
                       "(transformer id, position) of the ratio taps TransformerVoltageControl moved.")
         .def_readonly("shunt_sections", &OuterRowResult::shunt_sections,
                       "(shunt id, section count) ShuntVoltageControl settled on.")
+        .def_readonly("gen_voltage_control_status", &OuterRowResult::gen_voltage_control_status,
+                      "(generator id, VoltageControlStatus) of the generators ReactiveLimits held: AT_MIN_Q, "
+                      "AT_MAX_Q, or AT_TARGET_Q (its robust mode).")
+        .def_readonly("storage_voltage_control_status", &OuterRowResult::storage_voltage_control_status,
+                      "The same for the storage units.")
+        .def_readonly("svc_voltage_control_status", &OuterRowResult::svc_voltage_control_status,
+                      "The same for the SVCs.")
+        .def_readonly("station_1_voltage_control_status", &OuterRowResult::station_1_voltage_control_status,
+                      "(hvdc line id, VoltageControlStatus): the same for the converter station at side 1.")
+        .def_readonly("station_2_voltage_control_status", &OuterRowResult::station_2_voltage_control_status,
+                      "The same for the converter station at side 2.")
+        .def_readonly("gen_slack_status", &OuterRowResult::gen_slack_status,
+                      "(generator id, SlackStatus) of the generators DistributedSlack left at a bound: "
+                      "AT_LOWER_BOUND or AT_UPPER_BOUND.")
+        .def_readonly("storage_slack_status", &OuterRowResult::storage_slack_status,
+                      "The same for the storage units.")
+        .def_readonly("svc_standby_status", &OuterRowResult::svc_standby_status,
+                      "(svc id, StandbyStatus) of the SVCs VoltageMonitoring switched on: ON_AT_LOW_SETPOINT or "
+                      "ON_AT_HIGH_SETPOINT (svc_voltage_control_status says whether ReactiveLimits then held it).")
         .def_readonly("decisions_taken", &OuterRowResult::decisions_taken,
                       "(\"loop/ACTION\", count) of the row's trace entries marked taken, sorted by "
                       "name. Not only switches (eg \"ReactiveLimits/PV_TO_PQ\"): also checks that asked "

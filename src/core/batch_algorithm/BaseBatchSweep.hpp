@@ -70,9 +70,14 @@ enum class LS2G_API BatchInitKind
 /**
  * What the outer loops did on one row of a batch whose algorithm runs them (NROuter_*):
  * how the row ended, and what it settled on that the grid does not say -- the active targets
- * DistributedSlack moved, the hvdc regimes, the taps and sections. Only what differs from the
- * grid is listed, by element id, sorted: a row the loops left alone holds nothing but its
- * status.
+ * DistributedSlack moved, the hvdc regimes, the taps and sections, the units held at a limit
+ * or a bound and the SVCs switched on. Only what differs from the grid is listed, by element
+ * id, sorted: a row the loops left alone holds nothing but its status.
+ *
+ * The statuses (see ResultStatus.hpp) are the ones a solve of the row's own grid publishes,
+ * listed where they say more than the row's input: never REGULATING / NOT_REGULATING,
+ * SHARING / NO_SHARE or IDLE. Not the reactive limits in force: the row's input and its
+ * targets give them.
  */
 struct LS2G_API OuterRowResult
 {
@@ -94,12 +99,25 @@ struct LS2G_API OuterRowResult
     /// (id, MW): generators and storage units (load convention) whose target a loop moved
     std::vector<std::pair<int, real_type> > gen_target_p;
     std::vector<std::pair<int, real_type> > storage_target_p;
-    /// (hvdc line id, regime, see HvdcRegimeControl)
+    /// (hvdc line id, regime, see HvdcRegimeControl) where it is not the line's status_droop
     std::vector<std::pair<int, int> > hvdc_regime;
     /// (transformer id, position), (shunt id, section count)
     std::vector<std::pair<int, int> > phase_tap;
     std::vector<std::pair<int, int> > ratio_tap;
     std::vector<std::pair<int, int> > shunt_sections;
+    /// (id, status): a voltage source ReactiveLimits held -- AT_MIN_Q, AT_MAX_Q, AT_TARGET_Q.
+    /// A converter station by its hvdc line's id, one list per side.
+    std::vector<std::pair<int, VoltageControlStatus> > gen_voltage_control_status;
+    std::vector<std::pair<int, VoltageControlStatus> > storage_voltage_control_status;
+    std::vector<std::pair<int, VoltageControlStatus> > svc_voltage_control_status;
+    std::vector<std::pair<int, VoltageControlStatus> > station_1_voltage_control_status;
+    std::vector<std::pair<int, VoltageControlStatus> > station_2_voltage_control_status;
+    /// (id, status): a unit DistributedSlack left at a bound -- AT_LOWER_BOUND, AT_UPPER_BOUND
+    std::vector<std::pair<int, SlackStatus> > gen_slack_status;
+    std::vector<std::pair<int, SlackStatus> > storage_slack_status;
+    /// (svc id, status): an SVC VoltageMonitoring switched on -- ON_AT_LOW_SETPOINT,
+    /// ON_AT_HIGH_SETPOINT. Its svc_voltage_control_status says whether it was then held.
+    std::vector<std::pair<int, StandbyStatus> > svc_standby_status;
     /// ("loop/ACTION", count) of the row's trace entries marked taken (OuterDecision::taken),
     /// sorted by name. Not only switches ("ReactiveLimits/PV_TO_PQ"): also checks that asked
     /// for a re-solve without switching anything ("DistributedSlack/UNITS_MOVED"), failures
@@ -2858,6 +2876,36 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             out = _grid_model.get_trafos().moved_tap_blocks(r.ratio_tap, r.phase_tap);
         }
 
+        // the statuses the loops reported for row i where they say more than its input does:
+        // a unit held at a reactive limit or at a slack bound, an SVC switched on (KEEP, and the
+        // values the input alone gives, are not listed)
+        static void _record_row_statuses(const OuterEndState & end_state, OuterRowResult & r){
+            const auto list = [](const std::vector<int> & statuses, const std::vector<int> & kept_values,
+                                 auto & out){
+                using Status = typename std::decay<decltype(out)>::type::value_type::second_type;
+                for(std::size_t k = 0; k < statuses.size(); ++k){
+                    const int s = statuses[k];
+                    if(s == OuterEndState::KEEP) continue;
+                    if(std::find(kept_values.begin(), kept_values.end(), s) != kept_values.end()) continue;
+                    out.emplace_back(static_cast<int>(k), static_cast<Status>(s));
+                }
+            };
+            const std::vector<int> regulating{static_cast<int>(VoltageControlStatus::NOT_REGULATING),
+                                              static_cast<int>(VoltageControlStatus::REGULATING)};
+            list(end_state.gen_voltage_control, regulating, r.gen_voltage_control_status);
+            list(end_state.storage_voltage_control, regulating, r.storage_voltage_control_status);
+            list(end_state.svc_voltage_control, regulating, r.svc_voltage_control_status);
+            list(end_state.station_1_voltage_control, regulating, r.station_1_voltage_control_status);
+            list(end_state.station_2_voltage_control, regulating, r.station_2_voltage_control_status);
+            const std::vector<int> sharing{static_cast<int>(SlackStatus::NO_SHARE),
+                                           static_cast<int>(SlackStatus::SHARING)};
+            list(end_state.gen_slack, sharing, r.gen_slack_status);
+            list(end_state.storage_slack, sharing, r.storage_slack_status);
+            const std::vector<int> idle{static_cast<int>(StandbyStatus::NO_STANDBY),
+                                        static_cast<int>(StandbyStatus::IDLE)};
+            list(end_state.svc_standby, idle, r.svc_standby_status);
+        }
+
         // what the outer loops did on row i (an algorithm that runs them only, see
         // _outer_results_), read while the row's solve is still the algorithm's last
         void _record_row_outer(size_t i, const AlgorithmSelector & algo){
@@ -2883,10 +2931,17 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             };
             moved(end_state.gen_target_p, r.gen_target_p);
             moved(end_state.storage_target_p, r.storage_target_p);
+            // a regime the loops left as the line's input has it (released back to its linear
+            // regime) is the grid's
             const std::vector<int> & regimes = end_state.hvdc_status;
+            const HvdcLineContainer & hvdcs = _grid_model.get_dclines();
             for(std::size_t k = 0; k < regimes.size(); ++k){
-                if(regimes[k] != HvdcRegimeControl::KEEP) r.hvdc_regime.emplace_back(static_cast<int>(k), regimes[k]);
+                const int el = static_cast<int>(k);
+                if(regimes[k] == HvdcRegimeControl::KEEP) continue;
+                if(el < hvdcs.nb() && regimes[k] == hvdcs.get_status_droop(el)) continue;
+                r.hvdc_regime.emplace_back(el, regimes[k]);
             }
+            _record_row_statuses(end_state, r);
             // a position the loops handled, where it differs from the grid's
             const TrafoContainer & trafos = _grid_model.get_trafos();
             r.phase_tap = trafos.moved_taps(true, end_state.phase_tap);

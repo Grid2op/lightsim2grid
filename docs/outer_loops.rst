@@ -566,7 +566,8 @@ unit, on top of what the inner Newton-Raphson did:
   (``res_standby_status``) and ``REGULATING``, or ``AT_MIN_Q`` / ``AT_MAX_Q`` if ``ReactiveLimits`` then held it.
 
 A loop dropped from the solve, having nothing to do on the grid, reports nothing: the statuses are then those
-of the Newton-Raphson. A solve that fails resets them, with every other result.
+of the Newton-Raphson. A solve that fails resets them, with every other result. A batch row lists the same
+statuses in its ``OuterRowResult``, where they say more than the row's input (see :ref:`batch_outer_loops`).
 
 ``get_physical_violations`` reports what the grid's loops *would* do after a solve by an algorithm that did
 not run them: see :doc:`physical_violations`.

@@ -351,7 +351,9 @@ class TimeSerie:
     def get_outer_results(self):
         """Per row of the last computation, what the outer loops did (a list of
         ``OuterRowResult``: status, iteration counts, and the targets, hvdc regimes, taps and
-        sections the loops settled on where they differ from the grid). Only when the batch
+        sections the loops settled on where they differ from the grid, with the units they held
+        at a reactive limit or a slack bound and the SVCs they switched on, as the statuses a
+        solve of the row's own grid publishes). Only when the batch
         runs outer loops -- the grid's algorithm is an ``NROuter_*`` one, kept by the batch --
         empty otherwise. A row its loops leave ``UNSTABLE`` or ``FAILED`` did not converge; its
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a

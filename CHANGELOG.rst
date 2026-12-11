@@ -279,6 +279,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   at a bound around ``NROuter_*`` too.
 - [FIXED] ``NROuterDist_*``: a unit a resumed solve kept parked at a bound, with nothing left to share, could be
   reported at the opposite one (``parked_units``, ``res_slack_status``) and released by the next resume.
+- [ADDED] ``OuterRowResult``: the units a batch row's outer loops held at a reactive limit or a slack bound,
+  and the SVCs they switched on, with their status (``gen_voltage_control_status``, ``gen_slack_status``,
+  ``svc_standby_status``, ...).
+- [FIXED] ``OuterRowResult.hvdc_regime`` listed a line released back to its own regime, which the grid gives.
 
 
 [1.3.2] 2026-12-03
