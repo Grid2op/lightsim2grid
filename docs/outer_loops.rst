@@ -559,7 +559,8 @@ unit, on top of what the inner Newton-Raphson did:
   ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND`` (``res_slack_status``). A bound keeps the sign a unit starts with:
   a producing unit stopped at 0 MW reads ``AT_LOWER_BOUND``. ``NROuter_*`` and ``NROuterDist_*`` end with the same
   statuses. Around ``NROuter_*``, a solve whose mismatch stayed below ``slack_bus_p_max_mismatch_mw`` shared
-  nothing: the units of the reference bus took it, and they alone read ``SHARING``. So it is without that loop,
+  nothing: the units of the reference bus took it, and they alone read ``SHARING`` -- unless it resumed from
+  targets a sharing moved (``set_outer_resume_point``, a batch row), which its units still carry. So it is without that loop,
   ``NROuterDist_*`` included: its Newton shares on the units the loop hands it, and on the reference bus otherwise.
 - ``VoltageMonitoring``: an SVC it switched on reads ``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``
   (``res_standby_status``) and ``REGULATING``, or ``AT_MIN_Q`` / ``AT_MAX_Q`` if ``ReactiveLimits`` then held it.

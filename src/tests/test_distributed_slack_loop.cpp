@@ -701,3 +701,34 @@ TEST_CASE("in the Newton and resumed: a unit kept at its upper bound stays there
     CHECK(parked[0].el_id == 2);
     CHECK(parked[0].high);
 }
+
+TEST_CASE("the end state of a resumed solve: the same in both modes", "[outer_loop][distributed_slack]")
+{
+    // PR 341 review. A solve resumed from another one's point starts its units from the targets
+    // that solve moved them to, so its own mismatch is below the threshold. Around the
+    // single-slack Newton the loop then shared nothing in this solve, and reported nothing: the
+    // units carrying the moved targets read NO_SHARE, the one at its max_p NO_SHARE too, where
+    // the distributed-slack Newton reads SHARING and AT_UPPER_BOUND for the same solution.
+    const int sharing = static_cast<int>(ls2g::SlackStatus::SHARING);
+    const int upper = static_cast<int>(ls2g::SlackStatus::AT_UPPER_BOUND);
+    const std::vector<int> expected{sharing, sharing, upper};
+    for (int in_newton = 0; in_newton < 2; ++in_newton) {
+        DYNAMIC_SECTION((in_newton ? "in the Newton" : "around a single slack")) {
+            LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
+            if (in_newton) use_loop_in_newton(grid);
+            else use_loop(grid);
+            REQUIRE(solve(grid).size() == 4);
+            const RealVect p_first = gen_p(grid);
+            for (int i = 0; i < 3; ++i) REQUIRE(grid.get_generators().get_res_slack_status()(i) == expected[static_cast<std::size_t>(i)]);
+            const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
+            REQUIRE(point != nullptr);
+
+            grid.set_outer_resume_point(point);
+            REQUIRE(solve(grid).size() == 4);
+            const RealVect p_resumed = gen_p(grid);
+            for (int i = 0; i < 3; ++i) CHECK(p_resumed(i) == Approx(p_first(i)).margin(1e-4));
+            const Eigen::Ref<const ls2g::IntVect> status = grid.get_generators().get_res_slack_status();
+            for (int i = 0; i < 3; ++i) CHECK(status(i) == expected[static_cast<std::size_t>(i)]);
+        }
+    }
+}

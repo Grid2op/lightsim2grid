@@ -145,7 +145,8 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         AlgoConfig _get_params() const override;
         void _adjoint_terms(OuterAdjointTerms & out) const override;
         /// each of its units: SHARING, or at the bound it sits at. Around a single-slack Newton,
-        /// only once the loop shared some mismatch: until then the reference bus took it all.
+        /// only once the loop shared some mismatch, in this solve or in the one it resumed the
+        /// targets of: until then the reference bus took it all.
         void _end_state(OuterEndState & out) const override;
 
     private:
@@ -216,6 +217,10 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // whether the units took a share of the mismatch in this solve: always around a
         // distributed-slack Newton, once the loop shared some around a single-slack one
         bool shared_ = false;
+        // where the units started in this solve: shared, and at a bound, when it resumes from
+        // targets another solve's sharing moved (around a single-slack Newton; see _initialize)
+        bool start_shared_ = false;
+        std::vector<signed char> start_at_bound_;
         bool in_newton_ = false;  // the mode of the last initialize
         // the units the row's lost-power share (_share_lost_p) put at a bound, and on which side
         std::vector<char> lost_p_saturated_;

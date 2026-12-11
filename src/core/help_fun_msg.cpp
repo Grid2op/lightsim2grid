@@ -1928,8 +1928,9 @@ const std::string DocIterator::res_slack_status = R"mydelimiter(
 
     With the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``), its units read
     ``SHARING``, or ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for the ones it left at a bound.
-    Around ``NROuter_*`` only once it shared some mismatch: below its threshold, the reference bus
-    took it all. Without that loop, both share on the reference bus alone.
+    Around ``NROuter_*`` only once it shared some mismatch, or resumed from targets a sharing moved
+    (``set_outer_resume_point``, a batch row): below its threshold, the reference bus took it all.
+    Without that loop, both share on the reference bus alone.
 
 )mydelimiter";
 

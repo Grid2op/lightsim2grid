@@ -45,7 +45,8 @@ enum class VoltageControlStatus : int {
  * without an active power equation otherwise (every slack bus for NRSing_*, the reference bus for
  * the others). With the DistributedSlack loop (NROuter_*, NROuterDist_*), its units, as it reports
  * them (OuterEndState): the ones it shared the mismatch on, and the ones it left at a bound --
- * around a single-slack Newton only once it shared some, the reference bus taking it all before.
+ * around a single-slack Newton only once it shared some (or resumed from targets a sharing
+ * moved), the reference bus taking it all before.
  * Without that loop, both outer families share on the reference bus alone.
  *
  * A bound is the DistributedSlack loop's, which keeps the sign a unit starts with: a unit

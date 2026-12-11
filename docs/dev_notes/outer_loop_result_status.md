@@ -129,7 +129,9 @@ Two layers:
   One difference is kept: around `NROuter_*`, a solve whose mismatch stayed below
   `slack_bus_p_max_mismatch_mw` shared nothing, and the loop reports no `SHARING` -- the
   reference bus' units took the mismatch and read so. Around `NROuterDist_*` the Newton shared
-  it on the loop's units whatever its size, and they read `SHARING`.
+  it on the loop's units whatever its size, and they read `SHARING`. A solve resumed from targets
+  a sharing moved (a batch row from its "n" solve, `set_outer_resume_point`) is not that case:
+  its units carry that share, and read `SHARING` (or the bound they were left at) in both modes.
 
   Without a DistributedSlack loop in the solve, the Newton of `NROuterDist_*` shares on the
   reference bus alone (no unit was handed to it): part A's reading by weight said `SHARING` for
