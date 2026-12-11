@@ -2876,32 +2876,29 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 if(d.taken) ++taken[d.loop + "/" + d.action];
             }
             r.decisions_taken.assign(taken.begin(), taken.end());
-            std::vector<real_type> gen_p, storage_p;
-            algo.get_outer_target_p(gen_p, storage_p);
+            OuterEndState end_state;
+            algo.get_outer_end_state(end_state);
             auto moved = [](const std::vector<real_type> & v, std::vector<std::pair<int, real_type> > & out){
                 for(std::size_t k = 0; k < v.size(); ++k) if(!std::isnan(v[k])) out.emplace_back(static_cast<int>(k), v[k]);
             };
-            moved(gen_p, r.gen_target_p);
-            moved(storage_p, r.storage_target_p);
-            std::vector<int> ints;
-            algo.get_outer_hvdc_status(ints);
-            for(std::size_t k = 0; k < ints.size(); ++k){
-                if(ints[k] != HvdcRegimeControl::KEEP) r.hvdc_regime.emplace_back(static_cast<int>(k), ints[k]);
+            moved(end_state.gen_target_p, r.gen_target_p);
+            moved(end_state.storage_target_p, r.storage_target_p);
+            const std::vector<int> & regimes = end_state.hvdc_status;
+            for(std::size_t k = 0; k < regimes.size(); ++k){
+                if(regimes[k] != HvdcRegimeControl::KEEP) r.hvdc_regime.emplace_back(static_cast<int>(k), regimes[k]);
             }
             // a position the loops handled, where it differs from the grid's
             const TrafoContainer & trafos = _grid_model.get_trafos();
-            algo.get_outer_phase_tap(ints);
-            r.phase_tap = trafos.moved_taps(true, ints);
-            algo.get_outer_ratio_tap(ints);
-            r.ratio_tap = trafos.moved_taps(false, ints);
+            r.phase_tap = trafos.moved_taps(true, end_state.phase_tap);
+            r.ratio_tap = trafos.moved_taps(false, end_state.ratio_tap);
             _record_row_trafo_blocks(i, r);
-            algo.get_outer_shunt_sections(ints);
+            const std::vector<int> & sections = end_state.shunt_sections;
             const ShuntContainer & shunts = _grid_model.get_shunts();
-            for(std::size_t k = 0; k < ints.size(); ++k){
-                if(ints[k] == std::numeric_limits<int>::min()) continue;
+            for(std::size_t k = 0; k < sections.size(); ++k){
+                if(sections[k] == std::numeric_limits<int>::min()) continue;
                 const int el = static_cast<int>(k);
-                if(el < shunts.nb() && shunts.has_sections(el) && shunts.get_section_count(el) == ints[k]) continue;
-                r.shunt_sections.emplace_back(el, ints[k]);
+                if(el < shunts.nb() && shunts.has_sections(el) && shunts.get_section_count(el) == sections[k]) continue;
+                r.shunt_sections.emplace_back(el, sections[k]);
             }
         }
 
@@ -4271,8 +4268,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
 
             // the targets this row's loops moved: a unit's reactive limits and a non-regulating
             // unit's target Q follow them, as LSGrid::compute_results reads them after a solve
-            std::vector<real_type> outer_gen_target_p, outer_storage_target_p;
-            if(ac && algo.supports_outer_loops()) algo.get_outer_target_p(outer_gen_target_p, outer_storage_target_p);
+            OuterEndState outer_end_state;
+            if(ac && algo.supports_outer_loops()) algo.get_outer_end_state(outer_end_state);
+            const std::vector<real_type> & outer_gen_target_p = outer_end_state.gen_target_p;
 
             // the weights the row gives some units (set_gen_slack_weights): a bus' share is
             // split with them
@@ -4506,9 +4504,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // at that P (see LSGrid::get_physical_violations)
         static void _take_moved_targets(const AlgorithmSelector & algo, OuterRowView & row){
             if(!algo.supports_outer_loops()) return;
-            std::vector<real_type> gen_target_p, storage_target_p;
-            algo.get_outer_target_p(gen_target_p, storage_target_p);
-            row.take_moved_targets(gen_target_p, storage_target_p);
+            OuterEndState end_state;
+            algo.get_outer_end_state(end_state);
+            row.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p);
         }
 
         // The grid's outer loops' own triggers (detection mode, see outer_detect), on the row

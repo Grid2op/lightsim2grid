@@ -110,20 +110,25 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
                                             const std::vector<real_type> & resumed_gen_p,
                                             const std::vector<real_type> & resumed_sto_p);
 
-        /// One unit the last solve left out of the Newton's share, at a bound (around a
-        /// distributed-slack Newton only): what a solve resuming from this loop's state parks
-        /// again (see _initialize).
+        /// One unit the last solve left at a bound: what a solve resuming from this loop's state
+        /// around a distributed-slack Newton parks again, out of its share (see _initialize).
         struct ParkedUnit {
             slack_redistribution::UnitKind kind;
             int el_id;
             bool high;          ///< at its upper bound, else at its lower one
         };
-        /// read by _initialize on a resumed solve, and by an external batch solver resuming
-        /// rows from this loop's state (gpusim2grid's outer loops)
+        /// The units the last solve left at a bound, in both modes: the ones parked out of the
+        /// Newton's share around a distributed-slack Newton, the ones the sharing clamped around
+        /// a single-slack one. Read by _initialize on a resumed solve.
+        ///
+        /// Deprecated: kept for an external batch solver resuming rows from this loop's state
+        /// (gpusim2grid's outer loops). Read the units' `res_slack_status` instead
+        /// (AT_LOWER_BOUND / AT_UPPER_BOUND), or the algorithm's end state
+        /// (BaseAlgo::get_outer_end_state, `gen_slack` / `storage_slack`).
         std::vector<ParkedUnit> parked_units() const {
             std::vector<ParkedUnit> res;
-            for (std::size_t k = 0; k < units_.size() && k < parked_.size() && k < parked_high_.size(); ++k)
-                if (parked_[k]) res.push_back(ParkedUnit{units_[k].kind, units_[k].el_id, parked_high_[k] != 0});
+            for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k)
+                if (at_bound_[k] != 0) res.push_back(ParkedUnit{units_[k].kind, units_[k].el_id, at_bound_[k] > 0});
             return res;
         }
 
@@ -139,6 +144,9 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         }
         AlgoConfig _get_params() const override;
         void _adjoint_terms(OuterAdjointTerms & out) const override;
+        /// each of its units: SHARING, or at the bound it sits at. Around a single-slack Newton,
+        /// only once the loop shared some mismatch: until then the reference bus took it all.
+        void _end_state(OuterEndState & out) const override;
 
     private:
         /// the mismatch of the slack bus (MW, > 0: the units must inject more), NaN without
@@ -165,6 +173,12 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         void _set_newton_weights(OuterContext & ctx) const;
         // what the next (or the last) Newton solve runs with: parked_ and current_mw_, now
         void _mark_solved() { solved_parked_ = parked_; solved_mw_ = current_mw_; }
+        // around a distributed-slack Newton, the units at a bound are the parked ones
+        void _bounds_from_parked();
+        // the units a distribution clamped (`saturated`, every one when `all_saturated`), on the
+        // side `remaining_mw` pushed them to
+        void _bounds_from_distribution(const std::vector<char> & saturated, bool all_saturated,
+                                       real_type remaining_mw);
         /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::distribute has it
         /// (0 MW on the side of 0 its initial target is not on); NaN without one
         real_type _bound(std::size_t k, bool high) const;
@@ -195,6 +209,14 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // re-solve changes parked_ for no solve
         std::vector<char> solved_parked_;
         std::vector<real_type> solved_mw_;
+        // in both modes, each unit at a bound: +1 its upper one, -1 its lower one, 0 inside them
+        // (around a distributed-slack Newton, parked_ and parked_high_ in one). What the loop
+        // reports (_end_state, parked_units)
+        std::vector<signed char> at_bound_;
+        // whether the units took a share of the mismatch in this solve: always around a
+        // distributed-slack Newton, once the loop shared some around a single-slack one
+        bool shared_ = false;
+        bool in_newton_ = false;  // the mode of the last initialize
         // the units the row's lost-power share (_share_lost_p) put at a bound, and on which side
         std::vector<char> lost_p_saturated_;
         bool lost_p_high_ = false;

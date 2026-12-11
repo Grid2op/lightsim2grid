@@ -157,13 +157,18 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
     initial_mw_ = current_mw_;
     lost_p_saturated_.clear();
     lost_p_shared_mw_ = 0.;
+    at_bound_.assign(units_.size(), 0);
+    in_newton_ = _in_newton(ctx);
+    // the Newton shares on every unit; around a single-slack one, they share once the loop
+    // distributed something (the row's lost power, below, or a check)
+    shared_ = in_newton_;
     _share_lost_p(ctx);
     // every unit takes its share in the Newton to start with, but those a resumed solve kept out,
     // and those the row's lost power put at a bound: where the losses grow with the contingency,
     // the first solve would push them past it
     parked_.assign(units_.size(), 0);
     parked_high_.assign(units_.size(), 0);
-    if (_in_newton(ctx)) {
+    if (in_newton_) {
         _keep_parked(ctx, was_parked);
         for (std::size_t k = 0; k < units_.size() && k < lost_p_saturated_.size(); ++k) {
             if (!lost_p_saturated_[k]) continue;
@@ -171,8 +176,40 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
             parked_high_[k] = lost_p_high_ ? 1 : 0;
         }
         _set_newton_weights(ctx);
+        _bounds_from_parked();
     }
     _mark_solved();  // the first solve runs with these
+}
+
+void DistributedSlackLoop::_bounds_from_parked()
+{
+    at_bound_.assign(units_.size(), 0);
+    for (std::size_t k = 0; k < units_.size() && k < parked_.size() && k < parked_high_.size(); ++k) {
+        if (parked_[k]) at_bound_[k] = parked_high_[k] ? 1 : -1;
+    }
+}
+
+void DistributedSlackLoop::_bounds_from_distribution(const std::vector<char> & saturated, bool all_saturated,
+                                                     real_type remaining_mw)
+{
+    // distribute clamps a unit only on the side the mismatch pushes it to
+    const signed char side = remaining_mw > 0. ? 1 : -1;
+    at_bound_.assign(units_.size(), 0);
+    for (std::size_t k = 0; k < units_.size(); ++k) {
+        if (all_saturated || (k < saturated.size() && saturated[k])) at_bound_[k] = side;
+    }
+}
+
+void DistributedSlackLoop::_end_state(OuterEndState & out) const
+{
+    for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k) {
+        SlackStatus status = SlackStatus::SHARING;
+        if (at_bound_[k] > 0) status = SlackStatus::AT_UPPER_BOUND;
+        else if (at_bound_[k] < 0) status = SlackStatus::AT_LOWER_BOUND;
+        else if (!shared_) continue;  // the reference bus took it all: the solve's own reading
+        if (units_[k].kind == slack_redistribution::UnitKind::GENERATOR) out.set_gen_slack(units_[k].el_id, status);
+        else out.set_storage_slack(units_[k].el_id, status);
+    }
 }
 
 real_type DistributedSlackLoop::_bound(std::size_t k, bool high) const
@@ -285,6 +322,8 @@ void DistributedSlackLoop::_share_lost_p(OuterContext & ctx)
     // every unit at a bound: distribute clears the flags, all are
     lost_p_saturated_ = report.all_saturated ? std::vector<char>(units_.size(), 1) : saturated;
     lost_p_high_ = lost > 0.;
+    shared_ = true;
+    _bounds_from_distribution(lost_p_saturated_, false, lost);
     OuterInjections & state = *ctx.injections;
     for(std::size_t k = 0; k < units_.size(); ++k){
         if(units_[k].kind == slack_redistribution::UnitKind::GENERATOR){
@@ -380,6 +419,10 @@ OuterLoopStatus DistributedSlackLoop::_check(OuterContext & ctx)
             : state.move_storage_target_p(view, units_[k].el_id, unit_solver_bus_[k], -new_mw[k]));
         current_mw_[k] = new_mw[k];
     }
+    // where the units are now: the targets are this distribution's whatever the re-solve; one
+    // that shared nothing (the cumulative mismatch is nothing) put them back at their own
+    shared_ = report.nb_rounds > 0;
+    _bounds_from_distribution(saturated, report.all_saturated, remaining);
     // OpenLoadFlow's PreviousStateInfo.moved, with its margin against rounding
     const bool unstable = moved > params_.moved_fraction * params_.p_residue_eps_mw;
     ctx.record("UNITS_MOVED", unstable, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
@@ -452,6 +495,7 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
     }
     parked_.assign(saturated.begin(), saturated.end());
     parked_high_.assign(units_.size(), remaining > 0. ? 1 : 0);
+    _bounds_from_parked();
     _set_newton_weights(ctx);
     // OpenLoadFlow's PreviousStateInfo.moved, with its margin against rounding: the units moved
     // only when some unit was pushed past a bound, or came back

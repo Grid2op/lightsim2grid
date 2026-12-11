@@ -566,6 +566,16 @@ class LS2G_API GenericContainer : public BaseConstants
             if(res.size() != nb_el) res.resize(nb_el);
             res.setConstant(value);
         }
+        /// an integer result (a status) overwritten where `values` gives one (>= 0), kept where
+        /// it is negative or has no entry: what an outer loop reported over a solve's reading
+        static void _override_int_result(IntVect & res, const std::vector<int> & values)
+        {
+            const Eigen::Index nb_el = std::min(res.size(), static_cast<Eigen::Index>(values.size()));
+            for(Eigen::Index el_id = 0; el_id < nb_el; ++el_id){
+                const int value = values[static_cast<std::size_t>(el_id)];
+                if(value >= 0) res(el_id) = value;
+            }
+        }
 
         /**
         compute the amps from the p, the q and the v (v should NOT be pair unit)

@@ -184,6 +184,10 @@ void ReactiveLimitsLoop::_initialize(OuterContext & ctx)
             bus.reg_bus_solver = ctrl.reg_bus(g);
             bus.target_vm = ctrl.v_set(g);
             has_target = true;
+            for (int c : entry.ctrl_pos) {
+                bus.ctrl_kind.push_back(ctrl.kind(c));
+                bus.ctrl_elem.push_back(ctrl.elem_id(c));
+            }
             const int reg_grid = ctx.view().id_solver_to_me()[bus.reg_bus_solver].cast_int();
             if (reg_grid >= 0) bus.nominal_v = vn_kv(reg_grid);
         }
@@ -330,6 +334,36 @@ void ReactiveLimitsLoop::_adjoint_terms(OuterAdjointTerms & out) const
 {
     for (const ControllerBus & bus : buses_) {
         if (bus.state != 0) out.q_slopes.insert(out.q_slopes.end(), bus.slopes.begin(), bus.slopes.end());
+    }
+}
+
+void ReactiveLimitsLoop::_end_state(OuterEndState & out) const
+{
+    // the loop decides per bus, and holds the units it froze it through: every unit of a local
+    // bus (its injection), each controller of a group's bus (at its own limit)
+    for (const ControllerBus & bus : buses_) {
+        if (bus.state == 0 || bus.entry < 0 || static_cast<std::size_t>(bus.entry) >= plan_.buses.size()) continue;
+        const VoltageControlStatus at_limit = bus.state < 0 ? VoltageControlStatus::AT_MIN_Q : VoltageControlStatus::AT_MAX_Q;
+        // the robust mode holds a generator at its target Q, the other controllers at a limit
+        // (see _freeze)
+        const VoltageControlStatus status = bus.realistic ? VoltageControlStatus::AT_TARGET_Q : at_limit;
+        if (!bus.local) {
+            for (std::size_t c = 0; c < bus.ctrl_kind.size() && c < bus.ctrl_elem.size(); ++c) {
+                const int el_id = bus.ctrl_elem[c];
+                switch (bus.ctrl_kind[c]) {
+                    case VoltageControlSolverData::GEN: out.set_gen_voltage_control(el_id, status); break;
+                    case VoltageControlSolverData::SVC: out.set_svc_voltage_control(el_id, at_limit); break;
+                    case VoltageControlSolverData::HVDC_SIDE_1: out.set_station_voltage_control(el_id, 1, at_limit); break;
+                    case VoltageControlSolverData::HVDC_SIDE_2: out.set_station_voltage_control(el_id, 2, at_limit); break;
+                    default: break;
+                }
+            }
+            continue;
+        }
+        const bus_q_check::BusQEntry & entry = plan_.buses[static_cast<std::size_t>(bus.entry)];
+        for (int gen_id : entry.gen_ids) out.set_gen_voltage_control(gen_id, status);
+        for (int storage_id : entry.storage_ids) out.set_storage_voltage_control(storage_id, status);
+        for (const auto & station : entry.station_ids) out.set_station_voltage_control(station.first, station.second, status);
     }
 }
 

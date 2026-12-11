@@ -583,3 +583,87 @@ TEST_CASE("in the Newton: the resume point tells which units were parked", "[out
         CHECK(parked_of(grid).empty());
     }
 }
+
+TEST_CASE("around the single-slack Newton: parked_units lists the units at a bound", "[outer_loop][distributed_slack]")
+{
+    // the loop clamps them inside its distribution rather than parking them in a Newton: it
+    // lists them all the same (deprecated, kept for an external batch solver)
+    const auto parked_of = [](const LSGrid & grid) {
+        const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
+        REQUIRE(point != nullptr);
+        REQUIRE(point->loops.size() == 1);
+        const auto * loop = dynamic_cast<const DistributedSlackLoop *>(point->loops[0].get());
+        REQUIRE(loop != nullptr);
+        return loop->parked_units();
+    };
+    SECTION("a unit capped at its max_p") {
+        LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
+        use_loop(grid);
+        REQUIRE(solve(grid).size() == 4);
+        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        REQUIRE(parked.size() == 1);
+        CHECK(parked[0].kind == ls2g::slack_redistribution::UnitKind::GENERATOR);
+        CHECK(parked[0].el_id == 2);
+        CHECK(parked[0].high);
+    }
+    SECTION("a unit capped at its min_p") {
+        LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 1000.}, {50., 40., 160.}, {0., 30., 0.});
+        use_loop(grid);
+        REQUIRE(solve(grid).size() == 4);
+        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        REQUIRE(parked.size() == 1);
+        CHECK(parked[0].el_id == 1);
+        CHECK_FALSE(parked[0].high);
+    }
+    SECTION("no unit at a limit") {
+        LSGrid grid = make_grid({1., 2., 3.});
+        use_loop(grid);
+        REQUIRE(solve(grid).size() == 4);
+        CHECK(parked_of(grid).empty());
+    }
+}
+
+TEST_CASE("the end state: the units the loop shared on and the ones at a bound, in both modes", "[outer_loop][distributed_slack]")
+{
+    const int sharing = static_cast<int>(ls2g::SlackStatus::SHARING);
+    const int upper = static_cast<int>(ls2g::SlackStatus::AT_UPPER_BOUND);
+    const int lower = static_cast<int>(ls2g::SlackStatus::AT_LOWER_BOUND);
+    struct Case { const char * name; std::vector<real_type> max_p, target_p, min_p; std::vector<int> expected; };
+    const std::vector<Case> cases{
+        {"above max_p", {1000., 1000., 70.}, {50., 40., 60.}, {0., 0., 0.}, {sharing, sharing, upper}},
+        {"below min_p", {1000., 1000., 1000.}, {50., 40., 160.}, {0., 30., 0.}, {sharing, lower, sharing}},
+        {"no unit at a limit", {1000., 1000., 1000.}, {50., 40., 60.}, {0., 0., 0.}, {sharing, sharing, sharing}},
+    };
+    for (const Case & c : cases) {
+        for (int in_newton = 0; in_newton < 2; ++in_newton) {
+            DYNAMIC_SECTION(c.name << (in_newton ? ", in the Newton" : ", around a single slack")) {
+                LSGrid grid = make_grid({1., 2., 3.}, c.max_p, c.target_p, c.min_p);
+                if (in_newton) use_loop_in_newton(grid);
+                else use_loop(grid);
+                REQUIRE(solve(grid).size() == 4);
+                ls2g::OuterEndState end_state;
+                grid.get_algo().get_outer_end_state(end_state);
+                CHECK(end_state.gen_slack == c.expected);
+                // what the grid publishes
+                const Eigen::Ref<const ls2g::IntVect> status = grid.get_generators().get_res_slack_status();
+                for (int i = 0; i < 3; ++i) CHECK(status(i) == c.expected[static_cast<std::size_t>(i)]);
+            }
+        }
+    }
+}
+
+TEST_CASE("the end state: below the threshold, the single-slack loop reports no unit", "[outer_loop][distributed_slack]")
+{
+    // it shared nothing: the reference bus took the whole mismatch, which the Newton's own
+    // reading says
+    LSGrid grid = make_grid({1., 2., 3.});
+    use_loop(grid, 1e6);
+    REQUIRE(solve(grid).size() == 4);
+    ls2g::OuterEndState end_state;
+    grid.get_algo().get_outer_end_state(end_state);
+    CHECK(end_state.gen_slack.empty());
+    const Eigen::Ref<const ls2g::IntVect> status = grid.get_generators().get_res_slack_status();
+    CHECK(status(0) == static_cast<int>(ls2g::SlackStatus::SHARING));
+    CHECK(status(1) == static_cast<int>(ls2g::SlackStatus::NO_SHARE));
+    CHECK(status(2) == static_cast<int>(ls2g::SlackStatus::NO_SHARE));
+}

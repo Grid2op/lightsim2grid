@@ -33,6 +33,8 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     unrealistic_ = false;
     solve_cache_.reset();  // a new solve: a new view (the row, its grid)
     in_last_solve_.assign(loops_.size(), 0);
+    newton_unshared_gen_.clear();
+    newton_unshared_storage_.clear();
 
     // the loops edit these, never the grid's
     Sbus_init_ = Sbus;
@@ -228,6 +230,7 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     stats_.unrealistic_state = unrealistic_;
 
     bool res = solver_ok && stats_.status == OuterLoopStatus::STABLE;
+    _record_newton_unshared();
     // what the next solve may resume from
     has_carry_ = res;
     if (res) {
@@ -288,7 +291,7 @@ bool OuterLoopAlgo<Inner>::_solve(int max_iter, real_type tol, bool & need_init,
     // into the algorithm's (a bus held at a limit) is its units' output, which the results
     // and the physical checks read off this residual. Overwritten by the next solve's copy.
     // The active part is not touched: the targets a loop moved are published as such
-    // (get_outer_target_p).
+    // (get_outer_end_state).
     if (mis_bus_.size() == Sbus_.size() && Sbus_target_.size() == Sbus_.size()) {
         for (Eigen::Index b = 0; b < Sbus_.size(); ++b) {
             const real_type dq = std::imag(Sbus_(b)) - std::imag(Sbus_target_(b));
@@ -349,6 +352,30 @@ void OuterLoopAlgo<Inner>::_fold_slack_share()
         // the reference bus took it all (weight 1): what is left on it, as a single slack leaves it
         const int ref = inner_.reference_bus();
         if (ref >= 0 && ref < mis_bus_.size()) mis_bus_(ref) -= cplx_type(sa, 0.);
+    }
+}
+
+template<class Inner>
+void OuterLoopAlgo<Inner>::_record_newton_unshared()
+{
+    // A distributed-slack Newton (NROuterDist_*) shares on the units a loop handed it
+    // (SlackShareControl), on the reference bus alone when none did (no DistributedSlack loop in
+    // the solve, see NROuterInner::_reserve): the units elsewhere took no share, whatever
+    // weight they carry. Read here, while the row this solve ran on is the caller's.
+    newton_unshared_gen_.clear();
+    newton_unshared_storage_.clear();
+    if (!DISTRIBUTES_SLACK || lsgrid_ptr_ == nullptr) return;
+    const SlackShareControl * share = inner_.controls().slack_share();
+    if (share != nullptr && share->total_weight() > 0.) return;
+    const OuterGridView view(*lsgrid_ptr_, row_);
+    const int ref = inner_.reference_bus();
+    OuterEndState sizes;  // the grid's counts (LSGrid is incomplete here)
+    sizes.size_for(*lsgrid_ptr_);
+    for (int gen_id = 0; gen_id < sizes.nb_gen; ++gen_id) {
+        if (view.gen_bus_solver(gen_id) != ref) newton_unshared_gen_.push_back(gen_id);
+    }
+    for (int storage_id = 0; storage_id < sizes.nb_storage; ++storage_id) {
+        if (view.storage_bus_solver(storage_id) != ref) newton_unshared_storage_.push_back(storage_id);
     }
 }
 
@@ -435,6 +462,29 @@ void OuterLoopAlgo<Inner>::_relabel_carried_voltages(const Eigen::Ref<const Cplx
     V_ = relabelled;
     Va_ = V_.array().arg();
     Vm_ = V_.array().abs();
+}
+
+template<class Inner>
+void OuterLoopAlgo<Inner>::get_outer_end_state(OuterEndState & out) const
+{
+    out.clear();
+    // what the algorithm holds: the injections the loops edited, the controls they acted through
+    out.gen_target_p = injections_.gen_target_p;
+    out.storage_target_p = injections_.storage_target_p;
+    out.hvdc_status = inner_.controls().hvdc_regimes();
+    inner_.phase_tap(out.phase_tap);
+    inner_.ratio_tap(out.ratio_tap);
+    inner_.shunt_sections(out.shunt_sections);
+    // ... and what each loop reports, element by element: only the loops that took part in the
+    // last solve, a loop left out still holding an earlier solve's state
+    if (lsgrid_ptr_ == nullptr) return;
+    out.size_for(*lsgrid_ptr_);
+    // the Newton's own sharing, where it is not the weights' (see _record_newton_unshared)
+    for (int gen_id : newton_unshared_gen_) out.set_gen_slack(gen_id, SlackStatus::NO_SHARE);
+    for (int storage_id : newton_unshared_storage_) out.set_storage_slack(storage_id, SlackStatus::NO_SHARE);
+    for (std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k) {
+        if (in_last_solve_[k]) loops_[k]->end_state(out);
+    }
 }
 
 template<class Inner>

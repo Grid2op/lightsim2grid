@@ -429,12 +429,12 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
        no override, when it was given a resume point (``set_outer_resume_point``).
    * - ``OuterLoopStats get_outer_loop_stats() const`` (empty)
      - What the last solve's loops did.
-   * - ``get_outer_target_p(std::vector<real_type> & gen_p_mw, std::vector<real_type> & storage_p_mw)``,
-       ``get_outer_hvdc_status(std::vector<int> &)``, ``get_outer_phase_tap(std::vector<int> &)``,
-       ``get_outer_ratio_tap(std::vector<int> &)``, ``get_outer_shunt_sections(std::vector<int> &)`` (clear the vectors)
-     - Read-backs of what the loops settled on, published in the results: the moved active power targets (MW, NaN where
+   * - ``void get_outer_end_state(OuterEndState & out) const`` (clears it)
+     - Where the loops left the elements, published in the results: the moved active power targets (MW, NaN where
        unchanged; storage in load convention), the droop regime of each hvdc line, the phase and ratio tap and the section
-       count of each element (grid id; ``INT_MIN`` where the grid's own is kept).
+       count of each element (grid id; ``INT_MIN`` where the grid's own is kept), and the statuses the loops set
+       (voltage control, slack, standby; ``OuterEndState::KEEP`` where the solve's own reading stands, an empty vector
+       for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``.
    * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
      - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
        the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``).

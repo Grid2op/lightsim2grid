@@ -270,6 +270,13 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``res_slack_status``, ``res_standby_status`` (SVC), the reactive limits in force
   (``res_min_q_mvar`` / ``res_max_q_mvar``) and an hvdc line's ``res_status_droop``, with vector
   getters on the containers (``lightsim2grid.elements``).
+- [ADDED] after an ``NROuter_*`` solve, these statuses say what the outer loops did: the units held at a
+  reactive limit, the units the slack was shared on or parked at a bound, the standby SVCs switched on.
+- [BREAKING] (C++ / plugins) ``BaseAlgo::get_outer_end_state`` replaces ``get_outer_target_p``,
+  ``get_outer_hvdc_status``, ``get_outer_phase_tap``, ``get_outer_ratio_tap`` and
+  ``get_outer_shunt_sections``; ``BaseOuterLoop`` gains ``end_state``. Rebuild plugins.
+- [DEPRECATED] (C++) ``DistributedSlackLoop::parked_units``: read ``res_slack_status``. It now lists the units
+  at a bound around ``NROuter_*`` too.
 
 
 [1.3.2] 2026-12-03

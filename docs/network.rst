@@ -237,8 +237,9 @@ container (``get_res_voltage_control_status``, ``get_res_slack_status``, ...):
   or ``NO_DROOP`` for a line whose angle droop is not in force (off, half-open, disconnected).
 
 They are results, read off the solve rather than off the input: a generator whose input regulates
-reads ``NOT_REGULATING`` when the solve held no voltage with it, as after a DC solve. The vectors
-hold the integer values of the enums below.
+reads ``NOT_REGULATING`` when the solve held no voltage with it, as after a DC solve. After an
+``NROuter_*`` solve they include what the outer loops did (see :ref:`outer-loops-end-state`). The
+vectors hold the integer values of the enums below.
 
 .. autoclass:: lightsim2grid.elements.VoltageControlStatus
     :members:

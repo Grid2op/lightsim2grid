@@ -1232,8 +1232,8 @@ class LS2G_API LSGrid final
          * residual of THAT bus; `gen_off` must not flag it.
          *
          * `outer_gen_target_p` (empty, or one entry per generator, NaN: not moved): the
-         * targets the state's outer loops moved (an NROuter_* algorithm's
-         * get_outer_target_p), which a unit's reactive limits and a non-regulating unit's
+         * targets the state's outer loops moved (an NROuter_* algorithm's end state,
+         * get_outer_end_state), which a unit's reactive limits and a non-regulating unit's
          * target Q follow, as compute_results reads them.
          *
          * `gen_weights` / `storage_weights` (nullable): the raw slack weights that state
@@ -3808,17 +3808,20 @@ class LS2G_API LSGrid final
 
         /**
          * Where the solve left each element an outer loop can act on, besides its p, q and v:
-         * the voltage-control and slack statuses, the generators' reactive limits in force (see
-         * ResultStatus.hpp). Read off the solve's labelling, the elements its controller list
-         * names (`*_solved`, see _mark_q_solved_by_algo; empty in DC) and the targets the outer
-         * loops moved; called by compute_results once the containers published theirs.
+         * the voltage-control, slack and standby statuses, the generators' reactive limits in
+         * force (see ResultStatus.hpp). Read off the solve's labelling, the elements its
+         * controller list names (`*_solved`, see _mark_q_solved_by_algo; empty in DC) and the
+         * targets the outer loops moved, then what the loops report over it (`end_state`, see
+         * BaseAlgo::get_outer_end_state); called by compute_results once the containers
+         * published theirs.
          */
         void _compute_result_status(bool ac,
                                     const SolverBusIdVect & id_me_to_solver,
                                     const std::vector<bool> & gen_solved,
                                     const std::vector<bool> & svc_solved,
                                     const std::vector<bool> & hvdc1_solved,
-                                    const std::vector<bool> & hvdc2_solved);
+                                    const std::vector<bool> & hvdc2_solved,
+                                    const OuterEndState & end_state);
         /// the solver buses whose units took a share of the active imbalance in that solve
         /// (one entry per solver bus), see SlackStatus
         std::vector<bool> _slack_sharing_buses(bool ac) const;

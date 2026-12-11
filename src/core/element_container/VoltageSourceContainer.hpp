@@ -163,6 +163,12 @@ class VoltageSourceContainer : public OneSideContainer_PQ
                 if(held) res_voltage_control_status_(el_id) = static_cast<int>(VoltageControlStatus::REGULATING);
             }
         }
+        /// what the outer loops left each element in, over compute_res_voltage_control_status's
+        /// reading (LSGrid::compute_results): one VoltageControlStatus per element, a negative
+        /// entry where the solve's reading stays (empty: nothing changed)
+        void override_res_voltage_control_status(const std::vector<int> & status){
+            _override_int_result(res_voltage_control_status_, status);
+        }
 
         // ---- setpoints ------------------------------------------------------------
         void set_regulated_bus(int el_id, int bus_id, DualAlgoControl & solver_control){

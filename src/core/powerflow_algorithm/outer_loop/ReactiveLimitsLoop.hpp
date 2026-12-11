@@ -117,6 +117,8 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
         }
         AlgoConfig _get_params() const override;
         void _adjoint_terms(OuterAdjointTerms & out) const override;
+        /// every unit holding a frozen bus: AT_MIN_Q / AT_MAX_Q, AT_TARGET_Q for the robust mode's
+        void _end_state(OuterEndState & out) const override;
 
     private:
         /// A controller bus, and where the loop left it.
@@ -144,6 +146,10 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
             int monitor_svc = -1;
             /// a local bus' PV / PQ switch (null for the others)
             BusVoltageControl * voltage = nullptr;
+            /// a group's bus: the kind (VoltageControlSolverData) and element id of each of its
+            /// controllers, the plan's order -- the units it holds when frozen
+            std::vector<int> ctrl_kind;
+            std::vector<int> ctrl_elem;
         };
 
         /// the plan of every controller bus of `ctx` (bus_q_check)

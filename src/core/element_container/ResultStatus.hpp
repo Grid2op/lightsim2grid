@@ -23,13 +23,8 @@ namespace ls2g {
  * Read off the solve, not off the input: REGULATING means the solve did hold a voltage with
  * this element. An element whose input regulates can read NOT_REGULATING (disconnected, out of
  * the solved grid, or left out of the voltage-control plan), and a unit an outer loop froze at a
- * reactive limit reads AT_MIN_Q / AT_MAX_Q (AT_TARGET_Q in the robust mode). A DC solve holds no
- * voltage: every element reads NOT_REGULATING there.
- *
- * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
- * report their end state, a solve with outer loops reads its inner Newton's labelling (a unit
- * ReactiveLimits froze reads REGULATING, an SVC VoltageMonitoring switched on NOT_REGULATING),
- * and nothing produces AT_MIN_Q / AT_MAX_Q / AT_TARGET_Q.
+ * reactive limit reads AT_MIN_Q / AT_MAX_Q (AT_TARGET_Q in the robust mode), as the outer loops
+ * report it (OuterEndState). A DC solve holds no voltage: every element reads NOT_REGULATING there.
  *
  * Stored as an int in the vectors (see the containers' get_res_voltage_control_status).
  */
@@ -46,21 +41,18 @@ enum class VoltageControlStatus : int {
  * `res_slack_status`.
  *
  * SHARING for the units the solve shared the imbalance on: by their weights for an algorithm
- * that distributes the slack (NR_*, NROuterDist_*, the fast-decoupled ones, the DC), the units
- * the DistributedSlack loop distributed it on around a single-slack Newton (NROuter_*), the
- * units of the buses left without an active power equation otherwise (every slack bus for
- * NRSing_*, the reference bus for the others).
+ * that distributes the slack (NR_*, the fast-decoupled ones, the DC), the units of the buses left
+ * without an active power equation otherwise (every slack bus for NRSing_*, the reference bus for
+ * the others). With the DistributedSlack loop (NROuter_*, NROuterDist_*), its units, as it reports
+ * them (OuterEndState): the ones it shared the mismatch on, and the ones it left at a bound --
+ * around a single-slack Newton only once it shared some, the reference bus taking it all before.
+ * Without that loop, both outer families share on the reference bus alone.
  *
  * A bound is the DistributedSlack loop's, which keeps the sign a unit starts with: a unit
  * producing at the start never goes below max(min_p, 0), one consuming never above
  * min(max_p, 0). A producing unit stopped at 0 MW therefore reads AT_LOWER_BOUND, a consuming
  * one AT_UPPER_BOUND; whether the bound a unit sits at is its own limit or 0 is read off its
  * P, there is no status of its own for 0.
- *
- * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
- * report their end state, a solve with outer loops reads its inner Newton's sharing (the
- * reference bus' units alone around NROuter_*, by weight around NROuterDist_*), and nothing
- * produces AT_LOWER_BOUND / AT_UPPER_BOUND.
  *
  * Stored as an int in the vectors (see the containers' get_res_slack_status).
  */
@@ -74,11 +66,7 @@ enum class SlackStatus : int {
 /**
  * Where a solve left the standby automaton of one SVC: its `res_standby_status`. Independent of
  * its VoltageControlStatus: an SVC switched on can then be held at a limit, which the two say
- * together.
- *
- * Part B of docs/dev_notes/outer_loop_result_status.md, not there yet: until the outer loops
- * report their end state, an SVC VoltageMonitoring switched on reads IDLE, and nothing produces
- * ON_AT_LOW_SETPOINT / ON_AT_HIGH_SETPOINT.
+ * together. ON_AT_LOW_SETPOINT / ON_AT_HIGH_SETPOINT are the VoltageMonitoring loop's.
  *
  * Stored as an int in the vectors (see SvcContainer::get_res_standby_status).
  */

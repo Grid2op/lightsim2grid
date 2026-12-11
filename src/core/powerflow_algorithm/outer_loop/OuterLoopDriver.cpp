@@ -30,6 +30,38 @@ const OuterLoopDriverParams & OuterContext::driver_params() const
     return driver != nullptr ? *driver : grid->get_outer_loop_driver_params();
 }
 
+constexpr int OuterEndState::KEEP;
+
+void OuterEndState::clear()
+{
+    gen_target_p.clear();
+    storage_target_p.clear();
+    hvdc_status.clear();
+    phase_tap.clear();
+    ratio_tap.clear();
+    shunt_sections.clear();
+    gen_voltage_control.clear();
+    storage_voltage_control.clear();
+    svc_voltage_control.clear();
+    station_1_voltage_control.clear();
+    station_2_voltage_control.clear();
+    gen_slack.clear();
+    storage_slack.clear();
+    svc_standby.clear();
+    nb_gen = 0;
+    nb_storage = 0;
+    nb_svc = 0;
+    nb_hvdc = 0;
+}
+
+void OuterEndState::size_for(const LSGrid & grid)
+{
+    nb_gen = grid.get_generators().nb();
+    nb_storage = grid.get_storages().nb();
+    nb_svc = grid.get_svcs().nb();
+    nb_hvdc = grid.get_dclines().nb();
+}
+
 void check_driver_params(const OuterLoopDriverParams & params)
 {
     if(params.max_outer_iterations < 0){

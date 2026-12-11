@@ -257,6 +257,11 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
                                       bool can_participate){
             slack_.fill_status(res_slack_status_, status_, bus_id_, id_grid_to_solver, sharing_bus, can_participate);
         }
+        /// what the outer loops left each generator in, over compute_res_slack_status's reading:
+        /// one SlackStatus per generator, a negative entry where that reading stays
+        void override_res_slack_status(const std::vector<int> & status){
+            _override_int_result(res_slack_status_, status);
+        }
         /// write the reactive limits a solve held `gen_id` to (LSGrid::compute_results, which
         /// reads the capability curves); the results are NaN until then
         void set_res_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar){
