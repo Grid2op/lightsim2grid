@@ -667,3 +667,37 @@ TEST_CASE("the end state: below the threshold, the single-slack loop reports no 
     CHECK(status(1) == static_cast<int>(ls2g::SlackStatus::NO_SHARE));
     CHECK(status(2) == static_cast<int>(ls2g::SlackStatus::NO_SHARE));
 }
+
+TEST_CASE("in the Newton and resumed: a unit kept at its upper bound stays there whatever the sign of what is left",
+          "[outer_loop][distributed_slack]")
+{
+    // PR 341 review. A solve resumed from a point where a unit was parked at its upper bound,
+    // whose imbalance against the carried targets is below p_residue_eps_mw: the check keeps
+    // the unit parked (nothing to share), but it used to re-derive the side of every parked
+    // unit from the sign of that negligible remainder. Slightly negative, the unit sitting at
+    // its max_p was then reported at its LOWER bound (res_slack_status, parked_units), and the
+    // next resume looked for it there. The load is lowered by much less than p_residue_eps_mw
+    // to make that remainder negative.
+    LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
+    use_loop_in_newton(grid);
+    REQUIRE(solve(grid).size() == 4);
+    const int upper = static_cast<int>(ls2g::SlackStatus::AT_UPPER_BOUND);
+    REQUIRE(grid.get_generators().get_res_slack_status()(2) == upper);
+    const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
+    REQUIRE(point != nullptr);
+
+    grid.change_p_load(0, 200. - 1e-4);
+    grid.set_outer_resume_point(point);
+    REQUIRE(solve(grid).size() == 4);
+    CHECK(gen_p(grid)(2) == Approx(70.).margin(1e-6));
+    CHECK(grid.get_generators().get_res_slack_status()(2) == upper);
+    const std::shared_ptr<const ls2g::OuterResumePoint> after = grid.get_algo().get_outer_resume_point();
+    REQUIRE(after != nullptr);
+    REQUIRE(after->loops.size() == 1);
+    const auto * loop = dynamic_cast<const DistributedSlackLoop *>(after->loops[0].get());
+    REQUIRE(loop != nullptr);
+    const std::vector<DistributedSlackLoop::ParkedUnit> parked = loop->parked_units();
+    REQUIRE(parked.size() == 1);
+    CHECK(parked[0].el_id == 2);
+    CHECK(parked[0].high);
+}

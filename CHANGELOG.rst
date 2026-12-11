@@ -277,6 +277,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``get_outer_shunt_sections``; ``BaseOuterLoop`` gains ``end_state``. Rebuild plugins.
 - [DEPRECATED] (C++) ``DistributedSlackLoop::parked_units``: read ``res_slack_status``. It now lists the units
   at a bound around ``NROuter_*`` too.
+- [FIXED] ``NROuterDist_*``: a unit a resumed solve kept parked at a bound, with nothing left to share, could be
+  reported at the opposite one (``parked_units``, ``res_slack_status``) and released by the next resume.
 
 
 [1.3.2] 2026-12-03
