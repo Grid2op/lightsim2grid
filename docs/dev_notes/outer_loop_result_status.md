@@ -1,10 +1,11 @@
 # What the outer loops did, published per element
 
 **Design note, not documentation. The list below is decided and comes in four parts (see
-"Order of work"): part A, the fields filled from the solve alone, is implemented (#338);
-parts B to D are not yet** -- see "Until the loops report their end state (part B)" for
-what that leaves wrong in between. It is not part of the built documentation (`docs/*.rst`):
-the user-facing description is one of the deliverables.
+"Order of work"): part A, the fields filled from the solve alone (#338), and part B, the
+loops' end state on top of them, are implemented; parts C and D are not yet.** It is not part
+of the built documentation (`docs/*.rst`): the user-facing description is in
+`docs/network.rst` ("Where a solve left them") and `docs/outer_loops.rst` ("What the loops
+leave behind").
 
 Companion notes: `outer_loops_fixed_sparsity.md` (how the outer loops run, "Publishing the
 results" and "Resuming the Newton" in particular) and `slack_handling_refactor.md`, whose
@@ -116,15 +117,26 @@ Two layers:
   weighted unit `SHARING`; otherwise the units of the slack buses left without an active power
   equation (every slack bus for `NRSing_*`, the reference bus for `NROuter_*`'s Newton and
   Gauss-Seidel).
-- **What DistributedSlack changes on top**, reported with its end state -- **part B**, not
-  there yet (see "Until the loops report their end state (part B)"). It removes and adds:
-  around a distributed-slack Newton (`NROuterDist_*`) the units it parks go from `SHARING` to
-  `AT_LOWER_BOUND` / `AT_UPPER_BOUND`; around a single-slack Newton (`NROuter_*`), which shares
-  on the reference bus alone, the units whose target it moved become `SHARING` and the ones it
-  clamped `AT_*_BOUND`. The loop reports the set itself rather than `LSGrid` re-deriving it
-  from the weights: with `run_without_participant` it distributes on the "can participate"
-  units (#336), not the weighted ones. Both modes then end with the same statuses, as they end
-  with the same P (`test_same_as_the_newton_distributed_slack`).
+- **What DistributedSlack changes on top**, reported with its end state (part B). It removes
+  and adds: around a distributed-slack Newton (`NROuterDist_*`) the units it parks go from
+  `SHARING` to `AT_LOWER_BOUND` / `AT_UPPER_BOUND`; around a single-slack Newton (`NROuter_*`),
+  which shares on the reference bus alone, the units whose target it moved become `SHARING` and
+  the ones it clamped `AT_*_BOUND`. The loop reports the set itself rather than `LSGrid`
+  re-deriving it from the weights: with `run_without_participant` it distributes on the "can
+  participate" units (#336), not the weighted ones. Both modes then end with the same statuses,
+  as they end with the same P (`test_same_as_the_newton_distributed_slack`).
+
+  One difference is kept: around `NROuter_*`, a solve whose mismatch stayed below
+  `slack_bus_p_max_mismatch_mw` shared nothing, and the loop reports no `SHARING` -- the
+  reference bus' units took the mismatch and read so. Around `NROuterDist_*` the Newton shared
+  it on the loop's units whatever its size, and they read `SHARING`. A solve resumed from targets
+  a sharing moved (a batch row from its "n" solve, `set_outer_resume_point`) is not that case:
+  its units carry that share, and read `SHARING` (or the bound they were left at) in both modes.
+
+  Without a DistributedSlack loop in the solve, the Newton of `NROuterDist_*` shares on the
+  reference bus alone (no unit was handed to it): part A's reading by weight said `SHARING` for
+  units that took nothing. `OuterLoopAlgo` reports them `NO_SHARE` (every unit off the
+  reference bus), so both families read as `NROuter_*` there.
 
 The names follow `slack_handling_refactor.md` (no "participant"): once loads and static
 generators can join the slack, they get the field too.
@@ -187,8 +199,8 @@ demand otherwise. Nothing of it is stored.
 
 - **The target P after DistributedSlack as a field.** Not a quantity of its own: `res_p_mw`
   is that target plus the unit's share of its bus' residual, non-zero only at the reference
-  bus after an `NROuter_*` solve. The algorithm keeps the moved targets (`get_outer_target_p`)
-  for a resumed solve; publishing them is a getter, not a field.
+  bus after an `NROuter_*` solve. The algorithm keeps the moved targets (`OuterEndState`'s
+  `gen_target_p`) for a resumed solve; publishing them is a getter, not a field.
 - **A per-unit "slack part" of `res_p_mw`.** The residual is a bus quantity; split over units
   it is only one term of `res_p_mw`. A per-bus residual vector is a separate, optional output.
 - **"Parked at 0" values in `SlackStatus`.** See above.
@@ -204,11 +216,15 @@ demand otherwise. Nothing of it is stored.
   automaton": `set_svc_standby` keeps it so between two solves.
 - **DC.** `res_slack_status` from the DC's own sharing; the limits NaN; every unit
   `NOT_REGULATING`: a DC solve holds no voltage, and `REGULATING` means the solve did.
-- **Where the state comes from.** One `BaseAlgo` hook returning the outer loops' end state,
+- **Where the state comes from.** One `BaseAlgo` hook, `get_outer_end_state(OuterEndState &)`,
   which replaces `get_outer_hvdc_status`, `get_outer_phase_tap`, `get_outer_ratio_tap`,
-  `get_outer_shunt_sections` and `get_outer_target_p`. A change to `BaseAlgo`'s virtual
-  methods: the example plugins, `docs/solver_plugin.rst` and a `[BREAKING] (C++ / plugins)`
-  entry in the same pull request (see CLAUDE.md).
+  `get_outer_shunt_sections` and `get_outer_target_p`. `OuterLoopAlgo` fills the positions and
+  targets it holds, then asks each loop that took part in the last solve
+  (`BaseOuterLoop::end_state`, a protected `_end_state` hook) for its statuses. A status vector
+  is empty when no loop wrote it, and holds `OuterEndState::KEEP` for an element no loop
+  touched; `LSGrid::_compute_result_status` overlays what is set on part A's reading.
+- **Two loops on one unit.** A hold wins: `REGULATING` (VoltageMonitoring switching an SVC on)
+  never replaces an `AT_*_Q` (ReactiveLimits holding it), whichever of the two reports first.
 - **Batches.** `OuterRowResult` carries the three statuses and the regime, listed -- as its
   other fields -- only where they differ from what the row's input alone gives
   (`REGULATING` / `NOT_REGULATING`, `SHARING` / `NO_SHARE`, `IDLE`, the input's regime).
@@ -227,29 +243,6 @@ demand otherwise. Nothing of it is stored.
   lists the units at a bound in both modes, the single-slack one included, where it listed none.
   Its replacement is `res_slack_status` (`AT_LOWER_BOUND` / `AT_UPPER_BOUND`), or a batch row's
   `OuterRowResult` list.
-
-## Until the loops report their end state (part B)
-
-Part A fills the fields from the solve alone; the loops' end state comes with part B, which
-lands before the release that ships part A. In between, after an `NROuter_*` solve the fields
-say what the inner Newton's labelling says, not what the loops did:
-
-- a unit ReactiveLimits froze at a limit reads `REGULATING`: the loop switches its bus inside
-  the algorithm (`set_pq`, a `VoltageControllerHold`), out of sight of the pv list and the
-  controller list `compute_results` reads;
-- around `NROuter_*`, the units DistributedSlack moved read `NO_SHARE` (the reference bus'
-  units alone read `SHARING`); around `NROuterDist_*`, the units it parked read `SHARING`;
-- an SVC VoltageMonitoring switched on reads `IDLE`, and `NOT_REGULATING`: the loop switches
-  it on by value, as a held controller, which the controller list `compute_results` reads
-  leaves out;
-- `AT_MIN_Q` / `AT_MAX_Q` / `AT_TARGET_Q`, `ON_AT_*_SETPOINT` and `AT_*_BOUND` are never
-  produced.
-
-The user documentation describes the end state, the one the release ships. Where part A
-falls short of it, a note says so and names part B: in `help_fun_msg.cpp`, the `DocIterator`
-entries `res_voltage_control_status`, `res_slack_status`, `res_standby_status`,
-`VoltageControlStatus`, `SlackStatus` and `StandbyStatus`; in `ResultStatus.hpp`, the comments
-of the same three enums. Part B removes them (see "Order of work").
 
 ## Resuming from them
 
@@ -275,8 +268,8 @@ state, part D resumes from it.
 - **Part A -- the fields** (#338, implemented), filled from the solve alone: the four enums
   and their bindings; the vectors, their `Info` fields and getters; `compute_results` filling
   them for every algorithm, without outer loops (no `BaseAlgo` change). Around an outer loop
-  the fields read the inner Newton (see "Until the loops report their end state (part B)").
-- **Part B -- the loops' end state.** The `BaseAlgo` hook (with its plugin obligations), each
+  the fields read the inner Newton.
+- **Part B -- the loops' end state** (implemented). The `BaseAlgo` hook (with its plugin obligations), each
   loop reporting its end state, `compute_results` reading it, `parked_units()` deprecated and
   re-implemented on it; the user page (`docs/outer_loops.rst`: "what the loops leave
   behind"). For the slack status in particular:
@@ -291,9 +284,11 @@ state, part D resumes from it.
     loop moved `SHARING`, as around `NROuterDist_*`, not the reference bus' unit alone),
     `test_frozen_unit_reads_the_newton_until_part_b` (`AT_MAX_Q`, not `REGULATING`) and
     `test_switched_on_svc_reads_the_newton_until_part_b` (`REGULATING` and
-    `ON_AT_HIGH_SETPOINT`, not `NOT_REGULATING` and `IDLE`);
-  - the "until part B" notes go: the six `DocIterator` entries and three enum comments listed
-    in "Until the loops report their end state (part B)", and that section of this note.
+    `ON_AT_HIGH_SETPOINT`, not `NOT_REGULATING` and `IDLE`) -- now
+    `test_single_slack_outer_loops_read_the_loop`, `test_frozen_unit_reads_its_limit` and
+    `test_switched_on_svc_reads_the_loop`;
+  - the "until part B" notes go: the six `DocIterator` entries of `help_fun_msg.cpp` and the
+    comments of the three enums in `ResultStatus.hpp`.
 - **Part C -- the batches**: `OuterRowResult`, its binding and the batch wrappers.
 - **Part D -- resume from the state.** Each loop's resume reads the element-keyed state
   instead of its own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops`

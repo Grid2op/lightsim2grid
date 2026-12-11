@@ -251,6 +251,11 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         // ---- where the last solve left them, besides p, q and v (see ResultStatus.hpp) ----
         /// one entry per SVC: a StandbyStatus, stored as an int
         Eigen::Ref<const IntVect> get_res_standby_status() const {return res_standby_status_;}
+        /// the SVCs the outer loops switched on (LSGrid::compute_results): one StandbyStatus per
+        /// SVC, a negative entry where the solve's reading stays (empty: none)
+        void override_res_standby_status(const std::vector<int> & status){
+            _override_int_result(res_standby_status_, status);
+        }
         /// the reactive range of each SVC at the last AC solve, MVar (NaN: none)
         Eigen::Ref<const RealVect> get_res_min_q_mvar() const {return res_min_q_mvar_;}
         Eigen::Ref<const RealVect> get_res_max_q_mvar() const {return res_max_q_mvar_;}

@@ -1286,11 +1286,10 @@ RealVect LSGrid::get_gen_v_share()
 std::tuple<IntVect, Eigen::Matrix<cplx_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> >
 LSGrid::get_outer_trafo_admittances() const
 {
-    std::vector<int> phase_tap, ratio_tap;
-    _algo.get_outer_phase_tap(phase_tap);
-    _algo.get_outer_ratio_tap(ratio_tap);
+    OuterEndState end_state;
+    _algo.get_outer_end_state(end_state);
     const std::vector<std::pair<int, std::array<cplx_type, 4> > > blocks =
-        trafos_.moved_tap_blocks(trafos_.moved_taps(false, ratio_tap), trafos_.moved_taps(true, phase_tap));
+        trafos_.moved_tap_blocks(trafos_.moved_taps(false, end_state.ratio_tap), trafos_.moved_taps(true, end_state.phase_tap));
     IntVect ids(static_cast<Eigen::Index>(blocks.size()));
     Eigen::Matrix<cplx_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> res(static_cast<Eigen::Index>(blocks.size()), 4);
     for(std::size_t k = 0; k < blocks.size(); ++k){
@@ -2540,20 +2539,14 @@ void LSGrid::compute_results(bool ac){
     const auto & V = ac ? _algo.get_V() : _dc_algo.get_V();
 
     const SolverBusIdVect & id_me_to_solver = ac ? ac_cache_.id_me_to_solver : dc_cache_.id_me_to_solver;
-    // the hvdc regimes the outer loops chose (NROuter_*): the flows are published in them
-    std::vector<int> hvdc_status;
-    if(ac) _algo.get_outer_hvdc_status(hvdc_status);
-    hvdc_lines_.set_results_status_override(hvdc_status);
-    // ... and at the phase taps they moved
-    std::vector<int> phase_tap;
-    if(ac) _algo.get_outer_phase_tap(phase_tap);
-    trafos_.set_results_phase_tap_override(phase_tap);
-    std::vector<int> ratio_tap;
-    if(ac) _algo.get_outer_ratio_tap(ratio_tap);
-    trafos_.set_results_ratio_tap_override(ratio_tap);
-    std::vector<int> shunt_sections;
-    if(ac) _algo.get_outer_shunt_sections(shunt_sections);
-    shunts_.set_results_section_override(shunt_sections);
+    // where the outer loops (NROuter_*) left what they act on: the flows are published in the
+    // hvdc regimes they chose, at the taps and sections they settled on
+    OuterEndState end_state;
+    if(ac) _algo.get_outer_end_state(end_state);
+    hvdc_lines_.set_results_status_override(end_state.hvdc_status);
+    trafos_.set_results_phase_tap_override(end_state.phase_tap);
+    trafos_.set_results_ratio_tap_override(end_state.ratio_tap);
+    shunts_.set_results_section_override(end_state.shunt_sections);
     for(GenericContainer * container : _all_containers()){
         container->compute_results(Va, Vm, V, id_me_to_solver, substations_.get_bus_vn_kv(), sn_mva_, ac);
     }
@@ -2565,11 +2558,9 @@ void LSGrid::compute_results(bool ac){
     // the targets the outer loops moved (NROuter_*): what each unit injects before its share
     // of the slack, in place of the grid's own target
     if(ac){
-        std::vector<real_type> gen_target_p, storage_target_p;
-        _algo.get_outer_target_p(gen_target_p, storage_target_p);
-        if(!gen_target_p.empty()) generators_.override_res_p(gen_target_p);
-        results_gen_target_p_ = gen_target_p;
-        if(!storage_target_p.empty()) storages_.override_res_p(storage_target_p);
+        if(!end_state.gen_target_p.empty()) generators_.override_res_p(end_state.gen_target_p);
+        results_gen_target_p_ = end_state.gen_target_p;
+        if(!end_state.storage_target_p.empty()) storages_.override_res_p(end_state.storage_target_p);
     }
 
     // ---- active power of the slack participants (generators, storage units) ---
@@ -2628,7 +2619,7 @@ void LSGrid::compute_results(bool ac){
         }
         _write_back_controller_q(ctrl_q, ctrl_kind, ctrl_elem);
     }
-    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved);
+    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved, end_state);
     results_gen_target_p_.clear();
 }
 
@@ -2637,7 +2628,8 @@ void LSGrid::_compute_result_status(bool ac,
                                     const std::vector<bool> & gen_solved,
                                     const std::vector<bool> & svc_solved,
                                     const std::vector<bool> & hvdc1_solved,
-                                    const std::vector<bool> & hvdc2_solved)
+                                    const std::vector<bool> & hvdc2_solved,
+                                    const OuterEndState & end_state)
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
@@ -2667,6 +2659,20 @@ void LSGrid::_compute_result_status(bool ac,
     const bool on_can_participate = !ac && dc_cache_on_can_participate_;
     generators_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
     storages_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
+
+    // ---- what the outer loops changed on top of the solve's reading ------------------
+    // (empty without them): the units ReactiveLimits held at a reactive limit, the SVCs
+    // VoltageMonitoring switched on, the units DistributedSlack shared the mismatch on or
+    // parked at a bound -- which the solve's labelling, pv list, controller list and own
+    // sharing do not show
+    generators_.override_res_voltage_control_status(end_state.gen_voltage_control);
+    storages_.override_res_voltage_control_status(end_state.storage_voltage_control);
+    svcs_.override_res_voltage_control_status(end_state.svc_voltage_control);
+    hvdc_lines_.override_res_voltage_control_status(end_state.station_1_voltage_control,
+                                                    end_state.station_2_voltage_control);
+    svcs_.override_res_standby_status(end_state.svc_standby);
+    generators_.override_res_slack_status(end_state.gen_slack);
+    storages_.override_res_slack_status(end_state.storage_slack);
 
     // ---- the reactive limits in force: at the target P the outer loops left -----------
     const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
@@ -4124,13 +4130,11 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         // the transformers at the taps they left them at
         std::vector<std::pair<int, std::array<cplx_type, 4> > > trafo_blocks;
         if(ac){
-            std::vector<real_type> gen_target_p, storage_target_p;
-            algo.get_outer_target_p(gen_target_p, storage_target_p);
-            as_solved.take_moved_targets(gen_target_p, storage_target_p);
-            std::vector<int> phase_tap, ratio_tap;
-            algo.get_outer_phase_tap(phase_tap);
-            algo.get_outer_ratio_tap(ratio_tap);
-            trafo_blocks = trafos_.moved_tap_blocks(trafos_.moved_taps(false, ratio_tap), trafos_.moved_taps(true, phase_tap));
+            OuterEndState end_state;
+            algo.get_outer_end_state(end_state);
+            as_solved.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p);
+            trafo_blocks = trafos_.moved_tap_blocks(trafos_.moved_taps(false, end_state.ratio_tap),
+                                                    trafos_.moved_taps(true, end_state.phase_tap));
             if(!trafo_blocks.empty()) as_solved.moved_trafo_blocks = &trafo_blocks;
         }
         ctx.row = &as_solved;
@@ -4282,10 +4286,10 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
     // the transformers at the taps the solve's outer loops left them at, where they moved
     std::vector<std::pair<int, std::array<cplx_type, 4> > > blocks;
     if(ac){
-        std::vector<int> phase_tap, ratio_tap;
-        algo.get_outer_phase_tap(phase_tap);
-        algo.get_outer_ratio_tap(ratio_tap);
-        blocks = trafos_.moved_tap_blocks(trafos_.moved_taps(false, ratio_tap), trafos_.moved_taps(true, phase_tap));
+        OuterEndState end_state;
+        algo.get_outer_end_state(end_state);
+        blocks = trafos_.moved_tap_blocks(trafos_.moved_taps(false, end_state.ratio_tap),
+                                          trafos_.moved_taps(true, end_state.phase_tap));
     }
     batch_sweep_detail::check_current_violations(
         trafos_, ViolationElementType::TRAFO, V, layout.id_me_to_solver, substations_.get_bus_vn_kv(),

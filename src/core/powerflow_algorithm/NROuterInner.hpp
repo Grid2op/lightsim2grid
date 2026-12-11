@@ -194,7 +194,7 @@ public:
         if (shunt != nullptr) shunt->describe(out);
     }
 
-    // BaseAlgo::get_outer_phase_tap and friends
+    // the positions of BaseAlgo::get_outer_end_state
     void phase_tap(std::vector<int> & positions) const {
         positions.clear();
         const BranchControl * phase = algo_.system().branch_control();

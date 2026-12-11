@@ -59,6 +59,9 @@ class LS2G_API VoltageMonitoringLoop final : public BaseOuterLoop
         std::unique_ptr<BaseOuterLoop> _clone() const override {
             return std::unique_ptr<BaseOuterLoop>(new VoltageMonitoringLoop(*this));
         }
+        /// each SVC switched on in the last solve: REGULATING (a hold another loop reports wins),
+        /// ON_AT_LOW_SETPOINT / ON_AT_HIGH_SETPOINT
+        void _end_state(OuterEndState & out) const override;
 
     private:
         /// the SVCs the voltage-control plan of `grid` holds (its monitors), by SVC id
@@ -69,6 +72,11 @@ class LS2G_API VoltageMonitoringLoop final : public BaseOuterLoop
         // the SVCs this loop switched on, at their set-point, pu: what a resumed solve starts
         // with (see OuterContext::resume)
         std::vector<std::pair<int, real_type> > switched_on_;
+        // for each of switched_on_, whether at its high set-point (else its low one)
+        std::vector<char> switched_on_high_;
+        // per solve: the SVCs switched on in it (the ones of switched_on_ a control switched on
+        // again, then the ones a check switched on), and whether at the high set-point
+        std::vector<std::pair<int, char> > on_in_solve_;
 };
 
 }  // namespace ls2g

@@ -97,17 +97,7 @@ public:
     void set_outer_row_view(const OuterRowView * row) override { row_ = row; }
     OuterLoopStats get_outer_loop_stats() const override { return stats_; }
 
-    void get_outer_target_p(std::vector<real_type> & gen_p_mw,
-                            std::vector<real_type> & storage_p_mw) const override {
-        gen_p_mw = injections_.gen_target_p;
-        storage_p_mw = injections_.storage_target_p;
-    }
-    void get_outer_hvdc_status(std::vector<int> & status) const override {
-        status = inner_.controls().hvdc_regimes();
-    }
-    void get_outer_phase_tap(std::vector<int> & positions) const override { inner_.phase_tap(positions); }
-    void get_outer_shunt_sections(std::vector<int> & counts) const override { inner_.shunt_sections(counts); }
-    void get_outer_ratio_tap(std::vector<int> & positions) const override { inner_.ratio_tap(positions); }
+    void get_outer_end_state(OuterEndState & out) const override;
     std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const override;
     OuterControlLayout get_outer_control_layout() const override {
         OuterControlLayout out;
@@ -338,6 +328,12 @@ private:
     std::vector<real_type> carried_gen_input_p_;
     std::vector<real_type> carried_storage_input_p_;
     bool has_carry_ = false;
+    // the units the last solve's distributed-slack Newton gave no share to although they may
+    // carry a weight: every one off the reference bus when no loop handed it units
+    // (_record_newton_unshared, reported by get_outer_end_state)
+    std::vector<int> newton_unshared_gen_;
+    std::vector<int> newton_unshared_storage_;
+    void _record_newton_unshared();
     OuterInjections injections_;  // what the loops inject; kept after the solve for its results
     OuterSolveCache solve_cache_;  // what the loops share, emptied at each solve (see _context)
 };

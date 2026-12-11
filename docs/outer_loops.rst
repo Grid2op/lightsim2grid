@@ -544,6 +544,30 @@ the loops chose. The tap positions and the section counts are *results*
 (``TrafoInfo.res_ratio_tap_position`` / ``res_phase_tap_position``, ``ShuntInfo.res_section_count``): the
 inputs of the grid are never rewritten, as pypowsybl's ``solved_tap_position`` / ``solved_section_count``.
 
+.. _outer-loops-end-state:
+
+What the loops leave behind
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The status fields of the elements (see "Where a solve left them" in :doc:`network`) say where the loops left each
+unit, on top of what the inner Newton-Raphson did:
+
+- ``ReactiveLimits``: every unit of a bus it switched to PQ, and each controller of a voltage-control group it
+  held, reads ``AT_MIN_Q`` or ``AT_MAX_Q`` (``res_voltage_control_status``). In the robust mode, a remote
+  generator it switched to its target reactive power reads ``AT_TARGET_Q``.
+- ``DistributedSlack``: the units it shared the mismatch on read ``SHARING`` and those it left at a bound
+  ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND`` (``res_slack_status``). A bound keeps the sign a unit starts with:
+  a producing unit stopped at 0 MW reads ``AT_LOWER_BOUND``. ``NROuter_*`` and ``NROuterDist_*`` end with the same
+  statuses. Around ``NROuter_*``, a solve whose mismatch stayed below ``slack_bus_p_max_mismatch_mw`` shared
+  nothing: the units of the reference bus took it, and they alone read ``SHARING`` -- unless it resumed from
+  targets a sharing moved (``set_outer_resume_point``, a batch row), which its units still carry. So it is without that loop,
+  ``NROuterDist_*`` included: its Newton shares on the units the loop hands it, and on the reference bus otherwise.
+- ``VoltageMonitoring``: an SVC it switched on reads ``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``
+  (``res_standby_status``) and ``REGULATING``, or ``AT_MIN_Q`` / ``AT_MAX_Q`` if ``ReactiveLimits`` then held it.
+
+A loop dropped from the solve, having nothing to do on the grid, reports nothing: the statuses are then those
+of the Newton-Raphson. A solve that fails resets them, with every other result.
+
 ``get_physical_violations`` reports what the grid's loops *would* do after a solve by an algorithm that did
 not run them: see :doc:`physical_violations`.
 

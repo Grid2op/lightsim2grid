@@ -68,10 +68,25 @@ void VoltageMonitoringLoop::_initialize(OuterContext & ctx)
     }
     // a switched-on SVC stays on for good: resuming, the ones the previous solve switched on
     // start on
-    if(!ctx.resume) switched_on_.clear();
-    for(const auto & on : switched_on_){
+    if(!ctx.resume){
+        switched_on_.clear();
+        switched_on_high_.clear();
+    }
+    on_in_solve_.clear();
+    for(std::size_t k = 0; k < switched_on_.size(); ++k){
+        const auto & on = switched_on_[k];
         StandbySvcControl * svc = ctx.controls != nullptr ? ctx.controls->standby_svc(on.first) : nullptr;
-        if(svc != nullptr) svc->switch_on(on.second);
+        if(svc == nullptr) continue;
+        svc->switch_on(on.second);
+        on_in_solve_.emplace_back(on.first, k < switched_on_high_.size() ? switched_on_high_[k] : 0);
+    }
+}
+
+void VoltageMonitoringLoop::_end_state(OuterEndState & out) const
+{
+    for(const auto & on : on_in_solve_){
+        out.set_svc_standby(on.first, on.second ? StandbyStatus::ON_AT_HIGH_SETPOINT : StandbyStatus::ON_AT_LOW_SETPOINT);
+        out.set_svc_voltage_control(on.first, VoltageControlStatus::REGULATING);
     }
 }
 
@@ -113,7 +128,10 @@ OuterLoopStatus VoltageMonitoringLoop::_check(OuterContext & ctx)
                    v.violation_type, v.value, v.limit);
         if(svc == nullptr) continue;
         svc->switch_on(target);
+        const char high = v.violation_type == LimitViolationType::HIGH_VOLTAGE_SVC_STANDBY ? 1 : 0;
         switched_on_.emplace_back(v.element_id, target);
+        switched_on_high_.push_back(high);
+        on_in_solve_.emplace_back(v.element_id, high);
         changed = true;
     }
     return changed ? OuterLoopStatus::UNSTABLE : OuterLoopStatus::STABLE;

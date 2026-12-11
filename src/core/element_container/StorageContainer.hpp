@@ -327,6 +327,11 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
                                       bool can_participate){
             slack_.fill_status(res_slack_status_, status_, bus_id_, id_grid_to_solver, sharing_bus, can_participate);
         }
+        /// what the outer loops left each storage unit in, over compute_res_slack_status's
+        /// reading: one SlackStatus per unit, a negative entry where that reading stays
+        void override_res_slack_status(const std::vector<int> & status){
+            _override_int_result(res_slack_status_, status);
+        }
 
     protected:
         // ---- what VoltageSourceContainer asks of its leaf -------------------------

@@ -662,24 +662,12 @@ class LS2G_API BaseAlgo : public BaseConstants
         virtual void set_outer_row_view(const OuterRowView * /*row*/) {}
         // what the last solve's outer loops did; empty for an algorithm without them
         virtual OuterLoopStats get_outer_loop_stats() const { return OuterLoopStats{}; }
-        // the active power targets (MW) the last solve's outer loops set, per generator and
-        // per storage unit (load convention), NaN where unchanged; empty when none did
-        virtual void get_outer_target_p(std::vector<real_type> & gen_p_mw,
-                                        std::vector<real_type> & storage_p_mw) const {
-            gen_p_mw.clear();
-            storage_p_mw.clear();
-        }
-        // the droop regime the last solve's outer loops set per hvdc line (grid id,
-        // HvdcRegimeControl::KEEP where they kept the grid's), empty when none did
-        virtual void get_outer_hvdc_status(std::vector<int> & status) const { status.clear(); }
-        /// the phase tap position the outer loops left each transformer at (grid id,
-        /// INT_MIN where they kept the grid's; empty: none)
-        virtual void get_outer_phase_tap(std::vector<int> & positions) const { positions.clear(); }
-        /// the same for the ratio tap changers
-        virtual void get_outer_ratio_tap(std::vector<int> & positions) const { positions.clear(); }
-        /// the section count the outer loops left each shunt at (grid id, INT_MIN where they kept
-        /// the grid's; empty: none)
-        virtual void get_outer_shunt_sections(std::vector<int> & counts) const { counts.clear(); }
+        /// where the last solve's outer loops left the elements they act on (see OuterEndState):
+        /// the active targets they moved, the hvdc regimes, the tap positions and section counts
+        /// they settled on, and the statuses the loops report (a unit held at a reactive limit
+        /// or parked at a bound, an SVC switched on). Read after a converged solve, by the
+        /// results and the batches; everything empty without outer loops.
+        virtual void get_outer_end_state(OuterEndState & out) const { out.clear(); }
         /// where the last solve's outer loops ended, for other solves to resume from (see
         /// OuterRowView::resume_from); null when it did not converge, or without outer loops
         virtual std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const { return nullptr; }

@@ -396,6 +396,13 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
             side_1_.compute_res_voltage_control_status(vm_pinned, solved_side_1, id_grid_to_solver, ac);
             side_2_.compute_res_voltage_control_status(vm_pinned, solved_side_2, id_grid_to_solver, ac);
         }
+        /// what the outer loops left each station in, over that reading: per side, one
+        /// VoltageControlStatus per line, a negative entry where the reading stays (empty: none)
+        void override_res_voltage_control_status(const std::vector<int> & status_side_1,
+                                                 const std::vector<int> & status_side_2){
+            side_1_.override_res_voltage_control_status(status_side_1);
+            side_2_.override_res_voltage_control_status(status_side_2);
+        }
 
         bool is_droop_active(int hvdc_id) const {
             return droop_enabled_[hvdc_id] && status_global_[hvdc_id];

@@ -967,11 +967,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             _base_trafo_blocks_.clear();
             if(conv && _algo.supports_outer_loops()){
                 const TrafoContainer & trafos = _grid_model.get_trafos();
-                std::vector<int> phase_tap, ratio_tap;
-                _algo.get_outer_phase_tap(phase_tap);
-                _algo.get_outer_ratio_tap(ratio_tap);
-                _base_trafo_blocks_ = trafos.moved_tap_blocks(trafos.moved_taps(false, ratio_tap),
-                                                              trafos.moved_taps(true, phase_tap));
+                OuterEndState end_state;
+                _algo.get_outer_end_state(end_state);
+                _base_trafo_blocks_ = trafos.moved_tap_blocks(trafos.moved_taps(false, end_state.ratio_tap),
+                                                              trafos.moved_taps(true, end_state.phase_tap));
             }
             // ... and where its outer loops ended, which the rows seeded from it resume from
             _base_resume_point_ = conv ? _algo.get_outer_resume_point() : nullptr;

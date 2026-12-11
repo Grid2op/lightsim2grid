@@ -161,6 +161,24 @@ class TestRemoteVoltageControlCheck(unittest.TestCase):
         grid.add_outer_loop(ReactiveLimits(robust_mode=True, min_realistic_voltage=0.5, max_realistic_voltage=1.5))
         self.assertEqual(_remote(grid.get_physical_violations(True, 0., 0.)), [])
 
+    def test_switched_controller_reads_at_target_q(self):
+        # solved with the loop, the controller the robust mode switched to PQ is held at its
+        # target Q: its res_voltage_control_status says so, the others still regulate
+        from lightsim2grid.elements import VoltageControlStatus
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                grid = _with_range(_ls(_ieee14_remote(14.2)), 0.8, 1.2)
+                grid.change_algorithm(algo)
+                V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, 1e-10)
+                self.assertGreater(V.shape[0], 0)
+                status = {gen.name: gen.res_voltage_control_status for gen in grid.get_generators()}
+                self.assertEqual(status.pop("B6-G"), VoltageControlStatus.AT_TARGET_Q)
+                self.assertTrue(all(st == VoltageControlStatus.REGULATING for st in status.values()), status)
+                # a range wide enough: it keeps regulating
+                _with_range(grid, 0.5, 1.5)
+                grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, 1e-10)
+                self.assertEqual(grid.get_generators()[3].res_voltage_control_status, VoltageControlStatus.REGULATING)
+
     def test_local_controller_not_checked(self):
         # the same generator holding its own bus far above the range: not a remote controller
         n = pp.network.create_ieee14()

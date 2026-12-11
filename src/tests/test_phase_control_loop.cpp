@@ -293,9 +293,9 @@ TEST_CASE("the taps a solve left on transformers replaced since are refused, not
     grid.set_trafo_phase_tap_regulation(0, RegulationMode::ACTIVE_POWER, true, p0 + 5., 0., 1);
     use_phase_control(grid);
     REQUIRE(grid.ac_pf(flat(grid), 30, 1e-12).size() == 3);
-    std::vector<int> taps;
-    grid.get_algo().get_outer_phase_tap(taps);
-    REQUIRE(taps.size() == 1);
+    ls2g::OuterEndState end_state;
+    grid.get_algo().get_outer_end_state(end_state);
+    REQUIRE(end_state.phase_tap.size() == 1);
     CHECK_NOTHROW(grid.get_violations(1., true, 0.));
     CHECK_NOTHROW(grid.get_physical_violations(true, 1e-4, 1e-4));
 
