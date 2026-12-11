@@ -66,27 +66,33 @@ void VoltageMonitoringLoop::_initialize(OuterContext & ctx)
     for(const auto & entry : plan.svcs){
         if(std::binary_search(held.begin(), held.end(), entry.svc_id)) monitors_.svcs.push_back(entry);
     }
-    // a switched-on SVC stays on for good: resuming, the ones the previous solve switched on
-    // start on
-    if(!ctx.resume){
-        switched_on_.clear();
-        switched_on_high_.clear();
-    }
-    on_in_solve_.clear();
-    for(std::size_t k = 0; k < switched_on_.size(); ++k){
-        const auto & on = switched_on_[k];
-        StandbySvcControl * svc = ctx.controls != nullptr ? ctx.controls->standby_svc(on.first) : nullptr;
+    // a switched-on SVC stays on for good: resuming, the ones the solve resumed from left on
+    // (their standby status) start on, at the set-point of the threshold they crossed
+    switched_on_.clear();
+    switched_on_high_.clear();
+    if(!ctx.resume || ctx.resumed == nullptr || ctx.controls == nullptr) return;
+    const SvcContainer & svcs = ctx.grid->get_svcs();
+    const std::vector<int> & standby = ctx.resumed->svc_standby;
+    for(std::size_t k = 0; k < standby.size(); ++k){
+        const int svc_id = static_cast<int>(k);
+        const bool low = standby[k] == static_cast<int>(StandbyStatus::ON_AT_LOW_SETPOINT);
+        const bool high = standby[k] == static_cast<int>(StandbyStatus::ON_AT_HIGH_SETPOINT);
+        if((!low && !high) || svc_id >= svcs.nb()) continue;
+        const real_type target = high ? svcs.get_standby_high_target_vm_pu(svc_id) : svcs.get_standby_low_target_vm_pu(svc_id);
+        StandbySvcControl * svc = std::isfinite(target) ? ctx.controls->standby_svc(svc_id) : nullptr;
         if(svc == nullptr) continue;
-        svc->switch_on(on.second);
-        on_in_solve_.emplace_back(on.first, k < switched_on_high_.size() ? switched_on_high_[k] : 0);
+        svc->switch_on(target);
+        switched_on_.emplace_back(svc_id, target);
+        switched_on_high_.push_back(high ? 1 : 0);
     }
 }
 
 void VoltageMonitoringLoop::_end_state(OuterEndState & out) const
 {
-    for(const auto & on : on_in_solve_){
-        out.set_svc_standby(on.first, on.second ? StandbyStatus::ON_AT_HIGH_SETPOINT : StandbyStatus::ON_AT_LOW_SETPOINT);
-        out.set_svc_voltage_control(on.first, VoltageControlStatus::REGULATING);
+    for(std::size_t k = 0; k < switched_on_.size() && k < switched_on_high_.size(); ++k){
+        const int svc_id = switched_on_[k].first;
+        out.set_svc_standby(svc_id, switched_on_high_[k] ? StandbyStatus::ON_AT_HIGH_SETPOINT : StandbyStatus::ON_AT_LOW_SETPOINT);
+        out.set_svc_voltage_control(svc_id, VoltageControlStatus::REGULATING);
     }
 }
 
@@ -131,7 +137,6 @@ OuterLoopStatus VoltageMonitoringLoop::_check(OuterContext & ctx)
         const char high = v.violation_type == LimitViolationType::HIGH_VOLTAGE_SVC_STANDBY ? 1 : 0;
         switched_on_.emplace_back(v.element_id, target);
         switched_on_high_.push_back(high);
-        on_in_solve_.emplace_back(v.element_id, high);
         changed = true;
     }
     return changed ? OuterLoopStatus::UNSTABLE : OuterLoopStatus::STABLE;

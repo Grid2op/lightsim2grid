@@ -48,6 +48,7 @@ void OuterEndState::clear()
     gen_slack.clear();
     storage_slack.clear();
     svc_standby.clear();
+    robust_holds.clear();
     nb_gen = 0;
     nb_storage = 0;
     nb_svc = 0;

@@ -12,7 +12,9 @@
 
 #include <cmath>
 #include <memory>
+#include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -546,35 +548,47 @@ TEST_CASE("the reactive limits a solve's report reads are at the target P the lo
     }
 }
 
+namespace {
+
+// the units a resume point says a DistributedSlack loop left at a bound, (generator id, at its
+// upper bound): what an external batch solver reads to start its rows with the same units parked
+std::vector<std::pair<int, bool> > parked_in_point(const LSGrid & grid)
+{
+    const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
+    REQUIRE(point != nullptr);
+    REQUIRE(point->loop_names == std::vector<std::string>{"DistributedSlack"});
+    std::vector<std::pair<int, bool> > res;
+    const std::vector<int> & status = point->state.gen_slack;
+    for (std::size_t g = 0; g < status.size(); ++g) {
+        if (status[g] == static_cast<int>(ls2g::SlackStatus::AT_UPPER_BOUND)) res.emplace_back(static_cast<int>(g), true);
+        if (status[g] == static_cast<int>(ls2g::SlackStatus::AT_LOWER_BOUND)) res.emplace_back(static_cast<int>(g), false);
+    }
+    CHECK(point->state.storage_slack.empty());
+    return res;
+}
+
+}  // namespace
+
 TEST_CASE("in the Newton: the resume point tells which units were parked", "[outer_loop][distributed_slack]")
 {
-    // what an external batch solver reads to start its rows with the same units parked
-    const auto parked_of = [](const LSGrid & grid) {
-        const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
-        REQUIRE(point != nullptr);
-        REQUIRE(point->loops.size() == 1);
-        const auto * loop = dynamic_cast<const DistributedSlackLoop *>(point->loops[0].get());
-        REQUIRE(loop != nullptr);
-        return loop->parked_units();
-    };
+    const auto parked_of = parked_in_point;
     SECTION("a unit capped at its max_p") {
         LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
         use_loop_in_newton(grid);
         REQUIRE(solve(grid).size() == 4);
-        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        const std::vector<std::pair<int, bool> > parked = parked_of(grid);
         REQUIRE(parked.size() == 1);
-        CHECK(parked[0].kind == ls2g::slack_redistribution::UnitKind::GENERATOR);
-        CHECK(parked[0].el_id == 2);
-        CHECK(parked[0].high);
+        CHECK(parked[0].first == 2);
+        CHECK(parked[0].second);
     }
     SECTION("a unit capped at its min_p") {
         LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 1000.}, {50., 40., 160.}, {0., 30., 0.});
         use_loop_in_newton(grid);
         REQUIRE(solve(grid).size() == 4);
-        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        const std::vector<std::pair<int, bool> > parked = parked_of(grid);
         REQUIRE(parked.size() == 1);
-        CHECK(parked[0].el_id == 1);
-        CHECK_FALSE(parked[0].high);
+        CHECK(parked[0].first == 1);
+        CHECK_FALSE(parked[0].second);
     }
     SECTION("no unit at a limit") {
         LSGrid grid = make_grid({1., 2., 3.});
@@ -584,36 +598,28 @@ TEST_CASE("in the Newton: the resume point tells which units were parked", "[out
     }
 }
 
-TEST_CASE("around the single-slack Newton: parked_units lists the units at a bound", "[outer_loop][distributed_slack]")
+TEST_CASE("around the single-slack Newton: the resume point tells the units at a bound", "[outer_loop][distributed_slack]")
 {
-    // the loop clamps them inside its distribution rather than parking them in a Newton: it
-    // lists them all the same (deprecated, kept for an external batch solver)
-    const auto parked_of = [](const LSGrid & grid) {
-        const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
-        REQUIRE(point != nullptr);
-        REQUIRE(point->loops.size() == 1);
-        const auto * loop = dynamic_cast<const DistributedSlackLoop *>(point->loops[0].get());
-        REQUIRE(loop != nullptr);
-        return loop->parked_units();
-    };
+    // the loop clamps them inside its distribution rather than parking them in a Newton: the
+    // point lists them all the same
+    const auto parked_of = parked_in_point;
     SECTION("a unit capped at its max_p") {
         LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
         use_loop(grid);
         REQUIRE(solve(grid).size() == 4);
-        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        const std::vector<std::pair<int, bool> > parked = parked_of(grid);
         REQUIRE(parked.size() == 1);
-        CHECK(parked[0].kind == ls2g::slack_redistribution::UnitKind::GENERATOR);
-        CHECK(parked[0].el_id == 2);
-        CHECK(parked[0].high);
+        CHECK(parked[0].first == 2);
+        CHECK(parked[0].second);
     }
     SECTION("a unit capped at its min_p") {
         LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 1000.}, {50., 40., 160.}, {0., 30., 0.});
         use_loop(grid);
         REQUIRE(solve(grid).size() == 4);
-        const std::vector<DistributedSlackLoop::ParkedUnit> parked = parked_of(grid);
+        const std::vector<std::pair<int, bool> > parked = parked_of(grid);
         REQUIRE(parked.size() == 1);
-        CHECK(parked[0].el_id == 1);
-        CHECK_FALSE(parked[0].high);
+        CHECK(parked[0].first == 1);
+        CHECK_FALSE(parked[0].second);
     }
     SECTION("no unit at a limit") {
         LSGrid grid = make_grid({1., 2., 3.});
@@ -675,7 +681,7 @@ TEST_CASE("in the Newton and resumed: a unit kept at its upper bound stays there
     // whose imbalance against the carried targets is below p_residue_eps_mw: the check keeps
     // the unit parked (nothing to share), but it used to re-derive the side of every parked
     // unit from the sign of that negligible remainder. Slightly negative, the unit sitting at
-    // its max_p was then reported at its LOWER bound (res_slack_status, parked_units), and the
+    // its max_p was then reported at its LOWER bound (res_slack_status, the resume point), and the
     // next resume looked for it there. The load is lowered by much less than p_residue_eps_mw
     // to make that remainder negative.
     LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
@@ -691,15 +697,10 @@ TEST_CASE("in the Newton and resumed: a unit kept at its upper bound stays there
     REQUIRE(solve(grid).size() == 4);
     CHECK(gen_p(grid)(2) == Approx(70.).margin(1e-6));
     CHECK(grid.get_generators().get_res_slack_status()(2) == upper);
-    const std::shared_ptr<const ls2g::OuterResumePoint> after = grid.get_algo().get_outer_resume_point();
-    REQUIRE(after != nullptr);
-    REQUIRE(after->loops.size() == 1);
-    const auto * loop = dynamic_cast<const DistributedSlackLoop *>(after->loops[0].get());
-    REQUIRE(loop != nullptr);
-    const std::vector<DistributedSlackLoop::ParkedUnit> parked = loop->parked_units();
+    const std::vector<std::pair<int, bool> > parked = parked_in_point(grid);
     REQUIRE(parked.size() == 1);
-    CHECK(parked[0].el_id == 2);
-    CHECK(parked[0].high);
+    CHECK(parked[0].first == 2);
+    CHECK(parked[0].second);
 }
 
 TEST_CASE("the end state of a resumed solve: the same in both modes", "[outer_loop][distributed_slack]")

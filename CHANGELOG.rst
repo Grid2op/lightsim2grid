@@ -6,10 +6,6 @@ Change Log
 - ``DistributedSlack`` with ``run_without_participant`` (``olf_rules``): a slack unit carries the "can
   participate" flag whatever the caller set, so a grid with no OpenLoadFlow participant (#269)
   converges where OpenLoadFlow fails. Follow-up: step 2 of ``docs/dev_notes/slack_handling_refactor.md``.
-- Batches with ``init_from_n_powerflow``: the "n" solve's resume point clones every outer loop, the ones
-  that did not run in that solve too, so a row needing one resumes it from what an earlier solve left in
-  it. Not reproduced: no built-in loop is idle in the base case yet needed in a row. Follow-up: carry a
-  fresh loop for those (``OuterLoopAlgo::get_outer_resume_point``).
 - ``compute_physical_violations`` in the batches: each converged row builds its own row view, clones
   every outer loop and builds the bus reactive plan once per loop reading it. Reusing the view the row
   was solved with and sharing one plan did not change the timing measurably on the default loop list.
@@ -283,6 +279,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   and the SVCs they switched on, with their status (``gen_voltage_control_status``, ``gen_slack_status``,
   ``svc_standby_status``, ...).
 - [FIXED] ``OuterRowResult.hvdc_regime`` listed a line released back to its own regime, which the grid gives.
+- [BREAKING] (C++ / plugins) ``OuterResumePoint`` is plain data: ``loop_names`` and the loops' end state by
+  element (``state``) replace the clones of the loops and the target and position vectors
+  (``LS2G_HAS_OUTER_RESUME_POINT_STATE``). Rebuild plugins. The Python API is unchanged.
+- [IMPROVED] a resumed solve's outer loops start from the statuses the solve before left the units in,
+  unit by unit, not by bus. ``OuterResumePoint`` exposes them (``gen_voltage_control_status``, ...).
+- [FIXED] resuming, a loop that sat out the solve resumed from restarted from an older solve's state.
 
 
 [1.3.2] 2026-12-03

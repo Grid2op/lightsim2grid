@@ -110,8 +110,8 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
                                             const std::vector<real_type> & resumed_gen_p,
                                             const std::vector<real_type> & resumed_sto_p);
 
-        /// One unit the last solve left at a bound: what a solve resuming from this loop's state
-        /// around a distributed-slack Newton parks again, out of its share (see _initialize).
+        /// One unit the last solve left at a bound: what a solve resuming from that one around a
+        /// distributed-slack Newton parks again, out of its share (see _initialize).
         struct ParkedUnit {
             slack_redistribution::UnitKind kind;
             int el_id;
@@ -119,7 +119,8 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         };
         /// The units the last solve left at a bound, in both modes: the ones parked out of the
         /// Newton's share around a distributed-slack Newton, the ones the sharing clamped around
-        /// a single-slack one. Read by _initialize on a resumed solve.
+        /// a single-slack one. A solve resuming from that one reads them off the units' slack
+        /// statuses (OuterContext::resumed), not off this.
         ///
         /// Deprecated: kept for an external batch solver resuming rows from this loop's state
         /// (gpusim2grid's outer loops). Read the units' `res_slack_status` instead
@@ -183,6 +184,8 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::distribute has it
         /// (0 MW on the side of 0 its initial target is not on); NaN without one
         real_type _bound(std::size_t k, bool high) const;
+        /// the units `from` says a DistributedSlack loop left at a bound (its slack statuses)
+        static void _parked_in(const OuterEndState & from, std::vector<ParkedUnit> & out);
         /// park the units the solve this one resumes from parked, their targets moved to the
         /// bound they were parked at
         void _keep_parked(OuterContext & ctx, const std::vector<ParkedUnit> & was_parked);

@@ -66,19 +66,19 @@ bool HvdcAcEmulationLimitsLoop::_is_needed(const OuterContext & ctx) const
 void HvdcAcEmulationLimitsLoop::_initialize(OuterContext & ctx)
 {
     // every line starts in its linear regime (frozen_dir 0), as in OpenLoadFlow -- resuming,
-    // in the regime the previous solve left it in
-    hvdc_p_check::HvdcPPlan previous;
-    if(ctx.resume) previous = plan_;
+    // in the regime the solve resumed from left it in (its saturated ones)
     plan_ = _ac_emulation_lines(ctx);
+    if(!ctx.resume || ctx.resumed == nullptr || ctx.controls == nullptr) return;
+    const std::vector<int> & regimes = ctx.resumed->hvdc_status;
     for(auto & line : plan_.lines){
-        for(const auto & before : previous.lines){
-            if(before.hvdc_id != line.hvdc_id || before.frozen_dir == 0) continue;
-            HvdcRegimeControl * control = ctx.controls != nullptr ? ctx.controls->hvdc_regime(line.hvdc_id) : nullptr;
-            if(control == nullptr) break;
-            line.frozen_dir = before.frozen_dir;
-            control->set(before.frozen_dir);
-            break;
-        }
+        const std::size_t id = static_cast<std::size_t>(line.hvdc_id);
+        if(line.hvdc_id < 0 || id >= regimes.size()) continue;
+        const int regime = regimes[id];
+        if(regime != 1 && regime != -1) continue;
+        HvdcRegimeControl * control = ctx.controls->hvdc_regime(line.hvdc_id);
+        if(control == nullptr) continue;
+        line.frozen_dir = regime;
+        control->set(regime);
     }
 }
 

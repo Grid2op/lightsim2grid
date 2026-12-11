@@ -437,8 +437,9 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
        for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``.
    * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
      - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
-       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``).
-       ``nullptr`` when it did not converge.
+       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``):
+       the names of its loops, its end state (an ``OuterEndState``, as above), the voltages and the grid bus of each
+       solver bus. ``nullptr`` when it did not converge.
    * - ``OuterControlLayout get_outer_control_layout() const`` (empty layout)
      - The J rows and columns of the continuous controls (phase shifters, ratio groups, shunt controllers) in the
        system the last rebuild built, for a solver that poses the same system (see the ``OuterControlLayout`` class in Python).

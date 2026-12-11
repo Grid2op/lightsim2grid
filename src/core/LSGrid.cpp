@@ -193,9 +193,9 @@ void LSGrid::set_outer_resume_point(const std::shared_ptr<const OuterResumePoint
              << what << ", this one has " << nb << ". Take it on this grid, or on a copy of it.";
         throw std::invalid_argument(exc_.str());
     };
-    check(point->gen_target_p, generators_.nb(), "generators");
+    check(point->state.gen_target_p, generators_.nb(), "generators");
     check(point->gen_input_p, generators_.nb(), "generators");
-    check(point->storage_target_p, storages_.nb(), "storage units");
+    check(point->state.storage_target_p, storages_.nb(), "storage units");
     check(point->storage_input_p, storages_.nb(), "storage units");
     outer_resume_point_ = point;
 }
