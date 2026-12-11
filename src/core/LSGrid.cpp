@@ -2611,11 +2611,15 @@ void LSGrid::compute_results(bool ac){
     hvdc_lines_.set_q(ac);
     storages_.set_q(ac);
 
+    // the elements the algorithm solved the voltage control of, off its controller list
+    // (none in DC): read by the reactive split below and by the voltage-control status
+    std::vector<bool> gen_solved, svc_solved, hvdc1_solved, hvdc2_solved;
     if(ac){
-        std::vector<bool> gen_solved(generators_.nb(), false);
-        std::vector<bool> hvdc1_solved(hvdc_lines_.nb(), false);
-        std::vector<bool> hvdc2_solved(hvdc_lines_.nb(), false);
-        _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved);
+        gen_solved.assign(static_cast<std::size_t>(generators_.nb()), false);
+        svc_solved.assign(static_cast<std::size_t>(svcs_.nb()), false);
+        hvdc1_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+        hvdc2_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+        _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved, &svc_solved);
 
         if(reactive_mismatch.size() > 0){
             _split_q_residual_per_bus(_collect_q_residual_shares(gen_solved, hvdc1_solved, hvdc2_solved,
@@ -2624,7 +2628,105 @@ void LSGrid::compute_results(bool ac){
         }
         _write_back_controller_q(ctrl_q, ctrl_kind, ctrl_elem);
     }
+    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved);
     results_gen_target_p_.clear();
+}
+
+void LSGrid::_compute_result_status(bool ac,
+                                    const SolverBusIdVect & id_me_to_solver,
+                                    const std::vector<bool> & gen_solved,
+                                    const std::vector<bool> & svc_solved,
+                                    const std::vector<bool> & hvdc1_solved,
+                                    const std::vector<bool> & hvdc2_solved)
+{
+    const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
+                                        : static_cast<const SolverBusLayout &>(dc_cache_);
+    const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
+
+    // ---- voltage control: the elements the solve held a voltage with ----------------
+    // a local regulator holds its own bus when the solve pinned its magnitude (a PV bus, or a
+    // slack bus); the others the algorithm solved for itself, which its controller list says.
+    // A DC solve holds no voltage: every status stays NOT_REGULATING.
+    std::vector<bool> vm_pinned;
+    if(ac){
+        vm_pinned.assign(static_cast<std::size_t>(nb_bus_solver), false);
+        auto pin = [&](int bus_solver){
+            if(bus_solver >= 0 && bus_solver < nb_bus_solver) vm_pinned[static_cast<std::size_t>(bus_solver)] = true;
+        };
+        for(std::size_t k = 0; k < layout.bus_pv.size(); ++k) pin(layout.bus_pv[k].cast_int());
+        for(std::size_t k = 0; k < layout.slack_bus_id_solver.size(); ++k) pin(layout.slack_bus_id_solver[k].cast_int());
+    }
+    const std::vector<bool> none;
+    generators_.compute_res_voltage_control_status(vm_pinned, gen_solved, id_me_to_solver, ac);
+    storages_.compute_res_voltage_control_status(vm_pinned, none, id_me_to_solver, ac);
+    svcs_.compute_res_voltage_control_status(vm_pinned, svc_solved, id_me_to_solver, ac);
+    hvdc_lines_.compute_res_voltage_control_status(vm_pinned, hvdc1_solved, hvdc2_solved, id_me_to_solver, ac);
+
+    // ---- the slack: the units that took a share of the imbalance --------------------
+    const std::vector<bool> sharing = _slack_sharing_buses(ac);
+    const bool on_can_participate = !ac && dc_cache_on_can_participate_;
+    generators_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
+    storages_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
+
+    // ---- the reactive limits in force: at the target P the outer loops left -----------
+    const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
+    const GlobalBusIdVect & gen_bus = generators_.get_bus_id();
+    for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
+        real_type lo = nan, hi = nan;
+        if(ac && generators_.get_status(gen_id)){
+            const int bus_me = gen_bus(gen_id).cast_int();
+            if(bus_me >= 0 && id_me_to_solver[bus_me].cast_int() != BaseConstants::_deactivated_bus_id){
+                gen_limits_at_outer_target(gen_id, results_gen_target_p_, lo, hi);
+            }
+        }
+        generators_.set_res_q_limits(gen_id, lo, hi);
+    }
+}
+
+std::vector<bool> LSGrid::_slack_sharing_buses(bool ac) const
+{
+    const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
+                                        : static_cast<const SolverBusLayout &>(dc_cache_);
+    const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
+    std::vector<bool> sharing(static_cast<std::size_t>(nb_bus_solver), false);
+    const SolverBusIdVect & slack = layout.slack_bus_id_solver;
+    const AlgorithmSelector & algo = ac ? _algo : _dc_algo;
+    auto share = [&](int bus_solver){
+        if(bus_solver >= 0 && bus_solver < nb_bus_solver) sharing[static_cast<std::size_t>(bus_solver)] = true;
+    };
+    if(algo.distributes_slack()){
+        // by weight, on every bus carrying one (the "can participate" units' for a DC sharing
+        // on them): the weights compute_results split the imbalance with
+        const RealVect & raw = layout.slack_raw_weights;
+        for(int b = 0; b < nb_bus_solver && b < raw.size(); ++b){
+            if(raw(b) > 0.) sharing[static_cast<std::size_t>(b)] = true;
+        }
+        return sharing;
+    }
+    // a single-slack algorithm: the buses it left without an active power equation absorb the
+    // imbalance (every slack bus for NRSing_*, the reference one for NROuter_*), which a
+    // Newton-Raphson says through its equations ...
+    if(ac && algo.supports_jacobian()){
+        try{
+            const IntVect p_buses = algo.get_p_buses_python();
+            std::vector<bool> has_p(static_cast<std::size_t>(nb_bus_solver), false);
+            for(Eigen::Index k = 0; k < p_buses.size(); ++k){
+                const int b = p_buses(k);
+                if(b >= 0 && b < nb_bus_solver) has_p[static_cast<std::size_t>(b)] = true;
+            }
+            for(std::size_t k = 0; k < slack.size(); ++k){
+                const int b = slack[k].cast_int();
+                if(b >= 0 && b < nb_bus_solver && !has_p[static_cast<std::size_t>(b)]) share(b);
+            }
+            return sharing;
+        } catch(const std::exception &){
+            // a plugin that does not list its equations: the convention below
+        }
+    }
+    // ... and the others by convention: the reference bus alone, the other slack buses PV
+    // (BaseAlgo::retrieve_pv_with_slack)
+    if(slack.size() > 0) share(slack[0].cast_int());
+    return sharing;
 }
 
 RealVect LSGrid::get_gen_slack_shares() const
@@ -2857,7 +2959,8 @@ void LSGrid::_mark_q_solved_by_algo(const IntVect & ctrl_kind,
                                     const IntVect & ctrl_elem,
                                     std::vector<bool> & gen_solved,
                                     std::vector<bool> & hvdc1_solved,
-                                    std::vector<bool> & hvdc2_solved) const
+                                    std::vector<bool> & hvdc2_solved,
+                                    std::vector<bool> * svc_solved) const
 {
     for(int i = 0; i < static_cast<int>(ctrl_kind.size()); ++i){
         const int elem_id = ctrl_elem(i);
@@ -2876,7 +2979,11 @@ void LSGrid::_mark_q_solved_by_algo(const IntVect & ctrl_kind,
                     hvdc2_solved[elem_id] = true;
                 break;
             case VoltageControlSolverData::SVC:
-                break;  // an SVC never takes part in the redistribution
+                // an SVC never takes part in the reactive redistribution: marked only for
+                // the caller that asks (the voltage-control status)
+                if(svc_solved != nullptr && elem_id >= 0 && elem_id < static_cast<int>(svc_solved->size()))
+                    (*svc_solved)[static_cast<std::size_t>(elem_id)] = true;
+                break;
             default:
                 _throw_unknown_controller_kind("LSGrid::_mark_q_solved_by_algo", ctrl_kind(i));
         }

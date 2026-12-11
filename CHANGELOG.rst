@@ -266,6 +266,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] a branch opened at both ends then closed at one stayed out of the solver: a line or
   transformer with ``set_synch_status_both_side(False)``, an HVDC line always. It is now on while
   one end is; an HVDC line then drops its angle droop, as when one station is opened (#337).
+- [ADDED] where a solve left each voltage source and slack unit: ``res_voltage_control_status``,
+  ``res_slack_status``, ``res_standby_status`` (SVC), the reactive limits in force
+  (``res_min_q_mvar`` / ``res_max_q_mvar``) and an hvdc line's ``res_status_droop``, with vector
+  getters on the containers (``lightsim2grid.elements``).
 
 
 [1.3.2] 2026-12-03

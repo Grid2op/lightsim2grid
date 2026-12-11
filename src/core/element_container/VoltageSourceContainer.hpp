@@ -16,6 +16,7 @@
 
 #include "Utils.hpp"
 #include "OneSideContainer_PQ.hpp"
+#include "ResultStatus.hpp"
 
 namespace ls2g {
 
@@ -128,6 +129,40 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         /// write the converged reactive output (MVAr) of an element the algorithm
         /// solved for, supplied by the VoltageControl extension (LSGrid::compute_results)
         void set_voltage_control_q(int el_id, real_type q_mvar) {res_q_(el_id) = q_mvar;}
+
+        // ---- where the last solve left its voltage control (a result) ----------------
+        /// one entry per element: a VoltageControlStatus, stored as an int
+        Eigen::Ref<const IntVect> get_res_voltage_control_status() const {return res_voltage_control_status_;}
+        /**
+         * Fill res_voltage_control_status from the last solve (LSGrid::compute_results).
+         * REGULATING: an active controller (see is_voltage_controller) whose voltage the solve
+         * held -- one the algorithm solved for (`solved_by_algo`, read off its controller list;
+         * empty: none) or a local one whose bus the solve pinned (`vm_pinned`, one entry per
+         * solver bus: a PV bus or a slack bus). NOT_REGULATING otherwise, and for every element
+         * after a DC solve (`ac` false), which holds no voltage.
+         */
+        void compute_res_voltage_control_status(const std::vector<bool> & vm_pinned,
+                                                const std::vector<bool> & solved_by_algo,
+                                                const SolverBusIdVect & id_grid_to_solver,
+                                                bool ac)
+        {
+            _reset_voltage_control_status();
+            if(!ac) return;
+            const int nb_el = nb();
+            const int nb_bus_solver = static_cast<int>(vm_pinned.size());
+            for(int el_id = 0; el_id < nb_el; ++el_id){
+                if(!is_voltage_controller(el_id)) continue;
+                const int bus_me = bus_id_(el_id).cast_int();
+                if(bus_me < 0 || bus_me >= static_cast<int>(id_grid_to_solver.size())) continue;
+                const int bus_solver = id_grid_to_solver[bus_me].cast_int();
+                if(bus_solver == _deactivated_bus_id) continue;  // out of the solved grid
+                bool held = _is_solved_by_algo(solved_by_algo, el_id);
+                if(!held && !regulates_remote(el_id)){
+                    held = bus_solver >= 0 && bus_solver < nb_bus_solver && vm_pinned[static_cast<std::size_t>(bus_solver)];
+                }
+                if(held) res_voltage_control_status_(el_id) = static_cast<int>(VoltageControlStatus::REGULATING);
+            }
+        }
 
         // ---- setpoints ------------------------------------------------------------
         void set_regulated_bus(int el_id, int bus_id, DualAlgoControl & solver_control){
@@ -327,6 +362,17 @@ class VoltageSourceContainer : public OneSideContainer_PQ
 
     protected:
         const Leaf & leaf() const { return static_cast<const Leaf &>(*this); }
+
+        // a leaf adding results of its own overrides this and calls it first
+        void _reset_extra_results() override { _reset_voltage_control_status(); }
+        void _reset_voltage_control_status(){
+            _reset_int_result(res_voltage_control_status_, nb(), static_cast<int>(VoltageControlStatus::NOT_REGULATING));
+        }
+        /// el_id's res_voltage_control_status, NOT_REGULATING before any result (for the Info)
+        VoltageControlStatus _res_voltage_control_status_of(int el_id) const {
+            if(el_id < 0 || el_id >= res_voltage_control_status_.size()) return VoltageControlStatus::NOT_REGULATING;
+            return static_cast<VoltageControlStatus>(res_voltage_control_status_(el_id));
+        }
 
         /**
          * Switch the voltage regulation of `el_id` on or off: what `init_*` sets through
@@ -568,6 +614,9 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         RealVect target_vm_pu_;
         // grid bus id whose voltage is regulated (defaults to own bus = local control)
         Eigen::VectorXi regulated_bus_id_;
+
+        // results (not serialized, as res_p_ is not): see compute_res_voltage_control_status
+        IntVect res_voltage_control_status_;
 };
 
 } // namespace ls2g

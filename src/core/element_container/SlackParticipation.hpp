@@ -18,6 +18,7 @@
 #include "Eigen/Core"
 
 #include "BaseConstants.hpp"
+#include "ResultStatus.hpp"
 #include "SlackRedistribution.hpp"
 #include "TaggedIdVec.hpp"
 #include "Utils.hpp"
@@ -411,6 +412,34 @@ class SlackParticipation
                 if(can_participate && bus_solver == BaseConstants::_deactivated_bus_id) continue;
                 // TODO DEBUG MODE: check bus_solver >= 0 and bus_raw_total[bus_solver] > 0
                 res_p(el_id) += sign * node_mismatch(bus_solver) * weight(el_id, can_participate, over) / bus_raw_total(bus_solver);
+            }
+        }
+
+        /**
+         * The SlackStatus of every element after a solve, in `res` (one int per element):
+         * SHARING for a participant (the rule `split` reads, `can_participate` included) whose
+         * solver bus took part in the sharing (`sharing_bus`, one entry per solver bus),
+         * NO_SHARE for every other element. The bounds DistributedSlack parks units at are
+         * the outer loops' to report, not this rule's.
+         */
+        void fill_status(IntVect & res,
+                         const std::vector<bool> & status,
+                         const GlobalBusIdVect & bus_id,
+                         const SolverBusIdVect & id_grid_to_solver,
+                         const std::vector<bool> & sharing_bus,
+                         bool can_participate) const
+        {
+            const int nb_el = static_cast<int>(slackbus_.size());
+            if(res.size() != nb_el) res.resize(nb_el);
+            res.setConstant(static_cast<int>(SlackStatus::NO_SHARE));
+            const int nb_bus_solver = static_cast<int>(sharing_bus.size());
+            for(int el_id = 0; el_id < nb_el; ++el_id){
+                if(!participates(el_id, status, can_participate)) continue;
+                const int bus_me = bus_id(el_id).cast_int();
+                if(bus_me < 0 || bus_me >= static_cast<int>(id_grid_to_solver.size())) continue;
+                const int bus_solver = id_grid_to_solver[bus_me].cast_int();
+                if(bus_solver < 0 || bus_solver >= nb_bus_solver) continue;  // out of the solved grid
+                if(sharing_bus[static_cast<std::size_t>(bus_solver)]) res(el_id) = static_cast<int>(SlackStatus::SHARING);
             }
         }
 

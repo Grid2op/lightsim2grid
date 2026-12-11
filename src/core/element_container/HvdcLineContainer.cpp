@@ -9,6 +9,7 @@
 #include "HvdcLineContainer.hpp"
 #include "BinaryArchive.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 
@@ -579,6 +580,16 @@ void HvdcLineContainer::_compute_results(const Eigen::Ref<const RealVect> & Va,
 {
     TwoSidesContainer<ConverterStationContainer>::_compute_results(Va, Vm, V, id_grid_to_solver, bus_vn_kv, sn_mva, ac);
 
+    // the regime each line is published in: an outer loop's, where it set one (on a line
+    // whose droop is in force: the others are at their set-point, NO_DROOP)
+    _reset_status_droop_result();
+    const int nb_override = static_cast<int>(std::min<std::size_t>(results_status_override_.size(), static_cast<std::size_t>(nb())));
+    for(int hvdc_id = 0; hvdc_id < nb_override; ++hvdc_id){
+        if(!is_droop_active(hvdc_id)) continue;
+        const int over = results_status_override_[static_cast<std::size_t>(hvdc_id)];
+        if(over >= -1 && over <= 1) res_status_droop_(hvdc_id) = over;
+    }
+
     // droop lines: the active power is theta-dependent, recompute it from the
     // solved angles (the stations' "target" p only stores the fixed-setpoint
     // fallback values)
@@ -605,11 +616,7 @@ void HvdcLineContainer::_compute_results(const Eigen::Ref<const RealVect> & Va,
         const real_type theta_2 = Va(bus_2_solver.cast_int());
         const real_type raw = p0_mw_(hvdc_id) + k_mw_per_rad_(hvdc_id) * (theta_1 - theta_2);
         // the regime the solve used: an outer loop's, where it set one
-        int status = status_droop_(hvdc_id);
-        if(static_cast<std::size_t>(hvdc_id) < results_status_override_.size()){
-            const int over = results_status_override_[static_cast<std::size_t>(hvdc_id)];
-            if(over >= -1 && over <= 1) status = over;
-        }
+        const int status = res_status_droop_(hvdc_id);
         real_type p1_flow, p2_flow;
         if(ac){
             droop_flows_mw(hvdc_id, raw, status, p1_flow, p2_flow);
@@ -626,6 +633,33 @@ void HvdcLineContainer::_compute_results(const Eigen::Ref<const RealVect> & Va,
         res_p_1(hvdc_id) = -p1_flow;
         res_p_2(hvdc_id) = -p2_flow;
     }
+}
+
+void HvdcLineContainer::_reset_results()
+{
+    TwoSidesContainer<ConverterStationContainer>::_reset_results();
+    _reset_status_droop_result();
+}
+
+void HvdcLineContainer::_reset_status_droop_result()
+{
+    // in place: the python getter hands the vector out as a view
+    const int nb_hvdc = nb();
+    if(res_status_droop_.size() != nb_hvdc) res_status_droop_.resize(nb_hvdc);
+    for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
+        res_status_droop_(hvdc_id) = _input_status_droop_result(hvdc_id);
+    }
+}
+
+int HvdcLineContainer::_input_status_droop_result(int hvdc_id) const
+{
+    // a line whose droop is not in force publishes its set-point, whatever its status_droop
+    // says: off, or left half-open (#337 drops the droop then), or disconnected
+    const bool droop = static_cast<std::size_t>(hvdc_id) < droop_enabled_.size() &&
+                       static_cast<std::size_t>(hvdc_id) < status_global_.size() &&
+                       is_droop_active(hvdc_id);
+    if(!droop || hvdc_id >= status_droop_.size()) return static_cast<int>(HvdcDroopStatus::NO_DROOP);
+    return status_droop_(hvdc_id);
 }
 
 void HvdcLineContainer::save_binary(const std::string & path, bool atomic) const {

@@ -40,6 +40,14 @@ class LS2G_API SvcInfo : public OneSideContainer_PQ::OneSidePQInfo
         real_type b0_pu;           // the automaton's fixed susceptance, pu (0 if none)
         bool can_be_pv;            // frozen at a reactive limit by an outer loop (SvcContainer::set_can_be_pv)
 
+        // where the last solve left it (results, see ResultStatus.hpp)
+        VoltageControlStatus res_voltage_control_status;
+        StandbyStatus res_standby_status;
+        // its reactive range at the last AC solve, MVar: b_min + b0 / b_max + b0 times the square
+        // of its own bus' voltage, the range of res_q_mvar (NaN: disconnected, or a DC solve)
+        real_type res_min_q_mvar;
+        real_type res_max_q_mvar;
+
         inline SvcInfo(const SvcContainer & r_data_svc, int my_id) noexcept;
 };
 
@@ -240,6 +248,13 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         bool get_can_be_pv(int svc_id) const {return can_be_pv_[svc_id];}
         const std::vector<bool> & get_can_be_pv() const {return can_be_pv_;}
 
+        // ---- where the last solve left them, besides p, q and v (see ResultStatus.hpp) ----
+        /// one entry per SVC: a StandbyStatus, stored as an int
+        Eigen::Ref<const IntVect> get_res_standby_status() const {return res_standby_status_;}
+        /// the reactive range of each SVC at the last AC solve, MVar (NaN: none)
+        Eigen::Ref<const RealVect> get_res_min_q_mvar() const {return res_min_q_mvar_;}
+        Eigen::Ref<const RealVect> get_res_max_q_mvar() const {return res_max_q_mvar_;}
+
     protected:
         // ---- what VoltageSourceContainer asks of its leaf -------------------------
         static real_type _vm_scale(real_type target_vm, real_type current_vm) { return target_vm / current_vm; }
@@ -282,9 +297,15 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         void _on_reactivate(int svc_id, DualAlgoControl & solver_control) override final;
         void _on_change_bus(int svc_id, GridModelBusId new_bus_id, DualAlgoControl & solver_control) override final;
 
+        void _reset_extra_results() override;
+
     private:
         // voltage_regulator_on_ (the base's) is `regulation_mode_ == VOLTAGE`
         void _derive_voltage_regulator_on();
+        // the standby status and the reactive range, before a solve fills them
+        void _reset_svc_results();
+        // the standby status after set_standby changed the flags, until the next solve
+        void _keep_standby_status_in_step();
 
         IntVect regulation_mode_;             // RegulationMode, per SVC
         RealVect slope_pu_;                   // VOLTAGE mode (0 = no slope)
@@ -298,6 +319,10 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         RealVect standby_high_target_vm_pu_;
         RealVect b0_pu_;                      // the automaton's fixed susceptance, 0 where none
         RealVect res_q_b0_;                   // its reactive output at the last solve, MVar
+        // results (not serialized, as res_p_ is not), see _compute_res_pq
+        IntVect res_standby_status_;          // StandbyStatus, per SVC
+        RealVect res_min_q_mvar_;
+        RealVect res_max_q_mvar_;
         // frozen at a reactive limit by an outer loop (see set_can_be_pv): never read by a powerflow
         std::vector<bool> can_be_pv_;         // all false unless set
 };
@@ -316,7 +341,11 @@ standby_high_vm_pu(std::numeric_limits<real_type>::quiet_NaN()),
 standby_low_target_vm_pu(std::numeric_limits<real_type>::quiet_NaN()),
 standby_high_target_vm_pu(std::numeric_limits<real_type>::quiet_NaN()),
 b0_pu(0.),
-can_be_pv(false)
+can_be_pv(false),
+res_voltage_control_status(VoltageControlStatus::NOT_REGULATING),
+res_standby_status(StandbyStatus::NO_STANDBY),
+res_min_q_mvar(std::numeric_limits<real_type>::quiet_NaN()),
+res_max_q_mvar(std::numeric_limits<real_type>::quiet_NaN())
 {
     if((my_id >= 0) && (my_id < r_data_svc.nb()))
     {
@@ -333,6 +362,13 @@ can_be_pv(false)
         standby_low_target_vm_pu = r_data_svc.standby_low_target_vm_pu_.coeff(my_id);
         standby_high_target_vm_pu = r_data_svc.standby_high_target_vm_pu_.coeff(my_id);
         b0_pu = r_data_svc.b0_pu_.coeff(my_id);
+        res_voltage_control_status = r_data_svc._res_voltage_control_status_of(my_id);
+        if(my_id < r_data_svc.res_standby_status_.size())
+            res_standby_status = static_cast<StandbyStatus>(r_data_svc.res_standby_status_(my_id));
+        else
+            res_standby_status = standby ? StandbyStatus::IDLE : StandbyStatus::NO_STANDBY;
+        if(my_id < r_data_svc.res_min_q_mvar_.size()) res_min_q_mvar = r_data_svc.res_min_q_mvar_(my_id);
+        if(my_id < r_data_svc.res_max_q_mvar_.size()) res_max_q_mvar = r_data_svc.res_max_q_mvar_(my_id);
     }
 }
 

@@ -18,19 +18,48 @@
 #include "element_container/TrafoContainer.hpp"
 #include "element_container/LineContainer.hpp"
 #include "element_container/HvdcLineContainer.hpp"
+#include "element_container/ResultStatus.hpp"
 #include "SubstationContainer.hpp"
 #include "help_fun_msg.hpp"
 
 using namespace ls2g;
 
 void bind_containers(py::module_& m) {
+    // where a solve left the elements an outer loop can act on (see ResultStatus.hpp): the
+    // values are those the get_res_*_status vectors hold
+    py::enum_<VoltageControlStatus>(m, "VoltageControlStatus", DocIterator::VoltageControlStatus.c_str(), py::arithmetic())
+        .value("NOT_REGULATING", VoltageControlStatus::NOT_REGULATING, "The solve held no voltage with it")
+        .value("REGULATING", VoltageControlStatus::REGULATING, "It held its (local or remote) voltage at the end of the solve")
+        .value("AT_MIN_Q", VoltageControlStatus::AT_MIN_Q, "Held at its lower reactive limit instead (ReactiveLimits outer loop)")
+        .value("AT_MAX_Q", VoltageControlStatus::AT_MAX_Q, "Held at its upper reactive limit instead (ReactiveLimits outer loop)")
+        .value("AT_TARGET_Q", VoltageControlStatus::AT_TARGET_Q, "Held at its target Q by the robust mode, not at a limit");
+    py::enum_<SlackStatus>(m, "SlackStatus", DocIterator::SlackStatus.c_str(), py::arithmetic())
+        .value("NO_SHARE", SlackStatus::NO_SHARE, "Took no share: cannot join, a weight of 0, disconnected, or left out")
+        .value("SHARING", SlackStatus::SHARING, "Took its share of the active imbalance")
+        .value("AT_LOWER_BOUND", SlackStatus::AT_LOWER_BOUND, "Parked at its lower bound by the DistributedSlack outer loop")
+        .value("AT_UPPER_BOUND", SlackStatus::AT_UPPER_BOUND, "Parked at its upper bound by the DistributedSlack outer loop");
+    py::enum_<StandbyStatus>(m, "StandbyStatus", DocIterator::StandbyStatus.c_str(), py::arithmetic())
+        .value("NO_STANDBY", StandbyStatus::NO_STANDBY, "No standby automaton")
+        .value("IDLE", StandbyStatus::IDLE, "In standby, not switched on")
+        .value("ON_AT_LOW_SETPOINT", StandbyStatus::ON_AT_LOW_SETPOINT, "Switched on below its low threshold, at standby_low_target_vm_pu")
+        .value("ON_AT_HIGH_SETPOINT", StandbyStatus::ON_AT_HIGH_SETPOINT, "Switched on above its high threshold, at standby_high_target_vm_pu");
+    py::enum_<HvdcDroopStatus>(m, "HvdcDroopStatus", DocIterator::HvdcDroopStatus.c_str(), py::arithmetic())
+        .value("SATURATED_2TO1", HvdcDroopStatus::SATURATED_2TO1, "The angle droop, saturated at pmax_2to1_mw (status_droop -1)")
+        .value("LINEAR", HvdcDroopStatus::LINEAR, "The angle droop, linear: AC emulation (status_droop 0)")
+        .value("SATURATED_1TO2", HvdcDroopStatus::SATURATED_1TO2, "The angle droop, saturated at pmax_1to2_mw (status_droop +1)")
+        .value("NO_DROOP", HvdcDroopStatus::NO_DROOP, "No angle droop in force (off, half-open or disconnected): the fixed set-point");
+
     auto gen_cls = py::class_<GeneratorContainer>(m, "GeneratorContainer", DocIterator::GeneratorContainer.c_str())
         .def("__len__", [](const GeneratorContainer & data) { return data.nb(); })
         .def("__getitem__", [](const GeneratorContainer & data, int k){return data[k]; } )
         .def("__iter__", [](const GeneratorContainer & data)  {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &GeneratorContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id", &GeneratorContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &GeneratorContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &GeneratorContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_min_q_mvar", &GeneratorContainer::get_res_min_q_mvar, DocIterator::get_res_min_q_mvar.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_max_q_mvar", &GeneratorContainer::get_res_max_q_mvar, DocIterator::get_res_max_q_mvar.c_str(), py::return_value_policy::reference_internal);
     add_pickle(gen_cls, "GeneratorContainer");
     add_binary_serialization(gen_cls);
 
@@ -68,6 +97,10 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &GenInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &GenInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &GenInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &GenInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_slack_status", &GenInfo::res_slack_status, DocIterator::res_slack_status.c_str())
+        .def_readonly("res_min_q_mvar", &GenInfo::res_min_q_mvar, DocIterator::gen_res_min_q_mvar.c_str())
+        .def_readonly("res_max_q_mvar", &GenInfo::res_max_q_mvar, DocIterator::gen_res_max_q_mvar.c_str())
         .def_readonly("voltage_level_id", &GenInfo::sub_id, DocIterator::gen_sub_id.c_str());
 
     auto svc_cls = py::class_<SvcContainer>(m, "SvcContainer", DocIterator::SvcContainer.c_str())
@@ -76,7 +109,11 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const SvcContainer & data)  {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &SvcContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id", &SvcContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &SvcContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_standby_status", &SvcContainer::get_res_standby_status, DocIterator::get_res_standby_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_min_q_mvar", &SvcContainer::get_res_min_q_mvar, DocIterator::get_res_min_q_mvar.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_max_q_mvar", &SvcContainer::get_res_max_q_mvar, DocIterator::get_res_max_q_mvar.c_str(), py::return_value_policy::reference_internal);
     add_pickle(svc_cls, "SvcContainer");
     add_binary_serialization(svc_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
@@ -112,6 +149,10 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &SvcInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &SvcInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &SvcInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &SvcInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_standby_status", &SvcInfo::res_standby_status, DocIterator::res_standby_status.c_str())
+        .def_readonly("res_min_q_mvar", &SvcInfo::res_min_q_mvar, DocIterator::svc_res_min_q_mvar.c_str())
+        .def_readonly("res_max_q_mvar", &SvcInfo::res_max_q_mvar, DocIterator::svc_res_max_q_mvar.c_str())
         .def_readonly("voltage_level_id", &SvcInfo::sub_id, DocIterator::svc_sub_id.c_str());
 
     auto sgen_cls = py::class_<SGenContainer>(m, "SGenContainer", DocIterator::SGenContainer.c_str())
@@ -178,7 +219,9 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const StorageContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &StorageContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id", &StorageContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &StorageContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &StorageContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(storage_cls, "StorageContainer");
     add_binary_serialization(storage_cls);
 
@@ -208,6 +251,8 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &StorageInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &StorageInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &StorageInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &StorageInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_slack_status", &StorageInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &StorageInfo::sub_id, DocIterator::storage_sub_id.c_str());
 
     auto shunt_cls = py::class_<ShuntContainer>(m, "ShuntContainer", DocIterator::ShuntContainer.c_str())
@@ -493,6 +538,7 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &ConverterStationInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &ConverterStationInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &ConverterStationInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &ConverterStationInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
         .def_readonly("voltage_level_id", &ConverterStationInfo::sub_id, DocIterator::sub_id.c_str());
 
     auto dcline_cls = py::class_<HvdcLineContainer>(m, "HvdcLineContainer", DocIterator::DCLineContainer.c_str())
@@ -502,7 +548,12 @@ void bind_containers(py::module_& m) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
         .def("get_bus_id_side_1", &HvdcLineContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::return_value_policy::reference_internal)
-        .def("get_bus_id_side_2", &HvdcLineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id_side_2", &HvdcLineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_status_droop", &HvdcLineContainer::get_res_status_droop, DocIterator::get_res_status_droop.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status_side_1", &HvdcLineContainer::get_res_voltage_control_status_side_1,
+             DocIterator::get_res_voltage_control_status_side_1.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status_side_2", &HvdcLineContainer::get_res_voltage_control_status_side_2,
+             DocIterator::get_res_voltage_control_status_side_2.c_str(), py::return_value_policy::reference_internal);
     add_pickle(dcline_cls, "HvdcLineContainer");
     add_binary_serialization(dcline_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
@@ -539,6 +590,7 @@ void bind_containers(py::module_& m) {
         .def_readonly("pmax_1to2_mw", &HvdcLineInfo::pmax_1to2_mw, DocIterator::pmax_1to2_mw.c_str())
         .def_readonly("pmax_2to1_mw", &HvdcLineInfo::pmax_2to1_mw, DocIterator::pmax_2to1_mw.c_str())
         .def_readonly("status_droop", &HvdcLineInfo::status_droop, DocIterator::status_droop.c_str())
+        .def_readonly("res_status_droop", &HvdcLineInfo::res_status_droop, DocIterator::res_status_droop.c_str())
         .def_readonly("ac_emulation_frozen", &HvdcLineInfo::ac_emulation_frozen,
                       "Whether an outer loop froze this angle-droop line at its active power limit "
                       "(LSGrid.set_hvdc_ac_emulation_frozen): never read by a powerflow, it opens the "

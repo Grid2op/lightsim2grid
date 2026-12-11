@@ -218,6 +218,40 @@ and modify.
 Elements modeled
 ------------------
 
+Where a solve left them
++++++++++++++++++++++++
+
+Besides their ``res_p_mw``, ``res_q_mvar`` and voltage, the elements a control can act on say
+where the last powerflow left that control, in their ``*Info`` and through vector getters on their
+container (``get_res_voltage_control_status``, ``get_res_slack_status``, ...):
+
+- generators, storage units, hvdc converter stations and SVCs: ``res_voltage_control_status``,
+  whether the solve held a voltage with them (and, after an outer loop froze them, at which
+  reactive limit);
+- generators and storage units: ``res_slack_status``, whether the solve gave them a share of the
+  active imbalance;
+- SVCs: ``res_standby_status``, for one carrying a standby automaton;
+- generators and SVCs: ``res_min_q_mvar`` / ``res_max_q_mvar``, the reactive limits the solve held
+  them to;
+- hvdc lines: ``res_status_droop``, the regime of the angle droop their flows are published in,
+  or ``NO_DROOP`` for a line whose angle droop is not in force (off, half-open, disconnected).
+
+They are results, read off the solve rather than off the input: a generator whose input regulates
+reads ``NOT_REGULATING`` when the solve held no voltage with it, as after a DC solve. The vectors
+hold the integer values of the enums below.
+
+.. autoclass:: lightsim2grid.elements.VoltageControlStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.SlackStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.StandbyStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.HvdcDroopStatus
+    :members:
+
 Substations
 +++++++++++++++++++++
 

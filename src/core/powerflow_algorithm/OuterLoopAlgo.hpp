@@ -189,9 +189,13 @@ public:
     static constexpr bool SUPPORTS_HVDC_DROOP = Inner::Algo::SUPPORTS_HVDC_DROOP;
     static constexpr bool SUPPORTS_REMOTE_VOLTAGE_CONTROL = Inner::Algo::SUPPORTS_REMOTE_VOLTAGE_CONTROL;
     static constexpr bool FILLS_BUS_MISMATCH = Inner::Algo::FILLS_BUS_MISMATCH;
+    // the Newton's own sharing (NROuterDist_*: by weight, NROuter_*: the reference bus);
+    // what the DistributedSlack loop moves on top is the loop's to report
+    static constexpr bool DISTRIBUTES_SLACK = Inner::Algo::DISTRIBUTES_SLACK;
     bool supports_hvdc_droop() const noexcept override { return SUPPORTS_HVDC_DROOP; }
     bool supports_remote_voltage_control() const noexcept override { return SUPPORTS_REMOTE_VOLTAGE_CONTROL; }
     bool fills_bus_mismatch() const noexcept override { return FILLS_BUS_MISMATCH; }
+    bool distributes_slack() const noexcept override { return DISTRIBUTES_SLACK; }
 
     EigenRefConstRealSpMat get_J() const override { return inner_.algo().get_J(); }
     IntVect get_theta_to_J_col_python() const override { return inner_.algo().get_theta_to_J_col_python(); }
