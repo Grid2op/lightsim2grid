@@ -624,6 +624,7 @@ converter stations) holds ``AT_MIN_Q``, ``AT_MAX_Q`` or ``AT_TARGET_Q``, ``gen_s
 
     held = {gen_id for gen_id, _ in res[3].gen_voltage_control_status}   # held at a limit
     parked = dict(res[3].gen_slack_status)                               # at a slack bound
+
 With `keep_jacobian`, each row keeps the Jacobian of its last Newton solve, every decision
 of the loops held: see :ref:`differentiable`.
 
