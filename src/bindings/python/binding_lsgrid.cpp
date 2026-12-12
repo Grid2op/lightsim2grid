@@ -304,37 +304,43 @@ void bind_gridmodel(py::module_& m) {
              "one whose regulated voltage would make an outer loop switch it back to PV.")
 .def("set_gen_can_participate_slack", &LSGrid::set_gen_can_participate_slack,
              py::arg("flags"), py::arg("weights"),
-             "Flag the generators an outer loop left out of the distributed slack ONLY because "
-             "they sat at an active limit in the reference solve (OpenLoadFlow caps a unit at "
-             "max_p when the mismatch it distributes is positive, at min_p when negative), with "
-             "the weight each would have as a participant, on the same scale as the slack "
-             "weights (ignored where not flagged; `GenInfo.can_participate_slack` / "
-             "`can_participate_slack_weight`). The slack participants carry the flag on their own "
-             "and keep it whatever `flags` says. While out of the slack, a flagged unit is not "
-             "read by the Newton solve, whose distributed slack has no bounds: only the bounded "
-             "redistribution pre-pass (`consider_only_main_component(True)`, the batch algorithms' "
-             "`redistribute_slack`) counts it, within its [min_p, max_p], so it only moves away "
-             "from the limit it sits at. It goes back into the slack, with this weight, when it "
-             "is reconnected or its set-point is moved off its limits (`change_p_gen`). "
+             "Kept while the slack handling moves to `set_gen_can_join_slack` / "
+             "`set_gen_slack_weight`: the flagged generators can join the slack, with the given "
+             "weights (finite, > 0; ignored where not flagged); a slack unit not flagged keeps "
+             "joining with its own weight; the others no longer join (their weight is kept). The "
+             "bounded redistribution pre-pass (`consider_only_main_component(True)`, the batch "
+             "algorithms' `redistribute_slack`) and the DistributedSlack outer loop count every unit "
+             "that can join, within its [min_p, max_p]; the Newton solve only the slack units. "
              "`init_from_pypowsybl(can_participate_slack=...)` fills it from what "
-             "`bake_outer_loops(..., return_details=True)` capped.")
+             "`bake_outer_loops(..., return_details=True)` capped, and holds those units at their "
+             "limit (`set_gen_slack_status`).")
         .def("set_storage_can_participate_slack", &LSGrid::set_storage_can_participate_slack,
              py::arg("flags"), py::arg("weights"),
              "The same as `set_gen_can_participate_slack`, for the storage units.")
-        .def("set_gen_can_participate_slack_overshoot", &LSGrid::set_gen_can_participate_slack_overshoot,
-             py::arg("overshoot_mw"),
-             "For the generators flagged with `set_gen_can_participate_slack`: how far BEYOND the "
-             "limit it sits at each one was in the reference solve, in MW (> 0 above its upper "
-             "limit, < 0 below its lower one, one value per generator, 0 by default; "
-             "`GenInfo.can_participate_slack_overshoot_mw`). OpenLoadFlow "
-             "shares the slack from the raw set-points, so a unit it capped at max_p had "
-             "raw + lambda * weight above max_p by that much, and an imbalance of the other sign "
-             "only moves it once the common shift of the distribution has used that up. Only the "
-             "bounded redistribution pre-pass reads it. `init_from_pypowsybl(can_participate_slack_overshoot=...)` "
-             "fills it when given what `bake_outer_loops(..., return_details=True)` computed.")
-        .def("set_storage_can_participate_slack_overshoot", &LSGrid::set_storage_can_participate_slack_overshoot,
-             py::arg("overshoot_mw"),
-             "The same as `set_gen_can_participate_slack_overshoot`, for the storage units.")
+        .def("set_gen_can_join_slack", &LSGrid::set_gen_can_join_slack, py::arg("gen_id"), py::arg("value"),
+             DocLSGrid::set_can_join_slack.c_str())
+        .def("set_gen_slack_weight", &LSGrid::set_gen_slack_weight, py::arg("gen_id"), py::arg("weight"),
+             DocLSGrid::set_slack_weight.c_str())
+        .def("set_gen_slack_status", &LSGrid::set_gen_slack_status, py::arg("gen_id"), py::arg("status"),
+             DocLSGrid::set_slack_status.c_str())
+        .def("set_storage_can_join_slack", &LSGrid::set_storage_can_join_slack, py::arg("storage_id"), py::arg("value"),
+             DocLSGrid::set_can_join_slack.c_str())
+        .def("set_storage_slack_weight", &LSGrid::set_storage_slack_weight, py::arg("storage_id"), py::arg("weight"),
+             DocLSGrid::set_slack_weight.c_str())
+        .def("set_storage_slack_status", &LSGrid::set_storage_slack_status, py::arg("storage_id"), py::arg("status"),
+             DocLSGrid::set_slack_status.c_str())
+        .def("set_load_can_join_slack", &LSGrid::set_load_can_join_slack, py::arg("load_id"), py::arg("value"),
+             DocLSGrid::set_can_join_slack.c_str())
+        .def("set_load_slack_weight", &LSGrid::set_load_slack_weight, py::arg("load_id"), py::arg("weight"),
+             DocLSGrid::set_slack_weight.c_str())
+        .def("set_load_slack_status", &LSGrid::set_load_slack_status, py::arg("load_id"), py::arg("status"),
+             DocLSGrid::set_slack_status.c_str())
+        .def("set_sgen_can_join_slack", &LSGrid::set_sgen_can_join_slack, py::arg("sgen_id"), py::arg("value"),
+             DocLSGrid::set_can_join_slack.c_str())
+        .def("set_sgen_slack_weight", &LSGrid::set_sgen_slack_weight, py::arg("sgen_id"), py::arg("weight"),
+             DocLSGrid::set_slack_weight.c_str())
+        .def("set_sgen_slack_status", &LSGrid::set_sgen_slack_status, py::arg("sgen_id"), py::arg("status"),
+             DocLSGrid::set_slack_status.c_str())
         .def("set_hvdc_ac_emulation_frozen", &LSGrid::set_hvdc_ac_emulation_frozen,
              py::arg("frozen"),
              "Flag the angle-droop (AC emulation) hvdc lines an outer loop froze at their active "

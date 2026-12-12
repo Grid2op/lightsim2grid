@@ -115,11 +115,12 @@ class GridDelta:
         needs one); with its status off and its busbar on, it stays connected or disconnected
         as it was, and gets the busbar.
 
-        A slack participant's weights follow its flag (``gen_slack_weight`` and
-        ``gen_can_participate_slack_weight`` follow ``gen_is_slack``, the same for a storage
-        unit): where the delta changes whether an element takes part in the slack, they are
-        kept or dropped with that change, whatever their own switch. A weight that changes
-        alone obeys its own switch.
+        A unit's slack weight follows its membership (``gen_slack_weight`` follows
+        ``gen_is_slack`` and ``gen_can_join_slack``, the same for a storage unit, a load and a
+        static generator, which have no ``is_slack``): where the delta changes whether a unit
+        is a member of the slack, the weight is kept if one of those is, dropped if none is,
+        whatever its own switch. A weight that changes alone, and ``slack_status``, obey their
+        own switch.
         """
         return GridDelta(self._cpp.filtered({str(nm): bool(val) for nm, val in switches.items()}))
 

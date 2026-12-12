@@ -33,6 +33,7 @@ void SGenContainer::init(const Eigen::Ref<const RealVect> & sgen_p,
     p_max_mw_ = sgen_pmax;
     q_min_mvar_ = sgen_qmin;
     q_max_mvar_ = sgen_qmax;
+    slack_.reset(static_cast<std::size_t>(size));
     reset_results();
 }
 
@@ -42,7 +43,8 @@ SGenContainer::StateRes SGenContainer::get_state() const
      std::vector<real_type> p_max(p_max_mw_.begin(), p_max_mw_.end());
      std::vector<real_type> q_min(q_min_mvar_.begin(), q_min_mvar_.end());
      std::vector<real_type> q_max(q_max_mvar_.begin(), q_max_mvar_.end());
-     SGenContainer::StateRes res(get_osc_pq_state(), p_min, p_max, q_min, q_max);
+     SGenContainer::StateRes res(get_osc_pq_state(), p_min, p_max, q_min, q_max,
+                                 slack_.can_join_flags(), slack_.weights(), slack_.statuses());
      return res;
 }
 
@@ -54,17 +56,24 @@ void SGenContainer::set_state(SGenContainer::StateRes & my_state )
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX>(my_state);
     std::vector<real_type> & q_min = std::get<StateResIdx::Q_MIN>(my_state);
     std::vector<real_type> & q_max = std::get<StateResIdx::Q_MAX>(my_state);
+    std::vector<bool> & can_join_slack = std::get<StateResIdx::CAN_JOIN_SLACK>(my_state);
+    std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
+    std::vector<int> & slack_status = std::get<StateResIdx::SLACK_STATUS>(my_state);
     const auto size = nb();
 
     GenericContainer::check_size(p_min, size, "p_min");
     GenericContainer::check_size(p_max, size, "p_max");
     GenericContainer::check_size(q_min, size, "q_min");
     GenericContainer::check_size(q_max, size, "q_max");
+    GenericContainer::check_size(can_join_slack, size, "can_join_slack");
+    GenericContainer::check_size(slack_weight, size, "slack_weight");
+    GenericContainer::check_size(slack_status, size, "slack_status");
 
     p_min_mw_ = RealVect::Map(p_min.data(), size);
     p_max_mw_ = RealVect::Map(p_max.data(), size);
     q_min_mvar_ = RealVect::Map(q_min.data(), size);
     q_max_mvar_ = RealVect::Map(q_max.data(), size);
+    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status);
     reset_results();
 }
 

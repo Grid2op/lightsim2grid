@@ -135,10 +135,11 @@ class LS2G_API GridDelta
          * one. With the status off and the busbar on, an element stays as it is, connected or
          * not, and gets the busbar (apply keeps the fields the delta does not hold).
          *
-         * A slack participant's weights (`slack_weight`, `can_participate_slack_weight`)
-         * follow its flag: where the delta changes whether an element takes part in the slack,
-         * they are kept or dropped with that change, whatever their own switch says. A weight
-         * that changes alone obeys its own.
+         * A unit's slack weight (`slack_weight`) follows its membership (`is_slack`,
+         * `can_join_slack`): where the delta changes whether a unit is a member of the slack,
+         * the weight is kept if one of those fields is, dropped if none is, whatever its own
+         * switch says. A weight that changes alone obeys its own switch, and so does
+         * `slack_status`.
          */
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
@@ -261,9 +262,10 @@ class LS2G_API GridDelta
         void _check_target(const LSGrid & grid, bool names_robust) const;
         // the names of the elements `res` still writes
         void _keep_names_of(GridDelta & res) const;
-        // filtered / select / drop: given which entries are kept (per section), the slack
-        // weights of an element made to follow its flag where the delta changes that flag
-        void _weights_follow_slack_flag(std::vector<std::vector<bool> > & kept) const;
+        // filtered / select / drop: given which entries are kept (per section), the fields a
+        // setter writes from a flag (a unit's slack weight from its membership) made to go
+        // with that flag where the delta changes it
+        void _followers_go_with_their_flags(std::vector<std::vector<bool> > & kept) const;
         // select (keep) or drop
         GridDelta _masked(const std::vector<std::string> & fields,
                           const std::map<std::string, std::vector<int> > & elements,

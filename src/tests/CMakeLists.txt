@@ -110,6 +110,7 @@ add_executable(lightsim2grid_unit_tests
     test_base_case_reuse.cpp
     test_grid_delta.cpp
     test_slack_redistribution.cpp
+    test_slack_participation.cpp
     test_outer_row_view.cpp
     test_outer_adjoint.cpp
     test_branch_pi_model.cpp

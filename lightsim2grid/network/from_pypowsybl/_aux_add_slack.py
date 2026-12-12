@@ -11,6 +11,7 @@ from collections import deque
 import numpy as np
 import pandas as pd
 
+from ...lightsim2grid_cpp import SlackStatus  # type: ignore
 from ._aux_handle_slack import handle_slack_iterable, handle_slack_one_el
 # OpenLoadFlow's hardcoded fallback droop, used for every generator whose
 # `activePowerControl` extension does not set its own droop, under the
@@ -265,6 +266,24 @@ def _can_participate_slack_weights(net, df_gen, df_batt, can_participate_slack, 
     return gen_weight, batt_weight
 
 
+def _held_bound(target_p, min_p, max_p, overshoot):
+    """The bound a unit the bake capped is held at (``True``: its upper one), all in generator
+    convention: the side of the overshoot when it is known (positive: OLF's raw share took it
+    above its upper limit), else the upper bound for a unit at its ``max_p``, the lower one
+    otherwise (a unit at its ``min_p``, or one stopped at 0 MW on its way down)."""
+    over = np.nan_to_num(np.asarray(overshoot, dtype=float))
+    at_max = np.asarray(target_p, dtype=float) >= np.asarray(max_p, dtype=float) - 1e-6
+    return np.where(over != 0., over > 0., at_max)
+
+
+def _hold_capped(set_status, weight, target_p, min_p, max_p, overshoot):
+    """Hold every unit of positive ``weight`` (one family, arrays aligned on it) at the bound
+    :func:`_held_bound` says, with ``set_status(el_id, status)``."""
+    high = _held_bound(target_p, min_p, max_p, overshoot)
+    for el_id in np.flatnonzero(np.asarray(weight) > 0.):
+        set_status(int(el_id), SlackStatus.AT_UPPER_BOUND if high[el_id] else SlackStatus.AT_LOWER_BOUND)
+
+
 def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                    df_batt=None, battery_active_power_control="auto", can_participate_slack=None,
                    can_participate_slack_overshoot=None):
@@ -284,9 +303,11 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
 
     ``can_participate_slack`` (ids of generators / batteries, see
     :func:`_can_participate_slack_weights`) flags the units the bake left out of the slack
-    only because they sat at an active limit: they get their OLF weight, normalised with
-    the participants', for the redistribution pre-pass only
-    (``LSGrid.set_gen_can_participate_slack``). Only with OpenLoadFlow's default
+    only because they sat at an active limit: they can join the slack, with their OLF weight
+    normalised with the participants' (``LSGrid.set_gen_can_participate_slack``), and are
+    held at the limit they sat at (``LSGrid.set_gen_slack_status``) -- on the side
+    ``can_participate_slack_overshoot`` gives (its sign: positive above the upper limit), or
+    the one their target sits at when it is not given. Only with OpenLoadFlow's default
     distributed slack: an explicit slack has no such scale to share."""
     if battery_active_power_control not in BATTERY_APC_SOURCES:
         raise RuntimeError(f"Unknown `battery_active_power_control` {battery_active_power_control!r}, "
@@ -344,19 +365,23 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
             if default_slack and can_participate_slack is not None and len(can_participate_slack):
                 gen_w, batt_w = _can_participate_slack_weights(net, df_gen, df_batt, can_participate_slack,
                                                                battery_active_power_control)
-                if (gen_w > 0.).any():
-                    model.set_gen_can_participate_slack(gen_w > 0., gen_w / total_weight)
-                if (batt_w > 0.).any():
-                    model.set_storage_can_participate_slack(batt_w > 0., batt_w / total_weight)
+                over = pd.Series(dtype=float)
                 if can_participate_slack_overshoot is not None and len(can_participate_slack_overshoot):
-                    # how far beyond its limit each flagged unit was (MW, signed), where it is flagged
+                    # how far beyond its limit each flagged unit was (MW, signed): only its sign,
+                    # the side it is held at, is read
                     over = pd.Series(can_participate_slack_overshoot, dtype=float)
                     over.index = over.index.astype(str)
-                    gen_o = np.where(gen_w > 0., over.reindex(df_gen.index).fillna(0.).to_numpy(), 0.)
-                    model.set_gen_can_participate_slack_overshoot(gen_o)
-                    if df_batt is not None and len(df_batt):
-                        batt_o = np.where(batt_w > 0., over.reindex(df_batt.index).fillna(0.).to_numpy(), 0.)
-                        model.set_storage_can_participate_slack_overshoot(batt_o)
+                if (gen_w > 0.).any():
+                    model.set_gen_can_participate_slack(gen_w > 0., gen_w / total_weight)
+                    _hold_capped(model.set_gen_slack_status, gen_w, df_gen["target_p"].to_numpy(float),
+                                 df_gen["min_p"].to_numpy(float), df_gen["max_p"].to_numpy(float),
+                                 over.reindex(df_gen.index).fillna(0.).to_numpy())
+                if (batt_w > 0.).any():
+                    model.set_storage_can_participate_slack(batt_w > 0., batt_w / total_weight)
+                    # IIDM's own (generator) convention, as the limits are
+                    _hold_capped(model.set_storage_slack_status, batt_w, df_batt["target_p"].to_numpy(float),
+                                 df_batt["min_p"].to_numpy(float), df_batt["max_p"].to_numpy(float),
+                                 over.reindex(df_batt.index).fillna(0.).to_numpy())
     elif slack_bus_id is not None:
         gen_bus = np.array([el.bus_id for el in model.get_generators()])
         gen_is_conn_slack = gen_bus == model._orig_to_ls[slack_bus_id]
@@ -379,8 +404,8 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
 
 
 def _aux_olf_slack_participation(model, net, df_gen, df_batt, params, battery_source="auto"):
-    """Flag every generator and battery OpenLoadFlow's distributed slack shares on as "can
-    participate in the slack", with its key (:func:`._olf_rules.participation_weight`), and
+    """Let every generator and battery OpenLoadFlow's distributed slack shares on join the
+    slack, with its key (:func:`._olf_rules.participation_weight`), and
     give each unit its ``activePowerControl`` target range as active power limits: what the
     ``DistributedSlack`` outer loop reads. Independent of the slack the Newton itself uses
     (a single one, for the ``NROuter_*`` algorithms). ``df_gen`` / ``df_batt`` are in the

@@ -539,7 +539,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the grid-level real settings, once the containers they are pushed to are restored
     {
         const std::vector<double> & settings = std::get<GRID_REAL_SETTINGS_ID>(my_state);
-        // empty: read from a file of binary format 22, written before they existed
+        // empty: a state written before they existed
         if (settings.size() > 1) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid real settings are inconsistent "
                                      "(expected the set-point change tolerance, or nothing).");
@@ -824,10 +824,8 @@ void LSGrid::set_setpoint_change_tol(real_type tol)
 }
 
 void LSGrid::read_binary_state(BinaryArchive & ar, LSGrid::StateRes & state) {
-    if (ar.file_format() == 22) {
-        archive_read_tuple_prefix<GRID_REAL_SETTINGS_ID>(ar, state);
-        return;
-    }
+    // the hook an older format would be read in (format 22 was, until format 24 changed the
+    // containers' layout): the current one only
     archive_read_value(ar, state);
 }
 
@@ -3680,6 +3678,70 @@ void LSGrid::remove_storage_slackbus(int storage_id){
     storages_.remove_slackbus(storage_id, algo_controler_);
 }
 
+namespace {
+// the id of a unit a slack setter is given: a valid one, or a clear error
+void check_slack_unit_id(int el_id, int nb_el, const char * fun_name, const char * family){
+    if(el_id >= 0 && el_id < nb_el) return;
+    std::ostringstream exc_;
+    exc_ << "LSGrid::" << fun_name << ": there are " << nb_el << " " << family << " on the grid, "
+         << el_id << " is not the id of one of them.";
+    throw std::out_of_range(exc_.str());
+}
+}  // namespace
+
+void LSGrid::set_gen_can_join_slack(int gen_id, bool value){
+    check_slack_unit_id(gen_id, generators_.nb(), "set_gen_can_join_slack", "generators");
+    generators_.set_can_join_slack(gen_id, value, algo_controler_);
+    _tell_dc_can_participate_changed();
+}
+void LSGrid::set_gen_slack_weight(int gen_id, real_type weight){
+    check_slack_unit_id(gen_id, generators_.nb(), "set_gen_slack_weight", "generators");
+    generators_.set_slack_weight(gen_id, weight, algo_controler_);
+    _tell_dc_can_participate_changed();
+}
+void LSGrid::set_gen_slack_status(int gen_id, SlackStatus status){
+    check_slack_unit_id(gen_id, generators_.nb(), "set_gen_slack_status", "generators");
+    generators_.set_slack_status(gen_id, status, algo_controler_);
+}
+void LSGrid::set_storage_can_join_slack(int storage_id, bool value){
+    check_slack_unit_id(storage_id, storages_.nb(), "set_storage_can_join_slack", "storage units");
+    storages_.set_can_join_slack(storage_id, value, algo_controler_);
+    _tell_dc_can_participate_changed();
+}
+void LSGrid::set_storage_slack_weight(int storage_id, real_type weight){
+    check_slack_unit_id(storage_id, storages_.nb(), "set_storage_slack_weight", "storage units");
+    storages_.set_slack_weight(storage_id, weight, algo_controler_);
+    _tell_dc_can_participate_changed();
+}
+void LSGrid::set_storage_slack_status(int storage_id, SlackStatus status){
+    check_slack_unit_id(storage_id, storages_.nb(), "set_storage_slack_status", "storage units");
+    storages_.set_slack_status(storage_id, status, algo_controler_);
+}
+void LSGrid::set_load_can_join_slack(int load_id, bool value){
+    check_slack_unit_id(load_id, loads_.nb(), "set_load_can_join_slack", "loads");
+    loads_.set_can_join_slack(load_id, value, algo_controler_);
+}
+void LSGrid::set_load_slack_weight(int load_id, real_type weight){
+    check_slack_unit_id(load_id, loads_.nb(), "set_load_slack_weight", "loads");
+    loads_.set_slack_weight(load_id, weight, algo_controler_);
+}
+void LSGrid::set_load_slack_status(int load_id, SlackStatus status){
+    check_slack_unit_id(load_id, loads_.nb(), "set_load_slack_status", "loads");
+    loads_.set_slack_status(load_id, status, algo_controler_);
+}
+void LSGrid::set_sgen_can_join_slack(int sgen_id, bool value){
+    check_slack_unit_id(sgen_id, sgens_.nb(), "set_sgen_can_join_slack", "static generators");
+    sgens_.set_can_join_slack(sgen_id, value, algo_controler_);
+}
+void LSGrid::set_sgen_slack_weight(int sgen_id, real_type weight){
+    check_slack_unit_id(sgen_id, sgens_.nb(), "set_sgen_slack_weight", "static generators");
+    sgens_.set_slack_weight(sgen_id, weight, algo_controler_);
+}
+void LSGrid::set_sgen_slack_status(int sgen_id, SlackStatus status){
+    check_slack_unit_id(sgen_id, sgens_.nb(), "set_sgen_slack_status", "static generators");
+    sgens_.set_slack_status(sgen_id, status, algo_controler_);
+}
+
 GlobalBusIdVect LSGrid::_slack_bus_id_me() const{
     // the generators' buses first, in the order they always came in, then the storage
     // units' that are not already there: a grid where no storage unit takes part keeps
@@ -3815,7 +3877,7 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     // A is walked first (1 -> 0 -> 1) and not if B is (1 -> 2 -> 1). Both are
     // correct; keep the order stable so the flags a given action raises are too.
     // A new topology-participating container goes at the end of this list.
-    // the units this action reconnects may go back into the slack (see _rejoin_slack_if_reconnected)
+    // the held units this action reconnects may be released (see _release_slack_if_reconnected)
     const std::vector<bool> gen_status_before = generators_.get_status();
     const std::vector<bool> storage_status_before = storages_.get_status();
     loads_.update_topo(has_changed, new_values, algo_controler_, substations_);
@@ -3825,18 +3887,18 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     // and same for trafo, obviously
     powerlines_.update_topo(has_changed, new_values, algo_controler_, substations_);
     trafos_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    _rejoin_slack_if_reconnected(gen_status_before, storage_status_before);
+    _release_slack_if_reconnected(gen_status_before, storage_status_before);
 }
 
-void LSGrid::_rejoin_slack_if_reconnected(const std::vector<bool> & gen_status_before,
-                                          const std::vector<bool> & storage_status_before){
+void LSGrid::_release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
+                                           const std::vector<bool> & storage_status_before){
     const std::vector<bool> & gen_status = generators_.get_status();
     for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
-        if(gen_status[gen_id] && !gen_status_before[gen_id]) generators_.rejoin_slackbus_if_able(gen_id, algo_controler_);
+        if(gen_status[gen_id] && !gen_status_before[gen_id]) generators_.release_slack_if_inside(gen_id, algo_controler_);
     }
     const std::vector<bool> & storage_status = storages_.get_status();
     for(int storage_id = 0; storage_id < storages_.nb(); ++storage_id){
-        if(storage_status[storage_id] && !storage_status_before[storage_id]) storages_.rejoin_slackbus_if_able(storage_id, algo_controler_);
+        if(storage_status[storage_id] && !storage_status_before[storage_id]) storages_.release_slack_if_inside(storage_id, algo_controler_);
     }
 }
 
@@ -3958,12 +4020,12 @@ std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
     std::get<0>(res) = res_bus_id;
 
     // and reset the slack bus. Losing the slack to an island moves the slack, not the units
-    // able to share it: they keep their "can participate" flag, so the redistribution below
-    // and a DistributedSlack loop still count them, and a stranded slack unit goes back into
-    // the slack once reconnected (see SlackParticipation::leave_all / rejoin_if_able)
+    // able to share it: they keep whether they can join and their weight, so the redistribution
+    // below and a DistributedSlack loop still count them (see SlackParticipation::untag_all).
+    // A stranded slack unit reconnected later can join, but is no slack unit any more.
     if(island_fallback){
-        generators_.leave_all_slackbus();
-        storages_.leave_all_slackbus();
+        generators_.untag_all_slackbus();
+        storages_.untag_all_slackbus();
     }else{
         generators_.remove_all_slackbus();
         storages_.remove_all_slackbus();
@@ -4035,13 +4097,9 @@ slack_redistribution::Report LSGrid::redistribute_active_power(real_type mismatc
 
     std::vector<real_type> new_inj;
     std::vector<char> saturated;
-    std::vector<real_type> overshoot_left;
     const slack_redistribution::Report report = slack_redistribution::distribute(
-        units, mismatch_mw, slack_redistribution::default_eps_mw, new_inj, saturated, &overshoot_left);
+        units, mismatch_mw, slack_redistribution::default_eps_mw, new_inj, saturated);
 
-    // the setpoints first, the slack second: a generator still flagged slack does not
-    // re-evaluate its PV status on a change of P (GeneratorContainer::_on_change_p), and
-    // leaving the slack triggers the re-evaluation the solver needs anyway
     for(std::size_t k = 0; k < units.size(); ++k){
         if(std::abs(new_inj[k] - units[k].injection_mw) <= BaseConstants::_tol_equal_float) continue;
         if(units[k].kind == UnitKind::GENERATOR){
@@ -4050,29 +4108,19 @@ slack_redistribution::Report LSGrid::redistribute_active_power(real_type mismatc
             storages_.change_p_nothrow(units[k].el_id, -new_inj[k], algo_controler_);
         }
     }
+    // a saturated unit is held at the bound it reached -- the upper one when the units had to
+    // inject more -- until it is moved off it (SlackParticipation::hold / release_if_inside):
+    // the set-points written above go straight to the containers, so they do not count as that
+    // move. A held slack unit takes no share in the next Newton; the batch algorithms, which
+    // cannot change a row's slack set, land on the same slack as this.
+    const bool high = mismatch_mw > 0.;
     for(std::size_t k = 0; k < units.size(); ++k){
-        // a unit only flagged "can participate in the slack" was never in it. A saturated
-        // one leaves it until it is moved off its limit (SlackParticipation::leave): the
-        // set-points written above go straight to the containers, so they do not count
-        // as that move -- the batch algorithms, which cannot change a row's slack set,
-        // land on the same slack as this.
-        if(!saturated[k] || !units[k].in_slack) continue;
+        if(!saturated[k]) continue;
         if(units[k].kind == UnitKind::GENERATOR){
-            generators_.leave_slackbus(units[k].el_id, algo_controler_);
+            generators_.hold_slack(units[k].el_id, high, algo_controler_);
         }else{
-            storages_.leave_slackbus(units[k].el_id, algo_controler_);
-        }
-    }
-    // a unit out of the slack after this (flagged only, or just saturated) keeps what this
-    // shift left of its overshoot -- never a new one: the next redistribution starts from
-    // there, so that for a unit the reference solve capped two in a row land where their sum
-    // shared at once would
-    for(std::size_t k = 0; k < units.size(); ++k){
-        if(units[k].in_slack && !saturated[k]) continue;
-        if(units[k].kind == UnitKind::GENERATOR){
-            generators_.set_can_participate_slack_overshoot_of(units[k].el_id, overshoot_left[k]);
-        }else{
-            storages_.set_can_participate_slack_overshoot_of(units[k].el_id, overshoot_left[k]);
+            // a storage unit's bounds are in generator convention, as `high` is
+            storages_.hold_slack(units[k].el_id, high, algo_controler_);
         }
     }
     return report;
@@ -4213,34 +4261,23 @@ std::vector<LimitViolation> LSGrid::cap_slack_at_active_limits(int max_iter, rea
         if(nb_left == 0) break;
 
         const CplxVect Vinit = get_V();
-        std::vector<bool> gen_flag(nb_gen), sto_flag(nb_sto);
-        RealVect gen_w(nb_gen), sto_w(nb_sto);
-        for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-            gen_flag[gen_id] = generators_.get_can_participate_slack(gen_id);
-            gen_w(gen_id) = generators_.get_can_participate_slack_weight(gen_id);
-        }
-        for(int sto_id = 0; sto_id < nb_sto; ++sto_id){
-            sto_flag[sto_id] = storages_.get_can_participate_slack(sto_id);
-            sto_w(sto_id) = storages_.get_can_participate_slack_weight(sto_id);
-        }
+        // each one at the limit it crossed, held there (out of the Newton's share, still able to
+        // join: the pre-pass moves it away from that limit, a set-point inside its range
+        // releases it, see SlackParticipation::hold)
         for(const LimitViolation & v : over){
             const int el_id = v.element_id;
+            const bool high = v.violation_type == LimitViolationType::HIGH_P;
             if(v.element_type == ViolationElementType::GENERATOR){
-                gen_flag[el_id] = true;
-                gen_w(el_id) = generators_.get_slack_weight(el_id);
-                remove_gen_slackbus(el_id);
                 change_p_gen(el_id, v.limit);
+                generators_.hold_slack(el_id, high, algo_controler_);
             }else{
                 // the record is in the generator convention, the container in the load one
-                sto_flag[el_id] = true;
-                sto_w(el_id) = storages_.get_slack_weight(el_id);
-                remove_storage_slackbus(el_id);
                 change_p_storage(el_id, -v.limit);
+                storages_.hold_slack(el_id, high, algo_controler_);
             }
             capped.push_back(v);
         }
-        if(nb_gen > 0) generators_.set_can_participate_slack(gen_flag, gen_w);
-        if(nb_sto > 0) storages_.set_can_participate_slack(sto_flag, sto_w);
+        _tell_dc_can_participate_changed();
 
         const CplxVect V = ac_pf(Vinit, max_iter, tol);
         if(V.size() == 0){
@@ -4407,7 +4444,8 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
     // They stay in the slack, so that reconnecting one puts it back where it was; their
     // buses, out of the grid, are no slack buses meanwhile (see _slack_bus_id_me). The
     // main component, the largest one, may then have no slack left: it is given one at the
-    // end, and the stranded units leave the slack, still able to rejoin it.
+    // end, and the stranded units are no slack units any more, still able to join (see
+    // _assign_slack_most_connected).
     bool slack_in_main = false;
     for(const auto & el : slack_buses_id) slack_in_main = slack_in_main || bus_in_main_cc[el.cast_int()];
     // a slack needs a unit: a main component holding none cannot be given one. Refused here,

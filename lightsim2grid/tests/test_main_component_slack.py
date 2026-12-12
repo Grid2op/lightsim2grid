@@ -27,6 +27,8 @@ import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
 
+from lightsim2grid.lightsim2grid_cpp import SlackStatus
+
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
     from lightsim2grid.gridmodel import init_from_pandapower
@@ -487,9 +489,10 @@ class TestMainComponentWithoutUnit(unittest.TestCase):
 class TestSlackRejoin(unittest.TestCase):
     """The slack a grid solves with must not drift away from the one it was given. A slack
     unit stranded by ``consider_only_main_component`` stays in the slack and takes its share
-    again once reconnected (what the grid2op backend does every step). A unit that can be in
-    the slack (``can_participate_slack``) but is out of it because it sat at one of its
-    active limits comes back when its set-point moves off that limit."""
+    again once reconnected (what the grid2op backend does every step). A unit held at one of
+    its active limits (``slack_status``) is released when its set-point moves strictly
+    inside its range: a slack unit is then back in the slack; a unit that can only join
+    stays out of it (moving a set-point never tags a unit)."""
     def setUp(self):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
@@ -560,22 +563,27 @@ class TestSlackRejoin(unittest.TestCase):
         self.assertEqual(self._gen(self.other).slack_weight, 1.)
         self._ac_pf()
 
-    def test_capped_unit_joins_when_moved_off_its_limit(self):
-        # what the bake does to a unit OLF capped at its max_p: out of the slack, flagged
+    def test_capped_unit_released_when_moved_off_its_limit(self):
+        # what the bake does to a unit OLF capped at its max_p: out of the slack, able to
+        # join it, held at that limit
         target = self._gen(self.other).target_p_mw
         self.model.remove_gen_slackbus(self.other)
         flags = np.zeros(self.n_gen, dtype=bool)
         flags[self.other] = True
         self.model.set_gen_can_participate_slack(flags, np.where(flags, 0.5, 0.))
+        self.model.set_gen_slack_status(self.other, SlackStatus.AT_UPPER_BOUND)
         max_p = np.full(self.n_gen, 1e4)
         max_p[self.other] = target
         self.model.set_gen_p_limits(np.full(self.n_gen, -1e4), max_p)
         self.assertTrue(self._gen(self.leaf_gen).can_participate_slack, "the slack units keep their flag")
         self.model.change_p_gen(self.other, target)
-        self.assertFalse(self._gen(self.other).is_slack)
+        self.assertEqual(self._gen(self.other).slack_status, SlackStatus.AT_UPPER_BOUND)
         self.model.change_p_gen(self.other, target - 5.)
-        self.assertTrue(self._gen(self.other).is_slack)
-        self.assertEqual(self._gen(self.other).slack_weight, 0.5)
+        gen = self._gen(self.other)
+        self.assertEqual(gen.slack_status, SlackStatus.NO_SHARE)
+        self.assertFalse(gen.is_slack)   # released, not tagged: it can join, as before
+        self.assertTrue(gen.can_join_slack)
+        self.assertEqual(gen.slack_weight, 0.5)
 
     def test_explicitly_removed_unit_stays_out(self):
         target = self._gen(self.other).target_p_mw

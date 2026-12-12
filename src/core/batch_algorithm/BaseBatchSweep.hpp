@@ -4141,8 +4141,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // The pre-pass's participants of row i with the weights the row gives some units
         // (ScenarioSweep set_gen_slack_weights / set_storage_slack_weights), as the grid
         // would list them holding those weights: a positive weight makes the unit a slack
-        // participant with it (add_gen_slackbus: in the slack, its "can participate" weight
-        // the same), 0 takes it out of both (remove_gen_slackbus). A unit only the row's
+        // unit with it (add_gen_slackbus: tagged, can join, that weight), 0 takes it out
+        // (remove_gen_slackbus). A unit only the row's
         // weight brings in is added where the grid would list it: connected, on its bus, on
         // a bus `keep_bus` keeps, not disconnected by the row (one the row's action places
         // with a positive weight is refused, see _check_slack_weight_rows).
@@ -4169,7 +4169,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(!(w >= BaseConstants::_tol_equal_float)) continue;
                     unit.weight = w;
                     unit.in_slack = true;
-                    unit.overshoot_mw = 0.;
                 }
                 kept.push_back(unit);
             }
@@ -4198,7 +4197,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     unit.min_p_mw = container.get_min_p(el_id);
                     unit.max_p_mw = container.get_max_p(el_id);
                     unit.in_slack = true;
-                    unit.overshoot_mw = 0.;
                     kept.push_back(unit);
                     added = true;
                 }
@@ -4871,7 +4869,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     // a share of the distributed slack: taken out, the row's weights are
                     // re-derived without it (_row_slack_weights); placed, it would take
                     // its share on another bus (refused, _topo_plan_refusal)
-                    if(abs(storages.get_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
+                    if(abs(storages.get_newton_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
                         _row_slack_storages_off_[row].push_back(st.el_id);
                     }
                     if(st.base_bus_me != BaseConstants::_deactivated_bus_id) sbus_policy_.topo_storages_off[row].push_back(st.el_id);
@@ -4972,7 +4970,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 if(g.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
                 const bool was_on = g.base_bus_me != BaseConstants::_deactivated_bus_id;
                 std::ostringstream exc_;
-                if(abs(generators.get_gen_slack_weight(g.el_id)) > BaseConstants::_tol_equal_float){
+                if(abs(generators.get_newton_slack_weight(g.el_id)) > BaseConstants::_tol_equal_float){
                     exc_ << algo_name() << "::set_topo_actions: the action of row " << row
                          << (was_on ? " moves" : " reactivates") << " generator " << g.el_id
                          << ", which takes part in the distributed slack. The slack set would change "
@@ -4997,7 +4995,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                          << " places storage unit " << st.el_id << ", which regulates voltage: not supported yet.";
                     return exc_.str();
                 }
-                if(abs(storages.get_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
+                if(abs(storages.get_newton_slack_weight(st.el_id)) > BaseConstants::_tol_equal_float){
                     const bool was_on = st.base_bus_me != BaseConstants::_deactivated_bus_id;
                     exc_ << algo_name() << "::set_topo_actions: the action of row " << row
                          << (was_on ? " moves" : " reactivates") << " storage unit " << st.el_id
@@ -5722,7 +5720,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_slack_gens_off_.assign(nb_steps, std::vector<int>());
             for(size_t step = 0; step < nb_steps; ++step){
                 for(int gen_id : gens_off[step]){
-                    if(abs(generators.get_gen_slack_weight(gen_id)) < BaseConstants::_tol_equal_float) continue;
+                    if(abs(generators.get_newton_slack_weight(gen_id)) < BaseConstants::_tol_equal_float) continue;
                     _row_slack_gens_off_[step].push_back(gen_id);
                 }
             }
@@ -6353,7 +6351,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(size_t row = 0; row < nb_steps; ++row){
                 for(int storage_id : _row_tripped(InjectionTrip::STORAGE, row)){
                     if(!storages.get_status()[static_cast<size_t>(storage_id)]) continue;
-                    if(abs(storages.get_slack_weight(storage_id)) > BaseConstants::_tol_equal_float){
+                    if(abs(storages.get_newton_slack_weight(storage_id)) > BaseConstants::_tol_equal_float){
                         _row_slack_storages_off_[row].push_back(storage_id);
                     }
                     if(!_algo.ac_solver_used() || !storages.is_local_voltage_controller(storage_id)) continue;
@@ -6900,7 +6898,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         const int bus_solver = id2s[units[k].bus].cast_int();
                         if(bus_solver >= 0) dp_row.push_back(std::make_pair(bus_solver, dp_mw / sn_mva));
                     }
-                    // a unit only flagged "can participate in the slack" was never in it
+                    // a unit that only can join (or a held one) was never in the Newton's share
                     if(saturated[k] && units[k].in_slack){
                         if(units[k].kind == UnitKind::GENERATOR) _row_sat_gens_[i].push_back(units[k].el_id);
                         else _row_sat_storages_[i].push_back(units[k].el_id);

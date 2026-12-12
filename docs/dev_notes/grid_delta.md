@@ -268,10 +268,10 @@ fields with the tolerance, "out" fields are neither: the diff ignores them.
 | kind | structure | delta |
 |---|---|---|
 | substation | id, name, max busbars, nominal voltage | -- |
-| load | id, name, substation, topology position | status, busbar, target p, target q |
-| generator | id, name, substation, topology position, capability curve | status, busbar, target p, target vm, voltage regulator on, regulated bus, min / max q, min / max p, is slack, slack weight, can be pv, can participate slack weight / overshoot, reactive range max, raw target q |
-| static generator | id, name, substation, topology position | status, busbar, target p, target q, min / max p, min / max q |
-| storage unit | id, name, substation, topology position | status, busbar, target p, target q, target vm, voltage regulator on, min / max p, min / max q, is slack, slack weight, can participate slack weight / overshoot |
+| load | id, name, substation, topology position | status, busbar, target p, target q, can join slack, slack weight, slack status |
+| generator | id, name, substation, topology position, capability curve | status, busbar, target p, target vm, voltage regulator on, regulated bus, min / max q, min / max p, is slack, can join slack, slack weight, slack status, can be pv, reactive range max, raw target q |
+| static generator | id, name, substation, topology position | status, busbar, target p, target q, min / max p, min / max q, can join slack, slack weight, slack status |
+| storage unit | id, name, substation, topology position | status, busbar, target p, target q, target vm, voltage regulator on, min / max p, min / max q, is slack, can join slack, slack weight, slack status |
 | shunt | id, name, substation, topology position, section table | status, busbar, target p, target q, section count, section regulation |
 | SVC | id, name, substation, topology position | status, busbar, regulation mode, target vm, target q, slope, b min / b max, b0, regulated bus, standby flags, thresholds and targets, can be pv |
 | line | id, name, substations, topology positions, r, x, h1, h2, admittances | global status, status of each end, busbar of each end, current limits |

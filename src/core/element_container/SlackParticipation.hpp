@@ -4,7 +4,7 @@
 // If a copy of the Mozilla Public License, version 2.0 was not distributed with this file,
 // you can obtain one at http://mozilla.org/MPL/2.0/.
 // SPDX-License-Identifier: MPL-2.0
-// This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
+// This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2op platform.
 
 #ifndef LS2G_SLACK_PARTICIPATION_H
 #define LS2G_SLACK_PARTICIPATION_H
@@ -26,8 +26,10 @@
 // feature test for code built against this header (eg gpusim2grid): the per-element
 // "can participate in the slack" weight (SlackParticipation::set_can_participate)
 #define LS2G_HAS_CAN_PARTICIPATE_SLACK 1
-// ... and how far beyond its limit each such element was (SlackParticipation::set_can_participate_overshoot)
-#define LS2G_HAS_CAN_PARTICIPATE_SLACK_OVERSHOOT 1
+// ... every unit that can take a share of the active imbalance carries `can_join_slack`, a
+// `slack_weight` and a `slack_status` (see SlackParticipation); the overshoot
+// (LS2G_HAS_CAN_PARTICIPATE_SLACK_OVERSHOOT) is gone
+#define LS2G_HAS_CAN_JOIN_SLACK 1
 
 namespace ls2g {
 
@@ -55,67 +57,206 @@ struct SlackWeightOverride
 };
 
 /**
- * Which elements of ONE container take part in the distributed slack, and with what
- * (un-normalised) weight.
+ * How the units of ONE container take part in balancing the active power: generators,
+ * storage units, loads and static generators each hold one
+ * (docs/dev_notes/slack_handling_refactor.md, "The model").
  *
- * Generators and storage units both carry one (OpenLoadFlow distributes the slack on
- * batteries exactly as on generators), and LSGrid adds the families up: the slack bus
- * set is the union of theirs, a bus' weight is the sum of every participant on it,
- * and the share a bus absorbed is split back onto its participants by raw weight
- * whatever their family. The rule for who participates -- connected, flagged, with a
- * non-zero weight, and not taken out by the caller -- lives here once, so that the
- * weights a solve used and the split of its result can never disagree, and neither
- * can two families.
+ * What the caller says of each unit, and nothing a solve changes:
+ *
+ *   - `can_join_slack`: this unit's `slack_weight` may be non-zero. Structural: written by the
+ *     caller only (a loader, the user). No solve, outer loop, redistribution or setter of
+ *     another quantity changes it.
+ *   - `slack_weight`: its raw weight, finite and >= 0, on the same scale for every family
+ *     (LSGrid adds them up per bus). Kept when `can_join_slack` is switched off, so that
+ *     switching it back loses nothing.
+ *   - `slack_status`: AT_LOWER_BOUND / AT_UPPER_BOUND for a unit HELD at that bound of its
+ *     active range -- one the bake found OpenLoadFlow capped there, or one the redistribution
+ *     pre-pass saturated (LSGrid::redistribute_active_power). A held unit takes no share in
+ *     the Newton (its weight counts as 0 there: a value, not a change of who can join); the
+ *     pre-pass still counts it, within its limits, so it can move away from that bound and
+ *     never across it. It is released when its target is moved strictly inside its active
+ *     range (`release_if_inside`, from LSGrid::change_p_gen and the reconnections). The other
+ *     two values (NO_SHARE, SHARING) both mean "not held", so that a solve's
+ *     `res_slack_status` can be fed back as it is.
+ *
+ * Transitional, until step 2b of the refactor gives the grid an `angle_ref_bus`: the SLACK TAG
+ * of a generator or storage unit (`add` / `remove`, LSGrid::add_gen_slackbus). Its bus is a
+ * slack bus -- the first one holds the angle reference, and NRSing_* fixes the phasor of every
+ * one -- and the Newton shares the imbalance on the tagged units only (`is_slack`). The units
+ * that can join without the tag take part in the redistribution pre-pass and in the
+ * DistributedSlack outer loop, not in the Newton's own share. Loads and static generators are
+ * never tagged: they join the Newton's share with step 2b.
  *
  * It holds data and rules only: the element status, bus and result vectors stay the
- * container's, and are passed in.
- *
- * TODO (see the CHANGELOG's [TODO]): participating in the distributed slack is a purely
- * ACTIVE statement -- this element takes a share of the power imbalance -- and says
- * nothing about voltage, unlike being the REFERENCE slack (theta known, |V| known, P and
- * Q unknown). Today only a voltage source can be given a share, which does not follow: a
- * load could take one. Separating the two roles is what would allow it.
+ * container's, and are passed in. The rule for who takes part lives here once, so that the
+ * weights a solve used and the split of its result can never disagree, and neither can two
+ * families.
  */
 class SlackParticipation
 {
     public:
         void reset(std::size_t nb_el){
-            slackbus_.assign(nb_el, false);
+            tag_.assign(nb_el, false);
+            can_join_.assign(nb_el, false);
             weight_.assign(nb_el, 0.);
-            can_participate_weight_.assign(nb_el, 0.);
-            can_participate_overshoot_mw_.assign(nb_el, 0.);
+            status_.assign(nb_el, static_cast<int>(SlackStatus::NO_SHARE));
+        }
+        [[nodiscard]] std::size_t nb() const {return can_join_.size();}
+
+        // ------------------------------------------------------------------------------
+        // what the caller says of each unit
+        // ------------------------------------------------------------------------------
+        [[nodiscard]] bool can_join(int el_id) const {return can_join_[el_id];}
+        [[nodiscard]] real_type weight(int el_id) const {return weight_[el_id];}
+        [[nodiscard]] SlackStatus status(int el_id) const {return static_cast<SlackStatus>(status_[el_id]);}
+        [[nodiscard]] bool is_held(int el_id) const {return holds(status(el_id));}
+        /// the weight the pre-pass and the DistributedSlack loop share by: its weight if it can
+        /// join, 0 otherwise (held or not: they move a held unit within its limits)
+        [[nodiscard]] real_type join_weight(int el_id) const {return can_join_[el_id] ? weight_[el_id] : 0.;}
+        [[nodiscard]] const std::vector<bool> & can_join_flags() const {return can_join_;}
+        [[nodiscard]] const std::vector<real_type> & weights() const {return weight_;}
+        [[nodiscard]] const std::vector<int> & statuses() const {return status_;}
+
+        /// does `status` hold a unit at a bound?
+        static bool holds(SlackStatus status){
+            return status == SlackStatus::AT_LOWER_BOUND || status == SlackStatus::AT_UPPER_BOUND;
         }
 
         /**
-         * "Can participate in the slack": every element that can be in the distributed
-         * slack, with the weight it has there (on the same scale as the slack weights, 0
-         * for an element that cannot). A slack participant carries it on its own (`add`
-         * sets it, `remove` clears it); what this call adds are the elements a caller
-         * knows an outer loop only left out of the slack because they sat at an active
-         * limit in the reference solve (OpenLoadFlow caps a unit at max_p when the
-         * mismatch it distributes is positive, at min_p when it is negative -- so that
-         * unit takes no share of a mismatch of that sign, and a full one of the other).
-         * The slack participants keep their flag, whatever `flags` says of them.
+         * Whether `el_id` can join. A change raises `tell_slack_participate_changed`: for a
+         * tagged unit it is a change of who shares in the Newton, and the DistributedSlack loop
+         * reserves the buses of every unit that can join.
+         */
+        void set_can_join(int el_id, bool value, DualAlgoControl & solver_control){
+            if(can_join_[el_id] == value) return;
+            can_join_[el_id] = value;
+            solver_control.tell_slack_participate_changed();
+            if(has_weight(el_id)) solver_control.tell_slack_weight_changed();
+        }
+        /// its raw weight, finite and >= 0 (a value: `tell_slack_weight_changed`)
+        void set_weight(int el_id, real_type weight, real_type change_tol,
+                        DualAlgoControl & solver_control, const char * fun_name){
+            check_weight(weight, fun_name);
+            if(!BaseConstants::setpoint_differs(weight_[el_id], weight, change_tol)) return;
+            weight_[el_id] = weight;
+            solver_control.tell_slack_weight_changed();
+        }
+        /**
+         * Hold `el_id` at a bound (AT_LOWER_BOUND / AT_UPPER_BOUND) or release it (NO_SHARE or
+         * SHARING). Holding or releasing a tagged unit changes the slack buses (a held one does
+         * not make its bus one, see `append_slack_buses`): `tell_slack_participate_changed`;
+         * any unit's weight in the Newton goes to 0 or back: `tell_slack_weight_changed`.
+         */
+        void set_status(int el_id, SlackStatus value, DualAlgoControl & solver_control, const char * fun_name){
+            check_status(value, fun_name);
+            const SlackStatus stored = holds(value) ? value : SlackStatus::NO_SHARE;
+            const bool was_held = is_held(el_id);
+            status_[el_id] = static_cast<int>(stored);
+            if(was_held == holds(stored)) return;
+            if(tag_[el_id] && can_join_[el_id]) solver_control.tell_slack_participate_changed();
+            solver_control.tell_slack_weight_changed();
+        }
+        /// hold a unit the redistribution saturated, at its upper bound (`high`) or its lower one
+        void hold(int el_id, bool high, DualAlgoControl & solver_control){
+            set_status(el_id, high ? SlackStatus::AT_UPPER_BOUND : SlackStatus::AT_LOWER_BOUND, solver_control,
+                       "SlackParticipation::hold");
+        }
+        /**
+         * Release a held unit whose target the caller moved strictly inside its active range:
+         * `connected` (the container's status, on a bus) and its injection (MW, generator
+         * convention) inside [min_p, max_p] (NaN: no limit on that side), by more than the
+         * pre-pass tolerance. A unit ON a bound stays held: that is where the pre-pass leaves a
+         * saturated one. Returns whether it was released.
+         */
+        bool release_if_inside(int el_id, bool connected, real_type injection_mw,
+                               real_type min_p_mw, real_type max_p_mw,
+                               DualAlgoControl & solver_control){
+            if(!is_held(el_id) || !connected) return false;
+            const real_type eps = slack_redistribution::default_eps_mw;
+            if(std::isfinite(max_p_mw) && injection_mw >= max_p_mw - eps) return false;
+            if(std::isfinite(min_p_mw) && injection_mw <= min_p_mw + eps) return false;
+            set_status(el_id, SlackStatus::NO_SHARE, solver_control, "SlackParticipation::release_if_inside");
+            return true;
+        }
+
+        // ------------------------------------------------------------------------------
+        // the slack tag (transitional, see the class comment)
+        // ------------------------------------------------------------------------------
+        [[nodiscard]] bool has_tag(int el_id) const {return tag_[el_id];}
+        [[nodiscard]] const std::vector<bool> & tags() const {return tag_;}
+        /// in the Newton's share: tagged, can join, not held (whether its weight is non-zero is
+        /// `has_weight`'s)
+        [[nodiscard]] bool is_slack(int el_id) const {return tag_[el_id] && can_join_[el_id] && !is_held(el_id);}
+        /// the tag alone, as a saved state or a GridDelta has it
+        void set_tag(int el_id, bool value, DualAlgoControl & solver_control){
+            if(tag_[el_id] == value) return;
+            tag_[el_id] = value;
+            solver_control.tell_slack_participate_changed();
+            if(has_weight(el_id)) solver_control.tell_slack_weight_changed();
+        }
+
+        /**
+         * LSGrid::add_gen_slackbus: tag `el_id`, let it join with the given (> 0) weight, and
+         * release it if it was held.
          *
-         * A flagged element out of the slack is not read by the Newton solve (its
-         * distributed slack has no bounds, so it would push such a unit past its limit).
-         * The bounded redistribution pre-pass (SlackRedistribution.hpp) counts it as a
-         * participant, within its [min_p, max_p] -- which lets it move away from the limit
-         * it sits at, never across it -- and it goes back into the slack as soon as it is
-         * connected with a set-point off its limits (`rejoin_if_able`). A flagged element
-         * that is also a slack participant takes part with its slack weight.
+         * Why `tell_slack_participate_changed()`: the pv/pq split hands the slack buses apart
+         * (VoltageControlPlan::build_pv_pq), so a bus becoming one or ceasing to be moves the
+         * split. Measured, not assumed: see the `[pv_pq]` cases in test_cache_reuse.cpp.
+         */
+        void add(int el_id, real_type weight, real_type change_tol, DualAlgoControl & solver_control, const char * fun_name){
+            if(!(weight > 0.) || !std::isfinite(weight)){
+                std::ostringstream exc_;
+                exc_ << fun_name << " Cannot assign a non positive (<=0) or non finite weight to the slack bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            if(!is_slack(el_id)){ solver_control.tell_slack_participate_changed(); }
+            tag_[el_id] = true;
+            can_join_[el_id] = true;
+            status_[el_id] = static_cast<int>(SlackStatus::NO_SHARE);
+            if(BaseConstants::setpoint_differs(weight_[el_id], weight, change_tol)){
+                solver_control.tell_slack_weight_changed();
+                weight_[el_id] = weight;
+            }
+        }
+        /// LSGrid::remove_gen_slackbus: untag `el_id`, it can no longer join, its weight is 0
+        void remove(int el_id, DualAlgoControl & solver_control){
+            if(tag_[el_id] || can_join_[el_id]){ solver_control.tell_slack_participate_changed(); }
+            if(std::abs(weight_[el_id]) > BaseConstants::_tol_equal_float){ solver_control.tell_slack_weight_changed(); }
+            tag_[el_id] = false;
+            can_join_[el_id] = false;
+            weight_[el_id] = 0.;
+            status_[el_id] = static_cast<int>(SlackStatus::NO_SHARE);
+        }
+        void remove_all(){
+            DualAlgoControl unused_solver_control;
+            for(int el_id = 0; el_id < static_cast<int>(nb()); ++el_id) remove(el_id, unused_solver_control);
+        }
+        /// untag every unit, each keeping whether it can join and its weight: the slack buses
+        /// move elsewhere, the units able to share stay so (LSGrid::consider_only_main_component
+        /// when every slack bus is stranded)
+        void untag_all(){
+            DualAlgoControl unused_solver_control;
+            for(int el_id = 0; el_id < static_cast<int>(nb()); ++el_id) set_tag(el_id, false, unused_solver_control);
+        }
+
+        /**
+         * LSGrid::set_gen_can_participate_slack, the API step 4 of the refactor removes: the
+         * flagged units can join with the given (finite, > 0) weights; the tagged units not
+         * flagged keep joining with their own weight; the others no longer join (their weight
+         * is kept). A tagged unit's weight is the Newton's, so a change of it raises
+         * `tell_slack_weight_changed`.
          */
         void set_can_participate(const std::vector<bool> & flags,
                                  const Eigen::Ref<const RealVect> & weights,
+                                 DualAlgoControl & solver_control,
                                  const char * fun_name){
-            const std::size_t nb_el = slackbus_.size();
+            const std::size_t nb_el = nb();
             if(flags.size() != nb_el || static_cast<std::size_t>(weights.size()) != nb_el){
                 std::ostringstream exc_;
                 exc_ << fun_name << ": expected " << nb_el << " flags and weights, got "
                      << flags.size() << " and " << weights.size() << ".";
                 throw std::runtime_error(exc_.str());
             }
-            std::vector<real_type> res(nb_el, 0.);
             for(std::size_t el_id = 0; el_id < nb_el; ++el_id){
                 if(!flags[el_id]) continue;
                 const real_type w = weights(static_cast<Eigen::Index>(el_id));
@@ -125,200 +266,63 @@ class SlackParticipation
                          << " is flagged but its weight is not a finite, positive number (got " << w << ").";
                     throw std::runtime_error(exc_.str());
                 }
-                res[el_id] = w;
             }
             for(std::size_t el_id = 0; el_id < nb_el; ++el_id){
-                if(!flags[el_id] && slackbus_[el_id]) res[el_id] = weight_[el_id];
-            }
-            // nothing a powerflow reads: no AlgoControl flag to raise
-            can_participate_weight_ = res;
-        }
-        [[nodiscard]] bool can_participate(int el_id) const {
-            return can_participate_weight_[el_id] > 0.;
-        }
-        [[nodiscard]] real_type can_participate_weight(int el_id) const {return can_participate_weight_[el_id];}
-        [[nodiscard]] const std::vector<real_type> & can_participate_weights() const {return can_participate_weight_;}
-        /// restore a serialized state (sizes are checked by the caller). A slack participant
-        /// of a state saved before it carried its own flag gets it.
-        void set_can_participate_weights(const std::vector<real_type> & weights){
-            can_participate_weight_ = weights;
-            for(std::size_t el_id = 0; el_id < slackbus_.size(); ++el_id){
-                if(slackbus_[el_id] && !(can_participate_weight_[el_id] > 0.)) can_participate_weight_[el_id] = weight_[el_id];
-            }
-        }
-
-        /**
-         * How far BEYOND the limit it sits at an element flagged "can participate in the
-         * slack" was in the reference solve, in MW (0 by default): OpenLoadFlow shares
-         * the slack from the raw set-points, `p = clamp(raw + lambda * weight)`, so a unit it
-         * capped at max_p had `raw + lambda * weight` above max_p by that much (> 0), one
-         * capped at min_p below it (< 0). The sign is what tells, for a unit sitting at 0 MW,
-         * the side of 0 it was capped from. A later imbalance of the other sign only moves it once
-         * the common shift of the distribution has used that up -- before, OpenLoadFlow
-         * still caps it. 0 means it leaves its limit at once (an element whose reference
-         * solve sat exactly at it).
-         *
-         * Only the bounded redistribution pre-pass (SlackRedistribution.hpp) reads it, and
-         * only for an element flagged "can participate" (see set_can_participate).
-         */
-        void set_can_participate_overshoot(const Eigen::Ref<const RealVect> & overshoot_mw,
-                                           const char * fun_name){
-            const std::size_t nb_el = slackbus_.size();
-            if(static_cast<std::size_t>(overshoot_mw.size()) != nb_el){
-                std::ostringstream exc_;
-                exc_ << fun_name << ": expected " << nb_el << " values, got " << overshoot_mw.size() << ".";
-                throw std::runtime_error(exc_.str());
-            }
-            std::vector<real_type> res(nb_el, 0.);
-            for(std::size_t el_id = 0; el_id < nb_el; ++el_id){
-                const real_type o = overshoot_mw(static_cast<Eigen::Index>(el_id));
-                if(!std::isfinite(o)){
-                    std::ostringstream exc_;
-                    exc_ << fun_name << ": the element with id " << el_id
-                         << " has an overshoot that is not a finite number (got " << o << ").";
-                    throw std::runtime_error(exc_.str());
+                const int id = static_cast<int>(el_id);
+                if(flags[el_id]){
+                    const real_type w = weights(static_cast<Eigen::Index>(el_id));
+                    if(tag_[el_id] && BaseConstants::setpoint_differs(weight_[el_id], w, BaseConstants::_tol_equal_float)){
+                        solver_control.tell_slack_weight_changed();
+                    }
+                    weight_[el_id] = w;
+                    set_can_join(id, true, solver_control);
+                }else{
+                    set_can_join(id, tag_[el_id], solver_control);
                 }
-                res[el_id] = o;
             }
-            // nothing a powerflow reads: no AlgoControl flag to raise
-            can_participate_overshoot_mw_ = res;
-        }
-        [[nodiscard]] real_type can_participate_overshoot(int el_id) const {return can_participate_overshoot_mw_[el_id];}
-        [[nodiscard]] const std::vector<real_type> & can_participate_overshoots() const {return can_participate_overshoot_mw_;}
-        /// restore a serialized state (sizes are checked by the caller)
-        void set_can_participate_overshoots(const std::vector<real_type> & overshoot_mw){
-            can_participate_overshoot_mw_ = overshoot_mw;
-        }
-        /// what is left of `el_id`'s overshoot once a redistribution moved it (see
-        /// LSGrid::redistribute_active_power and slack_redistribution::distribute)
-        void set_can_participate_overshoot_of(int el_id, real_type overshoot_mw){
-            can_participate_overshoot_mw_[el_id] = overshoot_mw;
         }
 
-        [[nodiscard]] bool is_slack(int el_id) const {return slackbus_[el_id];}
-        [[nodiscard]] real_type weight(int el_id) const {return weight_[el_id];}
-        /// a non-zero weight: an element carrying one is not "pseudo off" (see GeneratorContainer)
+        /// restore a serialized state (sizes are checked by the caller)
+        void set(const std::vector<bool> & tags,
+                 const std::vector<bool> & can_join,
+                 const std::vector<real_type> & weights,
+                 const std::vector<int> & statuses){
+            tag_ = tags;
+            can_join_ = can_join;
+            weight_ = weights;
+            status_ = statuses;
+        }
+
+        // ------------------------------------------------------------------------------
+        // who takes part, and the sums a solve and its results read
+        // ------------------------------------------------------------------------------
+        /// a non-zero weight
         [[nodiscard]] bool has_weight(int el_id) const {
             return std::abs(weight_[el_id]) >= BaseConstants::_tol_equal_float;
         }
-        [[nodiscard]] const std::vector<bool> & flags() const {return slackbus_;}
-        [[nodiscard]] const std::vector<real_type> & weights() const {return weight_;}
 
-        /// restore a serialized state (sizes are checked by the caller)
-        void set(const std::vector<bool> & flags, const std::vector<real_type> & weights){
-            slackbus_ = flags;
-            weight_ = weights;
-        }
-
-        /**
-         * Make `el_id` a participant with the given (> 0) weight, or update its weight.
-         *
-         * Why `tell_slack_participate_changed()` and nothing about voltage: taking the
-         * slack role is an ACTIVE-power role, but the pv/pq split reads the slack set
-         * directly -- `fillpv` skips a bus that is in `slack_bus_id_solver` ("slack bus
-         * is not PV"), and the PQ loop right after it skips it too -- so a bus joining
-         * or leaving the slack set moves the split, whatever it does to voltage. That
-         * flag is what says so, and it is measured, not assumed: see the `[pv_pq]` cases
-         * in test_cache_reuse.cpp, which reach a state where it is the only term raised
-         * and fail if it is dropped.
-         *
-         * The voltage side needs no flag of its own for the same reason. It is real but
-         * secondary -- `GeneratorContainer::is_pseudo_off()` answers false for a slack
-         * generator whatever its active power, so a zero-P slack generator IS a voltage
-         * controller where an ordinary one would not be -- and the voltage-control plan
-         * is built around the split this same flag rebuilds. See
-         * AlgoControl::need_recompute_voltage_control.
-         */
-        void add(int el_id, real_type weight, real_type change_tol, DualAlgoControl & solver_control, const char * fun_name){
-            if(weight <= 0.){
-                std::ostringstream exc_;
-                exc_ << fun_name << " Cannot assign a negative (<=0) weight to the slack bus.";
-                throw std::runtime_error(exc_.str());
-            }
-            if(!slackbus_[el_id]){ solver_control.tell_slack_participate_changed(); }
-            slackbus_[el_id] = true;
-            if(BaseConstants::setpoint_differs(weight_[el_id], weight, change_tol)){
-                solver_control.tell_slack_weight_changed();
-                weight_[el_id] = weight;
-            }
-            // it can be in the slack: it can come back to it (see leave / rejoin_if_able)
-            can_participate_weight_[el_id] = weight;
-            // in the slack it is no longer capped: whatever overshoot it had is gone
-            can_participate_overshoot_mw_[el_id] = 0.;
-        }
-        /// take `el_id` out of the slack for good: it can no longer participate either
-        void remove(int el_id, DualAlgoControl & solver_control){
-            _take_out(el_id, solver_control);
-            can_participate_weight_[el_id] = 0.;
-            can_participate_overshoot_mw_[el_id] = 0.;
-        }
-        /**
-         * Take `el_id` out of the slack while it sits at the active limit it saturated
-         * at (LSGrid::redistribute_active_power), keeping it flagged "can participate"
-         * with its weight -- what a unit the bake capped there looks like -- so that
-         * `rejoin_if_able` puts it back once it is moved off that limit. (A unit that is
-         * merely disconnected does not leave the slack: see `append_slack_buses`.)
-         */
-        void leave(int el_id, DualAlgoControl & solver_control){
-            if(slackbus_[el_id] && weight_[el_id] > 0.) can_participate_weight_[el_id] = weight_[el_id];
-            _take_out(el_id, solver_control);
-        }
-        /**
-         * Put back into the slack an element that can participate in it and is out of it
-         * only because it sat at an active limit (saturated by the pre-pass, or capped by
-         * the bake): `connected` (the container's status, on a bus) and its injection (MW,
-         * generator convention) strictly inside its [min_p, max_p] (NaN: no limit on that
-         * side). A unit ON a limit, up to the pre-pass tolerance, stays out: that is where
-         * the pre-pass leaves a saturated one. Returns whether it rejoined.
-         */
-        bool rejoin_if_able(int el_id, bool connected, real_type injection_mw,
-                            real_type min_p_mw, real_type max_p_mw,
-                            DualAlgoControl & solver_control, const char * fun_name){
-            if(slackbus_[el_id] || !connected) return false;
-            const real_type w = can_participate_weight_[el_id];
-            if(!(w > 0.)) return false;
-            const real_type eps = slack_redistribution::default_eps_mw;
-            if(std::isfinite(max_p_mw) && injection_mw >= max_p_mw - eps) return false;
-            if(std::isfinite(min_p_mw) && injection_mw <= min_p_mw + eps) return false;
-            // an outer loop's decision, not a setter: the grid's set-point tolerance is not concerned
-            add(el_id, w, BaseConstants::_tol_equal_float, solver_control, fun_name);
-            return true;
-        }
-        void remove_all(){
-            DualAlgoControl unused_solver_control;
-            const int nb_el = static_cast<int>(slackbus_.size());
-            for(int el_id = 0; el_id < nb_el; ++el_id) remove(el_id, unused_solver_control);
-        }
-        /// take every element out of the slack, each keeping what it can participate with
-        /// (see `leave`): the slack moves elsewhere, the units able to share it stay so
-        void leave_all(){
-            DualAlgoControl unused_solver_control;
-            const int nb_el = static_cast<int>(slackbus_.size());
-            for(int el_id = 0; el_id < nb_el; ++el_id) leave(el_id, unused_solver_control);
-        }
-
-        /// does `el_id` take a share of the slack right now (`status` is the container's)?
+        /// does `el_id` take a share in the Newton right now (`status` is the container's)?
         [[nodiscard]] bool participates(int el_id, const std::vector<bool> & status) const {
-            return status[el_id] && slackbus_[el_id] && has_weight(el_id);
+            return status[el_id] && is_slack(el_id) && has_weight(el_id);
         }
 
-        /// with `can_participate`, the "can participate in the slack" units and weights
-        /// (set_can_participate) stand for the slack's own ones: see accumulate_raw / split.
-        /// `over` (nullable, ignored with `can_participate`): the weights a caller's state
-        /// gives some elements instead of theirs (see SlackWeightOverride)
-        [[nodiscard]] bool participates(int el_id, const std::vector<bool> & status, bool can_participate,
+        /// with `can_join_path`, every unit that can join, held or not, stands for the Newton's
+        /// share (the DC on the units that can join, see LSGrid::set_dc_distribute_slack_on_can_participate):
+        /// see accumulate_raw / split. `over` (nullable, ignored with `can_join_path`): the
+        /// weights a caller's state gives some elements instead of theirs (see SlackWeightOverride)
+        [[nodiscard]] bool participates(int el_id, const std::vector<bool> & status, bool can_join_path,
                                         const SlackWeightOverride * over = nullptr) const {
-            if(!can_participate){
+            if(!can_join_path){
                 if(over != nullptr && over->has(el_id)){
                     return status[el_id] && over->of(el_id) >= BaseConstants::_tol_equal_float;
                 }
                 return participates(el_id, status);
             }
-            return status[el_id] && can_participate_weight_[el_id] > 0.;
+            return status[el_id] && join_weight(el_id) > 0.;
         }
-        [[nodiscard]] real_type weight(int el_id, bool can_participate,
+        [[nodiscard]] real_type weight(int el_id, bool can_join_path,
                                        const SlackWeightOverride * over = nullptr) const {
-            if(can_participate) return can_participate_weight_[el_id];
+            if(can_join_path) return join_weight(el_id);
             if(over != nullptr && over->has(el_id)) return over->of(el_id);
             return weight_[el_id];
         }
@@ -336,20 +340,20 @@ class SlackParticipation
                             const SolverBusIdVect & id_grid_to_solver,
                             const std::vector<bool> * off,
                             const char * element_name,
-                            bool can_participate = false,
+                            bool can_join_path = false,
                             const SlackWeightOverride * over = nullptr) const
         {
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!participates(el_id, status, can_participate, over)) continue;
+                if(!participates(el_id, status, can_join_path, over)) continue;
                 if(off != nullptr && (*off)[el_id]) continue;
                 const int bus_me = bus_id(el_id).cast_int();
                 const int bus_solver = bus_me == BaseConstants::_deactivated_bus_id ?
                                        BaseConstants::_deactivated_bus_id :
                                        id_grid_to_solver[bus_me].cast_int();
-                // a unit only flagged "can participate" may sit outside the solved grid: it
-                // simply takes no share there
-                if(can_participate && bus_solver == BaseConstants::_deactivated_bus_id) continue;
+                // a unit that can join without being tagged may sit outside the solved grid:
+                // it simply takes no share there
+                if(can_join_path && bus_solver == BaseConstants::_deactivated_bus_id) continue;
                 if(bus_solver == BaseConstants::_deactivated_bus_id){
                     // TODO DEBUG MODE: only check in debug mode
                     std::ostringstream exc_;
@@ -357,18 +361,19 @@ class SlackParticipation
                          << " is connected to a disconnected bus while being connected to the grid.";
                     throw std::runtime_error(exc_.str());
                 }
-                res.coeffRef(bus_solver) += weight(el_id, can_participate, over);
+                res.coeffRef(bus_solver) += weight(el_id, can_join_path, over);
             }
         }
 
-        /// append the grid buses of the flagged elements (connected or not) that are not in
-        /// `buses` yet. A disconnected participant stays flagged and takes no share until it
-        /// is reconnected (see `participates`); its bus stays a slack bus as long as it is in
-        /// the grid (LSGrid::_slack_bus_id_me drops the ones that are not).
+        /// append the grid buses of the slack units (`is_slack`, connected or not) that are not in
+        /// `buses` yet. A disconnected one takes no share until it is reconnected (see
+        /// `participates`); its bus stays a slack bus as long as it is in the grid
+        /// (LSGrid::_slack_bus_id_me drops the ones that are not). A held unit does not make its
+        /// bus a slack bus: it is out of the Newton's share until released.
         void append_slack_buses(std::vector<int> & buses, const GlobalBusIdVect & bus_id) const {
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!slackbus_[el_id]) continue;
+                if(!is_slack(el_id)) continue;
                 const int bus_me = bus_id(el_id).cast_int();
                 if(bus_me == BaseConstants::_deactivated_bus_id) continue;
                 bool already_there = false;
@@ -393,7 +398,7 @@ class SlackParticipation
                    const GlobalBusIdVect & bus_id,
                    const SolverBusIdVect & id_grid_to_solver,
                    const char * fun_name,
-                   bool can_participate = false,
+                   bool can_join_path = false,
                    const SlackWeightOverride * over = nullptr) const
         {
             if(bus_raw_total.size() != node_mismatch.size()){
@@ -403,87 +408,102 @@ class SlackParticipation
                      << "(the slack weights of this solve were never computed).";
                 throw std::runtime_error(exc_.str());
             }
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!participates(el_id, status, can_participate, over)) continue;
+                if(!participates(el_id, status, can_join_path, over)) continue;
                 const int bus_me = bus_id(el_id).cast_int();
-                if(can_participate && bus_me == BaseConstants::_deactivated_bus_id) continue;
+                if(can_join_path && bus_me == BaseConstants::_deactivated_bus_id) continue;
                 const int bus_solver = id_grid_to_solver[bus_me].cast_int();
-                if(can_participate && bus_solver == BaseConstants::_deactivated_bus_id) continue;
+                if(can_join_path && bus_solver == BaseConstants::_deactivated_bus_id) continue;
                 // TODO DEBUG MODE: check bus_solver >= 0 and bus_raw_total[bus_solver] > 0
-                res_p(el_id) += sign * node_mismatch(bus_solver) * weight(el_id, can_participate, over) / bus_raw_total(bus_solver);
+                res_p(el_id) += sign * node_mismatch(bus_solver) * weight(el_id, can_join_path, over) / bus_raw_total(bus_solver);
             }
         }
 
         /**
          * The SlackStatus of every element after a solve, in `res` (one int per element):
-         * SHARING for a participant (the rule `split` reads, `can_participate` included) whose
-         * solver bus took part in the sharing (`sharing_bus`, one entry per solver bus),
-         * NO_SHARE for every other element. The bounds DistributedSlack parks units at are
-         * the outer loops' to report, not this rule's.
+         * SHARING for a participant (the rule `split` reads, `can_join_path` included) whose
+         * solver bus took part in the sharing (`sharing_bus`, one entry per solver bus); the
+         * bound it is held at for a connected held unit of the solved grid that took no share;
+         * NO_SHARE for every other element. The bounds DistributedSlack parks units at are the
+         * outer loops' to report, not this rule's.
          */
         void fill_status(IntVect & res,
                          const std::vector<bool> & status,
                          const GlobalBusIdVect & bus_id,
                          const SolverBusIdVect & id_grid_to_solver,
                          const std::vector<bool> & sharing_bus,
-                         bool can_participate) const
+                         bool can_join_path) const
         {
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             if(res.size() != nb_el) res.resize(nb_el);
             res.setConstant(static_cast<int>(SlackStatus::NO_SHARE));
             const int nb_bus_solver = static_cast<int>(sharing_bus.size());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!participates(el_id, status, can_participate)) continue;
+                if(!status[el_id]) continue;
                 const int bus_me = bus_id(el_id).cast_int();
                 if(bus_me < 0 || bus_me >= static_cast<int>(id_grid_to_solver.size())) continue;
                 const int bus_solver = id_grid_to_solver[bus_me].cast_int();
                 if(bus_solver < 0 || bus_solver >= nb_bus_solver) continue;  // out of the solved grid
-                if(sharing_bus[static_cast<std::size_t>(bus_solver)]) res(el_id) = static_cast<int>(SlackStatus::SHARING);
+                if(participates(el_id, status, can_join_path) && sharing_bus[static_cast<std::size_t>(bus_solver)]){
+                    res(el_id) = static_cast<int>(SlackStatus::SHARING);
+                }else if(is_held(el_id)){
+                    res(el_id) = status_[el_id];
+                }
             }
         }
 
-        /// a flagged element must carry a finite, strictly positive weight
+        /// every weight finite and >= 0, a tagged unit that can join with a positive one
         void check_weights(const char * element_name) const {
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!slackbus_[el_id]) continue;
                 const real_type w = weight_[el_id];
-                if((!std::isfinite(w)) || (w <= BaseConstants::_tol_equal_float)){
+                if(!std::isfinite(w) || w < 0.){
                     std::ostringstream exc_;
                     exc_ << "LSGrid::check_grid: " << element_name << " id " << el_id
-                         << " is flagged as a slack but has a non-positive or non-finite slack weight ("
-                         << w << ").";
+                         << " has a negative or non-finite slack weight (" << w << ").";
+                    throw std::runtime_error(exc_.str());
+                }
+                if(tag_[el_id] && can_join_[el_id] && w <= BaseConstants::_tol_equal_float){
+                    std::ostringstream exc_;
+                    exc_ << "LSGrid::check_grid: " << element_name << " id " << el_id
+                         << " is flagged as a slack but has a non-positive slack weight (" << w << ").";
                     throw std::runtime_error(exc_.str());
                 }
             }
         }
 
-        /// is any element flagged, and is any flagged element connected?
+        /// is any element a slack unit (`is_slack`), and is any of those connected?
         void summary(const std::vector<bool> & status, bool & any_flagged, bool & any_connected) const {
-            const int nb_el = static_cast<int>(slackbus_.size());
+            const int nb_el = static_cast<int>(nb());
             for(int el_id = 0; el_id < nb_el; ++el_id){
-                if(!slackbus_[el_id]) continue;
+                if(!is_slack(el_id)) continue;
                 any_flagged = true;
                 if(status[el_id]) any_connected = true;
             }
         }
 
-    private:
-        void _take_out(int el_id, DualAlgoControl & solver_control){
-            if(slackbus_[el_id]){ solver_control.tell_slack_participate_changed(); }
-            if(std::abs(weight_[el_id]) > BaseConstants::_tol_equal_float){ solver_control.tell_slack_weight_changed(); }
-            slackbus_[el_id] = false;
-            weight_[el_id] = 0.;
+        /// a slack weight a setter accepts: finite and >= 0
+        static void check_weight(real_type weight, const char * fun_name){
+            if(std::isfinite(weight) && weight >= 0.) return;
+            std::ostringstream exc_;
+            exc_ << fun_name << ": a slack weight must be a finite number >= 0 (got " << weight << ").";
+            throw std::runtime_error(exc_.str());
+        }
+        /// a SlackStatus value
+        static void check_status(SlackStatus value, const char * fun_name){
+            const int v = static_cast<int>(value);
+            if(v >= static_cast<int>(SlackStatus::NO_SHARE) && v <= static_cast<int>(SlackStatus::AT_UPPER_BOUND)) return;
+            std::ostringstream exc_;
+            exc_ << fun_name << ": " << v << " is not a SlackStatus.";
+            throw std::runtime_error(exc_.str());
         }
 
-        std::vector<bool> slackbus_;     // is this element flagged a slack participant
-        std::vector<real_type> weight_;  // its raw weight (does not sum to 1)
-        // the weight it has when it can be in the slack, 0 if it cannot: its slack weight
-        // for a participant, what the pre-pass uses for one out of it (see set_can_participate)
-        std::vector<real_type> can_participate_weight_;
-        // how far beyond its limit it was in the reference solve, MW (see set_can_participate_overshoot)
-        std::vector<real_type> can_participate_overshoot_mw_;
+    private:
+        std::vector<bool> tag_;          // the slack tag (transitional, see the class comment)
+        std::vector<bool> can_join_;     // can_join_slack: the caller's only
+        std::vector<real_type> weight_;  // its raw weight (does not sum to 1), >= 0
+        std::vector<int> status_;        // a SlackStatus: AT_LOWER_BOUND / AT_UPPER_BOUND when held
 };
 
 } // namespace ls2g

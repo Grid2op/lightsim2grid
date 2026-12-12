@@ -574,18 +574,13 @@ class TestSerializedEnumValues(unittest.TestCase):
                          {"VSC": 0, "LCC": 1})
 
 
-# reference file saved with binary format 23 (see BINARY_FORMAT_VERSION in
+# reference file saved with binary format 24 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) + a few values it is known to contain, used by
 # TestBinaryLayoutUnchanged below. Regenerate (only after a deliberate format
 # bump) with: python -m lightsim2grid.tests.test_binary_serialization regen
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "binary_format_fixture",
-                            "case14_sandbox_format23.lsb")
-# the same grid saved with binary format 22, which this build still reads (see
-# LSGrid::read_binary_state): kept, never regenerated
-FIXTURE_PATH_22 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                               "binary_format_fixture",
-                               "case14_sandbox_format22.lsb")
+                            "case14_sandbox_format24.lsb")
 FIXTURE_ENV_NAME = "l2rpn_case14_sandbox"
 FIXTURE_N_SUB = 14
 FIXTURE_N_LOAD = 11
@@ -607,13 +602,6 @@ class TestBinaryLayoutUnchanged(unittest.TestCase):
 
     def test_reference_file_still_loads(self):
         self._check_reference_file(FIXTURE_PATH)
-
-    def test_format_22_still_loads(self):
-        """A file of the previous format: its state lacks the fields appended since,
-        which take their default values."""
-        # (not compared with the format 23 fixture: the converter that built them changed
-        # in between, the shunts of the newer one have sections)
-        self._check_reference_file(FIXTURE_PATH_22)
 
     def _check_reference_file(self, fixture_path):
         from lightsim2grid.network import LSGrid

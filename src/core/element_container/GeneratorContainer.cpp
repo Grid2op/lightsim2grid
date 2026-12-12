@@ -98,15 +98,15 @@ GeneratorContainer::StateRes GeneratorContainer::get_state() const  // osc : one
                                       vm_pu,
                                       min_q,
                                       max_q,
-                                      slack_.flags(),
+                                      slack_.tags(),
                                       slack_.weights(),
                                       regulated_bus,
                                       p_min,
                                       p_max,
                                       reactive_key,
                                       can_be_pv_,
-                                      slack_.can_participate_weights(),
-                                      slack_.can_participate_overshoots());
+                                      slack_.can_join_flags(),
+                                      slack_.statuses());
      return res;
 }
 
@@ -120,15 +120,15 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     std::vector<real_type> & vm_pu = std::get<StateResIdx::TARGET_VM_PU>(my_state);
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
-    std::vector<bool> & slack_bus = std::get<StateResIdx::GEN_SLACKBUS>(my_state);
-    std::vector<real_type> & slack_weight = std::get<StateResIdx::GEN_SLACK_WEIGHT>(my_state);
+    std::vector<bool> & slack_tag = std::get<StateResIdx::SLACK_TAG>(my_state);
+    std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
     std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX_MW>(my_state);
     std::vector<real_type> & reactive_key = std::get<StateResIdx::REACTIVE_KEY>(my_state);
     std::vector<bool> & can_be_pv = std::get<StateResIdx::CAN_BE_PV>(my_state);
-    std::vector<real_type> & can_participate = std::get<StateResIdx::CAN_PARTICIPATE_SLACK>(my_state);
-    std::vector<real_type> & can_participate_overshoot = std::get<StateResIdx::CAN_PARTICIPATE_SLACK_OVERSHOOT>(my_state);
+    std::vector<bool> & can_join_slack = std::get<StateResIdx::CAN_JOIN_SLACK>(my_state);
+    std::vector<int> & slack_status = std::get<StateResIdx::SLACK_STATUS>(my_state);
 
     // check sizes
     const auto size = nb();
@@ -136,7 +136,7 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     check_size(vm_pu, size, "vm_pu");
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
-    check_size(slack_bus, size, "slack_bus");
+    check_size(slack_tag, size, "slack_tag");
     check_size(slack_weight, size, "slack_weight");
     check_size(regulated_bus, size, "regulated_bus");
     // the active power limits are OPTIONAL: a grid that was never given any carries two
@@ -148,17 +148,15 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     }
     check_size(reactive_key, size, "reactive_key");
     check_size(can_be_pv, size, "can_be_pv");
-    check_size(can_participate, size, "can_participate_slack");
-    check_size(can_participate_overshoot, size, "can_participate_slack_overshoot");
+    check_size(can_join_slack, size, "can_join_slack");
+    check_size(slack_status, size, "slack_status");
 
     // assign data
     voltage_regulator_on_ = voltage_regulator_on;
     target_vm_pu_ = RealVect::Map(vm_pu.data(), vm_pu.size());
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
-    slack_.set(slack_bus, slack_weight);
-    slack_.set_can_participate_weights(can_participate);
-    slack_.set_can_participate_overshoots(can_participate_overshoot);
+    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status);
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
@@ -175,9 +173,9 @@ void GeneratorContainer::_check_valid(int nb_bus,
     // one-side index checks (bus / subid / pos_topo_vect) + the regulated bus range
     VoltageSourceContainer<GeneratorContainer>::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
 
-    // a generator flagged as a slack participant carries a usable weight. Whether ANY
-    // participant is connected is a grid-wide question -- storage units take part in
-    // the slack too -- answered by LSGrid::check_grid.
+    // every slack weight finite and >= 0, a slack unit's positive. Whether ANY slack unit is
+    // connected is a grid-wide question -- storage units take part in the slack too --
+    // answered by LSGrid::check_grid.
     slack_.check_weights(_element_name());
 }
 
@@ -234,10 +232,7 @@ void GeneratorContainer::_on_change_p(int gen_id, real_type new_p, DualAlgoContr
         // are not pv, if we change the active generation, it changes
         // the list of pv buses, so I need to refactorize the solver
         // on the other hand, if all generators are pv then I do not need to refactorize in this case
-
-        if (slack_.is_slack(gen_id)) return;  // slack is not pseudo off
-        if (slack_.has_weight(gen_id)) return;  // slack is not pseudo off
-
+        // (whatever its part in balancing the active power: see is_pseudo_off)
         bool pseudo_off_before = abs(target_p_mw_(gen_id)) < _tol_equal_float;
         bool pseudo_off_now = abs(new_p) < _tol_equal_float;
         if((pseudo_off_before && !pseudo_off_now) ||

@@ -333,12 +333,12 @@ class LS2G_API LSGrid final
          * outer loop does: proportionally to their slack weight, each one clamped to its
          * [min_p, max_p] (set_gen_p_limits / set_storage_p_limits, unbounded when
          * unset), a clamped unit leaving the pool and what it could not take being
-         * shared again on the others. Writes the new setpoints and takes the saturated
-         * units out of the distributed slack, so the next solve only shares what is
-         * left (the change in the losses) on the units that can still move. If EVERY
-         * unit saturates, all of them stay in the slack (see the report). A unit out of
-         * the slack afterwards keeps what this shift left of its overshoot, never a new one
-         * (see slack_redistribution::distribute).
+         * shared again on the others. Writes the new setpoints and holds the saturated
+         * units at their bound (slack_status AT_LOWER_BOUND / AT_UPPER_BOUND), so the next
+         * solve only shares what is left (the change in the losses) on the units that can
+         * still move. If EVERY slack unit saturates, none is held (see the report). The
+         * units that can join without being slack units, and the held ones, take part too,
+         * within their bounds (see slack_redistribution::append_participants).
          */
         slack_redistribution::Report redistribute_active_power(real_type mismatch_mw);
         /**
@@ -535,10 +535,10 @@ class LS2G_API LSGrid final
         /**
          * OpenLoadFlow's distributed-slack rule on the solved state of this grid: a unit of
          * the distributed slack the last ac_pf pushed past an active limit (the LOW_P /
-         * HIGH_P records of get_physical_violations, past `tol_mw`) leaves the slack at that
-         * limit -- its set-point moved there, flagged "can participate" with its weight (see
-         * set_gen_can_participate_slack), so that the bounded redistribution pre-pass still
-         * moves it away from the limit -- and the grid is solved again (`max_iter`, `tol`,
+         * HIGH_P records of get_physical_violations, past `tol_mw`) is held at that limit --
+         * its set-point moved there, its slack_status AT_LOWER_BOUND / AT_UPPER_BOUND (see
+         * set_gen_slack_status), so that the bounded redistribution pre-pass still moves it
+         * away from the limit -- and the grid is solved again (`max_iter`, `tol`,
          * from its current voltages), until no unit is pushed out (`max_rounds`).
          * OpenLoadFlow never gives a unit at its max_p a share of a positive mismatch; the
          * Newton solve's distributed slack has no bounds and shares its whole mismatch by
@@ -1716,26 +1716,59 @@ class LS2G_API LSGrid final
             hvdc_lines_.set_ac_emulation_frozen(frozen);
         }
         /**
-         * Flag the generators a caller knows an outer loop left out of the distributed
-         * slack ONLY because they sat at an active limit in the reference solve
-         * (OpenLoadFlow caps a unit at max_p when the mismatch it distributes is
-         * positive, at min_p when it is negative), with the weight each would have as a
-         * participant (same scale as the slack weights; ignored where not flagged). Never
-         * read by the Newton solve, whose distributed slack has no bounds: only the
-         * bounded redistribution pre-pass (`consider_only_main_component(true)`, the
-         * batch algorithms' `redistribute_slack`) counts them, within their
-         * [min_p, max_p] -- so they only move away from the limit they sit at, as
-         * OpenLoadFlow would let them. See SlackParticipation::set_can_participate.
+         * How a unit takes part in balancing the active power (see SlackParticipation and
+         * docs/dev_notes/slack_handling_refactor.md), one unit at a time:
+         *
+         *   - `can_join_slack`: its slack weight may be non-zero. The caller's only: nothing a
+         *     solve, an outer loop or another setter does changes it.
+         *   - `slack_weight`: its raw weight, finite and >= 0, on one scale for every family.
+         *     Kept when it cannot join.
+         *   - `slack_status`: AT_LOWER_BOUND / AT_UPPER_BOUND hold it at that bound of its
+         *     active range (a unit the redistribution saturated, or one OpenLoadFlow capped
+         *     there); NO_SHARE or SHARING release it. A held unit takes no share in the Newton;
+         *     the redistribution pre-pass moves it away from that bound only.
+         *
+         * Transitional, until step 2b of the refactor: the Newton shares the imbalance on the
+         * slack units only (add_gen_slackbus: a unit that can join, is not held, and carries the
+         * slack tag). A unit that can join without that tag takes part in the redistribution
+         * pre-pass and the DistributedSlack outer loop. Loads and static generators carry the
+         * state, which no solve reads yet.
+         */
+        void set_gen_can_join_slack(int gen_id, bool value);
+        void set_gen_slack_weight(int gen_id, real_type weight);
+        void set_gen_slack_status(int gen_id, SlackStatus status);
+        /// the same, for the storage units
+        void set_storage_can_join_slack(int storage_id, bool value);
+        void set_storage_slack_weight(int storage_id, real_type weight);
+        void set_storage_slack_status(int storage_id, SlackStatus status);
+        /// the same, for the loads (no solve reads it yet)
+        void set_load_can_join_slack(int load_id, bool value);
+        void set_load_slack_weight(int load_id, real_type weight);
+        void set_load_slack_status(int load_id, SlackStatus status);
+        /// the same, for the static generators (no solve reads it yet)
+        void set_sgen_can_join_slack(int sgen_id, bool value);
+        void set_sgen_slack_weight(int sgen_id, real_type weight);
+        void set_sgen_slack_status(int sgen_id, SlackStatus status);
+
+        /**
+         * The API step 4 of the slack refactor removes, kept as a wrapper over the setters
+         * above (see SlackParticipation::set_can_participate): the flagged generators can join,
+         * with the given weights (finite, > 0; ignored where not flagged); a slack unit not
+         * flagged keeps joining with its own weight; the others no longer join (their weight is
+         * kept). The redistribution pre-pass (`consider_only_main_component(true)`, the batch
+         * algorithms' `redistribute_slack`) counts every unit that can join, within its
+         * [min_p, max_p]; the Newton only the slack units. Hold the ones OpenLoadFlow capped at
+         * a limit with set_gen_slack_status.
          */
         void set_gen_can_participate_slack(const std::vector<bool> & flags,
                                            const Eigen::Ref<const RealVect> & weights){
-            generators_.set_can_participate_slack(flags, weights);
+            generators_.set_can_participate_slack(flags, weights, algo_controler_);
             _tell_dc_can_participate_changed();
         }
         /// the same, for the storage units
         void set_storage_can_participate_slack(const std::vector<bool> & flags,
                                                const Eigen::Ref<const RealVect> & weights){
-            storages_.set_can_participate_slack(flags, weights);
+            storages_.set_can_participate_slack(flags, weights, algo_controler_);
             _tell_dc_can_participate_changed();
         }
 
@@ -1760,24 +1793,6 @@ class LS2G_API LSGrid final
         }
         [[nodiscard]] bool get_dc_distribute_slack_on_can_participate() const {
             return dc_slack_on_can_participate_;
-        }
-        /**
-         * For the generators flagged "can participate in the slack": how far BEYOND the
-         * limit it sits at each one was in the reference solve, in MW, signed (> 0 above its
-         * upper limit, < 0 below its lower one; one value per generator, 0 by default). The
-         * sign is what tells, for a unit at 0 MW, which side of 0 it was capped from.
-         * OpenLoadFlow shares the slack from the raw set-points, so a unit it capped at
-         * max_p had raw + lambda * weight above max_p by that much, and an imbalance of the
-         * other sign only moves it once the shift of the distribution has used that up.
-         * Only the bounded redistribution pre-pass reads it.
-         * See SlackParticipation::set_can_participate_overshoot.
-         */
-        void set_gen_can_participate_slack_overshoot(const Eigen::Ref<const RealVect> & overshoot_mw){
-            generators_.set_can_participate_slack_overshoot(overshoot_mw);
-        }
-        /// the same, for the storage units
-        void set_storage_can_participate_slack_overshoot(const Eigen::Ref<const RealVect> & overshoot_mw){
-            storages_.set_can_participate_slack_overshoot(overshoot_mw);
         }
         /**
          * Same, for the storage units -- which take part in the distributed slack under
@@ -2062,19 +2077,19 @@ class LS2G_API LSGrid final
 
         //generator
         void deactivate_gen(int gen_id) {generators_.deactivate(gen_id, algo_controler_, substations_); }
-        // a unit that can be in the slack and is out of it because it sat at an active limit
-        // goes back into it when its set-point moves off that limit, reconnected or not
-        // (SlackParticipation::rejoin_if_able; update_topo does the same). A disconnected
-        // slack unit never left the slack: it takes its share again on its own.
+        // a unit held at a bound of its active range (slack_status AT_LOWER_BOUND /
+        // AT_UPPER_BOUND) is released when its set-point lies strictly inside that range,
+        // reconnected or not (SlackParticipation::release_if_inside; update_topo does the same).
+        // A disconnected slack unit never left the slack: it takes its share again on its own.
         // Refused for a generator that regulates the voltage, has a bus of its own and no
         // regulated bus (-1, which set_gen_regulated_bus accepts): see _check_gen_regulates_a_bus.
         void reactivate_gen(int gen_id) {
             _check_gen_regulates_a_bus(gen_id, "reactivate_gen");
             generators_.reactivate(gen_id, algo_controler_, substations_);
-            generators_.rejoin_slackbus_if_able(gen_id, algo_controler_);
+            generators_.release_slack_if_inside(gen_id, algo_controler_);
         }
         // reactivate_gen without its second half: the generator is back as deactivate_gen
-        // found it, in the slack or out of it. For a caller undoing a deactivation of its own.
+        // found it, held or not. For a caller undoing a deactivation of its own.
         void reactivate_gen_keep_slack(int gen_id) {
             _check_gen_regulates_a_bus(gen_id, "reactivate_gen_keep_slack");
             generators_.reactivate(gen_id, algo_controler_, substations_);
@@ -2093,9 +2108,9 @@ class LS2G_API LSGrid final
         }
         void change_p_gen(int gen_id, real_type new_p) {
             generators_.change_p_nothrow(gen_id, new_p, algo_controler_);
-            generators_.rejoin_slackbus_if_able(gen_id, algo_controler_);
+            generators_.release_slack_if_inside(gen_id, algo_controler_);
         }
-        // change_p_gen without its second half: the set-point alone, the slack participants
+        // change_p_gen without its second half: the set-point alone, the units held at a bound
         // left as they are. For a caller writing an injection that must not change which
         // system is solved (GridPowerFlow, whose forward is a function of its inputs only).
         void change_p_gen_keep_slack(int gen_id, real_type new_p) {
@@ -2190,7 +2205,7 @@ class LS2G_API LSGrid final
         void deactivate_storage(int storage_id) {storages_.deactivate(storage_id, algo_controler_, substations_); }
         void reactivate_storage(int storage_id) {
             storages_.reactivate(storage_id, algo_controler_, substations_);
-            storages_.rejoin_slackbus_if_able(storage_id, algo_controler_);
+            storages_.release_slack_if_inside(storage_id, algo_controler_);
         }
         // see reactivate_gen_keep_slack
         void reactivate_storage_keep_slack(int storage_id) {
@@ -2209,7 +2224,7 @@ class LS2G_API LSGrid final
         }
         void change_p_storage(int storage_id, real_type new_p) {
             storages_.change_p_nothrow(storage_id, new_p, algo_controler_);
-            storages_.rejoin_slackbus_if_able(storage_id, algo_controler_);
+            storages_.release_slack_if_inside(storage_id, algo_controler_);
         }
         void change_q_storage(int storage_id, real_type new_q) {storages_.change_q_nothrow(storage_id, new_q, algo_controler_); }
         /// the voltage setpoint (pu) of a storage unit that regulates its bus (see init_storages_full)
@@ -3390,11 +3405,11 @@ class LS2G_API LSGrid final
         [[nodiscard]] bool _main_component_has_unit(const std::vector<bool> & bus_in_main_cc) const;
         /// assign_slack_to_most_connected. With `island_fallback` (consider_only_main_component's
         /// fallback) the buses are compared on the highest nominal voltage first, and the units
-        /// taken out of the slack keep their "can participate" flag, as every other unit does
+        /// untagged keep whether they can join and their weight (SlackParticipation::untag_all)
         std::tuple<int, int> _assign_slack_most_connected(bool island_fallback);
-        // the generators / storage units whose status went from off (in the `*_before`
-        // snapshots) to on try to rejoin the slack (see SlackParticipation::rejoin_if_able)
-        void _rejoin_slack_if_reconnected(const std::vector<bool> & gen_status_before,
+        // the held generators / storage units whose status went from off (in the `*_before`
+        // snapshots) to on are released if inside their range (SlackParticipation::release_if_inside)
+        void _release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
                                           const std::vector<bool> & storage_status_before);
         void init_slack_bus(const SolverBusIdVect & id_me_to_solver,
                             const GlobalBusIdVect& id_solver_to_me,

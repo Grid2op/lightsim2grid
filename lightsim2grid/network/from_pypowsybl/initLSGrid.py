@@ -253,12 +253,13 @@ def init(net : pypo.network.Network,
     :param can_participate_slack: The generators and batteries an outer loop left out of the
         distributed slack ONLY because they sat at an active limit in the reference solve --
         the ids ``bake_outer_loops(..., return_details=True).can_participate_slack`` returns.
-        They get the weight OpenLoadFlow's rule gives a participant, normalised with the
-        slack weights, and take part in the bounded redistribution pre-pass only
-        (``LSGrid.set_gen_can_participate_slack``, ``consider_only_main_component(True)``,
-        the batch algorithms' ``redistribute_slack``): within their ``[min_p, max_p]``, so
-        they only move away from the limit they sit at, as OpenLoadFlow lets them. Never
-        read by the Newton solve. Needs OpenLoadFlow's default distributed slack
+        They can join the slack, with the weight OpenLoadFlow's rule gives a participant,
+        normalised with the slack weights (``LSGrid.set_gen_can_participate_slack``), and are
+        held at the limit they sit at (``slack_status`` ``AT_LOWER_BOUND`` /
+        ``AT_UPPER_BOUND``, see ``LSGrid.set_gen_slack_status``): the bounded redistribution
+        pre-pass (``consider_only_main_component(True)``, the batch algorithms'
+        ``redistribute_slack``) counts them within their ``[min_p, max_p]``, so they only move
+        away from that limit, as OpenLoadFlow lets them. Not read by the Newton solve. Needs OpenLoadFlow's default distributed slack
         (``gen_slack_id`` and ``slack_bus_id`` left to ``None``). ``None`` (default) flags
         nothing. An unknown id raises.
     :type can_participate_slack: None or Iterable[str]
@@ -267,10 +268,9 @@ def init(net : pypo.network.Network,
         far beyond the limit it sits at each one was in the reference distribution, in MW (> 0
         above its upper limit, < 0 below its lower one) --
         what ``bake_outer_loops(..., return_details=True).can_participate_slack_overshoot``
-        returns. OpenLoadFlow shares the slack from the raw set-points, so a unit it capped
-        well beyond its limit stays capped until the shift of a later imbalance has used that
-        up (``LSGrid.set_gen_can_participate_slack_overshoot``). ``None`` (default): 0 for
-        every unit, which lets it leave its limit at once.
+        returns. Only its sign is read: the bound each unit is held at. ``None`` (default):
+        the bound its target sits at (the upper one at its ``max_p``, the lower one
+        otherwise). A held unit leaves its limit at once on a mismatch of the other sign.
     :type can_participate_slack_overshoot: None or pandas.Series
 
     :param hvdc_ac_emulation_frozen: The angle-droop ("AC emulation") hvdc lines an outer loop

@@ -38,8 +38,8 @@ namespace ls2g {
 // apply writes phase by phase, in the order of the Phase enum, and within a phase in the
 // order of the table: busbars first (a disconnected element can be moved), then statuses (a
 // reconnection lands on the busbar just written), tap positions (they set a ratio, written
-// after), set-points and limits, control modes (which may check the limits), the slack, and
-// last what joining the slack resets (the can-participate weights) or a set-point clears
+// after), set-points and limits, control modes (which may check the limits), the slack (each
+// of its fields through its own setter, the weights last), and last what a set-point clears
 // (an HVDC line's frozen flag, its droop regime).
 // ---------------------------------------------------------------------------------------
 
@@ -63,6 +63,10 @@ struct GridDeltaAccess {
     static void forget_bus_line(LSGrid & g, int id, bool side_1){ g.powerlines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_trafo(LSGrid & g, int id, bool side_1){ g.trafos_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_dcline(LSGrid & g, int id, bool side_1){ g.hvdc_lines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
+    // the slack tag alone (SlackParticipation::set_tag), which add_gen_slackbus writes with the
+    // other slack fields
+    static void set_gen_slack_tag(LSGrid & g, int id, bool tag){ g.generators_.set_slack_tag(id, tag, g.algo_controler_); }
+    static void set_storage_slack_tag(LSGrid & g, int id, bool tag){ g.storages_.set_slack_tag(id, tag, g.algo_controler_); }
 };
 
 namespace {
@@ -307,10 +311,38 @@ void write_branch_status(int id, bool global, bool side1, bool side2, Deact deac
 // ---- the kinds ---------------------------------------------------------------------------
 // (each enum lists the fields in the order they are added, checked at registration)
 
+// a slack_status a setter accepts (a SlackStatus)
+std::string slack_status_refusal(int value)
+{
+    if(value >= static_cast<int>(SlackStatus::NO_SHARE) && value <= static_cast<int>(SlackStatus::AT_UPPER_BOUND)) return std::string();
+    return "not a SlackStatus (0 to 3)";
+}
+
+// the fields every unit that can take part in balancing the active power carries (see
+// SlackParticipation), each written on its own; `set_*` are the LSGrid setters of the kind
+template<class Info, class SetCanJoin, class SetWeight, class SetStatus>
+void add_slack_fields(KindT<Info> & k, int f_can_join, int f_weight, int f_status,
+                      SetCanJoin set_can_join, SetWeight set_weight, SetStatus set_status)
+{
+    k.add(f_can_join, "can_join_slack", VT::BOOL, PH_SLACK, [](const Info & i, const LSGrid &, int){ return B(i.can_join_slack); },
+          [f_can_join, set_can_join](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+              for(std::size_t n = 0; n < ids.size(); ++n) set_can_join(g, ids[n], (*rows[n])[static_cast<std::size_t>(f_can_join)].a != 0);
+          });
+    k.add(f_weight, "slack_weight", VT::REAL, PH_SLACK_WEIGHT, [](const Info & i, const LSGrid &, int){ return R(i.slack_weight); },
+          [f_weight, set_weight](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+              for(std::size_t n = 0; n < ids.size(); ++n) set_weight(g, ids[n], (*rows[n])[static_cast<std::size_t>(f_weight)].r);
+          });
+    k.add(f_status, "slack_status", VT::INT, PH_SLACK, [](const Info & i, const LSGrid &, int){ return I(static_cast<int>(i.slack_status)); },
+          [f_status, set_status](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+              for(std::size_t n = 0; n < ids.size(); ++n) set_status(g, ids[n], static_cast<SlackStatus>((*rows[n])[static_cast<std::size_t>(f_status)].a));
+          });
+    k.check(f_status, [f_status](const Info &, const Row & row){ return slack_status_refusal(row[static_cast<std::size_t>(f_status)].a); });
+}
+
 std::unique_ptr<KindDef> make_load()
 {
     auto k = std::unique_ptr<KindT<LoadInfo> >(new KindT<LoadInfo>());
-    enum {F_STATUS, F_BUS, F_P, F_Q};
+    enum {F_STATUS, F_BUS, F_P, F_Q, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "load";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_loads().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_loads()[id]; };
@@ -336,13 +368,17 @@ std::unique_ptr<KindDef> make_load()
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_p_load(ids[n], (*rows[n])[F_P].r); });
     k->add(F_Q, "q", VT::REAL, PH_SETPOINT, [](const LoadInfo & i, const LSGrid &, int){ return R(i.target_q_mvar); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.change_q_load(ids[n], (*rows[n])[F_Q].r); });
+    add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
+                     [](LSGrid & g, int id, bool v){ g.set_load_can_join_slack(id, v); },
+                     [](LSGrid & g, int id, real_type w){ g.set_load_slack_weight(id, w); },
+                     [](LSGrid & g, int id, SlackStatus st){ g.set_load_slack_status(id, st); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
 std::unique_ptr<KindDef> make_sgen()
 {
     auto k = std::unique_ptr<KindT<SGenInfo> >(new KindT<SGenInfo>());
-    enum {F_STATUS, F_BUS, F_P, F_Q, F_MIN_P, F_MAX_P, F_MIN_Q, F_MAX_Q};
+    enum {F_STATUS, F_BUS, F_P, F_Q, F_MIN_P, F_MAX_P, F_MIN_Q, F_MAX_Q, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "sgen";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_static_generators().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_static_generators()[id]; };
@@ -378,6 +414,10 @@ std::unique_ptr<KindDef> make_sgen()
     k->follow(F_MAX_P, "max_p", VT::REAL, F_MIN_P, [](const SGenInfo & i, const LSGrid &, int){ return R(i.max_p_mw); });
     k->follow(F_MIN_Q, "min_q", VT::REAL, F_MIN_P, [](const SGenInfo & i, const LSGrid &, int){ return R(i.min_q_mvar); });
     k->follow(F_MAX_Q, "max_q", VT::REAL, F_MIN_P, [](const SGenInfo & i, const LSGrid &, int){ return R(i.max_q_mvar); });
+    add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
+                     [](LSGrid & g, int id, bool v){ g.set_sgen_can_join_slack(id, v); },
+                     [](LSGrid & g, int id, real_type w){ g.set_sgen_slack_weight(id, w); },
+                     [](LSGrid & g, int id, SlackStatus st){ g.set_sgen_slack_status(id, st); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -385,8 +425,8 @@ std::unique_ptr<KindDef> make_gen()
 {
     auto k = std::unique_ptr<KindT<GenInfo> >(new KindT<GenInfo>());
     enum {F_STATUS, F_BUS, F_P, F_Q, F_V, F_MIN_Q, F_MAX_Q, F_MIN_P, F_MAX_P, F_CAN_BE_PV, F_REACTIVE_KEY,
-          F_REACTIVE_RANGE_MAX, F_RAW_TARGET_Q, F_VOLTAGE_REGULATOR_ON, F_REGULATED_BUS, F_IS_SLACK, F_SLACK_WEIGHT,
-          F_CAN_PARTICIPATE_WEIGHT, F_CAN_PARTICIPATE_OVERSHOOT};
+          F_REACTIVE_RANGE_MAX, F_RAW_TARGET_Q, F_VOLTAGE_REGULATOR_ON, F_REGULATED_BUS, F_IS_SLACK, F_CAN_JOIN_SLACK,
+          F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "gen";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_generators().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_generators()[id]; };
@@ -481,41 +521,17 @@ std::unique_ptr<KindDef> make_gen()
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n) g.set_gen_regulated_bus(ids[n], bus_of((*rows[n])[F_REGULATED_BUS], g.get_n_sub()));
            });
-    k->add(F_IS_SLACK, "is_slack", VT::BOOL, PH_SLACK, [](const GenInfo & i, const LSGrid &, int){ return B(i.is_slack); },
+    // the slack tag (transitional: step 4 of the slack refactor removes it with add_gen_slackbus),
+    // raw: whether the unit is held or can join is the other fields'
+    k->add(F_IS_SLACK, "is_slack", VT::BOOL, PH_SLACK,
+           [](const GenInfo &, const LSGrid & g, int id){ return B(g.get_generators().get_slack_participation().has_tag(id)); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){
-                   const Row & row = *rows[n];
-                   if(row[F_IS_SLACK].a) g.add_gen_slackbus(ids[n], row[F_SLACK_WEIGHT].r > 0. ? row[F_SLACK_WEIGHT].r : 1.);
-                   else g.remove_gen_slackbus(ids[n]);
-               }
+               for(std::size_t n = 0; n < ids.size(); ++n) GridDeltaAccess::set_gen_slack_tag(g, ids[n], (*rows[n])[F_IS_SLACK].a != 0);
            });
-    k->add(F_SLACK_WEIGHT, "slack_weight", VT::REAL, PH_SLACK_WEIGHT, [](const GenInfo & i, const LSGrid &, int){ return R(i.slack_weight); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               // a slack participant's weight; out of the slack, it is 0
-               for(std::size_t n = 0; n < ids.size(); ++n) if((*rows[n])[F_IS_SLACK].a) g.add_gen_slackbus(ids[n], (*rows[n])[F_SLACK_WEIGHT].r);
-           });
-    k->add(F_CAN_PARTICIPATE_WEIGHT, "can_participate_slack_weight", VT::REAL, PH_AFTER,
-           [](const GenInfo & i, const LSGrid &, int){ return R(i.can_participate_slack_weight); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               const auto & gens = g.get_generators();
-               const int nb = static_cast<int>(gens.nb());
-               RealVect weights(nb);
-               for(int i = 0; i < nb; ++i) weights(i) = gens[i].can_participate_slack_weight;
-               for(std::size_t n = 0; n < ids.size(); ++n) weights(ids[n]) = (*rows[n])[F_CAN_PARTICIPATE_WEIGHT].r;
-               std::vector<bool> flags(static_cast<std::size_t>(nb));
-               for(int i = 0; i < nb; ++i){ flags[static_cast<std::size_t>(i)] = weights(i) > 0.; if(!(weights(i) > 0.)) weights(i) = 1.; }
-               g.set_gen_can_participate_slack(flags, weights);
-           });
-    k->add(F_CAN_PARTICIPATE_OVERSHOOT, "can_participate_slack_overshoot", VT::REAL, PH_AFTER,
-           [](const GenInfo & i, const LSGrid &, int){ return R(i.can_participate_slack_overshoot_mw); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               const auto & gens = g.get_generators();
-               const int nb = static_cast<int>(gens.nb());
-               RealVect over(nb);
-               for(int i = 0; i < nb; ++i) over(i) = gens[i].can_participate_slack_overshoot_mw;
-               for(std::size_t n = 0; n < ids.size(); ++n) over(ids[n]) = (*rows[n])[F_CAN_PARTICIPATE_OVERSHOOT].r;
-               g.set_gen_can_participate_slack_overshoot(over);
-           });
+    add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
+                     [](LSGrid & g, int id, bool v){ g.set_gen_can_join_slack(id, v); },
+                     [](LSGrid & g, int id, real_type w){ g.set_gen_slack_weight(id, w); },
+                     [](LSGrid & g, int id, SlackStatus st){ g.set_gen_slack_status(id, st); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -523,7 +539,7 @@ std::unique_ptr<KindDef> make_storage()
 {
     auto k = std::unique_ptr<KindT<StorageInfo> >(new KindT<StorageInfo>());
     enum {F_STATUS, F_BUS, F_P, F_Q, F_V, F_MIN_Q, F_MAX_Q, F_MIN_P, F_MAX_P, F_VOLTAGE_REGULATOR_ON, F_IS_SLACK,
-          F_SLACK_WEIGHT, F_CAN_PARTICIPATE_WEIGHT, F_CAN_PARTICIPATE_OVERSHOOT};
+          F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "storage";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_storages().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_storages()[id]; };
@@ -568,40 +584,16 @@ std::unique_ptr<KindDef> make_storage()
     k->follow(F_MAX_P, "max_p", VT::REAL, F_MIN_P, [](const StorageInfo & i, const LSGrid &, int){ return R(i.max_p_mw); });
     k->add(F_VOLTAGE_REGULATOR_ON, "voltage_regulator_on", VT::BOOL, PH_MODE, [](const StorageInfo & i, const LSGrid &, int){ return B(i.voltage_regulator_on); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_storage_voltage_regulator_on(ids[n], (*rows[n])[F_VOLTAGE_REGULATOR_ON].a != 0); });
-    k->add(F_IS_SLACK, "is_slack", VT::BOOL, PH_SLACK, [](const StorageInfo & i, const LSGrid &, int){ return B(i.is_slack); },
+    // the slack tag, raw (see the generators')
+    k->add(F_IS_SLACK, "is_slack", VT::BOOL, PH_SLACK,
+           [](const StorageInfo &, const LSGrid & g, int id){ return B(g.get_storages().get_slack_participation().has_tag(id)); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){
-                   const Row & row = *rows[n];
-                   if(row[F_IS_SLACK].a) g.add_storage_slackbus(ids[n], row[F_SLACK_WEIGHT].r > 0. ? row[F_SLACK_WEIGHT].r : 1.);
-                   else g.remove_storage_slackbus(ids[n]);
-               }
+               for(std::size_t n = 0; n < ids.size(); ++n) GridDeltaAccess::set_storage_slack_tag(g, ids[n], (*rows[n])[F_IS_SLACK].a != 0);
            });
-    k->add(F_SLACK_WEIGHT, "slack_weight", VT::REAL, PH_SLACK_WEIGHT, [](const StorageInfo & i, const LSGrid &, int){ return R(i.slack_weight); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n) if((*rows[n])[F_IS_SLACK].a) g.add_storage_slackbus(ids[n], (*rows[n])[F_SLACK_WEIGHT].r);
-           });
-    k->add(F_CAN_PARTICIPATE_WEIGHT, "can_participate_slack_weight", VT::REAL, PH_AFTER,
-           [](const StorageInfo & i, const LSGrid &, int){ return R(i.can_participate_slack_weight); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               const auto & sto = g.get_storages();
-               const int nb = static_cast<int>(sto.nb());
-               RealVect weights(nb);
-               for(int i = 0; i < nb; ++i) weights(i) = sto[i].can_participate_slack_weight;
-               for(std::size_t n = 0; n < ids.size(); ++n) weights(ids[n]) = (*rows[n])[F_CAN_PARTICIPATE_WEIGHT].r;
-               std::vector<bool> flags(static_cast<std::size_t>(nb));
-               for(int i = 0; i < nb; ++i){ flags[static_cast<std::size_t>(i)] = weights(i) > 0.; if(!(weights(i) > 0.)) weights(i) = 1.; }
-               g.set_storage_can_participate_slack(flags, weights);
-           });
-    k->add(F_CAN_PARTICIPATE_OVERSHOOT, "can_participate_slack_overshoot", VT::REAL, PH_AFTER,
-           [](const StorageInfo & i, const LSGrid &, int){ return R(i.can_participate_slack_overshoot_mw); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               const auto & sto = g.get_storages();
-               const int nb = static_cast<int>(sto.nb());
-               RealVect over(nb);
-               for(int i = 0; i < nb; ++i) over(i) = sto[i].can_participate_slack_overshoot_mw;
-               for(std::size_t n = 0; n < ids.size(); ++n) over(ids[n]) = (*rows[n])[F_CAN_PARTICIPATE_OVERSHOOT].r;
-               g.set_storage_can_participate_slack_overshoot(over);
-           });
+    add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
+                     [](LSGrid & g, int id, bool v){ g.set_storage_can_join_slack(id, v); },
+                     [](LSGrid & g, int id, real_type w){ g.set_storage_slack_weight(id, w); },
+                     [](LSGrid & g, int id, SlackStatus st){ g.set_storage_slack_status(id, st); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -1278,9 +1270,10 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "shunt_p", "shunt_q", "shunt_section_count", "svc_v", "svc_q", "dcline_converters_mode", "dcline_p_setpoint",
             "dcline_v1", "dcline_v2", "dcline_station1_p", "dcline_station2_p", "dcline_station1_q", "dcline_station2_q"};
         const std::vector<std::string> slack = {
-            "gen_is_slack", "gen_slack_weight", "gen_can_participate_slack_weight", "gen_can_participate_slack_overshoot",
-            "storage_is_slack", "storage_slack_weight", "storage_can_participate_slack_weight",
-            "storage_can_participate_slack_overshoot", "grid_reference_slack_bus"};
+            "gen_is_slack", "gen_can_join_slack", "gen_slack_weight", "gen_slack_status",
+            "storage_is_slack", "storage_can_join_slack", "storage_slack_weight", "storage_slack_status",
+            "load_can_join_slack", "load_slack_weight", "load_slack_status",
+            "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_reference_slack_bus"};
         const std::vector<std::string> limits = {
             "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
             "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",
@@ -1622,11 +1615,11 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
         if(field.name != "status1") elements_of(s, status_off_ids2[static_cast<std::size_t>(s.kind)]);
     }
 
-    // the slack weights of an element follow its flag: the entries of a weight section that
-    // do not go the way of its switch
+    // the fields following a flag the delta changes: the entries of such a section that do
+    // not go the way of their switch
     std::vector<std::vector<bool> > kept(sections_.size());
     for(std::size_t i = 0; i < sections_.size(); ++i) kept[i].assign(sections_[i].nb_entries(), is_on(sections_[i]));
-    _weights_follow_slack_flag(kept);
+    _followers_go_with_their_flags(kept);
 
     GridDelta res;
     res.header_ = header_;
@@ -1634,7 +1627,7 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
     for(std::size_t i = 0; i < sections_.size(); ++i){
         const Section & s = sections_[i];
         if(std::find(kept[i].begin(), kept[i].end(), !is_on(s)) != kept[i].end()){
-            // (only a weight section: every other one goes whole, as its switch says)
+            // (only a section following a flag: every other one goes whole, as its switch says)
             Section part;
             part.kind = s.kind;
             part.field = s.field;
@@ -1687,36 +1680,6 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
     }
     _keep_names_of(res);
     return res;
-}
-
-void GridDelta::_weights_follow_slack_flag(std::vector<std::vector<bool> > & kept) const
-{
-    // An element the delta puts into the slack gets its weight from the delta, and one it
-    // takes out loses it: the flag without the weight, or the weight without the flag, is a
-    // participant with no weight or a weight with no participant, which no setter writes.
-    // The same goes for its "can participate" weight: an element in the slack always can. So
-    // both weights go the way of the flag, for the elements whose flag the delta changes.
-    for(int kind = 0; kind < NB_KINDS; ++kind){
-        const KindDef & def = *kinds()[static_cast<std::size_t>(kind)];
-        const int f_flag = def.index("is_slack");
-        const int f_weight = def.index("slack_weight"), f_can = def.index("can_participate_slack_weight");
-        if(f_flag < 0 || (f_weight < 0 && f_can < 0)) continue;
-        std::map<int, bool> flag_kept;  // per element whose flag changes
-        for(std::size_t i = 0; i < sections_.size(); ++i){
-            const Section & s = sections_[i];
-            if(s.kind != kind || s.field != f_flag) continue;
-            for(std::size_t e = 0; e < s.nb_entries(); ++e) flag_kept[element_of(s, e)] = kept[i][e];
-        }
-        if(flag_kept.empty()) continue;
-        for(std::size_t i = 0; i < sections_.size(); ++i){
-            const Section & s = sections_[i];
-            if(s.kind != kind || (s.field != f_weight && s.field != f_can)) continue;
-            for(std::size_t e = 0; e < s.nb_entries(); ++e){
-                const auto it = flag_kept.find(element_of(s, e));
-                if(it != flag_kept.end()) kept[i][e] = it->second;
-            }
-        }
-    }
 }
 
 void GridDelta::_keep_names_of(GridDelta & res) const
@@ -1827,17 +1790,21 @@ GridDelta GridDelta::without(const GridDelta & other, const LSGrid * grid, CutBr
     }
 
     // the fields one setter writes together (a group of the table: a generator's limits, a
-    // regulation and its target...), and a slack participant's weight with its flag (the weight
-    // is written only for a participant), whole: when one is kept, all are. Not the statuses
-    // and busbars: an end's connection is taken whole below, and a branch cut as cut_branches
-    // says.
+    // regulation and its target...), and the slack fields of a unit (add_gen_slackbus writes
+    // them all), whole: when one is kept, all are. Not the statuses and busbars: an end's
+    // connection is taken whole below, and a branch cut as cut_branches says.
     for(int kind = 0; kind < NB_KINDS; ++kind){
         const auto k = static_cast<std::size_t>(kind);
         const KindDef & def = *all[k];
         std::vector<int> unit(def.fields.size());
         for(std::size_t f = 0; f < def.fields.size(); ++f) unit[f] = def.fields[f].leader;
-        const int f_weight = def.index("slack_weight"), f_flag = def.index("is_slack");
-        if(f_weight >= 0 && f_flag >= 0) unit[static_cast<std::size_t>(f_weight)] = unit[static_cast<std::size_t>(f_flag)];
+        int slack_unit = -1;
+        for(const char * name : {"is_slack", "can_join_slack", "slack_weight", "slack_status"}){
+            const int f = def.index(name);
+            if(f < 0) continue;
+            if(slack_unit < 0) slack_unit = unit[static_cast<std::size_t>(f)];
+            unit[static_cast<std::size_t>(f)] = slack_unit;
+        }
         for(const char * name : {"status", "status1", "status2", "bus", "bus1", "bus2"}){
             const int f = def.index(name);
             if(f >= 0) unit[static_cast<std::size_t>(f)] = -1;
@@ -1893,6 +1860,63 @@ GridDelta GridDelta::without(const GridDelta & other, const LSGrid * grid, CutBr
         }
     }
     return _finish(kept, end1, end2, cut_applies, grid, cut_branches, "without");
+}
+
+namespace {
+
+// Fields a setter writes from a flag: an element whose flag the delta changes must get them
+// from the delta with the flag, or it ends with a combination no setter writes (see
+// GridDelta::filtered). Each rule: the flag fields of a kind, then the fields following them.
+struct FollowRule {
+    std::vector<std::string> flags;
+    std::vector<std::string> followers;
+};
+
+const std::vector<FollowRule> & follow_rules()
+{
+    static const std::vector<FollowRule> rules = {
+        // a unit made a member of the slack (tagged and able to join, see SlackParticipation)
+        // needs the weight the delta gives it: with the weight it had outside, possibly none,
+        // check_grid refuses it
+        {{"is_slack", "can_join_slack"}, {"slack_weight"}},
+    };
+    return rules;
+}
+
+}  // namespace
+
+void GridDelta::_followers_go_with_their_flags(std::vector<std::vector<bool> > & kept) const
+{
+    // the followers of an element whose flags the delta changes are kept if one of those flags
+    // is, dropped if none is, whatever their own switch; a follower that changes alone obeys
+    // its own
+    for(int kind = 0; kind < NB_KINDS; ++kind){
+        const KindDef & def = *kinds()[static_cast<std::size_t>(kind)];
+        for(const FollowRule & rule : follow_rules()){
+            std::vector<int> f_flags, f_followers;
+            for(const std::string & nm : rule.flags) if(def.index(nm) >= 0) f_flags.push_back(def.index(nm));
+            for(const std::string & nm : rule.followers) if(def.index(nm) >= 0) f_followers.push_back(def.index(nm));
+            if(f_flags.empty() || f_followers.empty()) continue;
+            std::map<int, bool> flag_kept;  // per element whose flags change: one of them kept
+            for(std::size_t i = 0; i < sections_.size(); ++i){
+                const Section & s = sections_[i];
+                if(s.kind != kind || std::find(f_flags.begin(), f_flags.end(), s.field) == f_flags.end()) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    bool & k = flag_kept[element_of(s, e)];  // false when first seen
+                    k = k || kept[i][e];
+                }
+            }
+            if(flag_kept.empty()) continue;
+            for(std::size_t i = 0; i < sections_.size(); ++i){
+                const Section & s = sections_[i];
+                if(s.kind != kind || std::find(f_followers.begin(), f_followers.end(), s.field) == f_followers.end()) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    const auto it = flag_kept.find(element_of(s, e));
+                    if(it != flag_kept.end()) kept[i][e] = it->second;
+                }
+            }
+        }
+    }
 }
 
 GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
@@ -1998,7 +2022,7 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         kept[i].resize(s.nb_entries());
         for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
     }
-    _weights_follow_slack_flag(kept);
+    _followers_go_with_their_flags(kept);
 
     // a branch whose two end statuses both change and only one end matches is cut: only when
     // `fields` cover its three statuses (a field naming one end alone asks for a split)
