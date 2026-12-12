@@ -22,9 +22,15 @@ import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
 
-from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid.algorithm import AlgorithmType, DistributedSlack
 from lightsim2grid.lightsim2grid_cpp import LSGrid, SlackStatus
 from lightsim2grid.network import init_from_pandapower
+
+try:
+    from lightsim2grid.algorithm import NROuterDist_KLU  # noqa: F401
+    OUTER_DIST = "NROuterDist_KLU"
+except ImportError:
+    OUTER_DIST = "NROuterDist_SparseLU"
 
 # the four kinds of unit, by the prefix of their setters and the getter of their infos
 KINDS = {"gen": "get_generators", "storage": "get_storages", "load": "get_loads", "sgen": "get_static_generators"}
@@ -164,6 +170,57 @@ class TestHeld(unittest.TestCase):
         # released, it shares again
         grid.set_gen_slack_status(gen_id, SlackStatus.NO_SHARE)
         self.assertTrue(grid.get_generators()[gen_id].is_slack)
+
+
+class TestOuterLoopReservedBuses(unittest.TestCase):
+    """PR #350 review: the DistributedSlack loop of an ``NROuterDist_*`` algorithm reserves, once
+    per topology, a place in the Newton's share for the bus of each unit it may share on. It
+    reserved the units that can join with a positive weight only, while a weight change is a
+    value change that rebuilds nothing (the dev note's cache table): a unit that could join with
+    a weight of 0, given a positive one after a solve, took no share in the Newton of the next
+    solves, and the loop made up for it pass after pass. A unit that can join holds its place
+    whatever its weight: the warm grid takes the passes a fresh one takes, to the same
+    dispatch."""
+
+    # case14's generator on bus 8 (7 here): off the slack bus, alone on its bus
+    GEN_BUS = 7
+
+    def _grid(self, weight):
+        """case14, every generator sharing the slack within [0, 300] MW; the one on `GEN_BUS`
+        (returned with the grid) can join with the weight `weight`"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        nb_gen = len(grid.get_generators())
+        grid.set_gen_p_limits(np.zeros(nb_gen), np.full(nb_gen, 300.))
+        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        gen_id = next(el.id for el in grid.get_generators() if el.bus_id == self.GEN_BUS)
+        grid.set_gen_slack_weight(gen_id, weight)
+        grid.clear_outer_loops()
+        grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=1e-6, p_residue_eps_mw=1e-6))
+        grid.change_algorithm(OUTER_DIST)
+        return grid, gen_id
+
+    @staticmethod
+    def _solve(grid):
+        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 30, 1e-8)
+        stats = grid.get_algo().get_outer_loop_stats()
+        return V, [(d.loop, d.action, d.element_id) for d in stats.decisions]
+
+    def test_weight_given_after_a_solve(self):
+        warm, gen_id = self._grid(0.)
+        self.assertTrue(warm.get_generators()[gen_id].can_join_slack)
+        V, _ = self._solve(warm)
+        self.assertGreater(V.size, 0)
+        warm.set_gen_slack_weight(gen_id, 300.)
+        V, decisions = self._solve(warm)
+        self.assertGreater(V.size, 0)
+
+        fresh, _ = self._grid(300.)
+        V_fresh, decisions_fresh = self._solve(fresh)
+        self.assertGreater(V_fresh.size, 0)
+        self.assertEqual(decisions, decisions_fresh)
+        np.testing.assert_allclose(warm.get_gen_res()[0], fresh.get_gen_res()[0], rtol=0., atol=1e-6)
 
 
 class TestPseudoOff(unittest.TestCase):
