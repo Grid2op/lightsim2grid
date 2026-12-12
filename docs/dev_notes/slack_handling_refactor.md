@@ -54,8 +54,10 @@ because the angle reference has to be a unit's bus.
 4. **No reference without a unit.** OpenLoadFlow's slack bus is a bus, which may carry no
    generator; `olf_rules` picks a generator as a proxy.
 5. **Only voltage sources can take a share**: a load cannot.
-6. **The reference is not saved**: `_forced_ref_slack_bus_id` and
-   `dc_slack_on_can_participate_` are in neither `get_state` nor the binary format.
+6. ~~**The reference is not saved**~~: no longer true. `_forced_ref_slack_bus_id` and
+   `dc_slack_on_can_participate_` are among the grid settings `get_state` keeps, so a copy, a
+   pickle and the binary format carry them (regression baseline 7 pins it). `angle_ref_bus`
+   must stay saved the same way.
 7. **One physical situation, three answers.** With a single slack unit, tripping it:
    `NR_*` solved one-off fails (`InfiniteValue`: the weights sum to zero and are divided
    by it); `NRSing_*` solved one-off, and any batch row doing the same, converge with the
@@ -288,10 +290,12 @@ where it changes it (so that the change is a deliberate edit of the test):
 3. Every generator tripped in turn with a distributed slack, batch against single solves
    (holds today, must keep holding).
 4. A batch row stranding the reference (the only unit that can join behind a single
-   transformer): `NOT_SIMULATED` today and after.
+   transformer): `NOT_SIMULATED` today and after. With `batch_unsupported_fallback`, solved one
+   at a time on its main component, where a unit is made the slack today; after, nothing there
+   can join, so `ActivePowerUnbalanced`.
 5. A reference with theta and Q fixed (a slack bus no local regulator pins): unchanged.
 6. The reference moving when a unit with a lower id joins (cause 3): fixed after.
-7. The forced reference lost by `get_state` / `save_binary` (cause 6): saved after.
+7. The forced reference through `get_state` / `save_binary` (cause 6): saved today, and after.
 8. A grid2op topology action moving the slack generator to another busbar: today the
    reference follows the unit; after, it stays on its bus while that bus stays in the main
    component, and is re-chosen by the rule when it empties.
@@ -408,6 +412,11 @@ their code, if any, is small).
 
 ## Pieces already in place
 
+- **The regression baselines** (step 0's tests): `lightsim2grid/tests/test_slack_refactor_baselines.py`,
+  one class per case above, cases 9, 11 and 12 pointing at the tests that already pinned them.
+  A test pinning behaviour the refactor changes says so on a `SLACK REFACTOR:` line of its
+  docstring, with the expected new behaviour. Case 1 compares against
+  `slack_refactor_baselines.npz`, today's results, regenerated only on purpose.
 - **`OuterLoopAlgo::compute_pf`** hands its Newton `slack_ids(0)` alone and appends the
   other slack buses to `pv`, so they keep their P equation. Test:
   `test_outer_loops.TestDistributedSlack.test_changed_target_shared_as_a_loaded_one`. It is
