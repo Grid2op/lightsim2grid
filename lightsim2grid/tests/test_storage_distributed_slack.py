@@ -232,7 +232,7 @@ class TestStorageSlack(unittest.TestCase):
 
     def test_slack_bus_held_by_a_regulating_storage_keeps_its_voltage(self):
         """A slack bus whose magnitude a battery holds is Vm-fixed (VoltageControlPlan::
-        build_free_vm_slack): it used to get a free Vm, the setpoint being ignored."""
+        build_pv_pq): it used to get a free Vm, the setpoint being ignored."""
         net = _network(bus="B4", regulating=True, target_v_pu=1.03)
         grid = _grid(net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
         grid.add_storage_slackbus(0, 0.25)

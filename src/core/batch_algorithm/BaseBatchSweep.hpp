@@ -5753,7 +5753,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const VoltageControlPlan & vc_plan = _grid_model.get_ac_voltage_control_plan();
             const VoltageControlSolverData & vc_ctrl = vc_plan.controllers();
             const std::set<int> & group_buses = vc_plan.group_controlled_buses();
-            const std::set<int> & free_vm_slack = vc_plan.free_vm_slack_buses();
+            const std::set<int> & pq_slack = vc_plan.pq_slack_buses();
             std::map<int, int> controller_of_gen, controller_of_svc;
             std::map<std::pair<int, int>, int> controller_of_station;  // (hvdc line, side)
             for(int c = 0; c < vc_ctrl.n_controllers(); ++c){
@@ -5805,7 +5805,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     // a group left with nobody regulating frees its regulated bus: not a slack bus,
                     // whose magnitude nothing would hold any more
                     for(int g = 0; g < vc_ctrl.n_groups(); ++g){
-                        if(free_vm_slack.count(vc_ctrl.reg_bus(g)) == 0) continue;
+                        if(pq_slack.count(vc_ctrl.reg_bus(g)) == 0) continue;
                         bool someone_left = false, one_tripped = false;
                         for(int c = vc_ctrl.grp_start(g); c < vc_ctrl.grp_start(g) + vc_ctrl.grp_count(g); ++c){
                             if(std::binary_search(tripped.begin(), tripped.end(), c)) one_tripped = true;

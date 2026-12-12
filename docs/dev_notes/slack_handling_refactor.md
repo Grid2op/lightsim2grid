@@ -270,8 +270,8 @@ issue when a user can meet it, a dev note when it is internal.
 | Deprecating static generators (a view on non-regulating generators) | issue |
 | Deprecating the bake, once every bake rule has an outer-loop equivalent, batches included, and the cost of the outer loops is measured | issue |
 | Removing pseudo-off altogether (and `LightSimBackend`'s `turned_off_pv`) | issue |
-| at_min / at_max: the units parked at a limit, in the `DistributedSlack` loop and in `prebalance_active_power` | dev note |
-| α and `active_power_mismatch` in the outer loops' resume state (with the targets of every unit that can join, loads and sgens included), so that a resumed solve prebalances with them and can skip most of the loop's first pass; a speed claim to measure | dev note |
+| at_min / at_max: the units parked at a limit, in the `DistributedSlack` loop and in `prebalance_active_power` | dev note: `slack_units_at_a_limit.md` |
+| α and `active_power_mismatch` in the outer loops' resume state (with the targets of every unit that can join, loads and sgens included), so that a resumed solve prebalances with them and can skip most of the loop's first pass; a speed claim to measure | dev note: `slack_resume_state.md` |
 
 Compatibility with the earlier binary format and pickles is not a follow-up: it is
 dropped on purpose.
@@ -417,6 +417,15 @@ their code, if any, is small).
   A test pinning behaviour the refactor changes says so on a `SLACK REFACTOR:` line of its
   docstring, with the expected new behaviour. Case 1 compares against
   `slack_refactor_baselines.npz`, today's results, regenerated only on purpose.
+- **Step 1, the Newton** (`NRSystem.hpp`): `Base` registers each bus by its three roles.
+  With α (`MultiSlack` in the system), only `slack_ids(0)` has its angle fixed, every bus
+  keeps its P equation, and the other slack buses are ordinary pv / pq buses; `MultiSlack`
+  owns α's column alone, one entry per weighted bus, slack and participant alike. Without
+  α (`NRSing_*`, the outer loops' inner Newton) every slack bus stays a fixed phasor. A
+  slack bus's voltage role is the classical rule (`VoltageControlPlan::build_pv_pq`,
+  `pq_slack_buses`); `free_vm_slack_buses` and its rule of its own are gone. A single-slack
+  layout is unchanged bit for bit. `OuterLoopAlgo`'s local fix below stays until `NRSing_*`
+  has the "reference only" mode of step 2.
 - **`OuterLoopAlgo::compute_pf`** hands its Newton `slack_ids(0)` alone and appends the
   other slack buses to `pv`, so they keep their P equation. Test:
   `test_outer_loops.TestDistributedSlack.test_changed_target_shared_as_a_loaded_one`. It is

@@ -29,7 +29,10 @@ inline void NRSystem<Base, Rest...>::init_topology(
     map_dsdvm_r_.clear();
     map_dsdvm_i_.clear();
 
-    // components compute their own index sets
+    // components compute their own index sets; Base first learns whether alpha (the
+    // MultiSlack extension) closes the active balance, which decides what the slack
+    // buses other than the reference are (see Base's doc comment)
+    base_.set_balance_closed_by_alpha(HAS_MULTI_SLACK);
     base_.init_topology(slack_ids, slack_weights, pv, pq);
     _init_topology_extensions(slack_ids, slack_weights, pv, pq, std::make_index_sequence<sizeof...(Rest)>{});
 

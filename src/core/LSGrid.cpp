@@ -1386,8 +1386,8 @@ void fill_hvdc_droop_data_from_grid(const LSGrid * lsgrid_ptr, HvdcDroopSolverDa
 
 // ---------------------------------------------------------------------------
 // The three voltage-control queries below are the SAME object seen from three
-// altitudes (VoltageControlPlan: the group layout, the free-Vm slack set built
-// on it, and the controller list built on both). A powerflow does not come
+// altitudes (VoltageControlPlan: the group layout, the split built on it with the
+// slack buses that are PQ, and the controller list built on both). A powerflow does not come
 // through here at all: _build_into_cache builds ONE plan into the cache, and the
 // NR extensions read that one (see get_ac_voltage_control_plan).
 //
@@ -1403,9 +1403,13 @@ void LSGrid::fill_voltage_control_solver_data(VoltageControlSolverData & data, b
     if(!ac) return;  // DC: no voltage control (no-op, SVC contributes nothing)
     VoltageControlPlan plan;
     plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
-    plan.build_solver_side(generators_, storages_, svcs_, hvdc_lines_,
+    // layer 2 for the slack buses' voltage role; the split itself is the cache's
+    SolverBusIdVect bus_pv, bus_pq;
+    plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
+                     ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
+    plan.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
                            ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
-                           ac_cache_.slack_bus_id_solver, ac_cache_.bus_pq,
+                           ac_cache_.bus_pq,
                            sn_mva_, hold_frozen_regulators_, _holds_svc_monitors(_algo.supports_outer_loops()));
     data = plan.controllers();
 }
@@ -1464,16 +1468,17 @@ std::set<int> LSGrid::get_group_controlled_buses() const
     return plan.group_controlled_buses();
 }
 
-std::set<int> LSGrid::get_free_vm_slack_solver_buses() const
+std::set<int> LSGrid::get_pq_slack_solver_buses() const
 {
-    // layer 2 only: this answer does not need the controller list, and building it
-    // here would make a query that cannot fail start throwing on a configuration
-    // the bordered formulation cannot express.
+    // layers 1 and 2 only: this answer does not need the controller list, and building
+    // it here would make a query that cannot fail start throwing on a configuration the
+    // bordered formulation cannot express.
     VoltageControlPlan plan;
     plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
-    plan.build_free_vm_slack(generators_, storages_, ac_cache_.id_me_to_solver,
-                             ac_cache_.id_solver_to_me, ac_cache_.slack_bus_id_solver);
-    return plan.free_vm_slack_buses();
+    SolverBusIdVect bus_pv, bus_pq;
+    plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
+                     ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
+    return plan.pq_slack_buses();
 }
 
 void LSGrid::check_solution_q_values_onegen(Eigen::Ref<CplxVect> res,
@@ -1789,10 +1794,10 @@ CplxVect LSGrid::_build_into_cache(
         fill_solver_matrix(cache.mat, cache.id_me_to_solver);
     }
     // ---- the voltage-control plan, built at most once per powerflow -------------
-    // How every bus' magnitude is pinned, and by what, is ONE derived object in four
+    // How every bus' magnitude is pinned, and by what, is ONE derived object in three
     // layers (see VoltageControlPlan): which buses a control GROUP regulates, the
-    // pv/pq split that layout perturbs, the free-Vm slack buses, and the controller
-    // list the bordered block is built from. Each layer is built out of the one
+    // pv/pq split that layout perturbs (with the slack buses that are PQ), and the
+    // controller list the bordered block is built from. Each layer is built out of the one
     // before it, so they are built here, together, and the NR extensions read the
     // result instead of asking the grid to re-derive it. They used to be derived in
     // four different places, three of them walking every generator of the grid.
@@ -1806,7 +1811,7 @@ CplxVect LSGrid::_build_into_cache(
     //
     // `supports_voltage_control` is the algorithm's own answer (BaseAlgo::
     // supports_remote_voltage_control): false for fast-decoupled and Gauss-Seidel,
-    // which hold no NRSystem and so read neither layer 3 nor layer 4. For them the
+    // which hold no NRSystem and so read neither the PQ slack buses nor layer 3. For them the
     // plan stays empty and layer 2 produces the classical split -- and ac_pf has
     // already refused the grid if it really has controllers.
     // One predicate per layer, both of them AlgoControl's, so that what the powerflow
@@ -1837,13 +1842,13 @@ CplxVect LSGrid::_build_into_cache(
                                           cache.id_me_to_solver, cache.id_solver_to_me,
                                           cache.slack_bus_id_solver, cache.bus_pv, cache.bus_pq);
     }
-    // Layers 3 and 4 are AC only, and only for an algorithm that reads them: `is_ac`
-    // is a compile-time constant, so the DC instantiation of this template does not
-    // even contain the call.
+    // Layer 3 is AC only, and only for an algorithm that reads it: `is_ac` is a
+    // compile-time constant, so the DC instantiation of this template does not even
+    // contain the call.
     if (rebuild_voltage_control && supports_voltage_control && is_ac_family){
-        cache.voltage_control.build_solver_side(generators_, storages_, svcs_, hvdc_lines_,
+        cache.voltage_control.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
                                                 cache.id_me_to_solver, cache.id_solver_to_me,
-                                                cache.slack_bus_id_solver, cache.bus_pq,
+                                                cache.bus_pq,
                                                 sn_mva_, hold_frozen, holds_svc_monitors);
     }
 
@@ -2160,12 +2165,12 @@ CplxVect LSGrid::_build_foreign_cache(
     // ---- publish the layout, then retire it -------------------------------------
     // The NR extensions do not read the cache the solver was handed. They call back
     // into the grid through `lsgrid_ptr`:
-    //   Base           -> get_ac_voltage_control_plan().free_vm_slack_buses()
+    //   Base           -> get_ac_voltage_control_plan().pq_slack_buses()
     //   Hvdc           -> fill_hvdc_droop_solver_data()   (id_me_to_solver)
     //   VoltageControl -> get_ac_voltage_control_plan().controllers()
     // Left stale, that does not read as an error, it reads as "nothing to do": the
     // controller list comes back empty and the solve SILENTLY drops remote voltage
-    // control / the free Vm unknown of a distributed-slack participant. The plan is
+    // control / the Vm unknown of a slack bus nothing pins. The plan is
     // therefore published alongside the labelling below -- and note that publishing
     // it is now a copy of what the build already produced, not a re-derivation from
     // the published labelling: the two can no longer disagree.
@@ -2507,7 +2512,7 @@ void LSGrid::fillSbus_me(Eigen::Ref<CplxVect> Sbus, bool ac, const SolverBusIdVe
 
 // LSGrid::fillpv_pq is gone: the pv/pq split is layer 2 of the voltage-control plan
 // (VoltageControlPlan::build_pv_pq), because its one subtlety -- a bus a control
-// GROUP regulates must stay out of PV -- is keyed on layer 1 and is what layer 4 is
+// GROUP regulates must stay out of PV -- is keyed on layer 1 and is what layer 3 is
 // then built against. What is left on this side is naming the containers to ask,
 // which is what owning them means: see _pv_capable_containers().
 

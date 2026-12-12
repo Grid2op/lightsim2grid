@@ -6,10 +6,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-// The NR extensions (Base's free-Vm slack unknowns, Hvdc's angle droop,
+// The NR extensions (Base's Vm unknowns of the PQ slack buses, Hvdc's angle droop,
 // VoltageControl's remote regulation) are not built from the arguments handed to
 // the solver: they are pulled out of the LSGrid itself, through the `lsgrid_ptr`
-// the algorithm holds, by LSGrid::get_free_vm_slack_solver_buses /
+// the algorithm holds, by LSGrid::get_pq_slack_solver_buses /
 // fill_hvdc_droop_solver_data / fill_voltage_control_solver_data. Those three read
 // the grid's own AC cache (ac_cache_: id_me_to_solver, id_solver_to_me,
 // slack_bus_id_solver -- and bus_pq, which fill_voltage_control_solver_data needs
@@ -217,8 +217,8 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
 
 // NO voltage control at all: two DISTRIBUTED-SLACK generators, gen 0 (bus 0) a
 // local voltage regulator, gen 1 (bus 1) with voltage_regulator_on == false. Bus 1
-// is a slack participant that no local generator voltage-pins, so
-// LSGrid::get_free_vm_slack_solver_buses must give it a free Vm unknown + Q
+// is a slack participant that no local generator voltage-pins, so it is a PQ slack
+// bus (LSGrid::get_pq_slack_solver_buses) and must get a free Vm unknown + Q
 // equation -- the `Base` extension, which reads slack_bus_id_ac_solver_. Without
 // it bus 1 stays frozen at init_vm_pu.
 LSGrid make_free_vm_slack_grid()
@@ -439,7 +439,7 @@ TEST_CASE("a voltage-mode SVC regulates through the batch algorithms", "[batch][
 TEST_CASE("a free-Vm distributed-slack participant keeps its Vm unknown in a batch", "[batch][slack]")
 {
     // Same root cause as the voltage-control tests, different extension: `Base`
-    // reads slack_bus_id_ac_solver_ through get_free_vm_slack_solver_buses().
+    // reads slack_bus_id_ac_solver_ through get_pq_slack_solver_buses().
     LSGrid ref_grid = make_free_vm_slack_grid();
     const CplxVect ref = single_shot(ref_grid);
     // bus 1 is NOT pinned: it must have moved off the 1.0 pu flat start

@@ -394,9 +394,9 @@ TEST_CASE("a DC cache carries no plan", "[voltage_control][cache_reuse]")
 // An algorithm with no bordered block
 // ---------------------------------------------------------------------------
 //
-// Layers 3 and 4 are consumed by the Base and VoltageControl components of
-// NRSystem. Fast-decoupled and Gauss-Seidel hold no NRSystem at all, so for them
-// those layers are work nobody reads -- and layer 2's group step is worse than
+// Layer 3 is consumed by the VoltageControl component of NRSystem, as are the PQ
+// slack buses of layer 2 by Base. Fast-decoupled and Gauss-Seidel hold no NRSystem
+// at all, so for them that work is read by nobody -- and layer 2's group step is worse than
 // useless: it takes the regulated bus out of PV and leaves NOTHING pinning its
 // magnitude. That solve converges, looks plausible, and is wrong (measured 0.36 pu
 // away from the Newton answer on a case118 with eight control groups).
@@ -493,22 +493,22 @@ TEST_CASE("an algorithm without the bordered block refuses a controlled grid",
 
 TEST_CASE("an algorithm without the bordered block builds no plan", "[voltage_control][fdpf]")
 {
-    // the cost half of the same decision: layers 1, 3 and 4 are not built, so the
-    // three container walks they cost are not paid either
+    // the cost half of the same decision: layers 1 and 3 are not built, so the
+    // container walks they cost are not paid either (layer 2, the split, is built for
+    // every algorithm, the PQ slack buses with it)
     LSGrid g = make_local_only_grid();
     g.change_algorithm(AlgorithmType::FDPF_XB_SparseLU);
     REQUIRE(g.ac_pf(flat(g), 200, 1e-10).size() == NB_BUS);
 
     const auto & plan = g.get_ac_voltage_control_plan();
     CHECK(plan.group_controlled_buses().empty());
-    CHECK(plan.free_vm_slack_buses().empty());
     CHECK(plan.controllers().n_controllers() == 0);
 
     // switching back to Newton-Raphson builds it again (change_algorithm retires
     // everything), so the skip is not a state a later solve can inherit
     g.change_algorithm(AlgorithmType::NR_SparseLU);
     REQUIRE(solve(g).size() == NB_BUS);
-    CHECK(g.get_ac_voltage_control_plan().free_vm_slack_buses().size() +
+    CHECK(g.get_ac_voltage_control_plan().pq_slack_buses().size() +
           g.get_ac_voltage_control_plan().controllers().n_controllers() >= 0);  // built, whatever it holds
 }
 
