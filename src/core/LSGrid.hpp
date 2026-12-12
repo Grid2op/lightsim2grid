@@ -1455,15 +1455,15 @@ class LS2G_API LSGrid final
         void tell_ybus_change_sparsity_pattern(){algo_controler_.ac_algo_controler().tell_ybus_change_sparsity_pattern(); algo_controler_.dc_algo_controler().tell_ybus_change_sparsity_pattern();}
         [[nodiscard]] const AlgoControl & get_ac_algo_controler() const {return algo_controler_.ac_algo_controler();}
         /**
-         * The AC family's voltage-control plan: the group layout, the free-Vm slack
-         * buses and the controller list, all in the AC cache's own bus labelling.
+         * The AC family's voltage-control plan: the group layout, the slack buses that
+         * are PQ and the controller list, all in the AC cache's own bus labelling.
          *
-         * This is what the NR extensions read (Base for the free-Vm slack unknowns,
+         * This is what the NR extensions read (Base for the PQ slack buses' unknowns,
          * VoltageControl for the bordered block), through the `lsgrid_ptr` they hold.
          * It is built by `_build_into_cache`, so it describes the grid only from the
          * end of `pre_process_solver` to the next grid modification -- exactly the
          * window a solve runs in. Outside that window, ask
-         * `get_group_controlled_buses()` / `get_free_vm_slack_solver_buses()` /
+         * `get_group_controlled_buses()` / `get_pq_slack_solver_buses()` /
          * `fill_voltage_control_solver_data()`, which build a fresh plan and are
          * correct at any time.
          */
@@ -2288,20 +2288,18 @@ class LS2G_API LSGrid final
          */
         void fill_voltage_control_solver_data(VoltageControlSolverData & data, bool ac) const;
         /**
-         * Solver-bus ids of the slack buses that need a free Vm unknown and a Q
-         * equation (added by the MultiSlack NR extension), i.e. every slack bus
-         * whose magnitude is NOT pinned by a local voltage-regulating generator.
-         * This covers distributed-slack participants whose generator is PQ
-         * (voltage_regulator_on == false), slack buses hosting a remote-voltage
-         * controller, and SVC-regulated slack buses. A slack bus that DOES host a
-         * local PV generator stays Vm-fixed (PV-like) with no Q equation. AC
-         * labelling. Only valid once `pre_process_solver` ran (it needs
-         * `ac_cache_.id_me_to_solver` / `ac_cache_.slack_bus_id_solver`).
+         * Solver-bus ids of the slack buses that are PQ (VoltageControlPlan::
+         * pq_slack_buses): the pv/pq rule finds nothing pinning their magnitude -- the
+         * unit there does not regulate, regulates another bus, or a control group
+         * regulates the bus -- so the NR system gives them a Vm unknown and a Q
+         * equation, as to any PQ bus. AC labelling. Only valid once
+         * `pre_process_solver` ran (it needs `ac_cache_.id_me_to_solver` /
+         * `ac_cache_.slack_bus_id_solver`).
          *
          * On-demand, like `fill_voltage_control_solver_data` above and priced the
          * same way; the Base block of the NR system reads the cached plan instead.
          */
-        std::set<int> get_free_vm_slack_solver_buses() const;
+        std::set<int> get_pq_slack_solver_buses() const;
         /**
          * GRID-bus ids whose voltage magnitude is set by a VoltageControl group
          * rather than by the classical PV treatment. A bus lands here as soon as
@@ -3284,7 +3282,7 @@ class LS2G_API LSGrid final
          *  - It PUBLISHES the bus labelling and the pv-pq split into this grid's own
          *    cache, then retires it. The NR extensions (MultiSlack, VoltageControl,
          *    Hvdc) do not read the cache they were handed: they call back into the
-         *    grid through `lsgrid_ptr` (get_free_vm_slack_solver_buses,
+         *    grid through `lsgrid_ptr` (get_ac_voltage_control_plan,
          *    fill_hvdc_droop_solver_data, fill_voltage_control_solver_data -- that
          *    last one needs `bus_pq`). During the caller's solve those must answer in
          *    the caller's labelling, or remote voltage control is silently dropped.

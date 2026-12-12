@@ -106,8 +106,8 @@ class TestRemoteOntoLocallyRegulatedBus(unittest.TestCase):
 
     def test_remote_may_target_the_slack_bus(self):
         # the slack (bus 0) is pinned by the ext_grid generator, so this used to be
-        # refused; that generator now joins the group and MultiSlack grants the
-        # free Vm the bordered row needs
+        # refused; that generator now joins the group, which makes the slack bus PQ:
+        # Base gives it the free Vm the bordered row needs, as to any PQ bus
         net, model = _case14()
         slack_gen = [i for i, g in enumerate(model.get_generators()) if g.is_slack][0]
         vset = model.get_generators()[slack_gen].target_vm_pu

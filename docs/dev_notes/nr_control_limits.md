@@ -208,8 +208,10 @@ posture as the step damping the Newton-Raphson already uses.
 ### Distributed slack with min_p / max_p
 
 `MultiSlack` (`src/core/powerflow_algorithm/NRSystem.hpp`) is the textbook bordered
-formulation: one scalar unknown `slack_absorbed` (call it `k`), one column, one P equation
-per slack bus, and feature entries `w_b` at each slack bus' P row.
+formulation: one scalar unknown `slack_absorbed` (call it `k`), one column, and feature
+entries `w_b` at the P row of each bus taking a share. The P equations are `Base`'s: with
+`k`, every bus keeps its own, the reference's included (step 1 of
+`slack_handling_refactor.md`).
 
 **Mind the sign.** With the convention in the code (`mis += k * slack_weights` in
 `MultiSlack::adjust_mismatch`, and `LSGrid::compute_results` subtracting

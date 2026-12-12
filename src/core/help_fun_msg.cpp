@@ -5351,17 +5351,21 @@ const std::string DocLSGrid::J_description = R"mydelimiter(
     - `J22` = dS_dVm[array([pq]).T, pq].imag (= imaginary part of dS / dVm for all pq buses)
 
     .. note::
-        A slack bus that is NOT locally pinned by its own directly-connected voltage-regulating
-        generator (a PQ distributed-slack participant, or a slack bus regulated only remotely / by
-        an SVC -- see the ``VoltageControl`` extension below) also gets a free vm unknown and a Q
-        equation added by ``Base``, exactly like an ordinary pq bus. This is NOT restricted to "all
-        but the first ref bus": it depends on how each individual slack bus is actually voltage-pinned.
+        A slack bus is PV or PQ by the same rule as any other bus: PV when a unit on it pins its
+        magnitude (a voltage-regulating generator, storage unit or hvdc converter station), PQ
+        otherwise (a non-regulating distributed-slack participant, or a slack bus regulated only
+        remotely / by an SVC -- see the ``VoltageControl`` extension below). A PQ slack bus gets a
+        vm unknown and a Q equation from ``Base``, exactly like an ordinary pq bus.
 
-    **MultiSlack** (distributed-slack solvers only, ie ``NR_*``, not ``NRSing_*``): for every slack
-    bus it adds one P-equation row (including the reference bus'); for every slack bus OTHER than
-    the reference, it additionally adds a theta unknown column. On top of that, it adds exactly ONE
-    extra column, shared by the whole system, for the "slack_absorbed" unknown (the distributed
-    slack's total absorbed mismatch) -- not one extra row/column pair per slack bus.
+    With ``MultiSlack``, ``Base`` also gives every slack bus other than the reference a theta
+    unknown and a P equation, as to any pv / pq bus, and keeps the reference's P equation: only the
+    reference's angle is fixed. Without it (``NRSing_*``), every slack bus has a fixed angle and no
+    P equation.
+
+    **MultiSlack** (distributed-slack solvers only, ie ``NR_*``, not ``NRSing_*``): it adds exactly
+    ONE column, shared by the whole system, for the "slack_absorbed" unknown (the distributed
+    slack's total absorbed mismatch), with one entry in the P row of each bus taking a share. It
+    adds no row and no bus unknown of its own.
 
     **VoltageControl** (always present; covers both a generator remotely regulating another bus'
     voltage and an SVC in voltage-control mode): controllers sharing the same regulated bus are
@@ -5371,12 +5375,12 @@ const std::string DocLSGrid::J_description = R"mydelimiter(
 
     **Hvdc** (always present, angle-droop / "AC emulation" hvdc lines only): claims no row or column
     of its own; it only adds extra dP/dtheta terms into the P-mismatch rows / theta columns that
-    ``Base``/``MultiSlack`` already registered for the two buses of each droop-controlled hvdc line.
+    ``Base`` already registered for the two buses of each droop-controlled hvdc line.
 
     .. note::
         the notation `pvpq` above means "the concatenation of the pv vector and the pq vector".
-        Slack buses (participating in the distributed slack or not) are NOT part of `pvpq`: they are
-        registered by ``Base``/``MultiSlack`` as described above, independently of it.
+        Slack buses are NOT part of those vectors: ``Base`` registers them as described above,
+        independently of them.
 
     .. note::
         All notation here are notation for the solver. You should use `gridmodel.get_pq_solver()` and

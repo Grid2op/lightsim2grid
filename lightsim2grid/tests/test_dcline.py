@@ -134,5 +134,68 @@ class TestDCLineChangeBus(unittest.TestCase):
         self.assertEqual((dcline.bus1_id, dcline.bus2_id), (4, 11))
 
 
+class TestDCLineHoldsASlackBus(unittest.TestCase):
+    def test_station_set_point_on_a_slack_bus(self):
+        """A slack bus whose magnitude only a voltage-regulating converter station holds (the
+        slack generator there does not regulate) had a free magnitude: the rule giving the
+        slack buses their voltage role looked at generators and storage units, never at the
+        stations, so the station's set-point was ignored. Since step 1 of the slack refactor
+        (docs/dev_notes/slack_handling_refactor.md) a slack bus follows the rule of every
+        bus: the station holds it, in a distributed-slack Newton and in a single-slack one."""
+        from lightsim2grid.algorithm import AlgorithmType
+        net = pn.case14()
+        target_vm = 1.07  # the set-point of the generator on bus 5, which must agree with it
+        pp.create_dcline(net, from_bus=12, to_bus=5, p_mw=10., loss_percent=1.2, loss_mw=0.5,
+                         vm_from_pu=1.01, vm_to_pu=target_vm)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        gen_on_5 = [k for k, gen in enumerate(grid.get_generators()) if gen.bus_id == 5]
+        self.assertEqual(len(gen_on_5), 1)
+        grid.add_gen_slackbus(gen_on_5[0], 0.5)
+        grid.set_gen_voltage_regulator_on(gen_on_5[0], False)
+
+        for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
+            with self.subTest(algo=algo):
+                grid.change_algorithm(algo)
+                V = grid.ac_pf(np.ones(net.bus.shape[0], dtype=complex), 20, 1e-10)
+                self.assertEqual(V.shape[0], net.bus.shape[0])
+                self.assertAlmostEqual(abs(V[5]), target_vm, places=8)
+
+    def test_remote_regulator_on_a_station_bus_slack_or_not(self):
+        """PR #343: a generator on the station's bus regulating ANOTHER bus. The station holds
+        its bus, which is therefore PV, so that bus' reactive balance is not an equation and the
+        generator's reactive output cannot hold the remote voltage: the grid is refused, with
+        the same message whether or not the bus is a slack bus. Before step 1 of the slack
+        refactor a slack bus was the exception -- the station was ignored there and the solve
+        converged on a voltage it did not hold -- and the slack has no say in voltage any more."""
+        from lightsim2grid.algorithm import AlgorithmType
+        net = pn.case14()
+        pp.create_dcline(net, from_bus=12, to_bus=5, p_mw=10., loss_percent=1.2, loss_mw=0.5,
+                         vm_from_pu=1.01, vm_to_pu=1.07)
+        regulated_bus = 4  # a PQ bus of case14
+
+        messages = {}
+        for is_slack in (True, False):
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore")
+                grid = init_from_pandapower(net)
+            gen_on_5 = [k for k, gen in enumerate(grid.get_generators()) if gen.bus_id == 5]
+            self.assertEqual(len(gen_on_5), 1)
+            if is_slack:
+                grid.add_gen_slackbus(gen_on_5[0], 0.5)
+            grid.set_gen_regulated_bus(gen_on_5[0], regulated_bus)
+            for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
+                with self.subTest(is_slack=is_slack, algo=algo):
+                    grid.change_algorithm(algo)
+                    with self.assertRaises(RuntimeError) as exc:
+                        grid.ac_pf(np.ones(net.bus.shape[0], dtype=complex), 20, 1e-10)
+                    self.assertIn("its OWN bus has no reactive (Q) equation", str(exc.exception))
+                    messages[(is_slack, algo)] = str(exc.exception)
+        # no distinction between a slack bus and any other
+        for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
+            self.assertEqual(messages[(True, algo)], messages[(False, algo)])
+
+
 if __name__ == "__main__":
     unittest.main()

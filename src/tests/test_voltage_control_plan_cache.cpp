@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,37 @@ LSGrid make_group_grid()
     return grid;
 }
 
+// gens 0 (slack, bus 0) and 1 (bus 1, regulating it), plus gen 2 (bus 2) regulating bus 3
+// remotely but frozen by an outer loop at a reactive limit (flagged can_be_pv, regulator
+// off), held in the group it would rejoin (set_hold_frozen_regulators). Nothing here
+// needs the bordered block, so every algorithm can do it -- and yet Newton-Raphson's plan
+// is not empty: bus 3's group, gen 2 held in it. An algorithm without the block builds
+// none of it.
+LSGrid make_held_frozen_grid()
+{
+    LSGrid grid = make_skeleton();
+    add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    grid.set_gen_regulated_bus(2, 3);
+    grid.set_gen_voltage_regulator_on(2, false);
+    grid.set_gen_can_be_pv({false, false, true});
+    grid.set_hold_frozen_regulators(true);
+    return grid;
+}
+
+// two plans that agree on all three layers
+void check_same_plan(const ls2g::VoltageControlPlan & got, const ls2g::VoltageControlPlan & expected)
+{
+    CHECK(got.group_controlled_buses() == expected.group_controlled_buses());
+    CHECK(got.pq_slack_buses() == expected.pq_slack_buses());
+    REQUIRE(got.controllers().n_controllers() == expected.controllers().n_controllers());
+    for (int c = 0; c < got.controllers().n_controllers(); ++c) {
+        CHECK(got.controllers().bus(c) == expected.controllers().bus(c));
+        CHECK(got.controllers().elem_id(c) == expected.controllers().elem_id(c));
+        CHECK(got.controllers().kind(c) == expected.controllers().kind(c));
+    }
+}
+
 // The whole point, in one helper: `mutate` applied to a grid that has already
 // solved must give exactly what it gives on a grid that never had a plan to reuse.
 template<class Mutate>
@@ -140,6 +172,29 @@ void same_as_freshly_built(Mutate mutate)
         CHECK(v_warm(k).real() == Approx(v_cold(k).real()).margin(1e-10));
         CHECK(v_warm(k).imag() == Approx(v_cold(k).imag()).margin(1e-10));
     }
+}
+
+// same_as_freshly_built, for a change the voltages do not show: the plan the warm grid's
+// solve rebuilt must be the one a cold grid builds, and must differ from the one it had
+// (`before` / `after`: the group-controlled buses of each), so the test cannot pass on a
+// plan left as it was.
+template<class Make, class Mutate>
+void plan_same_as_freshly_built(Make make, Mutate mutate,
+                                const std::set<int> & before, const std::set<int> & after)
+{
+    REQUIRE(before != after);
+    LSGrid warm = make();
+    REQUIRE(solve(warm).size() == NB_BUS);
+    REQUIRE(warm.get_ac_voltage_control_plan().group_controlled_buses() == before);
+    mutate(warm);
+    CHECK(warm.get_ac_algo_controler().need_recompute_voltage_control());
+    REQUIRE(solve(warm).size() == NB_BUS);
+
+    LSGrid cold = make();
+    mutate(cold);
+    REQUIRE(solve(cold).size() == NB_BUS);
+    CHECK(cold.get_ac_voltage_control_plan().group_controlled_buses() == after);
+    check_same_plan(warm.get_ac_voltage_control_plan(), cold.get_ac_voltage_control_plan());
 }
 
 }  // namespace
@@ -171,6 +226,97 @@ TEST_CASE("the plan a solve reads is the one the cache built", "[voltage_control
         CHECK(on_demand.elem_id(c) == plan.controllers().elem_id(c));
         CHECK(on_demand.kind(c) == plan.controllers().kind(c));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The on-demand queries, outside the window a solve runs in
+// ---------------------------------------------------------------------------
+//
+// PR #343: get_pq_slack_solver_buses() and fill_voltage_control_solver_data() build a
+// fresh plan in the AC cache's labelling, and layer 2 (build_pv_pq) is now part of
+// what they build. That labelling may not exist (a grid that never solved, a copy)
+// or may leave out a bus a unit has since moved onto. Each read the labelling at the
+// unit's bus and indexed a per-solver-bus vector with the result: out of range on an
+// empty labelling, at -1 on a bus it left out. The rule the slack buses' voltage role
+// had before it joined layer 2 returned on the first and skipped the second, and these
+// pin that the queries still answer in both cases.
+
+namespace {
+
+const int NB_BUSBAR = 2;
+
+// make_skeleton's feeder with a second, empty busbar per substation (grid buses 5..9),
+// so that a unit can be moved onto a bus the last solve did not label. gens 0 (slack,
+// bus 0, NOT regulating: the slack bus is PQ), 1 (bus 1, regulating bus 2 remotely) and
+// 2 (bus 4, regulating its own bus).
+LSGrid make_two_busbar_grid()
+{
+    LSGrid grid;
+    grid.set_sn_mva(100.);
+    grid.set_init_vm_pu(1.0);
+    const RealVect vn = RealVect::Constant(NB_BUS * NB_BUSBAR, 138.);
+    grid.init_bus(static_cast<unsigned int>(NB_BUS), static_cast<unsigned int>(NB_BUSBAR), vn, 0, 0);
+    const RealVect r = RealVect::Constant(NB_BUS - 1, 0.01);
+    const RealVect x = RealVect::Constant(NB_BUS - 1, 0.1);
+    const CplxVect h = CplxVect::Zero(NB_BUS - 1);
+    Eigen::VectorXi f(NB_BUS - 1), t(NB_BUS - 1);
+    for (int i = 0; i < NB_BUS - 1; ++i) { f(i) = i; t(i) = i + 1; }
+    grid.init_powerlines(r, x, h, f, t);
+    RealVect lp(2), lq(2); lp << 40., 30.; lq << 8., 6.;
+    Eigen::VectorXi lb(2); lb << 3, 4;
+    grid.init_loads(lp, lq, lb);
+    add_gens(grid, {0, 1, 4}, {1.01, V_SET, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    grid.set_gen_voltage_regulator_on(0, false);
+    grid.set_gen_regulated_bus(1, 2);
+    return grid;
+}
+
+CplxVect flat_all(const LSGrid & g)
+{
+    return CplxVect::Constant(static_cast<Eigen::Index>(g.total_bus()), cplx_type(1., 0.));
+}
+
+}  // namespace
+
+TEST_CASE("the on-demand queries answer when there is no labelling", "[voltage_control][on_demand]")
+{
+    LSGrid g = make_two_busbar_grid();
+    ls2g::VoltageControlSolverData data;
+
+    SECTION("before any solve") {
+        CHECK(g.get_pq_slack_solver_buses().empty());
+        g.fill_voltage_control_solver_data(data, true);
+        CHECK(data.n_controllers() == 0);
+    }
+    SECTION("on a copy of a solved grid (a copy starts cold)") {
+        REQUIRE(g.ac_pf(flat_all(g), 30, 1e-11).size() == NB_BUS * NB_BUSBAR);
+        const LSGrid copy(g);
+        CHECK(copy.get_pq_slack_solver_buses().empty());
+        copy.fill_voltage_control_solver_data(data, true);
+        CHECK(data.n_controllers() == 0);
+    }
+}
+
+TEST_CASE("the on-demand queries skip a unit the last labelling left out", "[voltage_control][on_demand]")
+{
+    LSGrid g = make_two_busbar_grid();
+    REQUIRE(g.ac_pf(flat_all(g), 30, 1e-11).size() == NB_BUS * NB_BUSBAR);
+    const int bus_0_solver = g.id_me_to_ac_solver()[0].cast_int();
+    REQUIRE(bus_0_solver >= 0);
+    REQUIRE(g.get_pq_slack_solver_buses() == std::set<int>{bus_0_solver});
+
+    // gen 2 (a local regulator) onto the empty busbar of its substation: grid bus 9,
+    // which the labelling of the solve above does not cover
+    g.change_bus_gen(2, ls2g::GridModelBusId(NB_BUS + 4));
+    REQUIRE(g.id_me_to_ac_solver()[NB_BUS + 4].cast_int() == ls2g::GenericContainer::_deactivated_bus_id);
+
+    // the slack bus' role does not depend on gen 2, and gen 1 still regulates bus 2
+    CHECK(g.get_pq_slack_solver_buses() == std::set<int>{bus_0_solver});
+    ls2g::VoltageControlSolverData data;
+    g.fill_voltage_control_solver_data(data, true);
+    REQUIRE(data.n_controllers() == 1);
+    CHECK(data.elem_id(0) == 1);
 }
 
 TEST_CASE("an injection-only step reuses the plan", "[voltage_control][cache_reuse]")
@@ -265,6 +411,24 @@ TEST_CASE("every input of the plan retires it", "[voltage_control][cache_reuse]"
             grid.turnedoff_no_pv();
             grid.change_p_gen(2, 10.);
         });
+    }
+    // can_be_pv decides whether a frozen regulator is held in its group
+    // (set_hold_frozen_regulators): it changes who is in the group, and not the voltages
+    // of this grid, so the plans are compared rather than the solves. Both ways.
+    SECTION("a frozen regulator flagged can_be_pv, frozen regulators held") {
+        const auto unflagged = []{
+            LSGrid grid = make_held_frozen_grid();
+            grid.set_gen_can_be_pv({false, false, false});
+            return grid;
+        };
+        plan_same_as_freshly_built(unflagged,
+            [](LSGrid & grid){ grid.set_gen_can_be_pv({false, false, true}); },
+            std::set<int>{}, std::set<int>{3});   // gen 2 held in bus 3's group
+    }
+    SECTION("a frozen regulator no longer flagged can_be_pv, frozen regulators held") {
+        plan_same_as_freshly_built(make_held_frozen_grid,
+            [](LSGrid & grid){ grid.set_gen_can_be_pv({false, false, false}); },
+            std::set<int>{3}, std::set<int>{});   // gen 2 released, the group gone
     }
 }
 
@@ -394,9 +558,9 @@ TEST_CASE("a DC cache carries no plan", "[voltage_control][cache_reuse]")
 // An algorithm with no bordered block
 // ---------------------------------------------------------------------------
 //
-// Layers 3 and 4 are consumed by the Base and VoltageControl components of
-// NRSystem. Fast-decoupled and Gauss-Seidel hold no NRSystem at all, so for them
-// those layers are work nobody reads -- and layer 2's group step is worse than
+// Layer 3 is consumed by the VoltageControl component of NRSystem, as are the PQ
+// slack buses of layer 2 by Base. Fast-decoupled and Gauss-Seidel hold no NRSystem
+// at all, so for them that work is read by nobody -- and layer 2's group step is worse than
 // useless: it takes the regulated bus out of PV and leaves NOTHING pinning its
 // magnitude. That solve converges, looks plausible, and is wrong (measured 0.36 pu
 // away from the Newton answer on a case118 with eight control groups).
@@ -493,23 +657,31 @@ TEST_CASE("an algorithm without the bordered block refuses a controlled grid",
 
 TEST_CASE("an algorithm without the bordered block builds no plan", "[voltage_control][fdpf]")
 {
-    // the cost half of the same decision: layers 1, 3 and 4 are not built, so the
-    // three container walks they cost are not paid either
-    LSGrid g = make_local_only_grid();
+    // the cost half of the same decision: layers 1 and 3 are not built, so the
+    // container walks they cost are not paid either (layer 2, the split, is built for
+    // every algorithm, the PQ slack buses with it). On a grid whose Newton-Raphson plan
+    // is NOT empty, so that "not built" and "built, and empty" cannot be confused.
+    LSGrid nr = make_held_frozen_grid();
+    REQUIRE(solve(nr).size() == NB_BUS);
+    const auto & nr_plan = nr.get_ac_voltage_control_plan();
+    REQUIRE(nr_plan.group_controlled_buses() == std::set<int>{3});
+    REQUIRE(nr_plan.controllers().n_controllers() == 1);
+    REQUIRE(nr_plan.controllers().elem_id(0) == 2);
+
+    LSGrid g = make_held_frozen_grid();
     g.change_algorithm(AlgorithmType::FDPF_XB_SparseLU);
     REQUIRE(g.ac_pf(flat(g), 200, 1e-10).size() == NB_BUS);
 
     const auto & plan = g.get_ac_voltage_control_plan();
     CHECK(plan.group_controlled_buses().empty());
-    CHECK(plan.free_vm_slack_buses().empty());
     CHECK(plan.controllers().n_controllers() == 0);
 
     // switching back to Newton-Raphson builds it again (change_algorithm retires
-    // everything), so the skip is not a state a later solve can inherit
+    // everything), so the skip is not a state a later solve can inherit: the plan is
+    // the one a grid that never ran fast-decoupled builds, not the empty one above.
     g.change_algorithm(AlgorithmType::NR_SparseLU);
     REQUIRE(solve(g).size() == NB_BUS);
-    CHECK(g.get_ac_voltage_control_plan().free_vm_slack_buses().size() +
-          g.get_ac_voltage_control_plan().controllers().n_controllers() >= 0);  // built, whatever it holds
+    check_same_plan(g.get_ac_voltage_control_plan(), nr_plan);
 }
 
 TEST_CASE("without the bordered block the pv/pq split is the classical one",

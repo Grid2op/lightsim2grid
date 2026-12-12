@@ -167,11 +167,11 @@ public:
 
         // Every distributed-slack participant except the reference (slack_ids(0))
         // becomes an ordinary PV bus for the inner single-slack solve; Base's own
-        // `free_vm_slack_buses_` mechanism (driven by LSGrid's persistent slack
-        // participant set, independent of the slack_ids we pass here) still
-        // correctly gives any non-locally-pinned bus among them a free Vm unknown
-        // + Q equation, so remote voltage control (incl. multi-controller sharing
-        // groups) keeps working exactly as it does for the multi-slack case.
+        // `pq_slack_buses_` (the grid's slack buses its voltage-control plan has
+        // PQ, independent of the slack_ids we pass here) still gives any of them
+        // that nothing pins locally a free Vm unknown + Q equation, so remote
+        // voltage control (incl. multi-controller sharing groups) keeps working
+        // exactly as it does for the multi-slack case.
         IntVect my_pv = retrieve_pv_with_slack(slack_ids, pv);
         IntVect ref_slack_id(1);
         ref_slack_id(0) = slack_ids(0);

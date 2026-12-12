@@ -9,6 +9,9 @@
 #ifndef NR_SYSTEM_H
 #define NR_SYSTEM_H
 
+#include <stdexcept>
+#include <string>
+
 #include "Utils.hpp"
 #include "BaseConstants.hpp"
 #include "CustTimer.hpp"
@@ -151,31 +154,46 @@ class LS2G_API Contrib final
 //  - clear()                      : reset.
 
 /**
- * Base Newton-Raphson system block (single-slack core).
+ * Base Newton-Raphson system block: every bus' own unknowns and equations.
  *
  * Jacobian orientation (applies to the whole augmented J):
  *   - each ROW is an EQUATION   : a power-mismatch residual
- *       (ΔP at a pv/pq bus, ΔQ at a pq bus)
+ *       (ΔP at a bus, ΔQ at a pq bus)
  *   - each COLUMN is an UNKNOWN  : a state-variable correction
- *       (ΔVa at a pv/pq bus, ΔVm at a pq bus, ... extensions add more)
+ *       (ΔVa at a bus, ΔVm at a pq bus, ... extensions add more)
  *
  * i.e. J[row, col] = d(equation row) / d(unknown col), used to solve
  *   J . dx = -F(x). So there is one row per equation and one column per
  *   unknown (NOT one row per unknown).
  *
- * The base block registers, in INCREASING BUS INDEX order (the pv / pq input
- * arrays are NOT assumed sorted; they are sorted internally):
- *   - theta unknowns for sorted(pv ∪ pq),
- *   - vm unknowns for sorted(pq),
- *   - P equations for sorted(pv ∪ pq),
- *   - Q equations for sorted(pq),
- *   - vm unknowns + Q equations for slack buses NOT pinned by a LOCAL
- *     voltage-regulating generator (increasing bus-id order, appended last):
- *     PQ distributed-slack participants, remote-voltage / SVC-controlled
- *     slack buses. This is unconditional -- present whether or not the
- *     NRSystem instantiation has a MultiSlack extension -- because it is a
- *     property of ANY bus' voltage pinning, not of distributed-slack
- *     bookkeeping (see update_state, defined out-of-line in NRSystemBase.cpp).
+ * Three roles a bus can have, and they are independent
+ * (docs/dev_notes/slack_handling_refactor.md, "The model"):
+ *   - its VOLTAGE role, PV (|V| fixed, Q free) or PQ: a PQ bus owns a Vm unknown
+ *     and a Q equation. The pv / pq inputs say it for the buses they list; a slack
+ *     bus, which they leave out, is PQ when the grid's voltage-control plan says so
+ *     (VoltageControlPlan::pq_slack_buses), by the same rule as any bus;
+ *   - its ANGLE: fixed (no theta unknown) or not;
+ *   - its ACTIVE BALANCE: a P equation, unless its P is free.
+ * Which slack buses have a fixed angle and a free P depends on how the system
+ * closes the active balance (see set_balance_closed_by_alpha):
+ *   - with the active_power_balancing unknown alpha (the MultiSlack extension), the
+ *     reference slack_ids[0] alone has its angle fixed -- a gauge -- and every bus
+ *     keeps its P equation, alpha closing the balance. The other slack buses are
+ *     ordinary buses, which take their share through alpha's column;
+ *   - without it, every slack bus is a fixed phasor: angle fixed, P free.
+ *
+ * The base block registers, in INCREASING BUS INDEX order within each family (the
+ * pv / pq input arrays are NOT assumed sorted; they are sorted internally):
+ *   - theta unknowns for the buses whose angle is free: pv ∪ pq, and the slack
+ *     buses other than the reference when alpha closes the balance,
+ *   - vm unknowns for the pq ones among them,
+ *   - P equations for the same buses as the theta unknowns,
+ *   - Q equations for the same buses as the vm unknowns,
+ *   - vm unknowns + Q equations for the other PQ slack buses (those with a fixed
+ *     angle) and for the switchable buses (set_switchable_vm_buses), appended,
+ *   - the reference's P equation when alpha closes the balance, last.
+ * That order keeps the layout of a grid whose slack buses are all PV, single slack
+ * or not distributed, what it has always been.
  */
 class LS2G_API Base
 {
@@ -183,7 +201,8 @@ class LS2G_API Base
         Base():
             nb_pv_(0),
             nb_pq_(0),
-            nb_pvpq_(0)
+            nb_pvpq_(0),
+            balance_closed_by_alpha_(false)
             {}
 
         // Position of (row, col) in a compressed column-major matrix' value
@@ -217,10 +236,8 @@ class LS2G_API Base
 
         // call at the beginning of each solve. Defined out-of-line
         // (NRSystemBase.cpp) because it needs the full LSGrid type (this
-        // header only forward-declares it) to query the slack buses that
-        // need a free Vm unknown + Q equation -- shared by EVERY NRSystem
-        // instantiation (SingleSlackNRSystem has no MultiSlack extension to
-        // do this, so Base must own it).
+        // header only forward-declares it) to read the slack buses that are PQ
+        // -- shared by EVERY NRSystem instantiation, single- or multi-slack.
         // Ybus stays a plain reference (not Eigen::Ref): this update_state
         // caches its address (Ybus_ptr_, see below) across phases (this call
         // -> build_J_sparsity), which needs the caller's actual, long-lived
@@ -236,16 +253,44 @@ class LS2G_API Base
         // at the beginning of each solve
         // only if the topology has changed
         void init_topology(
-            const Eigen::Ref<const IntVect>  & /*slack_ids*/,
+            const Eigen::Ref<const IntVect>  & slack_ids,
             const Eigen::Ref<const RealVect> & /*slack_weights*/,
             const Eigen::Ref<const IntVect>  & pv,
             const Eigen::Ref<const IntVect>  & pq
         ) {
+            // With alpha, the slack buses other than the reference are ordinary buses:
+            // an angle and a P equation, PV or PQ as the plan says (pq_slack_buses_).
+            // Without it, they are fixed phasors like the reference, and in neither.
+            const Eigen::Index nb_slack = slack_ids.size();
+            const Eigen::Index nb_other = balance_closed_by_alpha_ && nb_slack > 0 ? nb_slack - 1 : 0;
+            Eigen::Index nb_other_pq = 0;
+            for (Eigen::Index k = 1; k <= nb_other; ++k) {
+                if (pq_slack_buses_.count(slack_ids(k))) ++nb_other_pq;
+            }
             // plain assignment, not `pv_ = IntVect(pv)`: the explicit temporary
             // allocated a fresh buffer on every topology change, where a direct
             // assignment reuses pv_'s own storage whenever the size is unchanged.
-            pv_ = pv;
-            pq_ = pq;
+            if (nb_other == 0) {
+                pv_ = pv;
+                pq_ = pq;
+            } else {
+                pv_.resize(pv.size() + nb_other - nb_other_pq);
+                pq_.resize(pq.size() + nb_other_pq);
+                pv_.head(pv.size()) = pv;
+                pq_.head(pq.size()) = pq;
+                Eigen::Index next_pv = pv.size(), next_pq = pq.size();
+                for (Eigen::Index k = 1; k <= nb_other; ++k) {
+                    const int bus = slack_ids(k);
+                    if (pq_slack_buses_.count(bus)) pq_(next_pq++) = bus;
+                    else pv_(next_pv++) = bus;
+                }
+            }
+            // the buses whose angle is fixed: the reference alone with alpha, else every
+            // slack bus (registered as fixed phasors: no theta, no P)
+            const Eigen::Index nb_fixed = balance_closed_by_alpha_ ? std::min<Eigen::Index>(nb_slack, 1) : nb_slack;
+            angle_fixed_.assign(slack_ids.data(), slack_ids.data() + nb_fixed);
+            std::sort(angle_fixed_.begin(), angle_fixed_.end());
+            angle_fixed_.erase(std::unique(angle_fixed_.begin(), angle_fixed_.end()), angle_fixed_.end());
 
             nb_pv_ = static_cast<int>(pv_.size());
             nb_pq_ = static_cast<int>(pq_.size());
@@ -268,14 +313,18 @@ class LS2G_API Base
             for (int bus : pvpq_sorted) ledger.add_p_equation(bus);
             for (int bus : pq_sorted)   ledger.add_q_equation(bus);
 
-            // Two families of bus need a free Vm unknown + a Q equation on top
-            // of the pv/pq block above -- exactly what an ordinary PQ bus owns:
+            // Two families of bus need a Vm unknown + a Q equation on top of the
+            // pv/pq block above -- exactly what an ordinary PQ bus owns:
             //
-            //  - free_vm_slack_buses_: a slack bus whose magnitude is NOT pinned
-            //    by a local PV generator (a PQ distributed-slack participant, or
-            //    a slack bus regulated only remotely / by an SVC, to which the
+            //  - pq_slack_buses_: a PQ slack bus not registered above, i.e. one with
+            //    a fixed angle (the reference, or any slack bus of a system without
+            //    alpha), whose magnitude nothing pins -- a unit that does not
+            //    regulate, or a bus regulated only remotely / by an SVC, to which the
             //    VoltageControl extension then attaches via vm_col(reg_bus) /
-            //    q_row(bus));
+            //    q_row(bus). A PQ slack bus of the block above is skipped below.
+            //    A caller that hands a slack bus in `pv` (a single-slack Newton
+            //    keeping the others' P equations, OuterLoopAlgo) gets the pair for
+            //    it here too;
             //  - switchable_vm_buses_: a bus that is PV *now* but whose local
             //    voltage-regulating generators a caller may disconnect later,
             //    without rebuilding the sparsity (see set_switchable_vm_buses).
@@ -286,9 +335,9 @@ class LS2G_API Base
             // so the whole block still runs in increasing bus-id order. Both are
             // empty on the common grid (the loop is a no-op), leaving the J
             // layout bit-identical to before either existed.
-            std::set<int> free_vm_buses(free_vm_slack_buses_);
-            free_vm_buses.insert(switchable_vm_buses_.begin(), switchable_vm_buses_.end());
-            for (int bus : free_vm_buses) {
+            std::set<int> extra_vm_buses(pq_slack_buses_);
+            extra_vm_buses.insert(switchable_vm_buses_.begin(), switchable_vm_buses_.end());
+            for (int bus : extra_vm_buses) {
                 // a bus already registered as PQ above owns the pair already;
                 // registering it twice would hand it a second Vm column the
                 // dS pass never fills (add_vm_unknown is last-registration-wins)
@@ -296,7 +345,23 @@ class LS2G_API Base
                 ledger.add_vm_unknown(bus);
                 ledger.add_q_equation(bus);
             }
+
+            // the reference keeps its P equation when alpha closes the balance: its
+            // angle is a gauge, its active power is not free
+            if (balance_closed_by_alpha_) {
+                for (int bus : angle_fixed_) ledger.add_p_equation(bus);
+            }
         }
+
+        /**
+         * How this system closes the active balance, set by NRSystem from its own
+         * composition before every init_topology: true when it has the alpha unknown
+         * (the MultiSlack extension), in which case only slack_ids[0] keeps a fixed
+         * angle and every bus keeps its P equation; false for a system without it,
+         * whose slack buses are all fixed phasors. See the class comment.
+         */
+        void set_balance_closed_by_alpha(bool val) { balance_closed_by_alpha_ = val; }
+        bool balance_closed_by_alpha() const { return balance_closed_by_alpha_; }
 
         /**
          * Solver-bus ids that are PV in the labelling this system is built for,
@@ -338,7 +403,8 @@ class LS2G_API Base
             nb_pv_ = 0;
             nb_pq_ = 0;
             nb_pvpq_ = 0;
-            free_vm_slack_buses_.clear();
+            pq_slack_buses_.clear();
+            angle_fixed_.clear();
             // switchable_vm_buses_ is deliberately NOT cleared: it is caller-set
             // run configuration, like NRSystem's may_mask_, and clear() runs
             // between solves. See set_switchable_vm_buses.
@@ -347,10 +413,14 @@ class LS2G_API Base
     private:
         IntVect pv_, pq_, pvpq_;
         int     nb_pv_, nb_pq_, nb_pvpq_;
-        // solver-bus ids of slack buses NOT pinned by a local PV generator;
-        // set by update_state (needs LSGrid, hence out-of-line), consumed by
-        // register_in. Empty in the common "slack is locally PV-pinned" case.
-        std::set<int> free_vm_slack_buses_;
+        // solver-bus ids of the slack buses that are PQ (VoltageControlPlan::
+        // pq_slack_buses); set by update_state (needs LSGrid, hence out-of-line),
+        // consumed by init_topology / register_in. Empty in the common case.
+        std::set<int> pq_slack_buses_;
+        // the buses whose angle is fixed (sorted), see init_topology
+        std::vector<int> angle_fixed_;
+        // see set_balance_closed_by_alpha
+        bool balance_closed_by_alpha_;
         // solver-bus ids of PV buses that may lose their voltage pinning during
         // this run; caller-set (see set_switchable_vm_buses), consumed by
         // register_in, and NOT reset per solve. Empty unless a caller asked.
@@ -374,31 +444,29 @@ class LS2G_API Base
 /**
  * This extension adds the ability to have a distributed slack directly in the jacobian.
  *
- * It adds exactly "nb slack" extra rows and columns (nb_slack being the
- * number of slacks in the grid). It registers, after the base block:
- *   - for each non-ref slack bus (sorted by bus id): a theta unknown and a
- *     P equation;
- *   - a P equation for the ref slack bus (slack_ids[0]);
- *   - one custom column: the slack_absorbed unknown.
+ * It adds ONE column: the slack_absorbed unknown, alpha in
+ * docs/dev_notes/slack_handling_refactor.md (active_power_balancing). Every bus
+ * keeps its P equation, `P_i(V) - P_spec_i - w_i alpha = 0`, and alpha closes the
+ * balance. Its presence is what makes Base keep a P equation at the reference
+ * slack_ids[0] -- whose angle alone is fixed, a gauge -- and treat the other slack
+ * buses as ordinary buses (see Base's doc comment): this extension registers no
+ * row and no bus unknown of its own. It therefore relies on Base having been told
+ * (Base::set_balance_closed_by_alpha, which NRSystem calls from its own composition),
+ * and register_in refuses a slack bus without a P equation rather than leave alpha's
+ * column empty.
  *
- * A slack bus not locally voltage-pinned also gets a free Vm unknown + Q
- * equation -- that is now Base's responsibility (Base::register_in), not
- * this extension's: it is a property of bus voltage pinning shared by every
- * NRSystem instantiation, single- or multi-slack (see Base's doc comment).
+ * The buses carrying a weight are the slack buses and the participants
+ * (set_slack_participant_buses); each gets one entry in alpha's column, at the P
+ * row Base gave it: slack_weights(bus), the only feature-specific entries. Every
+ * other dS-derived entry comes from the generic dS pass of NRSystem. A weight is a
+ * value: it can be changed (set_slack_weights) without touching the sparsity, the
+ * reference's included -- a weight of 0 keeps its slot.
  *
- * All the dS-derived Jacobian entries of those rows / columns are generated by
- * the generic dS pass of NRSystem. The only feature-specific entries are the
- * slack_absorbed column coefficients: slack_weights(bus) at each slack bus'
- * P row.
- *
- * Participant buses (set_slack_participant_buses): buses that take a share of
- * the slack without being slack buses. They stay ordinary pv / pq buses, whose
- * theta and P row Base already registered, and only get their entry in the
- * slack_absorbed column. Their weights can then be changed by value
- * (set_slack_weights) without touching the sparsity. That is how the outer-loop
- * driver shares the slack inside the Newton (NROuterDist_*) while its single
- * reference stays the only slack bus. None by default: the layout is the plain
- * one above.
+ * Participant buses: buses that take a share of the slack without being slack
+ * buses, which is how the outer-loop driver shares the slack inside the Newton
+ * (NROuterDist_*) while its single reference stays the only slack bus. Since the
+ * slack buses other than the reference are ordinary buses too, the two differ only
+ * in where their weights come from. None by default.
  */
 class LS2G_API MultiSlack   // distributed-slack extension
 {
@@ -433,8 +501,8 @@ class LS2G_API MultiSlack   // distributed-slack extension
             // algorithm family -- see BaseAlgo::retrieve_pv_with_slack's doc comment for why
             // getting this wrong is silent and hard to debug, not a crash.
             ref_slack_id_ = slack_ids[0];
-            // slack buses in registration order: non-ref slacks sorted by bus
-            // id, then the ref slack last
+            // the weighted slack buses, in the order their weights are summed: the
+            // others sorted by bus id, then the reference
             slack_buses_.assign(slack_ids.data() + 1, slack_ids.data() + my_size_);
             std::sort(slack_buses_.begin(), slack_buses_.end());
             slack_buses_.push_back(ref_slack_id_);
@@ -442,25 +510,39 @@ class LS2G_API MultiSlack   // distributed-slack extension
 
         void register_in(NRLedger& ledger)
         {
-            slack_p_rows_.clear();
-            slack_p_rows_.reserve(my_size_);
-            for (int k = 0; k + 1 < my_size_; ++k) {
-                ledger.add_theta_unknown(slack_buses_[k]);
-                slack_p_rows_.push_back(ledger.add_p_equation(slack_buses_[k]));
-            }
-            slack_p_rows_.push_back(ledger.add_p_equation(ref_slack_id_));
             slack_col_ = ledger.add_custom_col();  // slack_absorbed unknown
 
             // the buses carrying a weight: the slack buses, then the participants that
-            // are not slack buses, on the P row Base gave them (none: not in the solve)
-            weighted_buses_ = slack_buses_;
-            weighted_rows_ = slack_p_rows_;
-            for (int bus : participant_buses_) {
-                if (std::find(slack_buses_.begin(), slack_buses_.end(), bus) != slack_buses_.end()) continue;
+            // are not slack buses, each on the P row Base gave it (none: not in the solve)
+            weighted_buses_.clear();
+            weighted_rows_.clear();
+            weighted_buses_.reserve(slack_buses_.size() + participant_buses_.size());
+            weighted_rows_.reserve(slack_buses_.size() + participant_buses_.size());
+            const auto add_weighted = [&](int bus) {
                 const int row = (bus >= 0 && bus < ledger.n_bus()) ? ledger.p_row(bus) : -1;
-                if (row < 0) continue;
+                if (row < 0) return;
                 weighted_buses_.push_back(bus);
                 weighted_rows_.push_back(row);
+            };
+            // A slack bus always has a P row: Base gives every one of them its P equation
+            // when told alpha closes the balance (Base::set_balance_closed_by_alpha), which
+            // NRSystem does from its own composition. Without that call none has one, and
+            // skipping them would leave alpha's column empty and J singular -- a
+            // factorization error naming nothing. A participant may be out of the solve.
+            for (int bus : slack_buses_) {
+                if (bus >= 0 && bus < ledger.n_bus() && ledger.p_row(bus) >= 0) {
+                    add_weighted(bus);
+                    continue;
+                }
+                throw std::logic_error(
+                    "MultiSlack::register_in: slack bus " + std::to_string(bus) + " has no P "
+                    "equation. With the active_power_balancing unknown, Base must give every "
+                    "slack bus its P equation: call Base::set_balance_closed_by_alpha(true) "
+                    "before Base::init_topology (NRSystem does).");
+            }
+            for (int bus : participant_buses_) {
+                if (std::find(slack_buses_.begin(), slack_buses_.end(), bus) != slack_buses_.end()) continue;
+                add_weighted(bus);
             }
         }
 
@@ -513,15 +595,15 @@ class LS2G_API MultiSlack   // distributed-slack extension
             mis.array() += (sa * slack_weights_.array()).cast<cplx_type>();
         }
 
-        // all this extension's rows are bus-owned P equations,
+        // this extension owns no row: the P equations it adds alpha to are Base's,
         // filled generically by NRSystem
         void fill_custom_rows(Eigen::Ref<RealVect> /*res*/,
                               const Eigen::Ref<const RealVect>& /*Va*/,
                               const Eigen::Ref<const RealVect>& /*Vm*/,
                               const Eigen::Ref<const RealVect>& /*dx*/) const {}
 
-        // voltage updates (the non-ref slack thetas) are generic; only the
-        // slack_absorbed state is owned by this extension
+        // voltage updates are generic; only the slack_absorbed state is owned by
+        // this extension
         void apply_step(const Eigen::Ref<const RealVect>& dx)
         {
             slack_absorbed_ += dx(slack_col_);
@@ -548,9 +630,9 @@ class LS2G_API MultiSlack   // distributed-slack extension
          *
          * The residual is corrected rather than recomputed: `sa` enters `mis`
          * only through `+ sa . slack_weights` (see adjust_mismatch), so shifting
-         * it by `delta` shifts each slack bus' P row by `-delta . weight` and
-         * leaves every other bus alone -- the weights are zero away from a slack
-         * bus, which is why the loop below walks the slack buses and not the
+         * it by `delta` shifts each weighted bus' P row by `-delta . weight` and
+         * leaves every other bus alone -- the weights are zero away from the
+         * weighted buses, which is why the loop below walks them and not the
          * grid. No Ybus . V product, no fresh residual.
          *
          * `mis` is the per-bus mismatch `res` was assembled from, shifted here
@@ -588,7 +670,6 @@ class LS2G_API MultiSlack   // distributed-slack extension
             ref_slack_id_ = 0;
             slack_col_ = -1;
             slack_buses_.clear();
-            slack_p_rows_.clear();
             weighted_buses_.clear();
             weighted_rows_.clear();
             feature_handles_.clear();
@@ -613,7 +694,6 @@ class LS2G_API MultiSlack   // distributed-slack extension
         int                ref_slack_id_;
         int                slack_col_;        // J column of the slack_absorbed unknown
         std::vector<int>   slack_buses_;      // non-ref slacks sorted, then ref slack
-        std::vector<int>   slack_p_rows_;     // P row of each slack bus (same order)
         std::vector<int>   participant_buses_;  // caller-set, sorted (see set_slack_participant_buses)
         std::vector<int>   weighted_buses_;   // the slack buses, then the participants' (register_in)
         std::vector<int>   weighted_rows_;    // P row of each weighted bus (same order)
@@ -637,8 +717,10 @@ class LS2G_API MultiSlack   // distributed-slack extension
  * P mismatches and its unknowns the existing bus thetas. It only:
  *   - declares up to 4 dP/dtheta Jacobian entries per line,
  *     (p_row(b1) | p_row(b2)) x (theta_col(b1) | theta_col(b2)), where the
- *     row / column exists (a slack end simply drops its entries: its theta is
- *     not an unknown / its P balance not an equation of the base block).
+ *     row / column exists. An end on a fixed-angle bus drops its theta column:
+ *     the reference with alpha (MultiSlack), whose P equation stays; every
+ *     slack bus without it (NRSing_*), whose P balance is not an equation
+ *     either, so that end drops its row too.
  *     They are declared whatever the droop regime, so a `status_droop` flip
  *     between two solves does NOT change the J sparsity pattern and the
  *     symbolic factorization of the linear solver is reused;

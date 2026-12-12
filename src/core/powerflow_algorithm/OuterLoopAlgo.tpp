@@ -68,7 +68,7 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     // OpenLoadFlow's Newton has one slack bus, the reference (slack_ids(0)): sharing the
     // imbalance is the DistributedSlack loop's job. Any other slack bus of the grid keeps
     // its P equation, as a PV bus -- Base gives it a Vm unknown and a Q equation as well
-    // when no local regulator pins it (free_vm_slack_buses). Left as slack buses, they
+    // when the voltage-control plan has it PQ (pq_slack_buses). Left as slack buses, they
     // would take whatever P closes the balance, and a target the loop moves onto one of
     // their units would change nothing.
     slack_ref_ = slack_ids.head(std::min<Eigen::Index>(slack_ids.size(), 1));

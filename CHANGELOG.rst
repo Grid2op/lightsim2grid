@@ -283,6 +283,16 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] a resumed solve's outer loops restart from each unit's status, not each bus's.
   ``OuterResumePoint`` exposes them.
 - [FIXED] resuming, a loop that sat out the solve resumed from restarted from an older solve's state.
+- [IMPROVED] ``NR_*`` with a distributed slack: the slack buses other than the reference are ordinary
+  buses taking a share by weight, as the participants of ``NROuterDist_*`` (slack refactor, step 1).
+- [BREAKING] ``NR_*`` with a distributed slack: the Jacobian lays the slack buses other than the
+  reference out among the pv / pq buses, no longer after them (see ``get_theta_to_J_col()``).
+- [FIXED] a slack bus whose voltage only an hvdc converter station holds kept a free voltage: the
+  station's set-point now applies, as on any other bus. A generator there regulating another bus is
+  therefore refused, as on any other bus.
+- [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
+  ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``. Its ``build_free_vm_slack`` and
+  ``build_solver_side`` are gone; ``build_pv_pq``, which now fills ``pq_slack_buses``, is no longer ``const``.
 
 
 [1.3.2] 2026-12-03

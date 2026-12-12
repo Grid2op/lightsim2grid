@@ -331,7 +331,8 @@ TEST_CASE("a remote regulator may target a locally pinned slack bus", "[reclassi
 {
     // the slack's own generator pins it, so before the reclassification the slack
     // had no Vm unknown and a remote controller aiming at it was refused. Now the
-    // slack generator joins the group and MultiSlack grants the free Vm.
+    // slack generator joins the group, which makes the slack bus PQ, and Base gives
+    // it the free Vm as to any PQ bus.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {V_SET, V_SET}, {2000., 500.});
     g.add_gen_slackbus(0, 1.);
@@ -351,7 +352,7 @@ TEST_CASE("a remote regulator may target a locally pinned slack bus", "[reclassi
 TEST_CASE("a remote regulator may target an unpinned slack bus", "[reclassify]")
 {
     // the slack generator has voltage_regulator_on == false, so nothing pins the
-    // slack: MultiSlack gives it a free Vm + Q equation and the remote controller
+    // slack: it is PQ, Base gives it a free Vm + Q equation and the remote controller
     // can hold it. Previously refused because a slack bus is never in `bus_pq_`,
     // the regulated-bus check having no `has_free_q` escape hatch.
     LSGrid g = make_skeleton();

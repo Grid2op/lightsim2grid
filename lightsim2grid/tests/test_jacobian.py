@@ -42,10 +42,11 @@ class JacobianMultiSlackTester(unittest.TestCase):
     
     def new_to_old_indexes(self):
         """
-        in lightsim2grid 1.0.0, the Jacobian rows / columns are laid out by
-        increasing bus index within each block: base block first (theta / P of
-        sorted pvpq, then vm / Q of sorted pq), then the distributed-slack
-        extension (sorted non-ref slacks, slack_absorbed / ref equation last).
+        the Jacobian rows / columns are laid out by increasing bus index within each
+        block, and the slack buses other than the reference are ordinary buses (slack
+        refactor, step 1): theta / P of the sorted pv, pq and non-reference slack buses
+        (all PV here, as no grid tells the algorithm otherwise), then vm / Q of the
+        sorted pq buses, then the slack_absorbed column and the reference's P equation.
 
         the stored reference uses the historical layout:
         slack eq, P at slack_ids[1:] (input order), P at pv then pq (input order), Q at pq
@@ -58,16 +59,16 @@ class JacobianMultiSlackTester(unittest.TestCase):
         slack_ids = np.asarray(init["slack_ids"]).reshape(-1)
         pv_slack = slack_ids[1:]  # non-ref slack buses (input order)
 
-        pvpq_sorted = np.sort(np.r_[pv, pq])
+        p_buses_sorted = np.sort(np.r_[pv, pq, pv_slack])
         pq_sorted = np.sort(pq)
-        n_pvpq = pvpq_sorted.shape[0]
-        base_size = n_pvpq + pq_sorted.shape[0]
+        n_p = p_buses_sorted.shape[0]
+        last = n_p + pq_sorted.shape[0]
         return np.concatenate(
             (
-                [base_size + pv_slack.shape[0]],  # slack (ref eq / slack_absorbed col)
-                base_size + np.searchsorted(np.sort(pv_slack), pv_slack),  # pv_slack
-                np.searchsorted(pvpq_sorted, np.r_[pv, pq]),  # P / theta at pv then pq
-                n_pvpq + np.searchsorted(pq_sorted, pq),  # Q / vm at pq
+                [last],  # slack (ref eq / slack_absorbed col)
+                np.searchsorted(p_buses_sorted, pv_slack),  # P / theta at pv_slack
+                np.searchsorted(p_buses_sorted, np.r_[pv, pq]),  # P / theta at pv then pq
+                n_p + np.searchsorted(pq_sorted, pq),  # Q / vm at pq
                 )
             ).reshape(-1,1)
     
@@ -132,13 +133,15 @@ class JacobianMultiSlackTester(unittest.TestCase):
 
     def test_col_converters(self):
         """Check the bus_id -> Jacobian-column converters, including the
-        distributed-slack (pv_slack) extension columns.
+        distributed-slack (pv_slack) buses.
 
-        Column layout (sorted by bus index within each block, slack at the end):
-          - theta of sorted base pvpq buses : [0, n_pvpq)
-          - vm of sorted pq buses           : [n_pvpq, n_pvpq + n_pq)  (== [n_pvpq, base_size))
-          - theta of sorted pv_slack buses  : [base_size, base_size + n_pv_slack)
-          - slack_absorbed (no bus)         : base_size + n_pv_slack   (last column)
+        Column layout (sorted by bus index within each block, slack_absorbed at the end):
+          - theta of sorted pvpq and pv_slack buses : [0, n_p)  with n_p = n_pvpq + n_pv_slack
+          - vm of sorted pq buses                   : [n_p, n_p + n_pq)
+          - slack_absorbed (no bus)                 : n_p + n_pq  (last column)
+
+        A pv_slack bus is an ordinary pv bus (slack refactor, step 1): only the
+        reference has no theta column.
         """
         cls = type(self)
         init = cls.res["init_state"]
@@ -158,10 +161,10 @@ class JacobianMultiSlackTester(unittest.TestCase):
         ref_slack = slack_ids[0]
         pv_slack = slack_ids[1:]  # distributed-slack pv buses (empty for single slack)
 
-        pvpq = np.r_[pv, pq]
-        n_pvpq = pvpq.shape[0]
+        p_buses = np.r_[pv, pq, pv_slack]
+        n_p = p_buses.shape[0]
         n_pq = pq.shape[0]
-        base_size = n_pvpq + n_pq
+        n_bus_unknowns = n_p + n_pq
 
         # one entry per bus
         assert theta.shape[0] == n_bus, "theta_to_J_col has wrong size"
@@ -170,13 +173,12 @@ class JacobianMultiSlackTester(unittest.TestCase):
         # q is a placeholder for now
         assert np.all(q == -1), "q_to_J_col must be -1 everywhere for now"
 
-        # expected full layout (sorted by bus index within each block):
-        # base block + pv_slack extension columns
+        # expected full layout (sorted by bus index within each block),
+        # the pv_slack buses among the pv buses
         expected_theta = -np.ones(n_bus, dtype=int)
-        expected_theta[np.sort(pvpq)] = np.arange(n_pvpq)
-        expected_theta[np.sort(pv_slack)] = base_size + np.arange(pv_slack.shape[0])
+        expected_theta[np.sort(p_buses)] = np.arange(n_p)
         expected_vm = -np.ones(n_bus, dtype=int)
-        expected_vm[np.sort(pq)] = n_pvpq + np.arange(n_pq)
+        expected_vm[np.sort(pq)] = n_p + np.arange(n_pq)
 
         assert np.array_equal(theta, expected_theta), \
             f"theta_to_J_col mismatch: {theta} != {expected_theta}"
@@ -187,20 +189,21 @@ class JacobianMultiSlackTester(unittest.TestCase):
         assert theta[ref_slack] == -1, "ref slack must not own a theta column"
         assert vm[ref_slack] == -1, "ref slack must not own a vm column"
 
-        # pv_slack buses own a theta column in the extension region, but no vm column
+        # pv_slack buses own a theta column among the pv / pq ones, like any pv bus,
+        # and no vm column
         if pv_slack.shape[0] > 0:
-            assert np.all(theta[pv_slack] >= base_size), \
-                "pv_slack theta columns must be in the extension region"
+            assert np.all((theta[pv_slack] >= 0) & (theta[pv_slack] < n_p)), \
+                "pv_slack theta columns must be among the pv / pq ones"
             assert np.all(vm[pv_slack] == -1), "pv_slack buses must not own a vm column"
 
         # the converters must reference exactly the bus-unknown columns
-        # [0, base_size + n_pv_slack); any remaining J columns are the
-        # slack_absorbed column(s) (present only for the multi-slack extension),
-        # which are not per-bus unknowns and so are not referenced by any map.
+        # [0, n_p + n_pq); any remaining J column is the slack_absorbed one
+        # (present only for the multi-slack extension), which is not a per-bus
+        # unknown and so is not referenced by any map.
         used = np.sort(np.concatenate([theta[theta >= 0], vm[vm >= 0]]))
-        assert np.array_equal(used, np.arange(base_size + pv_slack.shape[0])), \
-            "converter columns must be exactly [0, base_size + n_pv_slack)"
-        assert J.shape[1] >= base_size + pv_slack.shape[0], \
+        assert np.array_equal(used, np.arange(n_bus_unknowns)), \
+            "converter columns must be exactly [0, n_p + n_pq)"
+        assert J.shape[1] >= n_bus_unknowns, \
             "Jacobian has fewer columns than bus unknowns"
         assert theta.max() < J.shape[1], "theta column index out of range"
         assert vm.max() < J.shape[1], "vm column index out of range"

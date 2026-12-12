@@ -47,8 +47,10 @@ class SvcContainer;
  *                                        fill_voltage_control_solver_data;
  *   fill_voltage_control_solver_data()-- VoltageControl::update_state.
  *
- * They are not four answers, they are four LAYERS of one, each built out of the
- * one before it. Deriving each where it happened to be needed meant walking every
+ * They are not four answers, they are LAYERS of one, each built out of the one
+ * before it. (Three now: the third, the "free-Vm" slack buses, had a rule of its own
+ * for the slack buses' voltage role; it is layer 2's classical rule applied to them,
+ * and part of layer 2.) Deriving each where it happened to be needed meant walking every
  * generator of the grid three to four times per powerflow -- and, worse, it meant
  * as many separate opportunities for the layers to disagree, because each walk
  * read the containers again and nothing said they had to agree.
@@ -57,7 +59,7 @@ class SvcContainer;
  * result, and the whole thing is built once and then read.
  *
  * ---------------------------------------------------------------------------
- * THE FOUR LAYERS, AND WHAT EACH NEEDS
+ * THE THREE LAYERS, AND WHAT EACH NEEDS
  *
  *  1. `build_groups` -> `group_controlled_buses()` -- GRID bus ids: the buses a
  *     control GROUP regulates. Reads only input data (generators, SVCs), never the
@@ -66,21 +68,22 @@ class SvcContainer;
  *  2. `build_pv_pq` -- the pv/pq split, SOLVER bus ids, written into the caller's
  *     vectors. Every container says which buses it pins (the classical part), then
  *     layer 1 takes back the ones a group regulates. Needs layer 1 and the slack.
- *  3. `build_free_vm_slack` -> `free_vm_slack_buses()` -- SOLVER bus ids of the
- *     slack buses that keep a free Vm unknown. Needs layer 1 and the labelling.
- *  4. `build_controllers` -> `controllers()` -- the full VoltageControlSolverData,
- *     SOLVER bus ids and per unit. Needs layers 1 to 3.
+ *     The slack buses get a voltage role by the same rule, but the split hands them
+ *     apart (the algorithms receive them as `slack_ids`): the ones that come out PQ
+ *     are kept here, `pq_slack_buses()`.
+ *  3. `build_controllers` -> `controllers()` -- the full VoltageControlSolverData,
+ *     SOLVER bus ids and per unit. Needs layers 1 and 2.
  *
- * Only layer 4 can fail: it throws, with the message the configuration deserves,
- * on what the v1 bordered formulation cannot express. The other three cannot.
+ * Only layer 3 can fail: it throws, with the message the configuration deserves,
+ * on what the v1 bordered formulation cannot express. The other two cannot.
  *
  * ---------------------------------------------------------------------------
  * ALGORITHMS THAT CANNOT DO ANY OF THIS
  *
- * Layers 3 and 4 are consumed by the `Base` and `VoltageControl` components of
- * NRSystem, i.e. by the Newton-Raphson algorithms and nothing else. Fast-decoupled
- * and Gauss-Seidel hold no NRSystem at all, so for them those two layers are work
- * whose result nobody reads -- and layer 2's group step is worse than useless: it
+ * `pq_slack_buses()` and layer 3 are consumed by the `Base` and `VoltageControl`
+ * components of NRSystem, i.e. by the Newton-Raphson algorithms and nothing else.
+ * Fast-decoupled and Gauss-Seidel hold no NRSystem at all, so for them layer 3 is
+ * work whose result nobody reads -- and layer 2's group step is worse than useless: it
  * would take a bus out of PV and leave NOTHING to pin its magnitude, which is a
  * converged, plausible and wrong answer rather than an error.
  *
@@ -102,8 +105,8 @@ class SvcContainer;
  * picture of the grid in ONE bus labelling, exactly like the labelling, the
  * slack and the pv-pq split it sits next to, and it is built, reused and retired
  * with them. Both families carry layers 1 and 2 (the pv/pq split is one rule, and
- * it does not change between them); only the AC family fills layers 3 and 4,
- * because a DC solve has no voltage control at all.
+ * it does not change between them); only the AC family fills layer 3, because a
+ * DC solve has no voltage control at all.
  *
  * A plan built against another labelling is not stale data, it is a different
  * grid: every bus id in it would silently mean another bus. That is why it does
@@ -172,7 +175,7 @@ class LS2G_API VoltageControlPlan
          * regulating remotely does not claim its own bus); nothing there stops a LOCAL
          * regulator sitting on somebody else's regulated bus from claiming it. When that
          * happened the group's bordered voltage row found no Vm column to write its +1
-         * into -- a structurally empty row, hence a singular Jacobian -- so layer 4 had
+         * into -- a structurally empty row, hence a singular Jacobian -- so layer 3 had
          * to reject the whole configuration ("regulates bus X which has no voltage (Vm)
          * unknown") even though it is perfectly well posed: the local regulator simply
          * belongs in the group, and the sharing row then supplies the equation that
@@ -181,28 +184,23 @@ class LS2G_API VoltageControlPlan
          *
          * `build_groups` must have run first -- the controller list built afterwards is
          * keyed on this very split, and both must come from one group layout.
+         *
+         * A slack bus is classified by the same two steps, then handed apart: the
+         * algorithms receive the slack buses as `slack_ids`, never in `bus_pv_out` /
+         * `bus_pq_out`. Its voltage role is a property of the bus, not of the slack, so
+         * the ones that come out PQ -- nothing pins their magnitude: a unit that does
+         * not regulate, one that regulates another bus, a bus a group holds -- are
+         * recorded in `pq_slack_buses()` for the Newton-Raphson, which gives them a Vm
+         * unknown and a Q equation as it does any PQ bus.
          */
         void build_pv_pq(const std::vector<const GenericContainer *> & pv_sources,
                          const SolverBusIdVect & id_me_to_solver,
                          const GlobalBusIdVect & id_solver_to_me,
                          const SolverBusIdVect & slack_bus_id_solver,
                          SolverBusIdVect & bus_pv_out,
-                         SolverBusIdVect & bus_pq_out) const;
+                         SolverBusIdVect & bus_pq_out);
 
         // ---- layer 3 -------------------------------------------------------------
-        /**
-         * The free-Vm slack buses, in the labelling passed in. `build_groups` must have
-         * run against the same containers first -- this reads its result rather than
-         * re-deriving it. Never throws: a slack bus either is locally pinned or is not.
-         * Both a generator and a storage unit regulating their own bus pin it.
-         */
-        void build_free_vm_slack(const GeneratorContainer & generators,
-                                 const StorageContainer & storages,
-                                 const SolverBusIdVect & id_me_to_solver,
-                                 const GlobalBusIdVect & id_solver_to_me,
-                                 const SolverBusIdVect & slack_bus_id_solver);
-
-        // ---- layer 4 -------------------------------------------------------------
         /**
          * The controller list. Every layer above must have been built against the same
          * containers and the same labelling first. THROWS, with the messages the
@@ -231,24 +229,6 @@ class LS2G_API VoltageControlPlan
                                const HvdcLineContainer & hvdc_lines,
                                const SolverBusIdVect & id_me_to_solver,
                                const GlobalBusIdVect & id_solver_to_me,
-                               const SolverBusIdVect & bus_pq,
-                               real_type sn_mva,
-                               bool hold_frozen = false,
-                               bool hold_monitors = false);
-
-        // ---- layers 3 and 4, which is what an AC solve wants ----------------------
-        /**
-         * `build_free_vm_slack` then `build_controllers`, in the only order that works.
-         * AC only, and the caller says so by not calling this at all for a DC cache.
-         * `build_groups` must have run first, against the same containers.
-         */
-        void build_solver_side(const GeneratorContainer & generators,
-                               const StorageContainer & storages,
-                               const SvcContainer & svcs,
-                               const HvdcLineContainer & hvdc_lines,
-                               const SolverBusIdVect & id_me_to_solver,
-                               const GlobalBusIdVect & id_solver_to_me,
-                               const SolverBusIdVect & slack_bus_id_solver,
                                const SolverBusIdVect & bus_pq,
                                real_type sn_mva,
                                bool hold_frozen = false,
@@ -292,16 +272,15 @@ class LS2G_API VoltageControlPlan
          */
         [[nodiscard]] std::vector<int> group_controlled_solver_buses(const SolverBusIdVect & id_me_to_solver) const;
         /**
-         * Solver-bus ids of the slack buses that need a free Vm unknown and a Q
-         * equation (added by the Base block of the NR system), i.e. every slack bus
-         * whose magnitude is NOT pinned by a local voltage-regulating generator.
-         * This covers distributed-slack participants whose generator is PQ
-         * (voltage_regulator_on == false), slack buses hosting a remote-voltage
-         * controller, and SVC-regulated slack buses. A slack bus that DOES host a
-         * local PV generator stays Vm-fixed (PV-like) with no Q equation.
+         * Solver-bus ids of the slack buses that are PQ: layer 2's rule finds nothing
+         * pinning their magnitude (no element regulating its own bus there -- a
+         * generator, a storage unit, a converter station -- or a group regulating the
+         * bus). The part of the split the algorithms' interface leaves out, since it
+         * hands the slack buses apart: the Base block of the NR system gives each a Vm
+         * unknown and a Q equation, as to any PQ bus, and layer 3 counts each as one.
          */
-        [[nodiscard]] const std::set<int> & free_vm_slack_buses() const noexcept {
-            return free_vm_slack_buses_;
+        [[nodiscard]] const std::set<int> & pq_slack_buses() const noexcept {
+            return pq_slack_buses_;
         }
         /// the bordered block's own data, as the VoltageControl extension consumes it
         [[nodiscard]] const VoltageControlSolverData & controllers() const noexcept {
@@ -326,28 +305,23 @@ class LS2G_API VoltageControlPlan
         void _collect_gen_controllers(const GeneratorContainer & generators,
                                       const SolverBusIdVect & id_me_to_solver,
                                       const std::vector<bool> & is_pq,
-                                      const std::vector<bool> & has_free_q,
                                       std::vector<Raw> & raws) const;
         void _collect_svc_controllers(const SvcContainer & svcs,
                                       const SolverBusIdVect & id_me_to_solver,
                                       const std::vector<bool> & is_pq,
-                                      const std::vector<bool> & has_free_q,
                                       std::vector<Raw> & raws) const;
         void _collect_station_controllers(const HvdcLineContainer & hvdc_lines,
                                           const SolverBusIdVect & id_me_to_solver,
                                           const std::vector<bool> & is_pq,
-                                          const std::vector<bool> & has_free_q,
                                           std::vector<Raw> & raws) const;
         /// the held ones (hold_frozen), appended LAST: never throws, skips what cannot be held
         void _collect_held_gen_controllers(const GeneratorContainer & generators,
                                            const SolverBusIdVect & id_me_to_solver,
                                            const std::vector<bool> & is_pq,
-                                           const std::vector<bool> & has_free_q,
                                            std::vector<Raw> & raws) const;
         void _collect_monitor_svc_controllers(const SvcContainer & svcs,
                                               const SolverBusIdVect & id_me_to_solver,
                                               const std::vector<bool> & is_pq,
-                                              const std::vector<bool> & has_free_q,
                                               std::vector<Raw> & raws) const;
         /// what the connected units of a controller bus that control nothing add to that
         /// bus' share of its group (OpenLoadFlow counts every generator of the bus, the
@@ -369,12 +343,13 @@ class LS2G_API VoltageControlPlan
         /// group by regulated bus, check the setpoints agree, emit `controllers_`
         void _group_and_emit(const std::vector<Raw> & raws, const std::map<int, PassiveBus> & passive);
 
-        std::set<int> group_reg_buses_;      ///< layer 1, GRID bus ids
-        std::set<int> free_vm_slack_buses_;  ///< layer 3, SOLVER bus ids
-        VoltageControlSolverData controllers_;  ///< layer 4
-        // layer 2 has no member: the split it produces belongs to the solver-side
-        // cache (SolverBusLayout::bus_pv / bus_pq), where everything downstream
-        // already reads it. This class owns the rule, not a second copy of the answer.
+        std::set<int> group_reg_buses_;   ///< layer 1, GRID bus ids
+        std::set<int> pq_slack_buses_;    ///< layer 2's slack buses that are PQ, SOLVER bus ids
+        VoltageControlSolverData controllers_;  ///< layer 3
+        // The split itself has no member: it belongs to the solver-side cache
+        // (SolverBusLayout::bus_pv / bus_pq), where everything downstream already
+        // reads it. This class owns the rule, not a second copy of the answer; it
+        // keeps only the slack buses' part, which the split hands apart.
 };
 
 /**
