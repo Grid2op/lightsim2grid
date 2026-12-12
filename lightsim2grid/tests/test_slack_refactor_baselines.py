@@ -17,16 +17,17 @@ note. A test pins what the code does today:
   the expected new behaviour, so that the change is a deliberate edit of the test and not a
   surprise. ``grep "SLACK REFACTOR"`` lists them.
 
-Three cases are pinned elsewhere, by tests that already existed:
+Two cases have no class here: they are pinned elsewhere, by tests that already existed:
 
 - case 9, several pandapower ``ext_grid`` against ``pp.runpp`` with ``NRSing_*``:
   ``test_multi_slack.py`` (``test_ac_solver``);
-- case 11, every unit that can join the slack on the reference bus (#336), with OpenLoadFlow:
-  ``test_outer_loops.TestDistributedSlack.test_units_on_the_slack_bus_take_part`` and
-  ``test_issue_336``; ``TestUnitsOnTheReferenceBus`` below adds the batch and a grid without
-  pypowsybl;
 - case 12, only the slack unit flagged (#269):
   ``test_outer_loops.TestDistributedSlack.test_run_without_participant``.
+
+Case 11, every unit that can join the slack on the reference bus (#336), is pinned in both
+places: with OpenLoadFlow by ``test_outer_loops.TestDistributedSlack.test_units_on_the_slack_bus_take_part``
+and ``test_outer_loops.TestDistributedSlack.test_issue_336``, and here by
+``TestCase11UnitsOnTheReferenceBus``, which adds the batch and a grid without pypowsybl.
 
 Case 1 compares against results stored in ``slack_refactor_baselines.npz``, computed by this
 module's ``_plain_results`` on the tree the baselines were written on. They are today's
