@@ -293,6 +293,17 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
   ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``. Its ``build_free_vm_slack`` and
   ``build_solver_side`` are gone; ``build_pv_pq``, which now fills ``pq_slack_buses``, is no longer ``const``.
+- [ADDED] generators, storage units, loads and static generators: ``can_join_slack``, ``slack_weight`` and
+  ``slack_status`` (held at an active limit), with their ``LSGrid.set_*`` setters (slack refactor, step 2a).
+- [BREAKING] ``slack_weight`` is a unit's raw weight, kept where it does not share; ``is_slack`` says whether it does.
+- [BREAKING] the "can participate" overshoot is gone (``set_*_can_participate_slack_overshoot``): the bake and
+  the redistribution hold a capped unit at its limit instead.
+- [BREAKING] moving a set-point no longer puts a unit in the slack: it releases a unit held at a limit.
+- [BREAKING] a generator at 0 MW is pseudo-off whatever its part in the slack: with
+  ``LightSimBackend(turned_off_pv=False)``, a slack generator at 0 MW no longer holds its bus voltage.
+- [BREAKING] binary format 24: grids and deltas saved in an older format are refused.
+- [FIXED] ``GridDelta``: an SVC's standby thresholds go with its standby flag. With the flag changing and a
+  threshold switched off, ``apply`` raised once the grid was partly written.
 
 
 [1.3.2] 2026-12-03

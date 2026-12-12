@@ -16,14 +16,24 @@ namespace ls2g {
 
 LoadContainer::StateRes LoadContainer::get_state() const
 {
-    const auto tmp = get_osc_pq_state();  // osc : one side container
-    LoadContainer::StateRes res(tmp);
+    LoadContainer::StateRes res(get_osc_pq_state(),  // osc : one side container
+                                slack_.can_join_flags(),
+                                slack_.weights(),
+                                slack_.statuses());
     return res;
 }
 
 void LoadContainer::set_state(LoadContainer::StateRes & my_state)
 {
     set_osc_pq_state(std::get<StateResIdx::OSC_PQ_STATE>(my_state));  // osc : one side container
+    std::vector<bool> & can_join_slack = std::get<StateResIdx::CAN_JOIN_SLACK>(my_state);
+    std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
+    std::vector<int> & slack_status = std::get<StateResIdx::SLACK_STATUS>(my_state);
+    const auto size = nb();
+    check_size(can_join_slack, size, "can_join_slack");
+    check_size(slack_weight, size, "slack_weight");
+    check_size(slack_status, size, "slack_status");
+    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status);
     reset_results();
 }
 

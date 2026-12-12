@@ -941,8 +941,8 @@ const std::string DocSolver::DistributedSlackLoop = R"mydelimiter(
     around the single-slack Newton of the NROuter_* algorithms.
 
     After a solve, the active power the slack bus absorbed beyond its target is shared on the
-    units taking part in the slack: every generator and storage unit with a "can participate
-    in the slack" weight (``LSGrid.set_gen_can_participate_slack``, which
+    units taking part in the slack: every generator and storage unit that can join it, with its
+    slack weight (``LSGrid.set_gen_can_join_slack`` / ``LSGrid.set_gen_slack_weight``, which
     ``init_from_pypowsybl(olf_rules=True)`` fills with OpenLoadFlow's key), each bounded by
     its active power limits and never pushed across 0 MW. As OpenLoadFlow, every pass shares
     the cumulative mismatch again from the units' initial targets. The units' new targets are
@@ -1937,6 +1937,9 @@ const std::string DocIterator::res_slack_status = R"mydelimiter(
     (``set_outer_resume_point``, a batch row): below its threshold, the reference bus took it all.
     Without that loop, both share on the reference bus alone.
 
+    A connected unit of the solved grid held at a bound (its input :attr:`slack_status`) that
+    took no share reads that bound.
+
 )mydelimiter";
 
 const std::string DocIterator::res_standby_status = R"mydelimiter(
@@ -2058,6 +2061,11 @@ const std::string DocIterator::SlackStatus = R"mydelimiter(
     ``AT_LOWER_BOUND``, a consuming one ``AT_UPPER_BOUND``. Whether the bound a unit sits at is its
     own limit or 0 is read off its active power.
 
+    It is also an input, the ``slack_status`` of a generator, storage unit, load or static
+    generator: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` hold the unit at that bound of its active
+    range (see :attr:`lightsim2grid.elements.GenInfo.slack_status`), ``NO_SHARE`` and ``SHARING``
+    both mean "not held".
+
 )mydelimiter";
 
 const std::string DocIterator::HvdcDroopStatus = R"mydelimiter(
@@ -2144,9 +2152,11 @@ const std::string DocIterator::GenInfo = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::is_slack = R"mydelimiter(
-    Tells whether or not this generator paticipated to the distributed slack bus.
+    Whether the Newton-Raphson solve shares the active imbalance on this unit: it was made a slack
+    unit (:func:`lightsim2grid.network.LSGrid.add_gen_slackbus`), it :attr:`can_join_slack` and it
+    is not held at a bound (:attr:`slack_status`). Its bus is then a slack bus.
 
-    .. note:: 
+    .. note::
         Depending on the solver used, it is possible that a generator we asked to participate to the distributed slack bus
         do not participate to it (for example if there is a more than one generator where `is_slack` is ``True`` but the model used
         to computed the powerflow do not support distributed slack buses - **eg** :class:`lightsim2grid.algorithm.NRSing_SparseLU`)
@@ -2154,21 +2164,22 @@ const std::string DocIterator::is_slack = R"mydelimiter(
         This is why we recommend to use the (slower) but more accurate :class:`lightsim2grid.algorithm.NR_SparseLU` or
         :class:`lightsim2grid.algorithm.NR_KLU` for example.
 
-    Read-only here, together with :attr:`slack_weight`. To make this generator participate (or
-    stop participating) in the distributed slack, call
-    :func:`lightsim2grid.network.LSGrid.add_gen_slackbus` /
-    :func:`lightsim2grid.network.LSGrid.remove_gen_slackbus`.
+    Read-only here. Kept while the slack handling moves to :attr:`can_join_slack` (a unit that can
+    join but was never made a slack unit takes part in the redistribution pre-pass and the
+    ``DistributedSlack`` outer loop, not in the Newton's own share yet).
 
 )mydelimiter";
 
 const std::string DocIterator::slack_weight = R"mydelimiter(
-    For each generators, gives the participation (for the distributed slack) of this particular generator.
+    The raw weight with which this unit takes a share of the active imbalance when it
+    :attr:`can_join_slack`: finite and ``>= 0``, kept when it cannot join (so switching that back
+    loses nothing).
 
     .. note::
         Weights do not scale to one for this variable thus this number has no meaning by itself and should be compared with the others.
 
-    Read-only here, see :attr:`is_slack` for how to change it (the weight is set together with
-    slack participation, via :func:`lightsim2grid.network.LSGrid.add_gen_slackbus`).
+    Read-only here: see :func:`lightsim2grid.network.LSGrid.set_gen_slack_weight` (and the
+    equivalent setter of each family), or :func:`lightsim2grid.network.LSGrid.add_gen_slackbus`.
 
 )mydelimiter";
 
@@ -2454,36 +2465,84 @@ const std::string DocIterator::svc_standby = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::can_participate_slack = R"mydelimiter(
-    Whether this unit (a generator or a storage unit) can be in the distributed slack. Every
-    slack participant is; so is a unit that left the slack because it saturated at an active
-    limit (:func:`lightsim2grid.network.LSGrid.redistribute_active_power`), and one an outer loop
-    left out of the slack ONLY because it sat at an active limit in the reference solve (see
-    :func:`lightsim2grid.network.LSGrid.set_gen_can_participate_slack` /
-    :func:`lightsim2grid.network.LSGrid.set_storage_can_participate_slack`, filled by
-    ``init_from_pypowsybl(can_participate_slack=...)`` from what ``bake_outer_loops`` capped).
-    Removing a unit from the slack by hand clears it.
-
-    While such a unit is out of the slack, the Newton solve does not read it: the bounded
-    redistribution pre-pass counts it as a participant, with
-    :attr:`can_participate_slack_weight`, within its ``[min_p, max_p]`` -- so it only moves away
-    from the limit it sits at -- and it goes back into the slack, with that weight, as soon as it
-    is reconnected or its set-point is moved off its limits.
+    :attr:`can_join_slack` with a positive :attr:`slack_weight`. Kept while the slack handling
+    moves to those two.
 
 )mydelimiter";
 
 const std::string DocIterator::can_participate_slack_weight = R"mydelimiter(
-    The weight with which this unit takes part in the redistribution pre-pass when
-    :attr:`can_participate_slack` (same scale as the slack weights), ``0`` otherwise.
+    Its :attr:`slack_weight` when it :attr:`can_join_slack`, ``0`` otherwise: the weight the
+    redistribution pre-pass and the ``DistributedSlack`` outer loop share by. Kept while the
+    slack handling moves to those two.
 
 )mydelimiter";
 
-const std::string DocIterator::can_participate_slack_overshoot_mw = R"mydelimiter(
-    When :attr:`can_participate_slack`: how far beyond the limit it sits at this unit was in the
-    reference solve, in MW (``0`` by default), signed: positive above its upper limit, negative
-    below its lower one. The redistribution pre-pass only moves it away
-    from that limit once the common shift of the distribution has used it up, as OpenLoadFlow,
-    which shares the slack from the raw set-points, does (see
-    :func:`lightsim2grid.network.LSGrid.set_gen_can_participate_slack_overshoot`).
+const std::string DocIterator::can_join_slack = R"mydelimiter(
+    Whether this unit's :attr:`slack_weight` may be non-zero: whether it can take a share of the
+    active imbalance. A property of the problem: written by the caller only (a loader, or
+    :func:`lightsim2grid.network.LSGrid.set_gen_can_join_slack` and the equivalent setter of each
+    family). Nothing a solve, an outer loop or another setter does changes it.
+
+    Generators, storage units, loads and static generators carry it. For now the Newton-Raphson
+    solve shares the imbalance on the slack units only (:attr:`is_slack`); a generator or storage
+    unit that can join takes part in the redistribution pre-pass and the ``DistributedSlack``
+    outer loop. No solve reads it on a load or a static generator yet.
+
+)mydelimiter";
+
+const std::string DocIterator::slack_status = R"mydelimiter(
+    Whether this unit is held at a bound of its active range, a
+    :class:`lightsim2grid.elements.SlackStatus`: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for a unit
+    the redistribution pre-pass saturated there
+    (:func:`lightsim2grid.network.LSGrid.redistribute_active_power`), one
+    :func:`lightsim2grid.network.LSGrid.cap_slack_at_active_limits` capped, or one OpenLoadFlow
+    capped (``init_from_pypowsybl(can_participate_slack=...)``); ``NO_SHARE`` otherwise.
+
+    A held unit takes no share in the Newton-Raphson solve; the redistribution pre-pass still
+    counts it, within its limits, so it only moves away from that bound. It is released when its
+    set-point is moved strictly inside its active range (``change_p_gen``, a reconnection), or by
+    :func:`lightsim2grid.network.LSGrid.set_gen_slack_status` (and the equivalent setter of each
+    family).
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_can_join_slack = R"mydelimiter(
+    Set whether one unit can take a share of the active imbalance (see
+    :attr:`lightsim2grid.elements.GenInfo.can_join_slack`). Its weight is kept either way.
+
+    Parameters
+    ----------
+    el_id: ``int``
+        The id of the unit in its family.
+    value: ``bool``
+        Whether it can join.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_slack_weight = R"mydelimiter(
+    Set the raw slack weight of one unit (see :attr:`lightsim2grid.elements.GenInfo.slack_weight`),
+    whether it can join or not.
+
+    Parameters
+    ----------
+    el_id: ``int``
+        The id of the unit in its family.
+    weight: ``float``
+        A finite number ``>= 0`` (anything else raises).
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_slack_status = R"mydelimiter(
+    Hold one unit at a bound of its active range, or release it (see
+    :attr:`lightsim2grid.elements.GenInfo.slack_status`).
+
+    Parameters
+    ----------
+    el_id: ``int``
+        The id of the unit in its family.
+    status: :class:`lightsim2grid.elements.SlackStatus`
+        ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` hold it there, ``NO_SHARE`` or ``SHARING`` release
+        it.
 
 )mydelimiter";
 
@@ -4814,12 +4873,14 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     component are disconnected with the rest of their island: they stay in the slack but take no
     share of it while disconnected, so that the slack is only distributed on the main component,
     and take their share again once reconnected (:func:`reactivate_gen`, :func:`update_topo`,
-    ...). A reference slack bus forced with :func:`set_reference_slack_bus` that is outside the
+    ...), unless the main component had to be given a slack of its own (below). A reference slack bus forced with :func:`set_reference_slack_bus` that is outside the
     main component is cleared. When no slack is left in the main component, it is given one as
     :func:`assign_slack_to_most_connected` does, the buses compared on their nominal voltage
     first (OpenLoadFlow's most meshed bus is among the highest nominal voltage ones): a strong bus
     absorbs what the islanding took out. That replaces the whole slack, the stranded units
-    included: work on a copy (:func:`copy`) if the original slack is needed afterwards.
+    included (they keep :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` and their weight,
+    and are no slack units any more): work on a copy (:func:`copy`) if the original slack is
+    needed afterwards.
 
     With ``redistribute_slack`` (default ``True``), the active power the islanding takes out --
     the set-points of the stranded generators and static generators, minus the stranded loads,
@@ -4851,7 +4912,7 @@ const std::string DocLSGrid::cap_slack_at_active_limits = R"mydelimiter(
     OpenLoadFlow's distributed-slack rule applied to the solved state of this grid: a unit of the
     distributed slack (generator or storage unit) that the last :func:`ac_pf` pushed past its
     ``[min_p, max_p]`` by more than ``tol_mw`` -- a ``LOW_P`` / ``HIGH_P`` record of
-    :func:`get_physical_violations` -- leaves the slack at that limit, and the grid is solved again
+    :func:`get_physical_violations` -- is held at that limit, and the grid is solved again
     (``max_iter``, ``tol`` -- in MVA, as for :func:`ac_pf` -- starting from its current voltages),
     until no unit is pushed out
     (``max_rounds``).
@@ -4863,11 +4924,11 @@ const std::string DocLSGrid::cap_slack_at_active_limits = R"mydelimiter(
     (its losses are not exactly OpenLoadFlow's): its base case then reports them, and so does
     nearly every contingency of a batch run on it.
 
-    A capped unit gets its set-point at the limit (generator convention) and is flagged as
-    :func:`set_gen_can_participate_slack` (resp. :func:`set_storage_can_participate_slack`) does,
-    with its slack weight: out of the Newton solve's slack, still counted by the bounded
-    redistribution pre-pass (the batch algorithms' ``redistribute_slack``) within its range, so a
-    contingency that needs less generation moves it away from its limit, as OpenLoadFlow would.
+    A capped unit gets its set-point at the limit (generator convention) and is held there (its
+    ``slack_status`` reads ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND``, see :func:`set_gen_slack_status`):
+    out of the Newton solve's slack, still counted by the bounded redistribution pre-pass (the
+    batch algorithms' ``redistribute_slack``) within its range, so a contingency that needs less
+    generation moves it away from its limit, as OpenLoadFlow would.
     When no unit would be left in the slack, nothing is capped (OpenLoadFlow then keeps them all).
     A capped unit may hold the angle reference: the reference then moves to another participant,
     whose angle stays where the current voltages put it.
@@ -4977,27 +5038,22 @@ const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
     pumping machine) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no share of
     a negative mismatch.
 
-    The new set-points are written in the grid (``change_p_gen`` / ``change_p_storage``), and the
-    units that reached a bound are removed from the distributed slack
-    (:func:`remove_gen_slackbus` / :func:`remove_storage_slackbus`), so that the next powerflow
-    only shares what is left (the change in the losses) on the units that can still move. If
-    every unit of the distributed slack reaches a bound, all of them stay in the slack (a
-    powerflow needs one), even when a unit only flagged with
-    :func:`set_gen_can_participate_slack` / :func:`set_storage_can_participate_slack` still
-    has room (it takes the rest of the mismatch, but the powerflow does not distribute on it),
-    and the report says how much could not be placed.
+    The units that :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` without being slack
+    units, and the ones held at a bound, take part too, within their limits: a held unit only moves
+    away from the bound it is held at.
 
-    A generator or storage unit leaving the slack this way keeps its ``can_participate_slack``
-    flag: it goes back into the slack when its set-point is moved off that limit
-    (:func:`change_p_gen` / :func:`change_p_storage`) or when it is reconnected off it. When the
-    FIRST slack generator leaves the slack, the angle reference moves to the next one (a constant
+    The new set-points are written in the grid, and the units that reached a bound are held there
+    (their ``slack_status`` reads ``AT_UPPER_BOUND`` for a positive mismatch, ``AT_LOWER_BOUND``
+    for a negative one; see :func:`set_gen_slack_status`), so that the next powerflow only shares
+    what is left (the change in the losses) on the units that can still move. If every slack unit
+    reaches a bound, none is held (a powerflow needs one), even when a unit that can only join
+    still has room (it takes the rest of the mismatch, but the powerflow does not distribute on
+    it), and the report says how much could not be placed.
+
+    A held unit is released when its set-point is moved strictly inside its active range
+    (:func:`change_p_gen` / :func:`change_p_storage`) or when it is reconnected inside it. When
+    the FIRST slack generator is held, the angle reference moves to the next one (a constant
     angle shift, the magnitudes are unchanged).
-
-    A unit flagged with an overshoot (``can_participate_slack_overshoot_mw``, what the reference
-    solve left it beyond its limit) keeps what this call did not use up of it: the next call
-    starts from there, so that two calls in a row end where one call sharing their sum would. A
-    call never makes an overshoot: a unit it saturates leaves its limit at once on a mismatch
-    of the other sign. A unit back in the slack has none.
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
@@ -7228,25 +7284,22 @@ const std::string DocLSGrid::remove_storage_slackbus = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::storage_is_slack = R"mydelimiter(
-    Tells whether or not this storage unit participates to the distributed slack (like a
-    generator, see :attr:`~lightsim2grid.elements.GenInfo.is_slack`). The share it absorbs is
-    part of its active power result, in the load convention.
-
-    Read-only here, together with :attr:`slack_weight`. To make this unit participate (or
-    stop participating) in the distributed slack, call
-    :func:`lightsim2grid.network.LSGrid.add_storage_slackbus` /
-    :func:`lightsim2grid.network.LSGrid.remove_storage_slackbus`.
+    Whether the Newton-Raphson solve shares the active imbalance on this storage unit, as for a
+    generator (see :attr:`~lightsim2grid.elements.GenInfo.is_slack`;
+    :func:`lightsim2grid.network.LSGrid.add_storage_slackbus` makes it a slack unit). The share
+    it absorbs is part of its active power result, in the load convention.
 
 )mydelimiter";
 
 const std::string DocIterator::storage_slack_weight = R"mydelimiter(
-    The participation of this storage unit to the distributed slack.
+    The raw slack weight of this storage unit (see
+    :attr:`~lightsim2grid.elements.GenInfo.slack_weight`).
 
     .. note::
         Weights do not sum to one: this number has no meaning by itself and should be compared
         with the weights of the other participants, generators included.
 
-    Read-only here, see :attr:`is_slack` for how to change it.
+    Read-only here, see :func:`lightsim2grid.network.LSGrid.set_storage_slack_weight`.
 
 )mydelimiter";
 
@@ -7483,7 +7536,9 @@ const std::string DocLSGrid::deactivate_gen = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
-    Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`.
+    Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`. A generator held at a
+    bound of its active range is released when its setpoint stands strictly within it (see
+    :func:`change_p_gen`).
 
     Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
     and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
@@ -7534,7 +7589,8 @@ const std::string DocLSGrid::deactivate_storage = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_storage = R"mydelimiter(
-    Reconnect storage unit ``storage_id``, the opposite of :func:`deactivate_storage`.
+    Reconnect storage unit ``storage_id``, the opposite of :func:`deactivate_storage`. One held
+    at a bound of its active range is released when its setpoint stands strictly within it.
 
 )mydelimiter";
 
@@ -7577,17 +7633,15 @@ const std::string DocLSGrid::change_p_gen = R"mydelimiter(
     :attr:`~lightsim2grid.elements.GenInfo.target_p_mw`), see :func:`change_p_load` for the
     "never throws" note.
 
-    A generator flagged "can participate in the slack" that is not a slack participant becomes
-    one when its setpoint stands within its active limits (see
-    :func:`set_gen_can_participate_slack`). :func:`change_p_gen_keep_slack` changes the
-    setpoint alone.
+    A generator held at a bound of its active range (its ``slack_status``, see
+    :func:`set_gen_slack_status`) is released when its setpoint stands strictly within its active
+    limits. :func:`change_p_gen_keep_slack` changes the setpoint alone.
 
 )mydelimiter";
 
 const std::string DocLSGrid::change_p_gen_keep_slack = R"mydelimiter(
     Change generator ``gen_id``'s active power setpoint as :func:`change_p_gen` does, and
-    leave the slack participants as they are: a generator flagged "can participate in the
-    slack" stays out of it. For a caller that changes an injection and must keep solving the
+    leave the units held at a bound as they are: a held generator stays held. For a caller that changes an injection and must keep solving the
     same system, as :class:`lightsim2grid.differentiable.GridPowerFlow` does.
 
     .. versionadded:: 1.3.1
@@ -7636,7 +7690,8 @@ const std::string DocLSGrid::change_q_sgen = R"mydelimiter(
 const std::string DocLSGrid::change_p_storage = R"mydelimiter(
     Change storage unit ``storage_id``'s active power setpoint (sets
     :attr:`~lightsim2grid.elements.StorageInfo.target_p_mw`), see :func:`change_p_load` for the
-    "never throws" note.
+    "never throws" note. One held at a bound of its active range is released when its setpoint
+    stands strictly within it (see :func:`change_p_gen`).
 
 )mydelimiter";
 

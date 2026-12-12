@@ -240,7 +240,8 @@ struct LS2G_API DocIterator
     static const std::string svc_can_be_pv;
     static const std::string can_participate_slack;
     static const std::string can_participate_slack_weight;
-    static const std::string can_participate_slack_overshoot_mw;
+    static const std::string can_join_slack;
+    static const std::string slack_status;
     static const std::string svc_standby_low_vm_pu;
     static const std::string svc_standby_high_vm_pu;
     static const std::string svc_standby_low_target_vm_pu;
@@ -711,6 +712,11 @@ struct LS2G_API DocLSGrid
     static const std::string remove_gen_slackbus;
     static const std::string add_storage_slackbus;
     static const std::string remove_storage_slackbus;
+    // how a unit takes part in balancing the active power (one doc per quantity, shared by the
+    // generators, storage units, loads and static generators)
+    static const std::string set_can_join_slack;
+    static const std::string set_slack_weight;
+    static const std::string set_slack_status;
 
     // substation names (bulk)
     static const std::string set_substation_names;

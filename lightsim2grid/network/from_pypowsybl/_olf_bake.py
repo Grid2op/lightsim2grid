@@ -364,7 +364,8 @@ def bake_outer_loops(
         sign. Hand it to ``init_from_pypowsybl(can_participate_slack=...)`` so that
         lightsim2grid's redistribution pre-pass counts them, away from their limit. A unit
         excluded for one of OLF's own ``checkActivePowerControl`` reasons is not in it.
-        ``can_participate_slack_overshoot`` says how far beyond its limit each of them was
+        ``can_participate_slack_overshoot`` says how far beyond its limit each of them was,
+        whose sign tells the bound it is held at
         (``init_from_pypowsybl(can_participate_slack_overshoot=...)``), and
         ``hvdc_ac_emulation_frozen`` holds the angle-droop hvdc lines frozen at their limit
         (``init_from_pypowsybl(hvdc_ac_emulation_frozen=...)``, for the check of their release).
@@ -1526,8 +1527,9 @@ def _bake_active_power_control_participation(network, gen, bat=None, gen_range=N
     # How far beyond its limit each capped unit was. OLF shares the slack from the raw
     # set-points, p = clamp(target_p + lambda * weight): lambda is read off the units it
     # neither excluded nor capped (strictly inside their range), and a capped unit sat at
-    # target_p + lambda * weight beyond its limit -- the room a later mismatch of the other
-    # sign has to use up before OLF lets it move (see set_gen_can_participate_slack_overshoot).
+    # target_p + lambda * weight beyond its limit. Its sign is the side of the limit the unit
+    # sits at (a unit at 0 MW can sit there from either side): the bound init_from_pypowsybl
+    # holds it at (see LSGrid.set_gen_slack_status).
     gen_w = np.zeros(len(gen))
     if len(apc) and "droop" in apc.columns:
         droop = apc["droop"].reindex(gen.index).to_numpy(float)

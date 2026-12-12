@@ -54,12 +54,19 @@ class TestTurnedOffNoPv(unittest.TestCase):
             obs, reward, done, info = env.step(env.action_space())
             aor[ts,:] = 1. * obs.a_or
             gen_v[ts,:] = 1. * obs.gen_v
-            gen_p[ts,:] = 1. * obs.gen_p
+            gen_p[ts,:] = self._gen_p_setpoint(obs)
             ts += 1
             if ts >= self.max_iter_real:
                 break
         return ts, done, aor, gen_v, gen_p
         
+    @staticmethod
+    def _gen_p_setpoint(obs):
+        # "at 0 MW" is about the set-point, not the output: the slack generator's output
+        # also holds its share of the imbalance (gen_p_delta), and a slack generator whose
+        # set-point is 0 MW is pseudo off like any other
+        return obs.gen_p - obs.gen_p_delta
+
     def test_different(self):
         self._aux_test_different(self.env_pv, self.env_npv)
         
@@ -109,7 +116,7 @@ class TestTurnedOffNoPv(unittest.TestCase):
         for ts in range(self.max_iter_real):
             gen_v_pv = ep_pv.observations[ts].gen_v
             gen_v_npv = ep_npv.observations[ts].gen_v
-            gen_p_pv = ep_pv.observations[ts].gen_p
+            gen_p_pv = self._gen_p_setpoint(ep_pv.observations[ts])
             
             are_zero = gen_p_pv == 0.
             # non zero should not be modified

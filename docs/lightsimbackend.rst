@@ -68,8 +68,9 @@ You can customize the way the backend behaves in different ways:
       `algo_type` with different values raises. See :ref:`algorithm_names` for the full naming
       rationale.
 - `turned_off_pv` : by default (set to `turned_off_pv=True`) all generators partipate in the voltage regulation, which is not completely realistic.
-  When you initialize a backend with `turned_off_pv=False` then the generators that do not produce power (*eg* "p=0.") or that are
-  turned off are excluded from the voltage regulation.
+  When you initialize a backend with `turned_off_pv=False` then the generators whose active set-point is 0 MW or that are
+  turned off are excluded from the voltage regulation. This includes a slack generator at 0 MW: it still balances the
+  active power, but no longer holds the voltage of its bus.
 - `dist_slack_non_renew`: by default in most grid2op environment, the slack bus is "centralize" / "single slack". This parameters
   allows to bypass this restriction and use all non renewable generators (and turned on and with  > 0.) in a distributed
   slack bus setting. It might change the default `algo_type` used.

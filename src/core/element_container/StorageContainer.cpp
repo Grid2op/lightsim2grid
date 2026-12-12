@@ -87,12 +87,12 @@ StorageContainer::StateRes StorageContainer::get_state() const
                                    min_q,
                                    max_q,
                                    regulated_bus,
-                                   slack_.flags(),
+                                   slack_.tags(),
                                    slack_.weights(),
                                    p_min,
                                    p_max,
-                                   slack_.can_participate_weights(),
-                                   slack_.can_participate_overshoots());
+                                   slack_.can_join_flags(),
+                                   slack_.statuses());
     return res;
 }
 
@@ -105,12 +105,12 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
     std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
-    std::vector<bool> & slack_bus = std::get<StateResIdx::SLACKBUS>(my_state);
+    std::vector<bool> & slack_tag = std::get<StateResIdx::SLACK_TAG>(my_state);
     std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX_MW>(my_state);
-    std::vector<real_type> & can_participate = std::get<StateResIdx::CAN_PARTICIPATE_SLACK>(my_state);
-    std::vector<real_type> & can_participate_overshoot = std::get<StateResIdx::CAN_PARTICIPATE_SLACK_OVERSHOOT>(my_state);
+    std::vector<bool> & can_join_slack = std::get<StateResIdx::CAN_JOIN_SLACK>(my_state);
+    std::vector<int> & slack_status = std::get<StateResIdx::SLACK_STATUS>(my_state);
 
     const auto size = nb();
     check_size(voltage_regulator_on, size, "voltage_regulator_on");
@@ -118,10 +118,10 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
     check_size(regulated_bus, size, "regulated_bus");
-    check_size(slack_bus, size, "slack_bus");
+    check_size(slack_tag, size, "slack_tag");
     check_size(slack_weight, size, "slack_weight");
-    check_size(can_participate, size, "can_participate_slack");
-    check_size(can_participate_overshoot, size, "can_participate_slack_overshoot");
+    check_size(can_join_slack, size, "can_join_slack");
+    check_size(slack_status, size, "slack_status");
     // optional: either both empty (no limit was ever set) or both one entry per unit
     if(!p_min.empty() || !p_max.empty()){
         check_size(p_min, size, "p_min_mw");
@@ -133,9 +133,7 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
-    slack_.set(slack_bus, slack_weight);
-    slack_.set_can_participate_weights(can_participate);
-    slack_.set_can_participate_overshoots(can_participate_overshoot);
+    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status);
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
     reset_results();

@@ -159,11 +159,6 @@ class TestSetpointChangeTol(unittest.TestCase):
             other.change_p_load(0, old + SMALL)
             self.assertEqual(other.get_loads()[0].target_p_mw, old + SMALL)
 
-    def test_binary_format_22_reads_the_default(self):
-        from test_binary_serialization import FIXTURE_PATH_22
-        grid = LSGrid.load_binary(FIXTURE_PATH_22)
-        self.assertEqual(grid.get_setpoint_change_tol(), DEFAULT_TOL)
-
     def test_compared(self):
         from lightsim2grid.network.compare_lsgrid import compare_network_input
         grid = _case14()

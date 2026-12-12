@@ -340,9 +340,9 @@ TEST_CASE("re-declaring the same slack weights reuses the plan", "[voltage_contr
 {
     // ``LightSimBackend._handle_dist_slack`` calls ``update_slack_weights`` on EVERY
     // step when the distributed slack is on, and that walks every generator calling
-    // add_slackbus / remove_slackbus. Those two do touch an input of the plan -- the
-    // slack role is one of the three things is_pseudo_off() reads -- so they must say
-    // so, but only when the role actually moves. Saying so unconditionally would
+    // add_slackbus / remove_slackbus. Those two do touch an input of the plan -- which
+    // buses are slack buses decides the pv / pq split -- so they must say so, but only
+    // when the role actually moves. Saying so unconditionally would
     // retire the plan on every step of every distributed-slack episode.
     LSGrid g = make_group_grid();
     REQUIRE(solve(g).size() == NB_BUS);

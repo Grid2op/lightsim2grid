@@ -146,7 +146,13 @@ namespace ls2g {
 //     LSGrid state is this one without the last field (see LSGrid::read_binary_state), and
 //     every other type has the same layout in both. Introduces the GridDelta type
 //     (GridDelta::StateRes), which no file of format 22 holds.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 23;
+// v24: how a unit takes part in balancing the active power (SlackParticipation): the
+//     GeneratorContainer and StorageContainer StateRes carry, per unit, the slack tag,
+//     can_join_slack, the slack weight and the slack status (held at a bound or not) in
+//     place of the "can participate" weight and its overshoot; the LoadContainer and
+//     SGenContainer StateRes append can_join_slack, the slack weight and the slack status.
+//     Format 22 is no longer read.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 24;
 
 class LS2G_API BinaryArchive
 {
