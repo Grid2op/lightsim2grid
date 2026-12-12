@@ -526,7 +526,14 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             const int nb_el = nb();
             for(int el_id = 0; el_id < nb_el; ++el_id){
                 if(!is_local_voltage_controller(el_id)) continue;
-                const SolverBusId bus_id_solver = _solver_bus(el_id, bus_id_(el_id), id_grid_to_solver, "VoltageSourceContainer::fillpv");
+                // Read straight off the labelling rather than through _solver_bus: the
+                // split is also built by the on-demand queries (LSGrid::
+                // get_pq_slack_solver_buses, fill_voltage_control_solver_data), against
+                // the last solve's labelling, which leaves out a bus a unit has moved onto
+                // since. Such a unit pins no bus of that labelling. In a solve the
+                // labelling is fresh, and fillSbus checks the same units in a debug build.
+                const SolverBusId bus_id_solver = id_grid_to_solver[bus_id_(el_id).cast_int()];
+                if(bus_id_solver.cast_int() == _deactivated_bus_id) continue;
                 if(is_in_vect(bus_id_solver.cast_int(), slack_bus_id_solver.to_int_vector())) continue;  // slack bus is not PV
                 if(has_bus_been_added[bus_id_solver.cast_int()]) continue; // i already added this bus
                 bus_pv.push_back(bus_id_solver.cast_int());

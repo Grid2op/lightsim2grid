@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -171,6 +172,97 @@ TEST_CASE("the plan a solve reads is the one the cache built", "[voltage_control
         CHECK(on_demand.elem_id(c) == plan.controllers().elem_id(c));
         CHECK(on_demand.kind(c) == plan.controllers().kind(c));
     }
+}
+
+// ---------------------------------------------------------------------------
+// The on-demand queries, outside the window a solve runs in
+// ---------------------------------------------------------------------------
+//
+// PR #343: get_pq_slack_solver_buses() and fill_voltage_control_solver_data() build a
+// fresh plan in the AC cache's labelling, and layer 2 (build_pv_pq) is now part of
+// what they build. That labelling may not exist (a grid that never solved, a copy)
+// or may leave out a bus a unit has since moved onto. Each read the labelling at the
+// unit's bus and indexed a per-solver-bus vector with the result: out of range on an
+// empty labelling, at -1 on a bus it left out. The rule the slack buses' voltage role
+// had before it joined layer 2 returned on the first and skipped the second, and these
+// pin that the queries still answer in both cases.
+
+namespace {
+
+const int NB_BUSBAR = 2;
+
+// make_skeleton's feeder with a second, empty busbar per substation (grid buses 5..9),
+// so that a unit can be moved onto a bus the last solve did not label. gens 0 (slack,
+// bus 0, NOT regulating: the slack bus is PQ), 1 (bus 1, regulating bus 2 remotely) and
+// 2 (bus 4, regulating its own bus).
+LSGrid make_two_busbar_grid()
+{
+    LSGrid grid;
+    grid.set_sn_mva(100.);
+    grid.set_init_vm_pu(1.0);
+    const RealVect vn = RealVect::Constant(NB_BUS * NB_BUSBAR, 138.);
+    grid.init_bus(static_cast<unsigned int>(NB_BUS), static_cast<unsigned int>(NB_BUSBAR), vn, 0, 0);
+    const RealVect r = RealVect::Constant(NB_BUS - 1, 0.01);
+    const RealVect x = RealVect::Constant(NB_BUS - 1, 0.1);
+    const CplxVect h = CplxVect::Zero(NB_BUS - 1);
+    Eigen::VectorXi f(NB_BUS - 1), t(NB_BUS - 1);
+    for (int i = 0; i < NB_BUS - 1; ++i) { f(i) = i; t(i) = i + 1; }
+    grid.init_powerlines(r, x, h, f, t);
+    RealVect lp(2), lq(2); lp << 40., 30.; lq << 8., 6.;
+    Eigen::VectorXi lb(2); lb << 3, 4;
+    grid.init_loads(lp, lq, lb);
+    add_gens(grid, {0, 1, 4}, {1.01, V_SET, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    grid.set_gen_voltage_regulator_on(0, false);
+    grid.set_gen_regulated_bus(1, 2);
+    return grid;
+}
+
+CplxVect flat_all(const LSGrid & g)
+{
+    return CplxVect::Constant(static_cast<Eigen::Index>(g.total_bus()), cplx_type(1., 0.));
+}
+
+}  // namespace
+
+TEST_CASE("the on-demand queries answer when there is no labelling", "[voltage_control][on_demand]")
+{
+    LSGrid g = make_two_busbar_grid();
+    ls2g::VoltageControlSolverData data;
+
+    SECTION("before any solve") {
+        CHECK(g.get_pq_slack_solver_buses().empty());
+        g.fill_voltage_control_solver_data(data, true);
+        CHECK(data.n_controllers() == 0);
+    }
+    SECTION("on a copy of a solved grid (a copy starts cold)") {
+        REQUIRE(g.ac_pf(flat_all(g), 30, 1e-11).size() == NB_BUS * NB_BUSBAR);
+        const LSGrid copy(g);
+        CHECK(copy.get_pq_slack_solver_buses().empty());
+        copy.fill_voltage_control_solver_data(data, true);
+        CHECK(data.n_controllers() == 0);
+    }
+}
+
+TEST_CASE("the on-demand queries skip a unit the last labelling left out", "[voltage_control][on_demand]")
+{
+    LSGrid g = make_two_busbar_grid();
+    REQUIRE(g.ac_pf(flat_all(g), 30, 1e-11).size() == NB_BUS * NB_BUSBAR);
+    const int bus_0_solver = g.id_me_to_ac_solver()[0].cast_int();
+    REQUIRE(bus_0_solver >= 0);
+    REQUIRE(g.get_pq_slack_solver_buses() == std::set<int>{bus_0_solver});
+
+    // gen 2 (a local regulator) onto the empty busbar of its substation: grid bus 9,
+    // which the labelling of the solve above does not cover
+    g.change_bus_gen(2, ls2g::GridModelBusId(NB_BUS + 4));
+    REQUIRE(g.id_me_to_ac_solver()[NB_BUS + 4].cast_int() == ls2g::GenericContainer::_deactivated_bus_id);
+
+    // the slack bus' role does not depend on gen 2, and gen 1 still regulates bus 2
+    CHECK(g.get_pq_slack_solver_buses() == std::set<int>{bus_0_solver});
+    ls2g::VoltageControlSolverData data;
+    g.fill_voltage_control_solver_data(data, true);
+    REQUIRE(data.n_controllers() == 1);
+    CHECK(data.elem_id(0) == 1);
 }
 
 TEST_CASE("an injection-only step reuses the plan", "[voltage_control][cache_reuse]")

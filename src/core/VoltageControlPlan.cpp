@@ -104,6 +104,10 @@ void VoltageControlPlan::build_pv_pq(const std::vector<const GenericContainer *>
     bus_pv_out = SolverBusIdVect();
     bus_pq_out = SolverBusIdVect();
     pq_slack_buses_.clear();
+    // Nothing has been labelled yet (an on-demand query on a grid that never solved, or
+    // whose cache was retired): there is no solver bus to split, and every unit's bus
+    // would index an empty labelling. Layer 1 does not depend on it.
+    if(nb_bus == 0) return;
 
     // the slack buses, by solver id (a bus outside this labelling is not one of them here)
     std::vector<bool> is_slack(nb_bus, false);
