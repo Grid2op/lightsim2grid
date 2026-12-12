@@ -520,6 +520,24 @@ LSGrid make_local_only_grid()
     return grid;
 }
 
+// gens 0 (slack) and 1 as in make_local_only_grid, plus gen 2 (bus 2) regulating bus 3
+// remotely but frozen by an outer loop at a reactive limit (flagged can_be_pv, regulator
+// off), held in the group it would rejoin (set_hold_frozen_regulators). Nothing here
+// needs the bordered block, so every algorithm can do it -- and yet Newton-Raphson's plan
+// is not empty: bus 3's group, gen 2 held in it. An algorithm without the block builds
+// none of it.
+LSGrid make_held_frozen_grid()
+{
+    LSGrid grid = make_skeleton();
+    add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    grid.set_gen_regulated_bus(2, 3);
+    grid.set_gen_voltage_regulator_on(2, false);
+    grid.set_gen_can_be_pv({false, false, true});
+    grid.set_hold_frozen_regulators(true);
+    return grid;
+}
+
 bool contains(const std::string & haystack, const std::string & needle)
 {
     return haystack.find(needle) != std::string::npos;
@@ -587,8 +605,16 @@ TEST_CASE("an algorithm without the bordered block builds no plan", "[voltage_co
 {
     // the cost half of the same decision: layers 1 and 3 are not built, so the
     // container walks they cost are not paid either (layer 2, the split, is built for
-    // every algorithm, the PQ slack buses with it)
-    LSGrid g = make_local_only_grid();
+    // every algorithm, the PQ slack buses with it). On a grid whose Newton-Raphson plan
+    // is NOT empty, so that "not built" and "built, and empty" cannot be confused.
+    LSGrid nr = make_held_frozen_grid();
+    REQUIRE(solve(nr).size() == NB_BUS);
+    const auto & nr_plan = nr.get_ac_voltage_control_plan();
+    REQUIRE(nr_plan.group_controlled_buses() == std::set<int>{3});
+    REQUIRE(nr_plan.controllers().n_controllers() == 1);
+    REQUIRE(nr_plan.controllers().elem_id(0) == 2);
+
+    LSGrid g = make_held_frozen_grid();
     g.change_algorithm(AlgorithmType::FDPF_XB_SparseLU);
     REQUIRE(g.ac_pf(flat(g), 200, 1e-10).size() == NB_BUS);
 
@@ -597,11 +623,19 @@ TEST_CASE("an algorithm without the bordered block builds no plan", "[voltage_co
     CHECK(plan.controllers().n_controllers() == 0);
 
     // switching back to Newton-Raphson builds it again (change_algorithm retires
-    // everything), so the skip is not a state a later solve can inherit
+    // everything), so the skip is not a state a later solve can inherit: the plan is
+    // the one a grid that never ran fast-decoupled builds, not the empty one above.
     g.change_algorithm(AlgorithmType::NR_SparseLU);
     REQUIRE(solve(g).size() == NB_BUS);
-    CHECK(g.get_ac_voltage_control_plan().pq_slack_buses().size() +
-          g.get_ac_voltage_control_plan().controllers().n_controllers() >= 0);  // built, whatever it holds
+    const auto & rebuilt = g.get_ac_voltage_control_plan();
+    CHECK(rebuilt.group_controlled_buses() == nr_plan.group_controlled_buses());
+    CHECK(rebuilt.pq_slack_buses() == nr_plan.pq_slack_buses());
+    REQUIRE(rebuilt.controllers().n_controllers() == nr_plan.controllers().n_controllers());
+    for (int c = 0; c < rebuilt.controllers().n_controllers(); ++c) {
+        CHECK(rebuilt.controllers().bus(c) == nr_plan.controllers().bus(c));
+        CHECK(rebuilt.controllers().elem_id(c) == nr_plan.controllers().elem_id(c));
+        CHECK(rebuilt.controllers().kind(c) == nr_plan.controllers().kind(c));
+    }
 }
 
 TEST_CASE("without the bordered block the pv/pq split is the classical one",
