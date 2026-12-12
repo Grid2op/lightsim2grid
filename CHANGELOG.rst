@@ -304,6 +304,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] binary format 24: grids and deltas saved in an older format are refused.
 - [FIXED] ``GridDelta``: an SVC's standby thresholds go with its standby flag. With the flag changing and a
   threshold switched off, ``apply`` raised once the grid was partly written.
+- [FIXED] a unit the slack redistribution stops at 0 MW (it never crosses it) stays held there: a set-point write
+  or a reconnection at 0 MW no longer puts it back in the Newton's share.
 
 
 [1.3.2] 2026-12-03

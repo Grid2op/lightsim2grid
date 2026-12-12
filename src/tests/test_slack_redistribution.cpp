@@ -378,6 +378,40 @@ TEST_CASE("a held unit is released by its reconnection, not by a move while disc
     }
 }
 
+TEST_CASE("a unit the pre-pass stops at 0 MW stays held there", "[slack_redistribution]"){
+    // PR #350 review: the pre-pass never lets a unit cross 0 MW (the sign rule), so 0 MW is a
+    // bound it may leave a saturated unit on, as min_p and max_p are. release_if_inside counted
+    // only min_p and max_p as bounds: a unit held at 0 MW with 0 strictly inside [min_p, max_p]
+    // was released by any write of its set-point, the same one included, and by its
+    // reconnection, and the Newton could then push it across 0 MW.
+    ls2g::LSGrid grid = make_capped_grid(true);
+    ls2g::RealVect min_p(2), max_p(2);
+    min_p << 0., -50.;
+    max_p << 500., 40.;
+    grid.set_gen_p_limits(min_p, max_p);
+    grid.change_p_gen(1, 10.);
+    // less to inject: gen 1 stops at 0 MW on its way down, gen 0 takes the rest
+    grid.redistribute_active_power(-30.);
+    REQUIRE_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(0., 1e-12));
+    REQUIRE(grid.get_generators().is_slack_held(1));
+    CHECK(grid.get_generators().get_slack_status(1) == ls2g::SlackStatus::AT_LOWER_BOUND);
+
+    SECTION("its set-point written again"){
+        grid.change_p_gen(1, 0.);
+        CHECK(grid.get_generators().is_slack_held(1));
+    }
+    SECTION("reconnected there"){
+        grid.deactivate_gen(1);
+        grid.reactivate_gen(1);
+        CHECK(grid.get_generators().is_slack_held(1));
+    }
+    SECTION("moved off it, on its own side of 0 MW: released"){
+        grid.change_p_gen(1, 5.);
+        CHECK_FALSE(grid.get_generators().is_slack_held(1));
+        CHECK(grid.get_generators().get_slack_status(1) == ls2g::SlackStatus::NO_SHARE);
+    }
+}
+
 TEST_CASE("the *_keep_slack set-point change leaves a held unit held", "[slack_redistribution]"){
     ls2g::LSGrid grid = make_held_grid();
     grid.change_p_gen_keep_slack(1, 35.);

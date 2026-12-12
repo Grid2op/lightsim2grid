@@ -109,10 +109,10 @@ solution. These units can join the slack (``set_gen_can_participate_slack``, ``s
 ``set_storage_slack_status``): the Newton solve does not share on them, but this bounded redistribution does, within
 their ``[min_p, max_p]``, so that they only move away from the limit they sit at.
 
-The redistribution holds the units it saturates at the bound they reached (their ``slack_status``): a slack unit held
-takes no share in the next Newton solve. A held unit is released when its set-point is moved strictly inside its range
-(``change_p_gen``, ``change_p_storage``) or when it is reconnected inside it; the ``..._keep_slack`` setters leave it
-held. Moving a set-point never puts a unit in the slack. When the first slack generator is held, the angle reference
+The redistribution holds the units it saturates at the bound they reached (their ``slack_status``), 0 MW being one
+of them since it never makes a unit cross it: a slack unit held takes no share in the next Newton solve. A held unit is
+released when its set-point is moved strictly inside its range and off 0 MW (``change_p_gen``, ``change_p_storage``) or
+when it is reconnected there; the ``..._keep_slack`` setters leave it held. Moving a set-point never puts a unit in the slack. When the first slack generator is held, the angle reference
 moves to the next one (a constant angle shift).
 
 Related functions

@@ -2078,7 +2078,7 @@ class LS2G_API LSGrid final
         //generator
         void deactivate_gen(int gen_id) {generators_.deactivate(gen_id, algo_controler_, substations_); }
         // a unit held at a bound of its active range (slack_status AT_LOWER_BOUND /
-        // AT_UPPER_BOUND) is released when its set-point lies strictly inside that range,
+        // AT_UPPER_BOUND) is released when its set-point lies strictly inside that range, off 0 MW,
         // reconnected or not (SlackParticipation::release_if_inside; update_topo does the same).
         // A disconnected slack unit never left the slack: it takes its share again on its own.
         // Refused for a generator that regulates the voltage, has a bus of its own and no

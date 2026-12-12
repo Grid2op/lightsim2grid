@@ -2500,7 +2500,8 @@ const std::string DocIterator::slack_status = R"mydelimiter(
 
     A held unit takes no share in the Newton-Raphson solve; the redistribution pre-pass still
     counts it, within its limits, so it only moves away from that bound. It is released when its
-    set-point is moved strictly inside its active range (``change_p_gen``, a reconnection), or by
+    set-point is moved strictly inside its active range and off 0 MW, a bound the pre-pass never
+    makes a unit cross (``change_p_gen``, a reconnection), or by
     :func:`lightsim2grid.network.LSGrid.set_gen_slack_status` (and the equivalent setter of each
     family).
 
@@ -5050,8 +5051,9 @@ const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
     still has room (it takes the rest of the mismatch, but the powerflow does not distribute on
     it), and the report says how much could not be placed.
 
-    A held unit is released when its set-point is moved strictly inside its active range
-    (:func:`change_p_gen` / :func:`change_p_storage`) or when it is reconnected inside it. When
+    A held unit is released when its set-point is moved strictly inside its active range and off
+    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen` /
+    :func:`change_p_storage`), or when it is reconnected there. When
     the FIRST slack generator is held, the angle reference moves to the next one (a constant
     angle shift, the magnitudes are unchanged).
 

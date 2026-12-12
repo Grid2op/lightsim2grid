@@ -74,8 +74,9 @@ struct SlackWeightOverride
  *     pre-pass saturated (LSGrid::redistribute_active_power). A held unit takes no share in
  *     the Newton (its weight counts as 0 there: a value, not a change of who can join); the
  *     pre-pass still counts it, within its limits, so it can move away from that bound and
- *     never across it. It is released when its target is moved strictly inside its active
- *     range (`release_if_inside`, from LSGrid::change_p_gen and the reconnections). The other
+ *     never across it, nor across 0 MW. It is released when its target is moved strictly inside
+ *     its active range and off 0 MW (`release_if_inside`, from LSGrid::change_p_gen and the
+ *     reconnections). The other
  *     two values (NO_SHARE, SHARING) both mean "not held", so that a solve's
  *     `res_slack_status` can be fed back as it is.
  *
@@ -164,9 +165,10 @@ class SlackParticipation
         /**
          * Release a held unit whose target the caller moved strictly inside its active range:
          * `connected` (the container's status, on a bus) and its injection (MW, generator
-         * convention) inside [min_p, max_p] (NaN: no limit on that side), by more than the
-         * pre-pass tolerance. A unit ON a bound stays held: that is where the pre-pass leaves a
-         * saturated one. Returns whether it was released.
+         * convention) inside [min_p, max_p] (NaN: no limit on that side) and off 0 MW, by more
+         * than the pre-pass tolerance. A unit ON a bound stays held: that is where the pre-pass
+         * leaves a saturated one, and 0 MW is one of them, since the pre-pass never lets a unit
+         * cross it (the sign rule, see SlackRedistribution.hpp). Returns whether it was released.
          */
         bool release_if_inside(int el_id, bool connected, real_type injection_mw,
                                real_type min_p_mw, real_type max_p_mw,
@@ -175,6 +177,7 @@ class SlackParticipation
             const real_type eps = slack_redistribution::default_eps_mw;
             if(std::isfinite(max_p_mw) && injection_mw >= max_p_mw - eps) return false;
             if(std::isfinite(min_p_mw) && injection_mw <= min_p_mw + eps) return false;
+            if(std::abs(injection_mw) <= eps) return false;
             set_status(el_id, SlackStatus::NO_SHARE, solver_control, "SlackParticipation::release_if_inside");
             return true;
         }
