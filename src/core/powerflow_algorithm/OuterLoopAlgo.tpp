@@ -34,6 +34,10 @@ bool OuterLoopAlgo<Inner>::compute_pf(
         err_ = inner_.algo().get_error();
         return false;
     }
+    // From here on this solve resets what the end state is read off (the loops' statuses, the
+    // moved targets, the controls, V): one that does not reach its end -- a setup failure, an
+    // exception -- leaves nothing to resume from. A converged one says so again at its end.
+    has_carry_ = false;
 
     reset_timer();
     err_ = ErrorType::NoError;

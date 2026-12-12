@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -732,4 +733,65 @@ TEST_CASE("the end state of a resumed solve: the same in both modes", "[outer_lo
             for (int i = 0; i < 3; ++i) CHECK(status(i) == expected[static_cast<std::size_t>(i)]);
         }
     }
+}
+
+namespace {
+
+// a loop that does nothing, but throws from its initialize while `*fail` is set (shared: the
+// algorithm runs a clone of it)
+class ThrowingLoop final : public ls2g::BaseOuterLoop
+{
+    public:
+        explicit ThrowingLoop(std::shared_ptr<bool> fail): fail_(std::move(fail)) {}
+
+    protected:
+        std::string _name() const override { return "Throwing"; }
+        void _initialize(ls2g::OuterContext &) override {
+            if (*fail_) throw std::runtime_error("ThrowingLoop: told to fail");
+        }
+        void _detect(const ls2g::OuterContext &, std::vector<LimitViolation> &) const override {}
+        OuterLoopStatus _check(ls2g::OuterContext &) override { return OuterLoopStatus::STABLE; }
+        std::unique_ptr<ls2g::BaseOuterLoop> _clone() const override {
+            return std::unique_ptr<ls2g::BaseOuterLoop>(new ThrowingLoop(*this));
+        }
+
+    private:
+        std::shared_ptr<bool> fail_;
+};
+
+}  // namespace
+
+TEST_CASE("a solve that throws leaves nothing to resume from", "[outer_loop][distributed_slack]")
+{
+    // PR 342 review. The end state a solve resumes from is read off the loops and the controls
+    // when it is asked for, and a solve resets them as it starts. A solve that did not reach
+    // its end (here a loop throws, after the targets and the controls were reset) left the
+    // previous solve's "there is something to resume from" in place: the resume point then
+    // returned, and a solve resuming from it, read a half-reset state -- the units the slack
+    // sharing had parked still reported parked, the targets it had moved them to gone. The
+    // contract is the last converged solve's state or none.
+    auto fail = std::make_shared<bool>(false);
+    LSGrid grid = make_grid({1., 2., 3.}, {1000., 1000., 70.});
+    grid.change_algorithm("NROuter_SparseLU");
+    grid.clear_outer_loops();
+    grid.add_outer_loop(std::make_shared<ThrowingLoop>(fail));
+    DistributedSlackLoop::Params params;
+    params.slack_bus_p_max_mismatch_mw = 1e-6;
+    grid.add_outer_loop(std::make_shared<DistributedSlackLoop>(params));
+    REQUIRE(solve(grid).size() == 4);
+    const std::shared_ptr<const ls2g::OuterResumePoint> point = grid.get_algo().get_outer_resume_point();
+    REQUIRE(point != nullptr);
+    REQUIRE(point->state.gen_target_p.size() == 3);  // the loop moved the units
+
+    *fail = true;
+    CHECK_THROWS_AS(solve(grid), std::runtime_error);
+    const std::shared_ptr<const ls2g::OuterResumePoint> after = grid.get_algo().get_outer_resume_point();
+    // were a point returned, it would have to hold the targets of the last converged solve
+    if (after != nullptr) CHECK(after->state.gen_target_p.size() == point->state.gen_target_p.size());
+    CHECK(after == nullptr);
+
+    // and the next solve that converges has a state to resume from again
+    *fail = false;
+    REQUIRE(solve(grid).size() == 4);
+    CHECK(grid.get_algo().get_outer_resume_point() != nullptr);
 }
