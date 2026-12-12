@@ -553,6 +553,10 @@ TEST_CASE("every slack unit stranded: the units that can participate keep their 
     CHECK_THAT(grid.get_gen_target_p()(2), Catch::Matchers::WithinAbs(60., 1e-9));
 
     SECTION("the stranded slack unit, reconnected, can join but is no slack unit any more"){
+        // SLACK REFACTOR: a known transient bug (docs/dev_notes/slack_handling_refactor.md,
+        // "Known transient bugs"). Reconnected, the unit should take its share again, as it did
+        // before step 2a: once step 2b has the Newton share on every unit that can join, this
+        // section checks it does in the next solve instead of `CHECK_FALSE(is_slack(0))`.
         CHECK_FALSE(grid.get_generators().is_slack(0));
         CHECK(grid.get_generators().get_can_join_slack(0));
         grid.reactivate_powerline(0);

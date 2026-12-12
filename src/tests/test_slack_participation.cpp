@@ -162,6 +162,30 @@ TEST_CASE("set_can_participate, the API step 4 removes", "[slack_participation]"
     CHECK_THROWS_AS(slack.set_can_participate({false, true, false}, w, ctrl, "test"), std::runtime_error);
 }
 
+TEST_CASE("set_can_participate overwrites a slack unit's Newton weight (transient until step 4)", "[slack_participation]"){
+    // SLACK REFACTOR: a known transient bug (docs/dev_notes/slack_handling_refactor.md, "Known
+    // transient bugs"), pinned so that the step fixing it edits this case on purpose. A tagged
+    // unit the old API flags takes the flagged weight, and the Newton shares by it: two slack
+    // units added with the same weight, one flagged with twice that, no longer split the
+    // imbalance evenly. Before step 2a the can-participate weight was a field of its own, which
+    // the Newton never read. Step 4 removes this API, and the loaders write one weight per unit:
+    // this case goes with it.
+    SlackParticipation slack;
+    slack.reset(2);
+    DualAlgoControl ctrl;
+    slack.add(0, 1., 0., ctrl, "test");
+    slack.add(1, 1., 0., ctrl, "test");
+    clear(ctrl);
+    RealVect w(2);
+    w << 2., 0.;
+    slack.set_can_participate({true, false}, w, ctrl, "test");
+    CHECK(slack.is_slack(0));
+    CHECK(slack.is_slack(1));
+    CHECK(slack.weight(0) == 2.);   // the weight the Newton shares by (participates / accumulate_raw)
+    CHECK(slack.weight(1) == 1.);
+    CHECK(weight_changed(ctrl));
+}
+
 TEST_CASE("check_weights refuses a slack unit without a weight", "[slack_participation]"){
     SlackParticipation slack;
     slack.reset(2);

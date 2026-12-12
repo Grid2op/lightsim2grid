@@ -477,11 +477,48 @@ their code, if any, is small).
   join without the tag -- loads and sgens all -- takes part in the pre-pass and the
   `DistributedSlack` loop only: loads and sgens carry the state, nothing reads it yet. An
   island fallback untags the slack units it replaces instead of removing them: they keep
-  `can_join_slack` and their weight, but are not tagged again when reconnected.
+  `can_join_slack` and their weight, but are not tagged again when reconnected (a known
+  transient bug, see below).
 - **`Base::register_in`** gives a slack bus nothing pins (PQ by the rule of every bus) a Vm
   unknown and a Q equation: the reference with theta and Q fixed works (baseline 5).
 - **The batch's switchable-Vm slots** (`set_switchable_vm_buses`, `set_pv_pinned_buses`)
   already turn a bus PQ by value when a row trips its regulator.
+
+## Known transient bugs
+
+Bugs an intermediate step leaves on the development branch, which must be gone before the
+release. Each is pinned by a test that checks today's behaviour and says, on a
+`SLACK REFACTOR:` line, what it becomes, so that the step fixing the bug edits the test on
+purpose.
+
+1. **A stranded slack unit never takes a share again** (since 2a). When every slack unit is
+   cut off, `consider_only_main_component`'s island fallback untags them
+   (`SlackParticipation::untag_all`) and tags a unit of the main component instead; nothing
+   tags them back. Reconnected, the unit can join and keeps its weight, but the Newton shares
+   on tagged units only, so it takes no share for the rest of the grid's life: a grid2op
+   episode that strands its slack and restores it keeps the fallback slack. Before 2a,
+   `leave_all` / `rejoin_if_able` put it back.
+   Test: `src/tests/test_slack_redistribution.cpp`, case "every slack unit stranded: the
+   units that can participate keep their flag", section "the stranded slack unit,
+   reconnected, can join but is no slack unit any more" (`CHECK_FALSE(is_slack(0))` after
+   the reconnection).
+   Fixed by 2b, once the Newton shares on every unit that can join: that section then checks
+   that the reconnected unit takes its share in the next solve.
+2. **The old `set_gen_can_participate_slack` / `set_storage_can_participate_slack` overwrite
+   a slack unit's Newton weight** (since 2a). They write the unit's one `slack_weight`, which
+   for a tagged unit is also the weight the Newton shares by; before 2a the can-participate
+   weight was a field of its own, which the Newton never read. The loaders call them after
+   tagging the slack: pandapower's `_aux_add_can_participate_slack`
+   (`slack_weight_can_participate=True`) writes the raw `slack_weight` of each `gen` over the
+   weight `_aux_add_slack` gave it, which differ when `_aux_add_slack` reset them all to 1 (a
+   NaN or a negative weight among them); pypowsybl's `_aux_olf_slack_participation` (`olf_rules`) writes OpenLoadFlow's raw
+   keys over the normalised weights of the slack units it flags and leaves the others
+   normalised, so a Newton that distributes on them (`NR_*` with a multi-generator
+   `gen_slack_id`) mixes the two scales.
+   Test: `src/tests/test_slack_participation.cpp`, case "set_can_participate overwrites a
+   slack unit's Newton weight (transient until step 4)".
+   Fixed by step 4: the loaders write one weight per unit, and the old API goes; the case goes
+   with it.
 
 ## Blast radius
 
