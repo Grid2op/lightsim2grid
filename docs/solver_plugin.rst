@@ -434,12 +434,16 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
        unchanged; storage in load convention), the droop regime of each hvdc line, the phase and ratio tap and the section
        count of each element (grid id; ``INT_MIN`` where the grid's own is kept), and the statuses the loops set
        (voltage control, slack, standby; ``OuterEndState::KEEP`` where the solve's own reading stands, an empty vector
-       for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``.
+       for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``. ``ReactiveLimits`` also lists
+       the controllers its robust mode stopped (``robust_holds``): not published, but a resuming solve needs them to
+       stop those controllers again.
    * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
      - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
        the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``):
-       the names of its loops, its end state (an ``OuterEndState``, as above), the voltages and the grid bus of each
-       solver bus. ``nullptr`` when it did not converge.
+       the names of its loops, its end state (an ``OuterEndState``, as above, ``robust_holds`` included), the input
+       target of each unit a loop moved (``gen_input_p`` / ``storage_input_p``, MW, NaN elsewhere: a resuming solve keeps
+       a moved target only where that input is unchanged), the voltages and the grid bus of each solver bus.
+       ``nullptr`` when it did not converge.
    * - ``OuterControlLayout get_outer_control_layout() const`` (empty layout)
      - The J rows and columns of the continuous controls (phase shifters, ratio groups, shunt controllers) in the
        system the last rebuild built, for a solver that poses the same system (see the ``OuterControlLayout`` class in Python).

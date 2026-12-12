@@ -367,8 +367,9 @@ void bind_solvers(py::module_& m) {
         .def_property_readonly("station_2_voltage_control_status", [](const OuterResumePoint & self){ return self.state.station_2_voltage_control; },
                       "See gen_voltage_control_status.")
         .def_property_readonly("gen_slack_status", [](const OuterResumePoint & self){ return self.state.gen_slack; },
-                      "The SlackStatus (as an int) the loops left each generator in, -1 where none set one (empty: none "
-                      "at all). Likewise storage_slack_status.")
+                      "The SlackStatus (as an int) each generator was left in, -1 where none was set (empty: none at "
+                      "all): by the loops, or NO_SHARE by a distributed-slack Newton (NROuterDist_*) for a unit it gave "
+                      "no share. Likewise storage_slack_status.")
         .def_property_readonly("storage_slack_status", [](const OuterResumePoint & self){ return self.state.storage_slack; },
                       "See gen_slack_status.")
         .def_property_readonly("svc_standby_status", [](const OuterResumePoint & self){ return self.state.svc_standby; },

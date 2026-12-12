@@ -88,15 +88,15 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
         explicit ReactiveLimitsLoop(const Params & params);
         const Params & params() const { return params_; }
 
-        /// One controller bus the last solve left frozen: what a solve resuming from this
-        /// loop's state freezes again (see _initialize).
+        /// One controller bus the last solve left frozen.
         struct FrozenBus {
             int bus_solver;
             int state;          ///< -1 at its min, +1 at its max
             bool realistic;     ///< frozen by the robust mode, at its target Q
         };
-        /// read by an external batch solver resuming rows from this loop's state
-        /// (gpusim2grid's outer loops)
+        /// the buses the last solve left frozen: read by an external batch solver (gpusim2grid's
+        /// outer loops). A solve resuming from that one reads its units' voltage-control
+        /// statuses instead (OuterContext::resumed), so a unit is held again wherever it now is
         std::vector<FrozenBus> frozen_buses() const {
             std::vector<FrozenBus> res;
             for (const ControllerBus & bus : buses_)

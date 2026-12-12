@@ -275,15 +275,13 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   at a bound around ``NROuter_*`` too.
 - [FIXED] ``NROuterDist_*``: a unit a resumed solve kept parked at a bound, with nothing left to share, could be
   reported at the opposite one (``parked_units``, ``res_slack_status``) and released by the next resume.
-- [ADDED] ``OuterRowResult``: the units a batch row's outer loops held at a reactive limit or a slack bound,
-  and the SVCs they switched on, with their status (``gen_voltage_control_status``, ``gen_slack_status``,
-  ``svc_standby_status``, ...).
+- [ADDED] ``OuterRowResult``: the status of each unit and SVC a batch row's outer loops acted on
+  (``gen_voltage_control_status``, ...).
 - [FIXED] ``OuterRowResult.hvdc_regime`` listed a line released back to its own regime, which the grid gives.
-- [BREAKING] (C++ / plugins) ``OuterResumePoint`` is plain data: ``loop_names`` and the loops' end state by
-  element (``state``) replace the clones of the loops and the target and position vectors
-  (``LS2G_HAS_OUTER_RESUME_POINT_STATE``). Rebuild plugins. The Python API is unchanged.
-- [IMPROVED] a resumed solve's outer loops start from the statuses the solve before left the units in,
-  unit by unit, not by bus. ``OuterResumePoint`` exposes them (``gen_voltage_control_status``, ...).
+- [BREAKING] (C++ / plugins) ``OuterResumePoint`` holds the loops' end state by element, not clones of the
+  loops (``LS2G_HAS_OUTER_RESUME_POINT_STATE``). Rebuild plugins; Python is unchanged.
+- [IMPROVED] a resumed solve's outer loops restart from each unit's status, not each bus's.
+  ``OuterResumePoint`` exposes them.
 - [FIXED] resuming, a loop that sat out the solve resumed from restarted from an older solve's state.
 
 
