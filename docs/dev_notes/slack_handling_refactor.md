@@ -432,7 +432,9 @@ their code, if any, is small).
   station holds the slack bus it sits on, and a generator there regulating another bus is
   refused, as on any bus. `build_pv_pq` still reads the slack set, to hand the slack buses
   apart (the algorithms receive them as `slack_ids`), so a change of it still rebuilds the
-  split (see "Cache invalidation"). A single-slack layout is unchanged bit for bit.
+  split (see "Cache invalidation"). A single-slack layout is unchanged bit for bit; a
+  distributed one is a permutation of the old one, the other slack buses moved among the
+  pv / pq buses (`test_jacobian.py` checks it against its stored Jacobians).
   `OuterLoopAlgo`'s local fix below stays until `NRSing_*` has the "reference only" mode
   of step 2.
 - **`OuterLoopAlgo::compute_pf`** hands its Newton `slack_ids(0)` alone and appends the

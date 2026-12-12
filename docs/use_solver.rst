@@ -111,7 +111,8 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
   # the mappings below. Each returns a vector **indexed by the (solver) bus id**
   # -- ie the same indexing as `Ybus` / `V0` above -- giving the Jacobian column
   # of that bus' unknown, or -1 when the bus has no such unknown (eg. the
-  # voltage-angle column of a slack bus, or the voltage-magnitude of a PV bus):
+  # voltage-angle column of a slack bus -- with a distributed slack, of the reference
+  # alone -- or the voltage-magnitude of a PV bus):
   theta_col = solver.get_theta_to_J_col()  # bus id -> column of its voltage-angle (theta) unknown
   vm_col = solver.get_vm_to_J_col()         # bus id -> column of its voltage-magnitude (vm) unknown
   q_col = solver.get_q_to_J_col()           # bus id -> column of its reactive (q) unknown
@@ -123,8 +124,8 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
   # equations, one row per pq bus. So `J[theta_col[4], :]` is the P-mismatch equation
   # of (solver) bus 4, and `J[q_col[4], :]` (when not -1) is its Q-mismatch equation.
   # See the ``J_description`` note of :func:`lightsim2grid.network.LSGrid.get_J_solver`
-  # for the full block structure (including how the distributed-slack coupling row /
-  # column is inserted).
+  # for the full block structure (including the distributed slack's column, and the
+  # P equation the reference keeps with it).
 
   # all the ids above are in the *solver* bus numbering (see :ref:`bus-labelling`),
   # which is compact (0 ... nb_connected_bus() - 1) and can change with the topology.

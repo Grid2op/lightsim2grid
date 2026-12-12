@@ -285,6 +285,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] resuming, a loop that sat out the solve resumed from restarted from an older solve's state.
 - [IMPROVED] ``NR_*`` with a distributed slack: the slack buses other than the reference are ordinary
   buses taking a share by weight, as the participants of ``NROuterDist_*`` (slack refactor, step 1).
+- [BREAKING] ``NR_*`` with a distributed slack: the Jacobian lays the slack buses other than the
+  reference out among the pv / pq buses, no longer after them (see ``get_theta_to_J_col()``).
 - [FIXED] a slack bus whose voltage only an hvdc converter station holds kept a free voltage: the
   station's set-point now applies, as on any other bus. A generator there regulating another bus is
   therefore refused, as on any other bus.
