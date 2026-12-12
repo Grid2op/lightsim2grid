@@ -285,11 +285,14 @@ class SlackParticipation
             }
         }
 
-        /// restore a serialized state (sizes are checked by the caller)
+        /// restore a serialized state (sizes are checked by the caller); a status that is not a
+        /// SlackStatus is refused, as the setters refuse it, before anything is written
         void set(const std::vector<bool> & tags,
                  const std::vector<bool> & can_join,
                  const std::vector<real_type> & weights,
-                 const std::vector<int> & statuses){
+                 const std::vector<int> & statuses,
+                 const char * fun_name){
+            for(int status : statuses) check_status(static_cast<SlackStatus>(status), fun_name);
             tag_ = tags;
             can_join_ = can_join;
             weight_ = weights;

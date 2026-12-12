@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "element_container/SlackParticipation.hpp"
+#include "LSGrid.hpp"
 
 using ls2g::DualAlgoControl;
 using ls2g::RealVect;
@@ -170,4 +171,55 @@ TEST_CASE("check_weights refuses a slack unit without a weight", "[slack_partici
     CHECK_NOTHROW(slack.check_weights("generator"));
     slack.set_weight(0, 0., 0., ctrl, "test");
     CHECK_THROWS_AS(slack.check_weights("generator"), std::runtime_error);
+}
+
+namespace {
+
+// buses 0-1, a generator on bus 0, a load, a storage unit and a static generator on bus 1
+ls2g::LSGrid make_one_of_each_grid()
+{
+    ls2g::LSGrid grid;
+    grid.set_sn_mva(100.);
+    grid.set_init_vm_pu(1.0);
+    grid.init_bus(2u, 1, RealVect::Constant(2, 138.), 0, 0);
+    Eigen::VectorXi fr(1), to(1), bus0(1), bus1(1);
+    fr << 0;
+    to << 1;
+    bus0 << 0;
+    bus1 << 1;
+    grid.init_powerlines(RealVect::Constant(1, 0.01), RealVect::Constant(1, 0.1), ls2g::CplxVect::Zero(1), fr, to);
+    grid.init_generators(RealVect::Constant(1, 10.), RealVect::Constant(1, 1.02), RealVect::Constant(1, -1e3),
+                         RealVect::Constant(1, 1e3), bus0);
+    grid.init_loads(RealVect::Constant(1, 12.), RealVect::Constant(1, 1.), bus1);
+    grid.init_storages(RealVect::Constant(1, -1.), RealVect::Constant(1, 0.), bus1);
+    grid.init_sgens(RealVect::Constant(1, 3.), RealVect::Constant(1, 0.), RealVect::Constant(1, 0.),
+                    RealVect::Constant(1, 10.), RealVect::Constant(1, -1.), RealVect::Constant(1, 1.), bus1);
+    return grid;
+}
+
+// a state of `ref`'s family restores, and no longer does once its first unit's slack_status
+// is not a SlackStatus
+template<class Container>
+void check_status_refused_by_set_state(const Container & ref)
+{
+    typename Container::StateRes state = ref.get_state();
+    Container other;
+    CHECK_NOTHROW(other.set_state(state));
+    for(int bad : {-1, 4, 7}){
+        std::get<Container::SLACK_STATUS>(state)[0] = bad;
+        CHECK_THROWS_AS(other.set_state(state), std::runtime_error);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("a restored state refuses a slack_status that is not a SlackStatus", "[slack_participation]"){
+    // PR #350 review: the setters (set_*_slack_status) and GridDelta refuse a status outside
+    // SlackStatus, but restoring a state -- what a copy, a pickle and load_binary all go through
+    // -- took any integer, and `is_held` then read the unit as not held.
+    const ls2g::LSGrid grid = make_one_of_each_grid();
+    SECTION("generators"){ check_status_refused_by_set_state(grid.get_generators()); }
+    SECTION("storage units"){ check_status_refused_by_set_state(grid.get_storages()); }
+    SECTION("loads"){ check_status_refused_by_set_state(grid.get_loads()); }
+    SECTION("static generators"){ check_status_refused_by_set_state(grid.get_static_generators()); }
 }

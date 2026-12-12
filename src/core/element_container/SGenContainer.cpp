@@ -73,7 +73,8 @@ void SGenContainer::set_state(SGenContainer::StateRes & my_state )
     p_max_mw_ = RealVect::Map(p_max.data(), size);
     q_min_mvar_ = RealVect::Map(q_min.data(), size);
     q_max_mvar_ = RealVect::Map(q_max.data(), size);
-    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status);
+    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status,
+               "SGenContainer::set_state");
     reset_results();
 }
 

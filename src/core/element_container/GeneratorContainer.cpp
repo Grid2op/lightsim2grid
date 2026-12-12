@@ -156,7 +156,7 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     target_vm_pu_ = RealVect::Map(vm_pu.data(), vm_pu.size());
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
-    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status);
+    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status, "GeneratorContainer::set_state");
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());

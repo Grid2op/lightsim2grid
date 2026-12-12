@@ -133,7 +133,7 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
-    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status);
+    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status, "StorageContainer::set_state");
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
     reset_results();

@@ -33,7 +33,8 @@ void LoadContainer::set_state(LoadContainer::StateRes & my_state)
     check_size(can_join_slack, size, "can_join_slack");
     check_size(slack_weight, size, "slack_weight");
     check_size(slack_status, size, "slack_status");
-    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status);
+    slack_.set(std::vector<bool>(static_cast<std::size_t>(size), false), can_join_slack, slack_weight, slack_status,
+               "LoadContainer::set_state");
     reset_results();
 }
 
