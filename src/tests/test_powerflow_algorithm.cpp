@@ -939,7 +939,8 @@ TEST_CASE("the calibrated slack accounts for injections that are not in Sbus", "
 
 TEST_CASE("a PQ distributed-slack participant keeps a free Vm unknown", "[NRSystem][slack]")
 {
-    // A slack bus that no LOCAL generator voltage-pins needs a free Vm
+    // A slack bus that no unit on it voltage-pins (no regulating generator,
+    // storage unit or converter station) is PQ: it needs a free Vm
     // unknown + Q equation, exactly like an ordinary PQ bus. Base owns that
     // (not MultiSlack), so it must happen in the single-slack instantiation
     // too. Here the generator at bus 1 regulates bus 2 remotely, so it does

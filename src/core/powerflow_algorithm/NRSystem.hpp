@@ -696,8 +696,10 @@ class LS2G_API MultiSlack   // distributed-slack extension
  * P mismatches and its unknowns the existing bus thetas. It only:
  *   - declares up to 4 dP/dtheta Jacobian entries per line,
  *     (p_row(b1) | p_row(b2)) x (theta_col(b1) | theta_col(b2)), where the
- *     row / column exists (a slack end simply drops its entries: its theta is
- *     not an unknown / its P balance not an equation of the base block).
+ *     row / column exists. An end on a fixed-angle bus drops its theta column:
+ *     the reference with alpha (MultiSlack), whose P equation stays; every
+ *     slack bus without it (NRSing_*), whose P balance is not an equation
+ *     either, so that end drops its row too.
  *     They are declared whatever the droop regime, so a `status_droop` flip
  *     between two solves does NOT change the J sparsity pattern and the
  *     symbolic factorization of the linear solver is reused;

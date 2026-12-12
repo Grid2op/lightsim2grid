@@ -494,8 +494,9 @@ inline bool NRSystem<Base, Rest...>::calibrate_slack_absorbed(Eigen::Ref<RealVec
     assert(res.size() == static_cast<Eigen::Index>(total_state_variables()));
 
     // The sum of every P equation IS the grid's global active power balance --
-    // every bus owns exactly one P row here (Base claims the pv / pq ones,
-    // MultiSlack the slack ones), and a row index is handed out once, so this
+    // every bus owns exactly one P row here (Base claims them all: with alpha
+    // every bus keeps its P equation, the reference's included), and a row
+    // index is handed out once, so this
     // sums each bus' active mismatch exactly once. A masked bus contributes 0:
     // _residual_into already forced its row to zero, which is what we want --
     // an island the contingency stranded is not part of the balance.
