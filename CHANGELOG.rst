@@ -286,7 +286,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] ``NR_*`` with a distributed slack: the slack buses other than the reference are ordinary
   buses taking a share by weight, as the participants of ``NROuterDist_*`` (slack refactor, step 1).
 - [FIXED] a slack bus whose voltage only an hvdc converter station holds kept a free voltage: the
-  station's set-point now applies, as on any other bus.
+  station's set-point now applies, as on any other bus. A generator there regulating another bus is
+  therefore refused, as on any other bus.
 - [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
   ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``.
 
