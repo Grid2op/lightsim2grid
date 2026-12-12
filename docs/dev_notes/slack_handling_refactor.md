@@ -326,8 +326,8 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 
 | step | content | size |
 |---|---|---|
-| 0 | the out-of-scope issues and dev notes (no code); the regression baselines | ~500-900 |
-| 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) | ~450-800 |
+| 0 | the out-of-scope issues and dev notes (no code); the regression baselines -- **done** (#343) | ~500-900 |
+| 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) -- **done** (#343) | ~450-800 |
 | 2 | core state: `can_join_slack` / `slack_weight` on the four containers, `angle_ref_bus` and its rules, the mismatch outcome, cache flags, pseudo-off decoupling, bake-only state removed | ~3450-5050 |
 | 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~1100-1750 |
 | 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
@@ -413,23 +413,33 @@ their code, if any, is small).
 ## Pieces already in place
 
 - **The regression baselines** (step 0's tests): `lightsim2grid/tests/test_slack_refactor_baselines.py`,
-  one class per case above, cases 9, 11 and 12 pointing at the tests that already pinned them.
+  one class per case above but 9 and 12, which point at the tests that already pinned them
+  (case 11 has both: a class here, and the OpenLoadFlow tests of #336).
   A test pinning behaviour the refactor changes says so on a `SLACK REFACTOR:` line of its
   docstring, with the expected new behaviour. Case 1 compares against
   `slack_refactor_baselines.npz`, today's results, regenerated only on purpose.
 - **Step 1, the Newton** (`NRSystem.hpp`): `Base` registers each bus by its three roles.
   With α (`MultiSlack` in the system), only `slack_ids(0)` has its angle fixed, every bus
   keeps its P equation, and the other slack buses are ordinary pv / pq buses; `MultiSlack`
-  owns α's column alone, one entry per weighted bus, slack and participant alike. Without
-  α (`NRSing_*`, the outer loops' inner Newton) every slack bus stays a fixed phasor. A
+  owns α's column alone, one entry per weighted bus, slack and participant alike, and
+  registers no row. `NRSystem` tells `Base` which of the two layouts to build
+  (`Base::set_balance_closed_by_alpha`, from its own composition), and
+  `MultiSlack::register_in` refuses a slack bus left without a P equation. Without α
+  (`NRSing_*`, the outer loops' inner Newton) every slack bus stays a fixed phasor. A
   slack bus's voltage role is the classical rule (`VoltageControlPlan::build_pv_pq`,
-  `pq_slack_buses`); `free_vm_slack_buses` and its rule of its own are gone. A single-slack
-  layout is unchanged bit for bit. `OuterLoopAlgo`'s local fix below stays until `NRSing_*`
-  has the "reference only" mode of step 2.
+  `pq_slack_buses`); `free_vm_slack_buses` and its rule of its own are gone. `fillpv` is
+  handed no slack list, so no container skips a slack bus: a voltage-regulating converter
+  station holds the slack bus it sits on, and a generator there regulating another bus is
+  refused, as on any bus. `build_pv_pq` still reads the slack set, to hand the slack buses
+  apart (the algorithms receive them as `slack_ids`), so a change of it still rebuilds the
+  split (see "Cache invalidation"). A single-slack layout is unchanged bit for bit.
+  `OuterLoopAlgo`'s local fix below stays until `NRSing_*` has the "reference only" mode
+  of step 2.
 - **`OuterLoopAlgo::compute_pf`** hands its Newton `slack_ids(0)` alone and appends the
   other slack buses to `pv`, so they keep their P equation. Test:
   `test_outer_loops.TestDistributedSlack.test_changed_target_shared_as_a_loaded_one`. It is
-  the model above applied locally, and becomes redundant with step 1.
+  the model above applied locally, and becomes redundant once `NRSing_*` has the
+  "reference only" mode of step 2 (see step 1 above).
 - **`NROuterDist_*`** (`OuterLoopAlgo<NROuterInner<LS, OuterDistNRSystem>>`): the reference
   is the only slack bus, the participants stay pv / pq buses with an entry in the
   `slack_absorbed` column (`MultiSlack::set_slack_participant_buses`), their weights are
@@ -445,10 +455,8 @@ their code, if any, is small).
   `test_outer_loops.TestDistributedSlack.test_units_on_the_slack_bus_take_part`,
   `test_issue_336`, and the C++ case "run without a participant off the slack bus". Until
   step 2 it reads the forced flag (cause 9).
-- **`MultiSlack`** already keeps the reference's P equation and closes the balance through
-  the `slack_absorbed` column: its reference is already only an angle origin.
-- **`Base::register_in`** already gives a slack bus no local regulator pins a Vm unknown
-  and a Q equation: the reference with theta and Q fixed works today.
+- **`Base::register_in`** gives a slack bus nothing pins (PQ by the rule of every bus) a Vm
+  unknown and a Q equation: the reference with theta and Q fixed works (baseline 5).
 - **The batch's switchable-Vm slots** (`set_switchable_vm_buses`, `set_pv_pinned_buses`)
   already turn a bus PQ by value when a row trips its regulator.
 
@@ -467,10 +475,11 @@ there):
 - **Containers**: `SlackParticipation` (all of it), `GeneratorContainer` /
   `StorageContainer` (slack API, `StateRes` slots, `Info`, `is_pseudo_off`, `_on_*` hooks),
   `LoadContainer` / `SGenContainer` (new), `OneSideContainer_PQ`,
-  `VoltageSourceContainer::_fillpv`, `SlackRedistribution` (`Participant.in_slack`),
+  `VoltageSourceContainer::_fillpv` (its slack skip unused since step 1),
+  `SlackRedistribution` (`Participant.in_slack`),
   `GenPCheck`.
-- **`VoltageControlPlan`**: `build_pv_pq`, `build_free_vm_slack`, the controller checks on
-  slack buses.
+- **`VoltageControlPlan`**: `build_pv_pq` and `pq_slack_buses` (`build_free_vm_slack` went
+  with step 1), the controller checks on slack buses.
 - **Algorithms**: `NRSystem` `Base` / `MultiSlack`, `NRAlgo`, `BaseAlgo` (input checks,
   `retrieve_pv_with_slack`, `distributes_slack`), FDPF, Gauss-Seidel, DC (and the
   single-slack PTDF), `OuterLoopAlgo`, `DistributedSlackLoop`, the TVC and shunt loops
