@@ -264,12 +264,12 @@ issue when a user can meet it, a dev note when it is internal.
 
 | item | where |
 |---|---|
-| Several islands solved at once (one `angle_ref_bus`, α and mismatch per island), designed with the fixed-phasor opt-in | issue |
-| Moving `angle_ref_bus` per row in a batch (the reference as a row, `sum(c_k theta_k) = 0`, with slots at a few candidates, chosen by value) | issue |
-| The angle held at `angle_ref_bus` (pandapower's `va_degree`) | issue |
-| Deprecating static generators (a view on non-regulating generators) | issue |
-| Deprecating the bake, once every bake rule has an outer-loop equivalent, batches included, and the cost of the outer loops is measured | issue |
-| Removing pseudo-off altogether (and `LightSimBackend`'s `turned_off_pv`) | issue |
+| Several islands solved at once (one `angle_ref_bus`, α and mismatch per island), designed with the fixed-phasor opt-in | issue #344 |
+| Moving `angle_ref_bus` per row in a batch (the reference as a row, `sum(c_k theta_k) = 0`, with slots at a few candidates, chosen by value) | issue #345 |
+| The angle held at `angle_ref_bus` (pandapower's `va_degree`) | issue #346 |
+| Deprecating static generators (a view on non-regulating generators) | issue #347 |
+| Deprecating the bake, once every bake rule has an outer-loop equivalent, batches included, and the cost of the outer loops is measured | issue #348 |
+| Removing pseudo-off altogether (and `LightSimBackend`'s `turned_off_pv`) | issue #349 |
 | at_min / at_max: the units parked at a limit, in the `DistributedSlack` loop and in `prebalance_active_power` | dev note: `slack_units_at_a_limit.md` |
 | α and `active_power_mismatch` in the outer loops' resume state (with the targets of every unit that can join, loads and sgens included), so that a resumed solve prebalances with them and can skip most of the loop's first pass; a speed claim to measure | dev note: `slack_resume_state.md` |
 
