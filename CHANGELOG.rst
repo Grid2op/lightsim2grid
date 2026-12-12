@@ -289,7 +289,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   station's set-point now applies, as on any other bus. A generator there regulating another bus is
   therefore refused, as on any other bus.
 - [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
-  ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``.
+  ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``. Its ``build_free_vm_slack`` and
+  ``build_solver_side`` are gone; ``build_pv_pq``, which now fills ``pq_slack_buses``, is no longer ``const``.
 
 
 [1.3.2] 2026-12-03
