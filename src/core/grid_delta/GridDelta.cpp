@@ -1879,6 +1879,9 @@ const std::vector<FollowRule> & follow_rules()
         // needs the weight the delta gives it: with the weight it had outside, possibly none,
         // check_grid refuses it
         {{"is_slack", "can_join_slack"}, {"slack_weight"}},
+        // an SVC's standby thresholds and set-points are stored NaN where it is not standby
+        // (SvcContainer::set_standby), and a standby SVC needs finite thresholds
+        {{"standby"}, {"standby_low_vm", "standby_high_vm", "standby_low_target_vm", "standby_high_target_vm"}},
     };
     return rules;
 }

@@ -120,7 +120,8 @@ class GridDelta:
         static generator, which have no ``is_slack``): where the delta changes whether a unit
         is a member of the slack, the weight is kept if one of those is, dropped if none is,
         whatever its own switch. A weight that changes alone, and ``slack_status``, obey their
-        own switch.
+        own switch. The same goes for an SVC's standby thresholds and set-points
+        (``svc_standby_low_vm``, ...), which follow ``svc_standby``.
         """
         return GridDelta(self._cpp.filtered({str(nm): bool(val) for nm, val in switches.items()}))
 

@@ -113,7 +113,9 @@ The slack fields of a unit are ``gen_is_slack``, ``gen_can_join_slack``, ``gen_s
 without ``is_slack``. A unit's weight follows its membership (``is_slack``, ``can_join_slack``):
 where the delta changes whether a unit is a member of the slack, the weight is kept if one of those
 two is, dropped if neither is, whatever its own switch says, so that no unit ends a member without
-its weight. A weight that changes alone, and ``slack_status``, obey their own switch.
+its weight. A weight that changes alone, and ``slack_status``, obey their own switch. An SVC's
+standby thresholds and set-points (``svc_standby_low_vm``, ...) follow its ``svc_standby`` flag the
+same way: they are stored NaN where it is not standby.
 
 Part of a delta, by element
 ---------------------------

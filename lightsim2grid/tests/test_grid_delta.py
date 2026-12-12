@@ -103,7 +103,9 @@ MUTS = [m for m in MUTATIONS if (m[0], m[1]) not in HEADER_SETTINGS]
 
 
 # the fields a setter writes from a flag, which go with that flag (see GridDelta.filtered)
-_FOLLOWERS = {"slack_weight": ("is_slack", "can_join_slack")}
+_FOLLOWERS = {"slack_weight": ("is_slack", "can_join_slack"),
+              **{nm: ("standby",) for nm in ("standby_low_vm", "standby_high_vm", "standby_low_target_vm",
+                                            "standby_high_target_vm")}}
 
 
 def _follows_a_flag(delta, field, off_fields):
@@ -1172,6 +1174,35 @@ class TestSwitches(unittest.TestCase):
                     self.assertEqual(slack(grid), expected)
                     self.assertEqual(grid.get_loads()[0].target_p_mw, g2.get_loads()[0].target_p_mw)
                     grid.check_grid()
+
+    def test_standby_thresholds_go_with_the_flag(self):
+        """An SVC's standby thresholds are written from its standby flag (set_svc_standby stores
+        them NaN where the flag is off): with the flag changing and a threshold switched off,
+        the delta asked for a combination no setter writes, and apply raised once the grid
+        was partly written. The thresholds now go with the flag, as a unit's slack weight goes
+        with its membership."""
+        g1 = build_case14_full()
+        self.assertTrue(g1.get_svcs()[0].standby)
+        g2 = g1.copy()
+        g2.set_svc_standby([False], np.full(1, np.nan), np.full(1, np.nan), np.full(1, np.nan), np.full(1, np.nan))
+        thresholds = ["svc_standby_low_vm", "svc_standby_high_vm", "svc_standby_low_target_vm",
+                      "svc_standby_high_target_vm"]
+
+        def standby(grid):
+            svc = grid.get_svcs()[0]
+            return (svc.standby, svc.standby_low_vm_pu, svc.standby_high_vm_pu,
+                    svc.standby_low_target_vm_pu, svc.standby_high_target_vm_pu)
+
+        for g_from, g_to in ((g1, g2), (g2, g1)):
+            delta = GridDelta.from_grids(g_from, g_to)
+            for off in thresholds:
+                with self.subTest(standby_to=g_to.get_svcs()[0].standby, off=off):
+                    # the flag kept: every threshold goes with it
+                    grid = delta.apply(g_from, copy=True, **{off: False})
+                    np.testing.assert_equal(standby(grid), standby(g_to))
+                    # the flag switched off: none does
+                    grid = delta.apply(g_from, copy=True, **{off: False, "svc_standby": False})
+                    np.testing.assert_equal(standby(grid), standby(g_from))
 
     def test_slack_fields_written_together_by_without(self):
         """B without A keeps a unit's slack fields whole when one of them differs: the unit

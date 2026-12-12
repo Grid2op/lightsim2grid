@@ -301,6 +301,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] moving a set-point no longer puts a unit in the slack: it releases a unit held at a limit.
 - [BREAKING] a generator at 0 MW is pseudo-off whatever its part in the slack.
 - [BREAKING] binary format 24: grids and deltas saved in an older format are refused.
+- [FIXED] ``GridDelta``: an SVC's standby thresholds go with its standby flag. With the flag changing and a
+  threshold switched off, ``apply`` raised once the grid was partly written.
 
 
 [1.3.2] 2026-12-03

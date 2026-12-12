@@ -139,7 +139,8 @@ class LS2G_API GridDelta
          * `can_join_slack`): where the delta changes whether a unit is a member of the slack,
          * the weight is kept if one of those fields is, dropped if none is, whatever its own
          * switch says. A weight that changes alone obeys its own switch, and so does
-         * `slack_status`.
+         * `slack_status`. The same goes for an SVC's standby thresholds and set-points,
+         * which follow its `standby` flag.
          */
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
