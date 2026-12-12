@@ -713,10 +713,13 @@ struct LS2G_API DocLSGrid
     static const std::string add_storage_slackbus;
     static const std::string remove_storage_slackbus;
     // how a unit takes part in balancing the active power (one doc per quantity, shared by the
-    // generators, storage units, loads and static generators)
+    // generators, storage units, loads and static generators): bind them through
+    // `with_id_name`, which names their `{id}` parameter as the binding does (gen_id, ...)
     static const std::string set_can_join_slack;
     static const std::string set_slack_weight;
     static const std::string set_slack_status;
+    /// `doc` with each `{id}` replaced by `id_name`
+    static std::string with_id_name(const std::string & doc, const std::string & id_name);
 
     // substation names (bulk)
     static const std::string set_substation_names;

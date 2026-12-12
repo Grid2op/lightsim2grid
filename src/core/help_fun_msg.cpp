@@ -2513,7 +2513,7 @@ const std::string DocLSGrid::set_can_join_slack = R"mydelimiter(
 
     Parameters
     ----------
-    el_id: ``int``
+    {id}: ``int``
         The id of the unit in its family.
     value: ``bool``
         Whether it can join.
@@ -2526,7 +2526,7 @@ const std::string DocLSGrid::set_slack_weight = R"mydelimiter(
 
     Parameters
     ----------
-    el_id: ``int``
+    {id}: ``int``
         The id of the unit in its family.
     weight: ``float``
         A finite number ``>= 0`` (anything else raises).
@@ -2539,13 +2539,23 @@ const std::string DocLSGrid::set_slack_status = R"mydelimiter(
 
     Parameters
     ----------
-    el_id: ``int``
+    {id}: ``int``
         The id of the unit in its family.
     status: :class:`lightsim2grid.elements.SlackStatus`
         ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` hold it there, ``NO_SHARE`` or ``SHARING`` release
         it.
 
 )mydelimiter";
+
+std::string DocLSGrid::with_id_name(const std::string & doc, const std::string & id_name){
+    const std::string placeholder = "{id}";
+    std::string res = doc;
+    for(std::size_t pos = res.find(placeholder); pos != std::string::npos;
+        pos = res.find(placeholder, pos + id_name.size())){
+        res.replace(pos, placeholder.size(), id_name);
+    }
+    return res;
+}
 
 const std::string DocIterator::svc_can_be_pv = R"mydelimiter(
     Whether this SVC, when it does not regulate a voltage (:attr:`regulation_mode` is

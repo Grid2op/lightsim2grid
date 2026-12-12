@@ -318,29 +318,29 @@ void bind_gridmodel(py::module_& m) {
              py::arg("flags"), py::arg("weights"),
              "The same as `set_gen_can_participate_slack`, for the storage units.")
         .def("set_gen_can_join_slack", &LSGrid::set_gen_can_join_slack, py::arg("gen_id"), py::arg("value"),
-             DocLSGrid::set_can_join_slack.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_can_join_slack, "gen_id").c_str())
         .def("set_gen_slack_weight", &LSGrid::set_gen_slack_weight, py::arg("gen_id"), py::arg("weight"),
-             DocLSGrid::set_slack_weight.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_weight, "gen_id").c_str())
         .def("set_gen_slack_status", &LSGrid::set_gen_slack_status, py::arg("gen_id"), py::arg("status"),
-             DocLSGrid::set_slack_status.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_status, "gen_id").c_str())
         .def("set_storage_can_join_slack", &LSGrid::set_storage_can_join_slack, py::arg("storage_id"), py::arg("value"),
-             DocLSGrid::set_can_join_slack.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_can_join_slack, "storage_id").c_str())
         .def("set_storage_slack_weight", &LSGrid::set_storage_slack_weight, py::arg("storage_id"), py::arg("weight"),
-             DocLSGrid::set_slack_weight.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_weight, "storage_id").c_str())
         .def("set_storage_slack_status", &LSGrid::set_storage_slack_status, py::arg("storage_id"), py::arg("status"),
-             DocLSGrid::set_slack_status.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_status, "storage_id").c_str())
         .def("set_load_can_join_slack", &LSGrid::set_load_can_join_slack, py::arg("load_id"), py::arg("value"),
-             DocLSGrid::set_can_join_slack.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_can_join_slack, "load_id").c_str())
         .def("set_load_slack_weight", &LSGrid::set_load_slack_weight, py::arg("load_id"), py::arg("weight"),
-             DocLSGrid::set_slack_weight.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_weight, "load_id").c_str())
         .def("set_load_slack_status", &LSGrid::set_load_slack_status, py::arg("load_id"), py::arg("status"),
-             DocLSGrid::set_slack_status.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_status, "load_id").c_str())
         .def("set_sgen_can_join_slack", &LSGrid::set_sgen_can_join_slack, py::arg("sgen_id"), py::arg("value"),
-             DocLSGrid::set_can_join_slack.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_can_join_slack, "sgen_id").c_str())
         .def("set_sgen_slack_weight", &LSGrid::set_sgen_slack_weight, py::arg("sgen_id"), py::arg("weight"),
-             DocLSGrid::set_slack_weight.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_weight, "sgen_id").c_str())
         .def("set_sgen_slack_status", &LSGrid::set_sgen_slack_status, py::arg("sgen_id"), py::arg("status"),
-             DocLSGrid::set_slack_status.c_str())
+             DocLSGrid::with_id_name(DocLSGrid::set_slack_status, "sgen_id").c_str())
         .def("set_hvdc_ac_emulation_frozen", &LSGrid::set_hvdc_ac_emulation_frozen,
              py::arg("frozen"),
              "Flag the angle-droop (AC emulation) hvdc lines an outer loop froze at their active "

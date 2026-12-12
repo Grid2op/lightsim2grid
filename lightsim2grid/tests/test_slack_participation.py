@@ -129,6 +129,44 @@ class TestState(unittest.TestCase):
             grid.check_grid()
 
 
+class TestSetterDocs(unittest.TestCase):
+    """PR #350 review: the docstrings of the twelve ``set_{kind}_{field}`` setters named their
+    first parameter ``el_id``, while each setter takes it as ``gen_id``, ``storage_id``,
+    ``load_id`` or ``sgen_id``: called with the keywords its docstring gives, a setter raised a
+    TypeError. Each setter is called here with exactly those keywords."""
+
+    VALUES = {"can_join_slack": True, "slack_weight": 1.5, "slack_status": SlackStatus.AT_LOWER_BOUND}
+
+    @staticmethod
+    def _documented_params(doc):
+        """the names in the "Parameters" section of a numpydoc docstring"""
+        lines = doc.splitlines()
+        start = next(k for k, line in enumerate(lines) if line.strip() == "Parameters")
+        indent = len(lines[start]) - len(lines[start].lstrip())
+        names = []
+        for line in lines[start + 2:]:
+            if not line.strip():
+                continue
+            if len(line) - len(line.lstrip()) != indent:
+                continue   # a description line
+            name, sep, _ = line.strip().partition(":")
+            if not sep:
+                break      # the next section
+            names.append(name.strip())
+        return names
+
+    def test_called_with_the_documented_keywords(self):
+        for kind, getter in KINDS.items():
+            for field, value in self.VALUES.items():
+                with self.subTest(kind=kind, field=field):
+                    grid = _grid()
+                    setter = getattr(grid, f"set_{kind}_{field}")
+                    names = self._documented_params(setter.__doc__)
+                    self.assertEqual(len(names), 2)
+                    setter(**{names[0]: 0, names[1]: value})
+                    self.assertEqual(getattr(getattr(grid, getter)()[0], field), value)
+
+
 class TestNoSolveReadsLoadsAndSgensYet(unittest.TestCase):
     """step 2a: loads and static generators carry the state, the Newton shares on them with
     step 2b only"""
