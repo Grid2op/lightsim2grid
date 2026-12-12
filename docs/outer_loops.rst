@@ -385,10 +385,13 @@ The defaults are OpenLoadFlow's own source defaults. ``init_from_pypowsybl`` set
 installed OpenLoadFlow. They are kept by a copy, a pickle and ``save_binary``.
 
 ``resume_outer_state`` (property of an ``NROuter_*`` algorithm, off by default) is **not** one of
-them: with it, a solve starts its loops from where the last converged solve left them (buses
-frozen PQ, controllers held, standby SVCs switched on, hvdc regimes, taps, sections), instead of from
-the grid. Use it for a sequence of ``ac_pf`` calls following each other (a time series). It is
-not OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSeries``.
+them: with it, a solve starts its loops from where the last converged solve left the elements they
+act on, instead of from the grid: the units held at a reactive limit or parked at a slack bound,
+the standby SVCs switched on, the hvdc regimes, the taps and sections -- the statuses that solve
+published (see :ref:`outer-loops-end-state`), read unit by unit, so a unit moved to another bus in
+between is held again there. A loop that did not take part in that solve left nothing to resume.
+Use it for a sequence of ``ac_pf`` calls following each other (a time series). It is not
+OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSeries``.
 
 .. code-block:: python
 
@@ -410,8 +413,9 @@ Resuming from a point
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``get_outer_resume_point()`` returns where the outer loops of the last converged ``ac_pf`` ended:
-their states, the taps and sections they settled on, the active targets they moved and the
-voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
+the statuses they left the elements in (``gen_voltage_control_status``, ``gen_slack_status``,
+``svc_standby_status``, ``hvdc_status``, ...; the published ones, by element id), the taps and
+sections they settled on, the active targets they moved and the voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
 seeded from its "n" solve (``init_from_n_powerflow``) starts from that solve. The point is used by
 that one solve and then cleared, even if it raises; an AC algorithm without outer loops selected in
 between drops it, and ``dc_pf`` leaves it for the next ``ac_pf``. It is immutable, so it can be kept
@@ -566,7 +570,8 @@ unit, on top of what the inner Newton-Raphson did:
   (``res_standby_status``) and ``REGULATING``, or ``AT_MIN_Q`` / ``AT_MAX_Q`` if ``ReactiveLimits`` then held it.
 
 A loop dropped from the solve, having nothing to do on the grid, reports nothing: the statuses are then those
-of the Newton-Raphson. A solve that fails resets them, with every other result.
+of the Newton-Raphson. A solve that fails resets them, with every other result. A batch row lists the same
+statuses in its ``OuterRowResult``, where they say more than the row's input (see :ref:`batch_outer_loops`).
 
 ``get_physical_violations`` reports what the grid's loops *would* do after a solve by an algorithm that did
 not run them: see :doc:`physical_violations`.

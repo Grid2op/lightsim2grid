@@ -16,7 +16,7 @@
 #include "batch_algorithm/BusQCheck.hpp"
 
 // ReactiveLimitsLoop::frozen_buses, VoltageMonitoringLoop::switched_on and
-// HvdcAcEmulationLimitsLoop::regimes: the loops' state, read off a resume point
+// HvdcAcEmulationLimitsLoop::regimes: the state the last solve left a loop in
 #define LS2G_HAS_OUTER_LOOP_STATE_ACCESSORS 1
 
 namespace ls2g {
@@ -88,15 +88,15 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
         explicit ReactiveLimitsLoop(const Params & params);
         const Params & params() const { return params_; }
 
-        /// One controller bus the last solve left frozen: what a solve resuming from this
-        /// loop's state freezes again (see _initialize).
+        /// One controller bus the last solve left frozen.
         struct FrozenBus {
             int bus_solver;
             int state;          ///< -1 at its min, +1 at its max
             bool realistic;     ///< frozen by the robust mode, at its target Q
         };
-        /// read by an external batch solver resuming rows from this loop's state
-        /// (gpusim2grid's outer loops)
+        /// the buses the last solve left frozen: read by an external batch solver (gpusim2grid's
+        /// outer loops). A solve resuming from that one reads its units' voltage-control
+        /// statuses instead (OuterContext::resumed), so a unit is held again wherever it now is
         std::vector<FrozenBus> frozen_buses() const {
             std::vector<FrozenBus> res;
             for (const ControllerBus & bus : buses_)
@@ -125,7 +125,6 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
         struct ControllerBus {
             int entry = -1;          ///< its entry in plan_
             int bus_solver = -1;
-            int bus_grid = -1;       ///< the same bus, grid numbering (what a resumed solve keys on, a monitor its SVC)
             bool local = true;       ///< held through the PV path (else: by a group)
             real_type min_q = 0.;    ///< the sum of its storage units' and stations' limits, MVar
             real_type max_q = 0.;
@@ -185,6 +184,9 @@ class LS2G_API ReactiveLimitsLoop final : public BaseOuterLoop
         /// freeze / release a local bus in the algorithm's state
         void _freeze(OuterContext & ctx, ControllerBus & bus, real_type q_mvar, int state) const;
         void _release(OuterContext & ctx, ControllerBus & bus) const;
+        /// a resumed solve: where the solve it resumes from left `bus`, read off its units'
+        /// statuses (0 regulating, -1 at its min, +1 at its max), and whether by the robust mode
+        int _resumed_state(const OuterEndState & from, const ControllerBus & bus, bool & realistic) const;
         // a resumed solve: the buses frozen again start from the previous solve's magnitude
         void _restart_frozen_vm(OuterContext & ctx) const;
         /// the robust mode of this solve, and the band out of which a remote controller's own

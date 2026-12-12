@@ -611,7 +611,20 @@ wrappers keep an ``NROuter_*`` one.
 `get_outer_results()` gives, per row, whether it converged (``converged``), how the loops
 ended (``status``: a row they leave ``UNSTABLE`` or ``FAILED`` does not converge, but a row
 whose Newton diverged reads ``STABLE`` too) and what they settled on where it differs from
-the grid: the moved targets, the hvdc regimes, the tap positions and the shunt sections.
+the grid: the moved targets, the hvdc regimes, the tap positions and the shunt sections. The
+units the loops held and the SVCs they switched on are listed with the status a solve of the
+row's own grid publishes (see "What the loops leave behind" in :ref:`outer_loops`), by element
+id: ``gen_voltage_control_status`` (and the same for the storage units, the SVCs and each side's
+converter stations) holds ``AT_MIN_Q``, ``AT_MAX_Q`` or ``AT_TARGET_Q``, ``gen_slack_status`` (and
+``storage_slack_status``) ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND``, ``svc_standby_status``
+``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``. What the row's input alone says
+(``REGULATING``, ``SHARING``, ``IDLE``, ...) is not listed, nor the reactive limits in force.
+
+.. code-block:: python
+
+    held = {gen_id for gen_id, _ in res[3].gen_voltage_control_status}   # held at a limit
+    parked = dict(res[3].gen_slack_status)                               # at a slack bound
+
 With `keep_jacobian`, each row keeps the Jacobian of its last Newton solve, every decision
 of the loops held: see :ref:`differentiable`.
 

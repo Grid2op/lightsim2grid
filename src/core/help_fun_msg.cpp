@@ -882,13 +882,18 @@ const std::string DocSolver::OuterLoopDriverParams = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocSolver::OuterResumePoint = R"mydelimiter(
-    Where the outer loops of a converged solve ended -- their states, the taps and sections
-    they settled on, the active targets they moved, the voltages -- for another solve to start
-    from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
+    Where the outer loops of a converged solve ended -- the statuses they left the elements in,
+    the taps and sections they settled on, the active targets they moved, the voltages -- for
+    another solve to start from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
     :func:`LSGrid.set_outer_resume_point`.
 
-    Read-only and immutable: a copy is the same object. It cannot be pickled, as it holds the
-    loops' internal state.
+    Plain data, by element id but for the voltages: the statuses are the ones the solve published
+    (``gen_voltage_control_status`` holds what ``res_voltage_control_status`` reads, as an int,
+    -1 where no loop set one). A loop resuming from it re-applies them to its units: ReactiveLimits
+    holds again a unit held at a limit, DistributedSlack parks again a unit at a bound,
+    VoltageMonitoring switches its SVCs back on, AcHvdcAcEmulationLimits restores the regimes.
+
+    Read-only and immutable: a copy is the same object. It cannot be pickled.
 
 )mydelimiter";
 
@@ -6795,9 +6800,10 @@ const std::string DocLSGrid::get_resume_outer_state = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::get_outer_resume_point = R"mydelimiter(
-    Where the outer loops of the last converged :func:`ac_pf` ended: their states (buses frozen
-    PQ, controllers held, standby SVCs switched on, hvdc regimes), the taps and sections they
-    settled on, the active targets they moved (a distributed slack) and the voltages. Hand it to
+    Where the outer loops of the last converged :func:`ac_pf` ended: the statuses they left the
+    elements in (units held at a reactive limit or parked at a slack bound, standby SVCs switched
+    on, hvdc regimes), the taps and sections they settled on, the active targets they moved (a
+    distributed slack) and the voltages. Hand it to
     :func:`set_outer_resume_point`, on this grid or on a copy of it, to start a later solve
     from there.
 

@@ -1,8 +1,9 @@
 # What the outer loops did, published per element
 
 **Design note, not documentation. The list below is decided and comes in four parts (see
-"Order of work"): part A, the fields filled from the solve alone (#338), and part B, the
-loops' end state on top of them, are implemented; parts C and D are not yet.** It is not part
+"Order of work"), all four implemented: part A, the fields filled from the solve alone (#338),
+part B, the loops' end state on top of them (#341), part C, the batches, and part D, resuming
+from the end state.** It is not part
 of the built documentation (`docs/*.rst`): the user-facing description is in
 `docs/network.rst` ("Where a solve left them") and `docs/outer_loops.rst` ("What the loops
 leave behind").
@@ -289,14 +290,23 @@ state, part D resumes from it.
     `test_switched_on_svc_reads_the_loop`;
   - the "until part B" notes go: the six `DocIterator` entries of `help_fun_msg.cpp` and the
     comments of the three enums in `ResultStatus.hpp`.
-- **Part C -- the batches**: `OuterRowResult`, its binding and the batch wrappers.
-- **Part D -- resume from the state.** Each loop's resume reads the element-keyed state
+- **Part C -- the batches** (implemented): `OuterRowResult`, its binding and the batch wrappers.
+- **Part D -- resume from the state** (implemented). Each loop's resume reads the element-keyed state
   instead of its own clone; `OuterResumePoint` becomes plain data; the clones, `_take_loops`
   and the per-loop re-keying by grid bus go. `OuterResumePoint` keeps its name (no `[BREAKING]`
   entry); its `loop_names` property, read off the clones today, is read off the loop list
   instead. Checked against the resume tests already there
   (`test_outer_resume_point`, `test_backend_outer_loops_persistence`, `test_outer_batch`),
   which must pass unchanged.
+
+  As done: the loops read the state through `OuterContext::resumed`, the algorithm's own last
+  solve's read at the start of the next one (before its controls are reset), a point's from the
+  point. One thing the published statuses do not say had to be added, unpublished:
+  `OuterEndState::robust_holds`, the controllers the robust mode stopped and the side of the
+  realistic band their bus was on (`AT_TARGET_Q` loses the side, an SVC's or a station's
+  `AT_*_Q` that the robust mode did it). The C++ `OuterResumePoint::loops` is gone, a
+  `[BREAKING] (C++)` entry for an external batch solver that read the loops off it
+  (`LS2G_HAS_OUTER_RESUME_POINT_STATE` tells the new layout); the Python API is unchanged.
 
 ## Cost estimate
 

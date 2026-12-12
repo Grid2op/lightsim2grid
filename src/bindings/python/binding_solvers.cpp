@@ -334,27 +334,46 @@ void bind_solvers(py::module_& m) {
             return out.str();
         });
 
-    // Opaque, read-only: built only by a solve (LSGrid.get_outer_resume_point), and handed back
-    // to one (LSGrid.set_outer_resume_point). Immutable, so a copy is the same object. Not
-    // picklable: it holds the loops' internal state, which has no serialised form.
+    // Read-only: built only by a solve (LSGrid.get_outer_resume_point), and handed back to one
+    // (LSGrid.set_outer_resume_point). Immutable, so a copy is the same object. Plain data (the
+    // loops' end state by element id), but it has no serialised form: not picklable.
     py::class_<OuterResumePoint, std::shared_ptr<OuterResumePoint> >(m, "OuterResumePoint",
                                                                      DocSolver::OuterResumePoint.c_str())
-        .def_property_readonly("loop_names", [](const OuterResumePoint & self){
-            std::vector<std::string> names;
-            names.reserve(self.loops.size());
-            for(const auto & loop : self.loops) names.push_back(loop->name());
-            return names;
-        }, "The outer loops the point was taken with, in their order: a solve resuming from it must run the same list.")
-        .def_readonly("phase_tap", &OuterResumePoint::phase_tap,
+        .def_readonly("loop_names", &OuterResumePoint::loop_names,
+                      "The outer loops the point was taken with, in their order: a solve resuming from it must run the same list.")
+        .def_property_readonly("phase_tap", [](const OuterResumePoint & self){ return self.state.phase_tap; },
                       "The tap each phase shifter settled on, by transformer id (INT_MIN where no loop handled it).")
-        .def_readonly("ratio_tap", &OuterResumePoint::ratio_tap,
+        .def_property_readonly("ratio_tap", [](const OuterResumePoint & self){ return self.state.ratio_tap; },
                       "The tap each ratio-controlled transformer settled on, by transformer id (INT_MIN where none).")
-        .def_readonly("sections", &OuterResumePoint::sections,
+        .def_property_readonly("sections", [](const OuterResumePoint & self){ return self.state.shunt_sections; },
                       "The section count each controlled shunt settled on, by shunt id (INT_MIN where none).")
-        .def_readonly("gen_target_p", &OuterResumePoint::gen_target_p,
+        .def_property_readonly("gen_target_p", [](const OuterResumePoint & self){ return self.state.gen_target_p; },
                       "The active target (MW) a loop moved each generator to, NaN where none moved it (empty: none at all).")
-        .def_readonly("storage_target_p", &OuterResumePoint::storage_target_p,
+        .def_property_readonly("storage_target_p", [](const OuterResumePoint & self){ return self.state.storage_target_p; },
                       "The same for the storage units (MW, load convention).")
+        .def_property_readonly("hvdc_status", [](const OuterResumePoint & self){ return self.state.hvdc_status; },
+                      "The regime the loops left each hvdc line in, by line id (0 linear, +1 / -1 saturated, 2 where "
+                      "none set one; empty: none at all).")
+        .def_property_readonly("gen_voltage_control_status", [](const OuterResumePoint & self){ return self.state.gen_voltage_control; },
+                      "The VoltageControlStatus (as an int) the loops left each generator in, -1 where none set one "
+                      "(empty: none at all). Likewise storage_voltage_control_status, svc_voltage_control_status, "
+                      "station_1_voltage_control_status and station_2_voltage_control_status (by hvdc line id).")
+        .def_property_readonly("storage_voltage_control_status", [](const OuterResumePoint & self){ return self.state.storage_voltage_control; },
+                      "See gen_voltage_control_status.")
+        .def_property_readonly("svc_voltage_control_status", [](const OuterResumePoint & self){ return self.state.svc_voltage_control; },
+                      "See gen_voltage_control_status.")
+        .def_property_readonly("station_1_voltage_control_status", [](const OuterResumePoint & self){ return self.state.station_1_voltage_control; },
+                      "See gen_voltage_control_status.")
+        .def_property_readonly("station_2_voltage_control_status", [](const OuterResumePoint & self){ return self.state.station_2_voltage_control; },
+                      "See gen_voltage_control_status.")
+        .def_property_readonly("gen_slack_status", [](const OuterResumePoint & self){ return self.state.gen_slack; },
+                      "The SlackStatus (as an int) each generator was left in, -1 where none was set (empty: none at "
+                      "all): by the loops, or NO_SHARE by a distributed-slack Newton (NROuterDist_*) for a unit it gave "
+                      "no share. Likewise storage_slack_status.")
+        .def_property_readonly("storage_slack_status", [](const OuterResumePoint & self){ return self.state.storage_slack; },
+                      "See gen_slack_status.")
+        .def_property_readonly("svc_standby_status", [](const OuterResumePoint & self){ return self.state.svc_standby; },
+                      "The StandbyStatus (as an int) the loops left each SVC in, -1 where none set one (empty: none at all).")
         .def_readonly("gen_input_p", &OuterResumePoint::gen_input_p,
                       "The input target (MW) each generator of `gen_target_p` had in that solve, NaN elsewhere.")
         .def_readonly("storage_input_p", &OuterResumePoint::storage_input_p,
@@ -365,7 +384,7 @@ void bind_solvers(py::module_& m) {
         .def("__deepcopy__", [](const std::shared_ptr<OuterResumePoint> & self, py::dict){ return self; }, py::arg("memo"))
         .def("__repr__", [](const OuterResumePoint & self){
             std::ostringstream out;
-            out << "OuterResumePoint(nb_loops=" << self.loops.size() << ", nb_bus_solver=" << self.V.size() << ")";
+            out << "OuterResumePoint(nb_loops=" << self.loop_names.size() << ", nb_bus_solver=" << self.V.size() << ")";
             return out.str();
         });
 

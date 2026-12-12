@@ -38,7 +38,8 @@ class LS2G_API HvdcAcEmulationLimitsLoop final : public BaseOuterLoop
 {
     public:
         /// the lines in AC emulation, each with the regime the last solve left it in
-        /// (frozen_dir): read by an external batch solver resuming rows from this loop's state
+        /// (frozen_dir): read by an external batch solver. A solve resuming from that one reads
+        /// the regimes of the algorithm's end state instead (OuterEndState::hvdc_status)
         const hvdc_p_check::HvdcPPlan & regimes() const { return plan_; }
 
     protected:

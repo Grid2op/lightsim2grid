@@ -12,40 +12,45 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "Utils.hpp"
 #include "TaggedIdVec.hpp"
+#include "OuterEndState.hpp"
+
+// feature test for code built against this header (eg gpusim2grid): an OuterResumePoint holds
+// the loops' end state by element (`state`, `loop_names`), no longer clones of the loops
+#define LS2G_HAS_OUTER_RESUME_POINT_STATE 1
 
 namespace ls2g {
 
 class LSGrid;
-class BaseOuterLoop;
 struct SolverBusLayout;
 
 /**
  * A solve's outer loops as they ended, for other solves to resume from: a batch's "n" solve,
  * which every row seeded from it starts from (see BaseAlgo::get_outer_resume_point and
- * OuterRowView::resume_from). Immutable once built, and shared read-only by every worker of
- * the batch, each of which takes clones of its loops.
+ * OuterRowView::resume_from), or a whole-grid solve's (LSGrid::set_outer_resume_point). Plain
+ * data, keyed by element id but for the voltages; immutable once built, and shared read-only by
+ * every worker of the batch.
  */
 struct OuterResumePoint
 {
-    /// a clone of each loop, in the algorithm's order, with the state the solve left it in
-    /// (the buses it froze, the SVCs it switched on, the hvdc regimes, ...)
-    std::vector<std::shared_ptr<const BaseOuterLoop> > loops;
-    /// the positions the loops settled on, by element id, INT_MIN where none handled it
-    std::vector<int> phase_tap;
-    std::vector<int> ratio_tap;
-    std::vector<int> sections;
-    /// the active targets a loop moved, MW, NaN elsewhere (OuterInjections' convention)
-    std::vector<real_type> gen_target_p;
-    std::vector<real_type> storage_target_p;
-    /// the input each of those units had in that solve (the row's target, the grid's
-    /// otherwise), MW, NaN where no loop moved it: a solve resuming from this one keeps a moved
-    /// target only for a unit whose input is still that one. A changed input is the caller's
-    /// (a redispatch made since), and it wins, as it does in OpenLoadFlow's network cache.
+    /// the names of the loops of that solve, in their order: a solve resuming from it runs the
+    /// same list
+    std::vector<std::string> loop_names;
+    /// where its loops left the elements -- the units held at a reactive limit or parked at a
+    /// slack bound, the SVCs switched on, the hvdc regimes, the positions they settled on
+    /// (INT_MIN where none handled one) and the active targets they moved (NaN elsewhere): what
+    /// each loop of a resuming solve starts from (OuterContext::resumed)
+    OuterEndState state;
+    /// the input each unit of state.gen_target_p / storage_target_p had in that solve (the
+    /// row's target, the grid's otherwise), MW, NaN where no loop moved it: a solve resuming
+    /// from this one keeps a moved target only for a unit whose input is still that one. A
+    /// changed input is the caller's (a redispatch made since), and it wins, as it does in
+    /// OpenLoadFlow's network cache.
     std::vector<real_type> gen_input_p;
     std::vector<real_type> storage_input_p;
     /// the solve's voltages, solver numbering: what a resuming loop reads of the solve before

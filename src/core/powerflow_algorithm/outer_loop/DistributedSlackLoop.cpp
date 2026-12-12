@@ -130,11 +130,11 @@ bool DistributedSlackLoop::_is_needed(const OuterContext & ctx) const
 
 void DistributedSlackLoop::_initialize(OuterContext & ctx)
 {
-    // the units the solve this one resumes from left out of the Newton's share (this object is
-    // that solve's loop, or a clone of it): they stay out, rather than being pushed past their
-    // bound again by the first solve. Matched by unit: a batch row may solve other units.
+    // the units the solve this one resumes from left at a bound (their slack status): they stay
+    // out of the Newton's share, rather than being pushed past their bound again by the first
+    // solve. Matched by unit: a batch row may solve other units.
     std::vector<ParkedUnit> was_parked;
-    if (ctx.resume) was_parked = parked_units();
+    if (ctx.resume && ctx.resumed != nullptr) _parked_in(*ctx.resumed, was_parked);
     _solve_units(ctx);
     // every unit flagged "can participate" takes part, the ones on the slack bus included: run
     // without a unit off it (run_without_participant), they are the ones that take the mismatch
@@ -245,6 +245,20 @@ real_type DistributedSlackLoop::_bound(std::size_t k, bool high) const
     return lo;
 }
 
+void DistributedSlackLoop::_parked_in(const OuterEndState & from, std::vector<ParkedUnit> & out)
+{
+    out.clear();
+    const auto add = [&out](const std::vector<int> & statuses, slack_redistribution::UnitKind kind) {
+        for (std::size_t k = 0; k < statuses.size(); ++k) {
+            const int status = statuses[k];
+            if (status == static_cast<int>(SlackStatus::AT_UPPER_BOUND)) out.push_back(ParkedUnit{kind, static_cast<int>(k), true});
+            else if (status == static_cast<int>(SlackStatus::AT_LOWER_BOUND)) out.push_back(ParkedUnit{kind, static_cast<int>(k), false});
+        }
+    };
+    add(from.gen_slack, slack_redistribution::UnitKind::GENERATOR);
+    add(from.storage_slack, slack_redistribution::UnitKind::STORAGE);
+}
+
 void DistributedSlackLoop::_keep_parked(OuterContext & ctx, const std::vector<ParkedUnit> & was_parked)
 {
     // At the bound it was parked at: a time series' step restarts its units from its own targets.
@@ -329,8 +343,8 @@ void DistributedSlackLoop::_share_lost_p(OuterContext & ctx)
     const OuterGridView view = ctx.view();
     const OuterResumePoint * from = (ctx.row != nullptr && ctx.row->resume) ? ctx.row->resume_from : nullptr;
     static const std::vector<real_type> none;
-    const real_type lost = lost_p_to_share_mw(view, from != nullptr ? from->gen_target_p : none,
-                                              from != nullptr ? from->storage_target_p : none);
+    const real_type lost = lost_p_to_share_mw(view, from != nullptr ? from->state.gen_target_p : none,
+                                              from != nullptr ? from->state.storage_target_p : none);
     if(!(std::abs(lost) > params_.p_residue_eps_mw)) return;
 
     std::vector<real_type> new_mw;
