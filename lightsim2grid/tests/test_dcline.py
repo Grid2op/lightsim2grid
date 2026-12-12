@@ -134,5 +134,34 @@ class TestDCLineChangeBus(unittest.TestCase):
         self.assertEqual((dcline.bus1_id, dcline.bus2_id), (4, 11))
 
 
+class TestDCLineHoldsASlackBus(unittest.TestCase):
+    def test_station_set_point_on_a_slack_bus(self):
+        """A slack bus whose magnitude only a voltage-regulating converter station holds (the
+        slack generator there does not regulate) had a free magnitude: the rule giving the
+        slack buses their voltage role looked at generators and storage units, never at the
+        stations, so the station's set-point was ignored. Since step 1 of the slack refactor
+        (docs/dev_notes/slack_handling_refactor.md) a slack bus follows the rule of every
+        bus: the station holds it, in a distributed-slack Newton and in a single-slack one."""
+        from lightsim2grid.algorithm import AlgorithmType
+        net = pn.case14()
+        target_vm = 1.07  # the set-point of the generator on bus 5, which must agree with it
+        pp.create_dcline(net, from_bus=12, to_bus=5, p_mw=10., loss_percent=1.2, loss_mw=0.5,
+                         vm_from_pu=1.01, vm_to_pu=target_vm)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        gen_on_5 = [k for k, gen in enumerate(grid.get_generators()) if gen.bus_id == 5]
+        self.assertEqual(len(gen_on_5), 1)
+        grid.add_gen_slackbus(gen_on_5[0], 0.5)
+        grid.set_gen_voltage_regulator_on(gen_on_5[0], False)
+
+        for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
+            with self.subTest(algo=algo):
+                grid.change_algorithm(algo)
+                V = grid.ac_pf(np.ones(net.bus.shape[0], dtype=complex), 20, 1e-10)
+                self.assertEqual(V.shape[0], net.bus.shape[0])
+                self.assertAlmostEqual(abs(V[5]), target_vm, places=8)
+
+
 if __name__ == "__main__":
     unittest.main()
