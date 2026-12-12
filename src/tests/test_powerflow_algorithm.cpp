@@ -33,6 +33,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
@@ -1403,4 +1404,49 @@ TEST_CASE("the controllers' reactive outputs handed back survive a new setup", "
     // a vector of another size is ignored
     algo.system().set_controller_q(RealVect::Zero(3));
     CHECK((RealVect(algo.system().controller_q()) - q).cwiseAbs().maxCoeff() == 0.);
+}
+
+TEST_CASE("MultiSlack refuses a slack bus Base gave no P equation", "[NRSystem][slack]")
+{
+    // PR #343: MultiSlack registers no row of its own any more. With the
+    // active_power_balancing unknown, every slack bus's P equation is Base's, and Base
+    // gives them only when told set_balance_closed_by_alpha(true) -- which NRSystem does
+    // from its own composition, the one place the two are combined today. Composed any
+    // other way without that call, no slack bus had a P row, MultiSlack skipped them all
+    // in silence, alpha's column came out empty and the Jacobian singular: an error at
+    // factorization that names nothing. MultiSlack now refuses it, naming the call.
+    const int n_bus = 3;
+    IntVect slack_ids(2);
+    slack_ids << 0, 2;
+    RealVect weights = RealVect::Zero(n_bus);
+    weights(0) = 0.5;
+    weights(2) = 0.5;
+    const IntVect pv(0);
+    IntVect pq(1);
+    pq << 1;
+
+    SECTION("Base not told: refused") {
+        ls2g::Base base;   // balance_closed_by_alpha() defaults to false
+        base.init_topology(slack_ids, weights, pv, pq);
+        ls2g::NRLedger ledger;
+        ledger.reset(n_bus);
+        base.register_in(ledger);
+        ls2g::MultiSlack multi_slack;
+        multi_slack.init_topology(slack_ids, weights, pv, pq);
+        CHECK_THROWS_WITH(multi_slack.register_in(ledger),
+                          Catch::Matchers::ContainsSubstring("set_balance_closed_by_alpha"));
+    }
+    SECTION("Base told, as NRSystem does: every slack bus is weighted") {
+        ls2g::Base base;
+        base.set_balance_closed_by_alpha(true);
+        base.init_topology(slack_ids, weights, pv, pq);
+        ls2g::NRLedger ledger;
+        ledger.reset(n_bus);
+        base.register_in(ledger);
+        ls2g::MultiSlack multi_slack;
+        multi_slack.init_topology(slack_ids, weights, pv, pq);
+        CHECK_NOTHROW(multi_slack.register_in(ledger));
+        CHECK(ledger.p_row(0) >= 0);
+        CHECK(ledger.p_row(2) >= 0);
+    }
 }

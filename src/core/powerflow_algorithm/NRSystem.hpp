@@ -9,6 +9,9 @@
 #ifndef NR_SYSTEM_H
 #define NR_SYSTEM_H
 
+#include <stdexcept>
+#include <string>
+
 #include "Utils.hpp"
 #include "BaseConstants.hpp"
 #include "CustTimer.hpp"
@@ -447,7 +450,10 @@ class LS2G_API Base
  * balance. Its presence is what makes Base keep a P equation at the reference
  * slack_ids[0] -- whose angle alone is fixed, a gauge -- and treat the other slack
  * buses as ordinary buses (see Base's doc comment): this extension registers no
- * row and no bus unknown of its own.
+ * row and no bus unknown of its own. It therefore relies on Base having been told
+ * (Base::set_balance_closed_by_alpha, which NRSystem calls from its own composition),
+ * and register_in refuses a slack bus without a P equation rather than leave alpha's
+ * column empty.
  *
  * The buses carrying a weight are the slack buses and the participants
  * (set_slack_participant_buses); each gets one entry in alpha's column, at the P
@@ -518,7 +524,22 @@ class LS2G_API MultiSlack   // distributed-slack extension
                 weighted_buses_.push_back(bus);
                 weighted_rows_.push_back(row);
             };
-            for (int bus : slack_buses_) add_weighted(bus);
+            // A slack bus always has a P row: Base gives every one of them its P equation
+            // when told alpha closes the balance (Base::set_balance_closed_by_alpha), which
+            // NRSystem does from its own composition. Without that call none has one, and
+            // skipping them would leave alpha's column empty and J singular -- a
+            // factorization error naming nothing. A participant may be out of the solve.
+            for (int bus : slack_buses_) {
+                if (bus >= 0 && bus < ledger.n_bus() && ledger.p_row(bus) >= 0) {
+                    add_weighted(bus);
+                    continue;
+                }
+                throw std::logic_error(
+                    "MultiSlack::register_in: slack bus " + std::to_string(bus) + " has no P "
+                    "equation. With the active_power_balancing unknown, Base must give every "
+                    "slack bus its P equation: call Base::set_balance_closed_by_alpha(true) "
+                    "before Base::init_topology (NRSystem does).");
+            }
             for (int bus : participant_buses_) {
                 if (std::find(slack_buses_.begin(), slack_buses_.end(), bus) != slack_buses_.end()) continue;
                 add_weighted(bus);
