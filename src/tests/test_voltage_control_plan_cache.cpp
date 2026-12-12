@@ -121,6 +121,37 @@ LSGrid make_group_grid()
     return grid;
 }
 
+// gens 0 (slack, bus 0) and 1 (bus 1, regulating it), plus gen 2 (bus 2) regulating bus 3
+// remotely but frozen by an outer loop at a reactive limit (flagged can_be_pv, regulator
+// off), held in the group it would rejoin (set_hold_frozen_regulators). Nothing here
+// needs the bordered block, so every algorithm can do it -- and yet Newton-Raphson's plan
+// is not empty: bus 3's group, gen 2 held in it. An algorithm without the block builds
+// none of it.
+LSGrid make_held_frozen_grid()
+{
+    LSGrid grid = make_skeleton();
+    add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
+    grid.add_gen_slackbus(0, 1.);
+    grid.set_gen_regulated_bus(2, 3);
+    grid.set_gen_voltage_regulator_on(2, false);
+    grid.set_gen_can_be_pv({false, false, true});
+    grid.set_hold_frozen_regulators(true);
+    return grid;
+}
+
+// two plans that agree on all three layers
+void check_same_plan(const ls2g::VoltageControlPlan & got, const ls2g::VoltageControlPlan & expected)
+{
+    CHECK(got.group_controlled_buses() == expected.group_controlled_buses());
+    CHECK(got.pq_slack_buses() == expected.pq_slack_buses());
+    REQUIRE(got.controllers().n_controllers() == expected.controllers().n_controllers());
+    for (int c = 0; c < got.controllers().n_controllers(); ++c) {
+        CHECK(got.controllers().bus(c) == expected.controllers().bus(c));
+        CHECK(got.controllers().elem_id(c) == expected.controllers().elem_id(c));
+        CHECK(got.controllers().kind(c) == expected.controllers().kind(c));
+    }
+}
+
 // The whole point, in one helper: `mutate` applied to a grid that has already
 // solved must give exactly what it gives on a grid that never had a plan to reuse.
 template<class Mutate>
@@ -141,6 +172,29 @@ void same_as_freshly_built(Mutate mutate)
         CHECK(v_warm(k).real() == Approx(v_cold(k).real()).margin(1e-10));
         CHECK(v_warm(k).imag() == Approx(v_cold(k).imag()).margin(1e-10));
     }
+}
+
+// same_as_freshly_built, for a change the voltages do not show: the plan the warm grid's
+// solve rebuilt must be the one a cold grid builds, and must differ from the one it had
+// (`before` / `after`: the group-controlled buses of each), so the test cannot pass on a
+// plan left as it was.
+template<class Make, class Mutate>
+void plan_same_as_freshly_built(Make make, Mutate mutate,
+                                const std::set<int> & before, const std::set<int> & after)
+{
+    REQUIRE(before != after);
+    LSGrid warm = make();
+    REQUIRE(solve(warm).size() == NB_BUS);
+    REQUIRE(warm.get_ac_voltage_control_plan().group_controlled_buses() == before);
+    mutate(warm);
+    CHECK(warm.get_ac_algo_controler().need_recompute_voltage_control());
+    REQUIRE(solve(warm).size() == NB_BUS);
+
+    LSGrid cold = make();
+    mutate(cold);
+    REQUIRE(solve(cold).size() == NB_BUS);
+    CHECK(cold.get_ac_voltage_control_plan().group_controlled_buses() == after);
+    check_same_plan(warm.get_ac_voltage_control_plan(), cold.get_ac_voltage_control_plan());
 }
 
 }  // namespace
@@ -358,6 +412,24 @@ TEST_CASE("every input of the plan retires it", "[voltage_control][cache_reuse]"
             grid.change_p_gen(2, 10.);
         });
     }
+    // can_be_pv decides whether a frozen regulator is held in its group
+    // (set_hold_frozen_regulators): it changes who is in the group, and not the voltages
+    // of this grid, so the plans are compared rather than the solves. Both ways.
+    SECTION("a frozen regulator flagged can_be_pv, frozen regulators held") {
+        const auto unflagged = []{
+            LSGrid grid = make_held_frozen_grid();
+            grid.set_gen_can_be_pv({false, false, false});
+            return grid;
+        };
+        plan_same_as_freshly_built(unflagged,
+            [](LSGrid & grid){ grid.set_gen_can_be_pv({false, false, true}); },
+            std::set<int>{}, std::set<int>{3});   // gen 2 held in bus 3's group
+    }
+    SECTION("a frozen regulator no longer flagged can_be_pv, frozen regulators held") {
+        plan_same_as_freshly_built(make_held_frozen_grid,
+            [](LSGrid & grid){ grid.set_gen_can_be_pv({false, false, false}); },
+            std::set<int>{3}, std::set<int>{});   // gen 2 released, the group gone
+    }
 }
 
 TEST_CASE("an SVC appearing and disappearing retires the plan", "[voltage_control][cache_reuse]")
@@ -520,24 +592,6 @@ LSGrid make_local_only_grid()
     return grid;
 }
 
-// gens 0 (slack) and 1 as in make_local_only_grid, plus gen 2 (bus 2) regulating bus 3
-// remotely but frozen by an outer loop at a reactive limit (flagged can_be_pv, regulator
-// off), held in the group it would rejoin (set_hold_frozen_regulators). Nothing here
-// needs the bordered block, so every algorithm can do it -- and yet Newton-Raphson's plan
-// is not empty: bus 3's group, gen 2 held in it. An algorithm without the block builds
-// none of it.
-LSGrid make_held_frozen_grid()
-{
-    LSGrid grid = make_skeleton();
-    add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
-    grid.add_gen_slackbus(0, 1.);
-    grid.set_gen_regulated_bus(2, 3);
-    grid.set_gen_voltage_regulator_on(2, false);
-    grid.set_gen_can_be_pv({false, false, true});
-    grid.set_hold_frozen_regulators(true);
-    return grid;
-}
-
 bool contains(const std::string & haystack, const std::string & needle)
 {
     return haystack.find(needle) != std::string::npos;
@@ -627,15 +681,7 @@ TEST_CASE("an algorithm without the bordered block builds no plan", "[voltage_co
     // the one a grid that never ran fast-decoupled builds, not the empty one above.
     g.change_algorithm(AlgorithmType::NR_SparseLU);
     REQUIRE(solve(g).size() == NB_BUS);
-    const auto & rebuilt = g.get_ac_voltage_control_plan();
-    CHECK(rebuilt.group_controlled_buses() == nr_plan.group_controlled_buses());
-    CHECK(rebuilt.pq_slack_buses() == nr_plan.pq_slack_buses());
-    REQUIRE(rebuilt.controllers().n_controllers() == nr_plan.controllers().n_controllers());
-    for (int c = 0; c < rebuilt.controllers().n_controllers(); ++c) {
-        CHECK(rebuilt.controllers().bus(c) == nr_plan.controllers().bus(c));
-        CHECK(rebuilt.controllers().elem_id(c) == nr_plan.controllers().elem_id(c));
-        CHECK(rebuilt.controllers().kind(c) == nr_plan.controllers().kind(c));
-    }
+    check_same_plan(g.get_ac_voltage_control_plan(), nr_plan);
 }
 
 TEST_CASE("without the bordered block the pv/pq split is the classical one",
