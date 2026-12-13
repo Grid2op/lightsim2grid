@@ -2715,6 +2715,15 @@ std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, co
         if(bus_solver >= 0 && bus_solver < nb_bus_solver) sharing[static_cast<std::size_t>(bus_solver)] = true;
     };
     if(algo.distributes_slack()){
+        if(ac && algo.supports_outer_loops()){
+            // NROuterDist_*: its Newton shares on the DistributedSlack loop's units, or on the
+            // reference alone without one (NROuterInner::apply_controls), never by the layout's
+            // weights, and what the units took is folded into their targets, published as such
+            // (OuterLoopAlgo::_fold_slack_share): what is left sits on the reference, as after
+            // NROuter_*
+            if(slack.size() > 0) share(slack[0].cast_int());
+            return sharing;
+        }
         // by weight, on every bus carrying one: the weights compute_results split the
         // imbalance with -- the reference alone when no unit shares (e_ref, see
         // _normalised_slack_weights)

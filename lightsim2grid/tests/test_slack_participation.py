@@ -532,6 +532,77 @@ class TestOuterLoopToleranceOnTheReference(unittest.TestCase):
         self.assertGreater(abs(mismatch), 0.1 * self.TOL_MW)
 
 
+class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
+    """PR #351 review: the ``DistributedSlack`` loop of the ``NROuter*_*`` algorithms shares on
+    generators and storage units only (step 3 of the slack refactor brings the loads and the
+    static generators in, see transient bug 6 in docs/dev_notes/slack_handling_refactor.md).
+    With loads alone able to join, both left the balancing on the reference. ``NROuter_*``
+    reported it (``ActivePowerUnbalanced``); ``NROuterDist_*`` read its balance off the buses
+    of the units that can join, which its Newton had not shared on, and reported a converged,
+    balanced solve whose published injections did not add up. Both read it on the reference
+    now, and report the same."""
+
+    @staticmethod
+    def _grid(algo):
+        """case14 under `algo`, the loads alone able to join, the angle reference without one"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        grid.change_algorithm(algo)
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        for el in grid.get_loads():
+            grid.set_load_can_join_slack(el.id, True)
+            grid.set_load_slack_weight(el.id, 1.)
+        load_buses = {el.bus_id for el in grid.get_loads()}
+        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in load_buses))
+        return grid
+
+    @staticmethod
+    def _solve(grid):
+        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 30, 1e-8)
+        return V, grid.get_algo().get_error(), grid.get_active_power_mismatch()
+
+    @staticmethod
+    def _unpublished_mw(grid):
+        """what the published injections leave out: production - consumption - losses"""
+        gen = sum(el.res_p_mw for el in grid.get_generators() if el.connected)
+        load = sum(el.res_p_mw for el in grid.get_loads() if el.connected)
+        losses = sum(el.res_p1_mw + el.res_p2_mw for el in list(grid.get_lines()) + list(grid.get_trafos()))
+        return load + losses - gen
+
+    def test_outer_variants_report_the_reference(self):
+        res = {}
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                grid = self._grid(algo)
+                V, err, mismatch = self._solve(grid)
+                self.assertGreater(V.size, 0)
+                self.assertEqual(err, ErrorType.ActivePowerUnbalanced)
+                # what the reference took and no unit publishes: the mismatch
+                self.assertGreater(mismatch, 1.)
+                self.assertAlmostEqual(mismatch, self._unpublished_mw(grid), places=6)
+                res[algo] = mismatch
+        self.assertAlmostEqual(res["NROuter_SparseLU"], res["NROuterDist_SparseLU"], places=6)
+
+    def test_loads_take_no_share_yet(self):
+        # NR_* shares on the loads that can join
+        grid = self._grid("NR_SparseLU")
+        V, err, mismatch = self._solve(grid)
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        self.assertTrue(all(el.res_p_mw < el.target_p_mw for el in grid.get_loads()))
+        # SLACK REFACTOR (step 3): the DistributedSlack loop shares on them too, and both
+        # outer variants end as NR_* does; until then they keep their targets
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                grid = self._grid(algo)
+                V, err, mismatch = self._solve(grid)
+                self.assertGreater(V.size, 0)
+                for el in grid.get_loads():
+                    self.assertAlmostEqual(el.res_p_mw, el.target_p_mw, places=9)
+
+
 class TestPseudoOff(unittest.TestCase):
     """a generator at 0 MW is pseudo-off (turnedoff_no_pv: it holds no voltage) whatever its
     part in the slack"""

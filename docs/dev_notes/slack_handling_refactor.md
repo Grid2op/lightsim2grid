@@ -555,6 +555,15 @@ purpose.
    (and its storage twin), on their `SLACK REFACTOR (step 3)` lines;
    `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`.
    Fixed by step 3 (a row moving a unit within the reserved slots).
+6. **The outer loops share on generators and storage units only** (since 2b). The
+   `DistributedSlack` loop of `NROuter_*` and `NROuterDist_*` (and the redistribution before a
+   solve: `redistribute_active_power`, a batch's `redistribute_slack`) moves the targets of
+   generators and storage units; a load or a static generator that can join keeps its target
+   there, where `NR_*` shares on it. With no other unit able to join, both outer variants
+   leave the balancing on the reference and report it (`ActivePowerUnbalanced`).
+   Test: `test_slack_participation.TestOuterLoopsAndLoadsThatJoin.test_loads_take_no_share_yet`,
+   on its `SLACK REFACTOR (step 3)` line.
+   Fixed by step 3 (`prebalance_active_power`, read by the loop, with loads and sgens).
 
 ## Blast radius
 
