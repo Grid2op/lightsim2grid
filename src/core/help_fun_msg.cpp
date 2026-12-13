@@ -5102,8 +5102,11 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     limit is never reported. Returns a list of ``LimitViolation``; if the last powerflow did not
     converge, the list holds the batch algorithms' own sentinel: one ``GRID`` entry saying why
     (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
-    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
-    the limits the solution cannot physically meet.
+    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. A
+    powerflow flagged ``ErrorType.ActivePowerUnbalanced`` converged: its solution is checked as
+    any other (:func:`get_physical_violations` reports its mismatch). Raises if no powerflow of
+    that kind has run. See :func:`get_physical_violations` for the limits the solution cannot
+    physically meet.
 
 )mydelimiter";
 

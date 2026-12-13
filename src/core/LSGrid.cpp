@@ -4522,7 +4522,9 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
         throw std::runtime_error(exc_.str());
     }
     std::vector<LimitViolation> out;
-    if(algo.get_error() != ErrorType::NoError){
+    // (an ActivePowerUnbalanced solve converged: its voltages are a solution to check, as
+    // get_physical_violations does)
+    if(algo.get_error() != ErrorType::NoError && algo.get_error() != ErrorType::ActivePowerUnbalanced){
         // the batch's own convention for a row that did not converge: one GRID entry naming
         // the cause, and for an unrealistic state the buses it rejected
         const OuterLoopStats stats = algo.get_outer_loop_stats();

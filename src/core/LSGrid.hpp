@@ -625,7 +625,8 @@ class LS2G_API LSGrid final
          * converge yields the batch's own sentinel: one GRID entry saying why
          * (DIVERGENCE, UNREALISTIC_STATE, OUTER_LOOP_FAILED or SOLVER_FAILED, see
          * violation_type_of_error), followed for UNREALISTIC_STATE by one BUS entry per
-         * bus outside the realistic band.
+         * bus outside the realistic band. An ActivePowerUnbalanced solve converged: its
+         * solution is checked as any other.
          * Throws if no such powerflow ran.
          */
         [[nodiscard]] std::vector<LimitViolation> get_violations(real_type threshold = 1.,
