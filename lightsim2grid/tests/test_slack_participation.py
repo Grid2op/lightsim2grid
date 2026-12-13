@@ -534,7 +534,7 @@ class TestOuterLoopToleranceOnTheReference(unittest.TestCase):
 
 class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
     """PR #351 review: the ``DistributedSlack`` loop of the ``NROuter*_*`` algorithms shares on
-    generators and storage units only (step 3 of the slack refactor brings the loads and the
+    generators and storage units only (step 3b of the slack refactor brings the loads and the
     static generators in, see transient bug 6 in docs/dev_notes/slack_handling_refactor.md).
     With loads alone able to join, both left the balancing on the reference. ``NROuter_*``
     reported it (``ActivePowerUnbalanced``); ``NROuterDist_*`` read its balance off the buses
@@ -592,7 +592,7 @@ class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
         self.assertGreater(V.size, 0)
         self.assertEqual(err, ErrorType.NoError)
         self.assertTrue(all(el.res_p_mw < el.target_p_mw for el in grid.get_loads()))
-        # SLACK REFACTOR (step 3): the DistributedSlack loop shares on them too, and both
+        # SLACK REFACTOR (step 3b): the DistributedSlack loop shares on them too, and both
         # outer variants end as NR_* does; until then they keep their targets
         for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
             with self.subTest(algo=algo):

@@ -330,7 +330,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
   the active power balance and the published results, instead of once for each.
 - [ADDED] batch algorithms: ``get_active_power_balancing`` / ``get_active_power_mismatch`` per row and
-  ``max_active_power_mismatch_mw``. A row above it reports ``ActivePowerUnbalanced`` (slack refactor, step 3).
+  ``max_active_power_mismatch_mw``. A row above it reports ``ActivePowerUnbalanced`` (slack refactor, step 3a).
 - [ADDED] ``LimitViolationType.ACTIVE_POWER_UNBALANCED`` (PHYSICAL): the mismatch of a solve or a row that
   reports ``ActivePowerUnbalanced``.
 - [BREAKING] batch algorithms: the angle reference is any bus the fewest rows strand, the grid's own first
