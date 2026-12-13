@@ -321,8 +321,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   are the buses of the units that can join. ``BaseAlgo::retrieve_pv_pq_with_slack`` keeps the PQ ones PQ.
 - [DEPRECATED] ``LSGrid.set_dc_distribute_slack_on_can_participate``: no effect, the DC shares on the units that
   can join as every solve does.
-- [BREAKING] binary format 25: grids and deltas saved in an older format are refused, as are grids pickled by an
-  older version.
+- [BREAKING] binary format 25: grids and deltas saved in an older format are refused.
 - [FIXED] FDPF and Gauss-Seidel solve the voltage magnitude of a reference bus nothing regulates, instead of
   holding it at its initial value.
 

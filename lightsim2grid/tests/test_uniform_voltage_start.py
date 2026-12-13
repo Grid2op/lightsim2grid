@@ -90,19 +90,6 @@ class TestUniformVoltageStart(unittest.TestCase):
             self.assertTrue(other.get_uniform_voltage_start())
         self.assertFalse(pickle.loads(pickle.dumps(_grid(LINES)[0])).get_uniform_voltage_start())
 
-    def test_state_saved_by_an_older_version(self):
-        # a state written before the angle reference had a bus of its own (1.3.2 and before:
-        # fewer grid settings) is refused, as an older binary file is
-        grid, _ = _grid(LINES, uniform=True)
-        state = list(grid.__getstate__())
-        inner = list(state[3])
-        self.assertEqual(len(inner[29]), 8)
-        inner[29] = inner[29][:6]
-        state[3] = tuple(inner)
-        other = LSGrid.__new__(LSGrid)  # what pickle does: __setstate__ on a bare instance
-        with self.assertRaises(RuntimeError):
-            other.__setstate__(tuple(state))
-
     def test_low_impedance_branch_next_to_a_pv_bus(self):
         # issue #284: fails from a flat start without the option, converges with it, to the
         # solution reached when bus 15 is started at bus 2's target

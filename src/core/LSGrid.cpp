@@ -509,12 +509,9 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        // a state written before the angle reference had a bus of its own (1.3.2 and before) is
-        // refused, as an older binary file is
         if (settings.size() != 8) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 4 flags, the angle reference bus and 3 flags): a grid "
-                                     "saved by an older version cannot be read back.");
+                                     "(expected 4 flags, the angle reference bus and 3 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
