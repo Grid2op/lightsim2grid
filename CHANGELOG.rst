@@ -10,9 +10,8 @@ Change Log
   every outer loop and builds the bus reactive plan once per loop reading it. Reusing the view the row
   was solved with and sharing one plan did not change the timing measurably on the default loop list.
   Follow-up: profile the per-row checks before optimising them.
-- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: moving or
-  reactivating a slack participant, a generator on a slack bus, or one in a voltage-control group (disconnecting
-  them works); a branch with one end open put back on; the DC algorithm; ``keep_jacobian``
+- ``ScenarioSweep.set_topo_actions`` still refuses, each a value-level extension to write: reactivating a
+  generator on the angle reference bus, or one in a voltage-control group (disconnecting them works); a branch with one end open put back on; the DC algorithm; ``keep_jacobian``
   with a generator moved or reactivated.
 - ``NRSing_KLU`` (and the other plain KLU algorithms) give up on some real grid snapshots when a
   refactorization meets a zero pivot: they have no refactorization fallback, which ``NROuter_*`` has.
@@ -338,6 +337,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   (was: a slack bus, the largest weight first). Rows now match ``ac_pf`` unless one strands it.
 - [FIXED] a batch row cutting off every unit that can join is solved, reporting ``ActivePowerUnbalanced`` as a
   one-off solve does, instead of being ``NOT_SIMULATED``.
+- [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
+  a storage unit). It takes its share on the bus the row gives it.
 
 
 [1.3.2] 2026-12-03

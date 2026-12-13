@@ -1324,7 +1324,9 @@ class LS2G_API LSGrid final
          * `gen_weights` / `storage_weights` (nullable): the raw weights that state gives
          * some units instead of their own (a ScenarioSweep row, see SlackWeightOverride).
          * `load_off` / `sgen_off` (empty: none): the loads and static generators taken out
-         * as if disconnected, as `storage_off`.
+         * as if disconnected, as `storage_off`. `placed` (nullable): raw weights added on
+         * solver buses, for the units the caller places elsewhere (a batch row's topological
+         * action; taken out of their own bus by the masks above).
          */
         [[nodiscard]] RealVect get_slack_weights_solver_without(size_t nb_bus_solver,
                                                                 const SolverBusIdVect & id_me_to_solver,
@@ -1333,7 +1335,8 @@ class LS2G_API LSGrid final
                                                                 const SlackWeightOverride * gen_weights = nullptr,
                                                                 const SlackWeightOverride * storage_weights = nullptr,
                                                                 const std::vector<bool> & load_off = std::vector<bool>(),
-                                                                const std::vector<bool> & sgen_off = std::vector<bool>()) const;
+                                                                const std::vector<bool> & sgen_off = std::vector<bool>(),
+                                                                const std::vector<std::pair<int, real_type> > * placed = nullptr) const;
 
         /**
          * The active and reactive output of every generator (MW, MVAr) at a state the
@@ -3425,13 +3428,20 @@ class LS2G_API LSGrid final
          * (BaseAlgo::supports_outer_loops), for who the plan holds for them (see
          * _holds_svc_monitors): this grid's own algorithm says nothing about it.
          *
+         * `slack_slots_me`: gridmodel buses appended to the slack list (after the units'),
+         * each holding a slot in the active power balancing's column with a weight of 0:
+         * where the caller moves a unit that can join (a batch's topological action), so
+         * that it can give the unit its weight there by value. Each must be in the
+         * labelling (a bus of the grid, or of `extra_buses_me`).
+         *
          * Throws if handed this grid's own cache -- that is `pre_process_solver`.
          */
         CplxVect build_solver_input(const Eigen::Ref<const CplxVect> & Vinit,
                                     AcSolverCache & out,
                                     const AlgoControl & solver_control,
                                     const std::vector<int> * extra_buses_me = nullptr,
-                                    bool runs_outer_loops = false);
+                                    bool runs_outer_loops = false,
+                                    const std::vector<int> * slack_slots_me = nullptr);
 
         /// DC counterpart of `build_solver_input`: real Bbus / Pbus into `out`.
         CplxVect build_dc_solver_input(const Eigen::Ref<const CplxVect> & Vinit,
@@ -3732,7 +3742,8 @@ class LS2G_API LSGrid final
                                    bool init_pv_vm_targets,
                                    bool supports_voltage_control,
                                    bool holds_svc_monitors,
-                                   const std::vector<int> * extra_buses_me = nullptr);
+                                   const std::vector<int> * extra_buses_me = nullptr,
+                                   const std::vector<int> * slack_slots_me = nullptr);
 
         /**
          * `pre_process_solver` / `pre_process_dc_solver` for either family: the reuse
@@ -3785,7 +3796,8 @@ class LS2G_API LSGrid final
                                       SolverSideCache<MatScalar> & out,
                                       const AlgoControl & solver_control,
                                       const std::vector<int> * extra_buses_me,
-                                      bool runs_outer_loops);
+                                      bool runs_outer_loops,
+                                      const std::vector<int> * slack_slots_me = nullptr);
 
         // Is `cache` this grid's own cache for its family, or someone else's?
         // No longer a dispatch -- which entry point you called is what decides that

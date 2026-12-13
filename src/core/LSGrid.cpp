@@ -1721,7 +1721,8 @@ CplxVect LSGrid::_build_into_cache(
     bool init_pv_vm_targets,
     bool supports_voltage_control,
     bool holds_svc_monitors,
-    const std::vector<int> * extra_buses_me)
+    const std::vector<int> * extra_buses_me,
+    const std::vector<int> * slack_slots_me)
 {
     bool redo_all =
             force_full_rebuild ||
@@ -1774,6 +1775,15 @@ CplxVect LSGrid::_build_into_cache(
         cache.slack_bus_id_me = _slack_bus_id_me();
         // this is the slack bus ids with the gridmodel ordering, not the solver ordering.
         // conversion to solver ordering is done in init_slack_bus
+        if(slack_slots_me != nullptr && !slack_slots_me->empty()){
+            // the slots a caller reserves for the units it moves (a batch's topological
+            // actions): no unit there in this grid, so a weight of 0 until the caller writes one
+            std::vector<int> ids = cache.slack_bus_id_me.to_int_vector();
+            for(int bus : *slack_slots_me){
+                if(std::find(ids.begin(), ids.end(), bus) == ids.end()) ids.push_back(bus);
+            }
+            cache.slack_bus_id_me = GlobalBusIdVect(ids);
+        }
     }
 
     bool converter_changed = false;
@@ -2088,9 +2098,11 @@ CplxVect LSGrid::build_solver_input(
     AcSolverCache & out,
     const AlgoControl & solver_control,
     const std::vector<int> * extra_buses_me,
-    bool runs_outer_loops)
+    bool runs_outer_loops,
+    const std::vector<int> * slack_slots_me)
 {
-    return _build_foreign_cache<cplx_type>(Vinit, out, solver_control, extra_buses_me, runs_outer_loops);
+    return _build_foreign_cache<cplx_type>(Vinit, out, solver_control, extra_buses_me, runs_outer_loops,
+                                           slack_slots_me);
 }
 
 CplxVect LSGrid::build_dc_solver_input(
@@ -2109,7 +2121,8 @@ CplxVect LSGrid::_build_foreign_cache(
     SolverSideCache<MatScalar> & out,
     const AlgoControl & solver_control,
     const std::vector<int> * extra_buses_me,
-    bool runs_outer_loops)
+    bool runs_outer_loops,
+    const std::vector<int> * slack_slots_me)
 {
     // Our own cache is not a foreign one: taking this path with it would rebuild
     // it while telling our algorithm nothing, then retire what was just built.
@@ -2136,7 +2149,7 @@ CplxVect LSGrid::_build_foreign_cache(
                                    /*init_pv_vm_targets=*/true,
                                    /*supports_voltage_control=*/true,
                                    _holds_svc_monitors(runs_outer_loops),
-                                   extra_buses_me);
+                                   extra_buses_me, slack_slots_me);
 
     // `_algo` / `_dc_algo` are deliberately untouched: they are THIS grid's, they
     // hold a factorization of THIS grid's cache, and the caller solves `out` with
@@ -4100,7 +4113,8 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
                                                   const SlackWeightOverride * gen_weights,
                                                   const SlackWeightOverride * storage_weights,
                                                   const std::vector<bool> & load_off,
-                                                  const std::vector<bool> & sgen_off) const{
+                                                  const std::vector<bool> & sgen_off,
+                                                  const std::vector<std::pair<int, real_type> > * placed) const{
     if(gen_off.size() != static_cast<std::size_t>(generators_.nb())){
         std::ostringstream exc_;
         exc_ << "LSGrid::get_slack_weights_solver_without: 'gen_off' has " << gen_off.size()
@@ -4130,6 +4144,17 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
                                              gen_weights, storage_weights,
                                              load_off.empty() ? nullptr : &load_off,
                                              sgen_off.empty() ? nullptr : &sgen_off);
+    if(placed != nullptr){
+        for(const auto & bus_w : *placed){
+            if(bus_w.first < 0 || bus_w.first >= res.size()){
+                std::ostringstream exc_;
+                exc_ << "LSGrid::get_slack_weights_solver_without: a unit placed on solver bus " << bus_w.first
+                     << ", out of the " << res.size() << " buses of the layout.";
+                throw std::runtime_error(exc_.str());
+            }
+            res(bus_w.first) += bus_w.second;
+        }
+    }
     const real_type sum_res = res.sum();
     // no participant left: leave the vector at zero rather than dividing by it, and let
     // the caller decide (see BaseBatchSweep::_row_slack_weights)

@@ -470,7 +470,9 @@ for the union of the buses any row uses, the admittance entries a row writes are
 stored zeros before the base case is solved, and each row is then a set of value edits: the
 coefficients of the branches it moves, the injections of the elements it moves, the PV pinning
 of the buses whose generators it moves (a bus a generator lands on is held at the set-point,
-a bus its last generator leaves is solved for), and the masking of the buses of the union
+a bus its last generator leaves is solved for), the share of the active power balancing a
+unit that can join takes on the bus it lands on (a slot reserved there), and the masking of
+the buses of the union
 it does not use, exactly as ``handle_disconnected_grid`` masks a stranded bus. A row that
 leaves an element alone on a busbar (an island of one bus) strands it, wherever that busbar
 is: without ``handle_disconnected_grid`` the row is ``NOT_SIMULATED``, as for a contingency
@@ -524,9 +526,9 @@ masked, and the row solved, in either mode.
 
 .. warning::
 
-    Refused by ``compute`` for now: moving or reactivating a slack participant, a generator
-    on a slack bus, a generator that regulates a remote bus or whose bus a control group
-    holds, a storage unit that regulates voltage; a branch with one end open in the base grid
+    Refused by ``compute`` for now: reactivating a generator on the angle reference bus, a
+    generator that regulates a remote bus or whose bus a control group holds, a storage unit
+    that regulates voltage; a branch with one end open in the base grid
     put back on (taking it out works); ``keep_jacobian`` on a batch that moves or reactivates a
     generator; and the DC algorithm. See the TODO section of the changelog.
     ``compute_physical_violations`` follows the row: a generator the row moves or reactivates

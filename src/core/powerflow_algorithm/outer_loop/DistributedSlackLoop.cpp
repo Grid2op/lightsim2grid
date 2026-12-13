@@ -106,6 +106,15 @@ void DistributedSlackLoop::_declare(const OuterContext & ctx) const
         add(view.bus_solver(storages.get_bus_id()(el_id).cast_int()));
         add(view.storage_bus_solver(el_id));
     }
+    // ... and the slots of the solve's own layout: a batch reserves one where a row places a
+    // unit that can join, off the bus the "n" solve that declares sees it on
+    // (LSGrid::build_solver_input's `slack_slots_me`). Elsewhere a subset of the above.
+    const SolverBusLayout & layout = view.grid().get_ac_layout();
+    const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
+    for (std::size_t k = 1; k < layout.slack_bus_id_solver.size(); ++k) {
+        const int bus = layout.slack_bus_id_solver[k].cast_int();
+        if (bus < nb_bus_solver) add(bus);
+    }
     ctx.controls->reserve_slack_share(buses);
 }
 
