@@ -4481,9 +4481,11 @@ const std::string DocLSGrid::get_active_power_mismatch = R"mydelimiter(
 
     Above :func:`get_max_active_power_mismatch_mw` in magnitude, the solve converged but reports
     ``ErrorType.ActivePowerUnbalanced``: its voltages are a valid solution, the balance of the
-    grid's elements is not. A ``DistributedSlack`` outer loop that shared some of the mismatch on
-    its units accepts what it left on the reference within its own tolerance. ``NaN`` before any
-    solve, and after a solve that did not converge.
+    grid's elements is not. With a ``DistributedSlack`` outer loop (``NROuter_*``), what is left
+    on the reference within the loop's own tolerance (its ``slack_bus_p_max_mismatch_mw``) is
+    accepted, as OpenLoadFlow does: what it left there after sharing, or a mismatch it found within
+    that tolerance and did not share. ``NaN`` before any solve, and after a solve that did not
+    converge.
 
 )mydelimiter";
 

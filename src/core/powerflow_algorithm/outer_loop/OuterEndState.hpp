@@ -10,6 +10,7 @@
 #define OUTER_END_STATE_H
 
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 #include "Utils.hpp"
@@ -64,6 +65,10 @@ struct LS2G_API OuterEndState
     std::vector<int> storage_slack;
     /// a StandbyStatus per SVC
     std::vector<int> svc_standby;
+    /// what the DistributedSlack loop that took part accepts on the slack bus (MW, its
+    /// slack_bus_p_max_mismatch_mw), whether it shared or found the mismatch within it; NaN
+    /// when none took part
+    real_type slack_bus_p_max_mismatch_mw = std::numeric_limits<real_type>::quiet_NaN();
 
     /// One controller of a voltage-control group the robust mode stopped (ReactiveLimits): a
     /// generator held at its target Q (AT_TARGET_Q), an SVC or a station at a limit. What the

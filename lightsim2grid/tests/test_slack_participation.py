@@ -464,6 +464,74 @@ class TestOuterLoopReservedBuses(unittest.TestCase):
         np.testing.assert_allclose(warm.get_gen_res()[0], fresh.get_gen_res()[0], rtol=0., atol=1e-6)
 
 
+class TestOuterLoopToleranceOnTheReference(unittest.TestCase):
+    """PR #351 review: with ``NROuter_*``, the angle reference on a bus without a unit that can
+    join takes what the units leave. A ``DistributedSlack`` loop accepts what is left there within
+    its own tolerance (``slack_bus_p_max_mismatch_mw``, OpenLoadFlow's slackBusPMaxMismatch), and
+    leaves an imbalance already within it where it is, sharing nothing. The solve was flagged
+    ``ActivePowerUnbalanced`` against ``max_active_power_mismatch_mw`` (0 by default) unless the
+    loop had shared on a unit: an imbalance a little below the loop's tolerance was flagged, a
+    larger one, shared down to a residual below it, was not. Both are accepted now; without the
+    loop, the threshold applies as before."""
+
+    TOL_MW = 1.
+
+    def _grid(self, extra_mw, with_loop=True):
+        """case14 under ``NROuter_*``, every generator able to join, the angle reference on a bus
+        without one; the ext_grid's generator given `extra_mw` more"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        grid.change_algorithm("NROuter_SparseLU")
+        unit_buses = {el.bus_id for el in grid.get_generators()}
+        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in unit_buses))
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, True)
+        grid.clear_outer_loops()
+        if with_loop:
+            grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=self.TOL_MW))
+        gen = next(el for el in grid.get_generators() if el.is_slack)
+        grid.change_p_gen(gen.id, gen.target_p_mw + extra_mw)
+        return grid
+
+    @staticmethod
+    def _solve(grid):
+        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 30, 1e-8)
+        return V, grid.get_algo().get_error(), grid.get_active_power_mismatch()
+
+    def _losses_mw(self):
+        """what the units have to take on top of their targets: the losses"""
+        grid = self._grid(0.)
+        V, err, _ = self._solve(grid)
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        return grid.get_active_power_balancing()
+
+    def test_within_the_loop_tolerance(self):
+        losses = self._losses_mw()
+        self.assertGreater(losses, 4. * self.TOL_MW)
+        # an imbalance the loop shares: what it leaves on the reference is within its tolerance
+        V, err, mismatch = self._solve(self._grid(losses - 4. * self.TOL_MW))
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        self.assertLessEqual(abs(mismatch), self.TOL_MW)
+        # one within that tolerance from the start: the loop leaves it there, and accepts it
+        for left in (0.5 * self.TOL_MW, -0.5 * self.TOL_MW):
+            with self.subTest(left=left):
+                V, err, mismatch = self._solve(self._grid(losses - left))
+                self.assertGreater(V.size, 0)
+                self.assertEqual(err, ErrorType.NoError)
+                self.assertGreater(abs(mismatch), 0.1 * self.TOL_MW)   # reported all the same
+                self.assertLessEqual(abs(mismatch), self.TOL_MW)
+
+    def test_without_the_loop_the_threshold_applies(self):
+        losses = self._losses_mw()
+        V, err, mismatch = self._solve(self._grid(losses - 0.5 * self.TOL_MW, with_loop=False))
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(mismatch), 0.1 * self.TOL_MW)
+
+
 class TestPseudoOff(unittest.TestCase):
     """a generator at 0 MW is pseudo-off (turnedoff_no_pv: it holds no voltage) whatever its
     part in the slack"""

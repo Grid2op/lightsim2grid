@@ -347,7 +347,8 @@ class LS2G_API LSGrid final
         /**
          * The part of the active power balancing no unit could take (MW, generator convention),
          * left on angle_ref_bus: power the grid model cannot account for. NaN before any solve.
-         * Above max_active_power_mismatch_mw in magnitude, the solve reports
+         * Above max_active_power_mismatch_mw in magnitude (or the tolerance of the
+         * DistributedSlack loop that took part in the solve, if larger), the solve reports
          * ErrorType::ActivePowerUnbalanced (it converged: its voltages are a valid solution).
          */
         [[nodiscard]] real_type get_active_power_mismatch() const {return active_power_mismatch_mw_;}

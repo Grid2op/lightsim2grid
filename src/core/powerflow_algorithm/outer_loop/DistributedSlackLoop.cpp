@@ -224,6 +224,7 @@ void DistributedSlackLoop::_bounds_from_distribution(const std::vector<char> & s
 
 void DistributedSlackLoop::_end_state(OuterEndState & out) const
 {
+    out.slack_bus_p_max_mismatch_mw = params_.slack_bus_p_max_mismatch_mw;
     for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k) {
         SlackStatus status = SlackStatus::SHARING;
         if (at_bound_[k] > 0) status = SlackStatus::AT_UPPER_BOUND;

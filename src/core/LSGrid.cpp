@@ -2775,11 +2775,12 @@ bool LSGrid::_publish_active_power_balance(bool ac)
         if(!(b < raw.size() && raw(b) > 0.)) mismatch += active_mismatch(b);
     }
     // the outer loops (NROuter_*) move the targets of the units they share the balancing on
-    // (DistributedSlack): that part is theirs too, and what they leave on the reference is
-    // within the loop's own tolerance, OpenLoadFlow's slackBusPMaxMismatch -- reported, and
-    // accepted by the loop's criterion as OpenLoadFlow does. A loop that shared on no unit
-    // leaves the mismatch to the threshold.
+    // (DistributedSlack): that part is theirs too. What the loop leaves on the reference is
+    // within its own tolerance, OpenLoadFlow's slackBusPMaxMismatch, whether it shared down to
+    // it or found the mismatch within it from the start -- reported, and accepted by the loop's
+    // criterion as OpenLoadFlow does. Without such a loop, the threshold.
     bool loops_shared = false;
+    real_type accepted = max_active_power_mismatch_mw_;
     if(ac){
         OuterEndState end_state;
         _algo.get_outer_end_state(end_state);
@@ -2799,10 +2800,12 @@ bool LSGrid::_publish_active_power_balance(bool ac)
             return false;
         };
         loops_shared = any_shared(end_state.gen_slack) || any_shared(end_state.storage_slack);
+        // NaN without a DistributedSlack loop in the solve: the comparison is false
+        if(end_state.slack_bus_p_max_mismatch_mw > accepted) accepted = end_state.slack_bus_p_max_mismatch_mw;
     }
     active_power_balancing_mw_ = balancing;
     active_power_mismatch_mw_ = mismatch;
-    return !loops_shared && std::abs(mismatch) > max_active_power_mismatch_mw_;
+    return !loops_shared && std::abs(mismatch) > accepted;
 }
 
 RealVect LSGrid::get_gen_slack_shares() const
