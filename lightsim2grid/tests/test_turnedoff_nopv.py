@@ -113,7 +113,9 @@ class TestTurnedOffNoPv(unittest.TestCase):
         ep_npv = res_npv[0][-1]
         
         # redispatchable gen are affected
-        for ts in range(self.max_iter_real):
+        # the observations after each step, as the other tests compare: the runner rebuilds an
+        # episode's first observation from a stored vector, which leaves gen_p_delta unset
+        for ts in range(1, self.max_iter_real + 1):
             gen_v_pv = ep_pv.observations[ts].gen_v
             gen_v_npv = ep_npv.observations[ts].gen_v
             gen_p_pv = self._gen_p_setpoint(ep_pv.observations[ts])
