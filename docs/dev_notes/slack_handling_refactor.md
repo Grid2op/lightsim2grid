@@ -525,21 +525,17 @@ purpose.
    slack unit's Newton weight (transient until step 4)".
    Fixed by step 4: the loaders write one weight per unit, and the old API goes; the case goes
    with it.
-3. **`LightSimBackend` and a slack unit moved off the reference's busbar** (since 2b). The
-   backend picks `NRSing_*` for a single slack unit. A grid2op action moving that unit to
-   another busbar of its substation, while the reference's bus stays connected (it keeps a
-   line), leaves the reference without a unit: `NRSing_*` puts the whole balancing there and
-   reports `ActivePowerUnbalanced`, where the reference used to follow the unit. The backend
-   does not read the error (the voltages are returned), so the episode goes on with the
-   balancing published nowhere. An action that empties the reference's bus and is then
-   undone leaves the reference where the rule put it, with the same outcome; Gauss-Seidel,
-   the other single-slack algorithm, does the same. A grid the user gave several slack units
-   solved with `NRSing_*` shares on the reference alone too, where it used to fix them all as
-   phasors.
-   Tests: `test_slack_refactor_baselines.TestCase08SlackUnitMovedToAnotherBusbar.test_nrsing_reference_without_a_unit`,
+3. ~~**`LightSimBackend` and a slack unit moved off the reference's busbar**~~ (2b only), fixed
+   in 2b: the backend picked `NRSing_*` for a single slack unit, and a grid2op action moving
+   that unit to another busbar of its substation (or emptying the reference's bus, the
+   reference staying where the rule put it once the action is undone) left the balancing on
+   a bus without a unit, published nowhere: the grid2op backend tests found it (Kirchhoff's
+   laws not met, flows away from pandapower's). `LightSimBackend` now picks `NR_*` whatever
+   the number of slack units, which gives the balancing to the units that share it, wherever
+   they are. `NRSing_*` and Gauss-Seidel keep putting it all on the reference, by design
+   (open point 3): `test_slack_refactor_baselines.TestCase08SlackUnitMovedToAnotherBusbar.test_nrsing_reference_without_a_unit`,
    `test_solver_control.TestSolverControlNRSing.test_change_bus2_slack` (and the two
-   Gauss-Seidel classes).
-   Fixed by step 4: `LightSimBackend` solves with the α form (or reads the outcome).
+   Gauss-Seidel classes) pin that.
 4. **A batch row with nothing to take α is not reported** (since 2b, and before it). A single
    solve reports `ActivePowerUnbalanced`; a batch row tripping the only unit that can join
    converges with the balancing on the reference and no row outcome, and so does the

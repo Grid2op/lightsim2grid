@@ -617,7 +617,7 @@ class LightSimBackend(Backend):
             env_name = ...
             env = grid2op.make(env_name, backend=LightSimBackend())
             print(env.backend.get_algo_types())
-            # >>> (<AlgorithmType.NRSing_KLU: 7>, <AlgorithmType.DC_KLU: 9>)  [can depend on your installation of lightsim2grid]
+            # >>> (<AlgorithmType.NR_KLU: 1>, <AlgorithmType.DC_KLU: 9>)  [can depend on your installation of lightsim2grid]
             
             env2 = grid2op.make(env_name, backend=LightSimBackend(algo_type=lightsim2grid.algorithm.AlgorithmType.NR_SparseLU))
             print(env2.backend.get_algo_types())
@@ -1127,27 +1127,17 @@ class LightSimBackend(Backend):
             self._grid.turnedoff_no_pv()
     
     def _assign_right_solver(self):
-        # storage units share the distributed slack with the generators: a battery
-        # taking part in it makes the slack distributed even beside a single slack generator
-        # `slack_weight` is kept on a unit that does not share (a held one, a "can join" one):
-        # only the units that do share count here
-        slack_weights = np.array([el.slack_weight if el.is_slack else 0. for el in self._grid.get_generators()] +
-                                 [el.slack_weight if el.is_slack else 0. for el in self._grid.get_storages()])
-        nb_slack_nonzero = (np.abs(slack_weights) > 1e-5).sum()
-        has_single_slack = nb_slack_nonzero == 1
-        if has_single_slack and not self._dist_slack_non_renew:
-            if AlgorithmType.NRSing_KLU in self.available_default_algorithms:
-                # use the faster KLU if available
-                self._grid.change_algorithm(AlgorithmType.NRSing_KLU)
-            else:
-                self._grid.change_algorithm(AlgorithmType.NRSing_SparseLU)
+        # NR_* even for a single slack unit, never NRSing_*: the latter puts the whole
+        # balancing on the angle reference, which is a bus and does not follow the unit. A
+        # topology action moving the unit off the reference's busbar (or emptying that busbar)
+        # would leave the balancing on a bus without any unit, published nowhere. NR_* gives
+        # it to the units that share it, wherever they are, the reference staying an angle
+        # gauge; with one unit, at the reference, both solve the same equations.
+        if AlgorithmType.NR_KLU in self.available_default_algorithms:
+            # use the faster KLU if available
+            self._grid.change_algorithm(AlgorithmType.NR_KLU)
         else:
-            # grid has multiple slacks      
-            if AlgorithmType.NR_KLU in self.available_default_algorithms:
-                # use the faster KLU if available
-                self._grid.change_algorithm(AlgorithmType.NR_KLU)
-            else:
-                self._grid.change_algorithm(AlgorithmType.NR_SparseLU)
+            self._grid.change_algorithm(AlgorithmType.NR_SparseLU)
     
     def _aux_set_correct_detach_flags_d_allowed(self):
         # user allowed detachment, I check the correct flags

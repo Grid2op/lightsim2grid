@@ -86,10 +86,9 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
         imbalance on. Default ``False``: only the slack participants can participate, and on a
         single-slack grid the loop has nothing to do (the slack bus takes all of the imbalance).
 
-        This is not only data for the outer loops: a unit flagged this way and not in the
-        slack joins the (Newton) distributed slack as soon as its set-point is changed to a
-        value within its active limits (``change_p_gen``, ``reactivate_gen``), so the other
-        algorithms see it too from then on.
+        This is not only data for the outer loops: a unit flagged this way shares the slack
+        the Newton itself distributes, so ``NR_*`` alone dispatches as pandapower's
+        ``distributed_slack=True``.
 
         The storage units and the static generators never participate: pandapower has no
         slack weight for them.

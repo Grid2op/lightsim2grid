@@ -324,6 +324,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] binary format 25: grids and deltas saved in an older format are refused.
 - [FIXED] FDPF and Gauss-Seidel solve the voltage magnitude of a reference bus nothing regulates, instead of
   holding it at its initial value.
+- [BREAKING] ``LightSimBackend`` uses ``NR_*`` by default, also with a single slack unit (it picked ``NRSing_*``,
+  which leaves the balancing on the angle reference when an action moves the unit off its busbar).
 
 
 [1.3.2] 2026-12-03

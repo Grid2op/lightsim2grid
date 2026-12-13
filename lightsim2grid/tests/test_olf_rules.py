@@ -210,6 +210,15 @@ class TestOlfRules(unittest.TestCase):
 
 
 @unittest.skipIf(not PP_OK, "pypowsybl is not installed")
+def _not_distributed(grid):
+    """OpenLoadFlow is run below without distributing the slack, B1-G's bus taking it all.
+    `olf_rules` flags the units its distributed slack would share on, and NR_* shares on
+    them: NRSing_* puts the whole balancing on the angle reference, B1-G's bus, as
+    OpenLoadFlow does here."""
+    grid.change_algorithm("NRSing_SparseLU")
+    assert [grid.get_angle_ref_bus()] == [el.bus_id for el in grid.get_generators() if el.name == "B1-G"]
+
+
 class TestOlfRulesAgainstOLF(unittest.TestCase):
     """The rules, end to end: OpenLoadFlow run without any outer loop, its loading rules
     explicitly on (they differ between pypowsybl builds), and lightsim2grid built with the
@@ -250,6 +259,7 @@ class TestOlfRulesAgainstOLF(unittest.TestCase):
             warnings.filterwarnings("ignore")
             grid = init_from_pypowsybl(net, gen_slack_id="B1-G", sort_index=False, buses_for_sub=False,
                                        olf_rules=olf_rules)
+        _not_distributed(grid)
         V = grid.ac_pf(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-10)
         self.assertGreater(V.shape[0], 0)
         to_iidm = lightsim_bus_to_iidm(grid, net)
@@ -282,6 +292,7 @@ class TestOlfRulesAgainstOLF(unittest.TestCase):
                 warnings.filterwarnings("ignore")
                 grid = init_from_pypowsybl(_net_with_self_loops(), gen_slack_id="B1-G", sort_index=False,
                                            buses_for_sub=False, olf_rules=olf_rules)
+            _not_distributed(grid)
             V = grid.ac_pf(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-10)
             self.assertGreater(V.shape[0], 0)
             to_iidm = lightsim_bus_to_iidm(grid, net)

@@ -600,11 +600,9 @@ class TestCase08SlackUnitMovedToAnotherBusbar(unittest.TestCase):
         self.assertEqual(self.grid.get_active_power_mismatch(), 0.)
 
     def test_nrsing_reference_without_a_unit(self):
-        """With NRSing_* the reference takes the whole balancing, and has no unit any more.
-
-        SLACK REFACTOR (step 4): LightSimBackend picks NRSing_* for a single slack unit, so a
-        grid2op action moving that unit off the reference's busbar reports
-        ActivePowerUnbalanced (a known transient bug of the note)."""
+        """With NRSing_* the reference takes the whole balancing, and has no unit any more: by
+        design (open point 3 of the note). This is why LightSimBackend picks NR_* even for a
+        single slack unit, which a grid2op action can move off the reference's busbar."""
         self.grid.change_algorithm(_algo("NRSing"))
         self.grid.change_bus_gen(_EXT_GRID_GEN, self.busbar_2)
         self.grid.change_bus1_powerline(self.lines[0], self.busbar_2)

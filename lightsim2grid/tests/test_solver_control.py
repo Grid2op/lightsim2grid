@@ -772,8 +772,9 @@ class TestSolverControl(unittest.TestCase):
         Moving everything of bus 0 to busbar 2 empties the bus of the angle reference: the rule
         moves it, and it stays there once the action is undone (SLACK REFACTOR, step 2b)."""
         if self.reference_takes_balancing:
-            # SLACK REFACTOR (step 4): the reference moved to a bus without a unit, which takes
-            # the balancing all the same: the solve converges and reports what no unit took
+            # by design for these algorithms: the reference moved to a bus without a unit,
+            # which takes the balancing all the same, so the solve converges and reports what
+            # no unit took (LightSimBackend picks NR_* for this reason)
             ref_init = self.gridmodel.get_angle_ref_bus()
             self._aux_disco_slack(self.gridmodel, 0, 0)
             assert len(getattr(self, runpf_fun)(gridmodel=self.gridmodel)), "the powerflow should converge"

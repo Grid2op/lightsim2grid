@@ -57,8 +57,8 @@ You can customize the way the backend behaves in different ways:
   maximum absolute value of the difference (its infinity norm) is lower than this. It is expressed **in MVA** (not in per unit): it is divided by
   the grid's `sn_mva` before reaching the solver. Default is `1e-8`.
 - `algo_type`: which type of powerflow algorithm (combined with which linear solver) you want to use. See
-  :ref:`solvers_doc` for more information. By default it uses what it considers the fastest one available, which
-  is likely to be :class:`lightsim2grid.algorithm.NRSing_KLU`.
+  :ref:`solvers_doc` for more information. By default it uses the Newton-Raphson with the fastest linear solver
+  available, which is likely to be :class:`lightsim2grid.algorithm.NR_KLU`, whatever the number of slack units.
 
   .. deprecated:: 1.0.0
       This kwarg used to be called `solver_type`. That name is kept for backward
