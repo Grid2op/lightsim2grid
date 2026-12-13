@@ -197,7 +197,10 @@ class TestLSGridViolations(unittest.TestCase):
         balancing converges, flagged ErrorType.ActivePowerUnbalanced, its voltages a solution.
         get_physical_violations checks such a solve; get_violations reported it as a GRID
         DIVERGENCE and checked nothing, hiding the overloads and the voltage violations. It
-        reports what the results say, as for any converged solve."""
+        reports what the results say, as for any converged solve.
+
+        Step 3a: the mismatch is reported too, as the one GRID entry (ACTIVE_POWER_UNBALANCED,
+        the same entry a batch row gives), never as a DIVERGENCE."""
         self._set_limits()
         slack = [gen.id for gen in self.grid.get_generators() if gen.is_slack]
         self.assertEqual(len(slack), 1, "this test wants a single unit that can take the balancing")
@@ -207,9 +210,13 @@ class TestLSGridViolations(unittest.TestCase):
         self.assertEqual(self.grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
         viol = self.grid.get_violations()
         keys = {_key(v) for v in viol}
-        self.assertFalse([k for k in keys if "GRID" in k[0]], "a converged solve is no divergence")
+        unbalanced = ("ViolationElementType.GRID", -1, 0, "LimitViolationType.ACTIVE_POWER_UNBALANCED")
+        self.assertEqual([k for k in keys if "GRID" in k[0]], [unbalanced],
+                         "a converged solve is no divergence: only its mismatch is a GRID entry")
+        grid_entry = [v for v in viol if _key(v) == unbalanced][0]
+        self.assertAlmostEqual(grid_entry.value, self.grid.get_active_power_mismatch(), places=6)
         self.assertGreater(sum(1 for k in keys if "CURRENT" in k[3]), 0, "this test wants current violations")
-        self.assertEqual(keys, self._hand_check())
+        self.assertEqual(keys - {unbalanced}, self._hand_check())
 
 
 if __name__ == "__main__":
