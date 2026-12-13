@@ -181,7 +181,16 @@ enum class LS2G_API LimitViolationType : int {
     // or the algorithm could not run at all: OpenLoadFlow's SOLVER_FAILED. DIVERGENCE is left
     // for a genuine non-convergence (TooManyIterations, InifiniteValue). element_type GRID,
     // ViolationCategory::SOLVER.
-    SOLVER_FAILED = 24
+    SOLVER_FAILED = 24,
+    // The solve converged, but part of the active power balancing went to buses where no unit
+    // could take it -- the angle reference when no unit able to join the slack is left: power
+    // the grid model cannot account for (ErrorType::ActivePowerUnbalanced). Reported when its
+    // magnitude is above the threshold (LSGrid::set_max_active_power_mismatch_mw, the batch's
+    // `max_active_power_mismatch_mw`). element_type GRID, `value` the mismatch (MW, generator
+    // convention: > 0 when the grid lacks production) and `limit` the threshold.
+    // ViolationCategory::PHYSICAL: the voltages are a solution, but of a grid with an injection
+    // no element makes.
+    ACTIVE_POWER_UNBALANCED = 25
 };
 
 /**
@@ -204,7 +213,8 @@ enum class LS2G_API ViolationCategory : int {
     /// reactive power they do not have, an hvdc converter transmitting more than it can, a
     /// distributed slack asking a machine for power it does not have) cannot happen. It is a
     /// statement about the model's assumptions, not about how the grid is being operated.
-    /// LOW_Q, HIGH_Q, LOW_P, HIGH_P, LOW_VOLTAGE_REMOTE_CONTROL, HIGH_VOLTAGE_REMOTE_CONTROL.
+    /// LOW_Q, HIGH_Q, LOW_P, HIGH_P, LOW_VOLTAGE_REMOTE_CONTROL, HIGH_VOLTAGE_REMOTE_CONTROL,
+    /// ACTIVE_POWER_UNBALANCED (an injection no element makes).
     PHYSICAL = 1,
     /// Not a limit at all: what the solver did. A divergence in particular says nothing
     /// about the grid -- the state may be perfectly feasible and the algorithm simply
@@ -238,6 +248,7 @@ inline ViolationCategory violation_category(LimitViolationType violation_type) n
         case LimitViolationType::LOW_P:
         case LimitViolationType::LOW_VOLTAGE_REMOTE_CONTROL:
         case LimitViolationType::HIGH_VOLTAGE_REMOTE_CONTROL:
+        case LimitViolationType::ACTIVE_POWER_UNBALANCED:
             return ViolationCategory::PHYSICAL;
         case LimitViolationType::LOW_VOLTAGE_AT_MIN_Q:
         case LimitViolationType::HIGH_VOLTAGE_AT_MAX_Q:
@@ -309,7 +320,8 @@ struct LS2G_API LimitViolation {
     // LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL (the voltage of the remote
     // controller's own bus), MW for HVDC_AC_EMULATION_RELEASE (the flow the frozen line's
     // droop asks for in the direction `side` names), kV for a BUS UNREALISTIC_STATE (the
-    // bus' voltage) ; unused (NaN) for the GRID entries (NOT_SIMULATED / DIVERGENCE /
+    // bus' voltage), MW for ACTIVE_POWER_UNBALANCED (the active power mismatch, generator
+    // convention) ; unused (NaN) for the other GRID entries (NOT_SIMULATED / DIVERGENCE /
     // BATCH_UNSUPPORTED / UNREALISTIC_STATE / OUTER_LOOP_FAILED / SOLVER_FAILED)
     real_type value;
     // limit that was violated. For LOW_Q / HIGH_Q the SUMMED capability of the machines
@@ -322,7 +334,8 @@ struct LS2G_API LimitViolation {
     // regulated bus; for LOW_VOLTAGE_REMOTE_CONTROL / HIGH_VOLTAGE_REMOTE_CONTROL the realistic
     // voltage bound, in kV of the controller's own bus; for HVDC_AC_EMULATION_RELEASE the pmax
     // of the direction the line is frozen in; for a BUS UNREALISTIC_STATE the realistic bound
-    // it crossed, in kV of that bus. Unused (NaN) for the GRID entries
+    // it crossed, in kV of that bus; for ACTIVE_POWER_UNBALANCED the threshold the mismatch is
+    // above (MW). Unused (NaN) for the other GRID entries
     real_type limit;
     // element name: LINE / TRAFO / HVDC / GENERATOR / STORAGE / SVC (from
     // LSGrid::set_line_names / set_trafo_names / set_dcline_names / set_gen_names /
@@ -336,6 +349,13 @@ struct LS2G_API LimitViolation {
     /// see ViolationCategory: what kind of statement this violation is
     ViolationCategory category() const noexcept { return violation_category(violation_type); }
 };
+
+/// the GRID entry of a converged solve whose active power mismatch (MW) is above `limit_mw`
+inline LimitViolation active_power_unbalanced_violation(real_type mismatch_mw, real_type limit_mw)
+{
+    return LimitViolation{ViolationElementType::GRID, -1, 0, LimitViolationType::ACTIVE_POWER_UNBALANCED,
+                          mismatch_mw, limit_mw};
+}
 
 /**
  * How much worse than in the base case ("n") a violation already there must be for a row to

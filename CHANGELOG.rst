@@ -330,6 +330,14 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
 - [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
   the active power balance and the published results, instead of once for each.
+- [ADDED] batch algorithms: ``get_active_power_balancing`` / ``get_active_power_mismatch`` per row and
+  ``max_active_power_mismatch_mw``. A row above it reports ``ActivePowerUnbalanced`` (slack refactor, step 3).
+- [ADDED] ``LimitViolationType.ACTIVE_POWER_UNBALANCED`` (PHYSICAL): the mismatch of a solve or a row that
+  reports ``ActivePowerUnbalanced``.
+- [BREAKING] batch algorithms: the angle reference is any bus the fewest rows strand, the grid's own first
+  (was: a slack bus, the largest weight first). Rows now match ``ac_pf`` unless one strands it.
+- [FIXED] a batch row cutting off every unit that can join is solved, reporting ``ActivePowerUnbalanced`` as a
+  one-off solve does, instead of being ``NOT_SIMULATED``.
 
 
 [1.3.2] 2026-12-03

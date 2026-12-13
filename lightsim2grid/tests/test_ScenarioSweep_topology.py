@@ -101,7 +101,10 @@ class _TopoSweepBase(unittest.TestCase):
         sweep.modify_load_p(self.load_p[:nb_rows])
         sweep.modify_load_q(self.load_q[:nb_rows])
         for name, val in kwargs.items():
-            getattr(sweep, name)(val)
+            if callable(getattr(sweep, name)):
+                getattr(sweep, name)(val)
+            else:
+                setattr(sweep, name, val)  # a property (handle_disconnected_grid)
         sweep.set_topo_actions(self._topo(actions))
         sweep.nb_thread = nb_thread
         sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
@@ -946,13 +949,13 @@ class TestScenarioSweepTopologyRowResults(_TopoSweepBase):
 
 
 class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
-    """issue #326: with a distributed slack, topological actions let the sweep pick its own
-    angle reference (as handle_disconnected_grid does), which need not be the grid's angle
-    reference that a one-off ac_pf takes. The rows then agree with ac_pf up to a rotation,
-    which is fine; LSGrid.set_reference_slack_bus aligns the two. Pins what the docs say
-    (scenario_sweep.rst, "The angle reference"). The second participant (generator 1) has the
-    larger weight, so that the sweep picks its bus while the grid's reference stays where it
-    was (SLACK REFACTOR, step 2b): the two choices differ."""
+    """issue #326: with topological actions, the sweep picks the bus its angles are measured
+    from among every bus, the one the fewest rows strand, the grid's own angle reference
+    first (SLACK REFACTOR, step 3). A one-off ac_pf takes the grid's angle reference: the two
+    agree unless a row strands it, and then the rows agree with ac_pf up to a rotation, which
+    is fine; LSGrid.set_reference_slack_bus aligns the two. Pins what the docs say
+    (scenario_sweep.rst, "The angle reference"). Generator 1 shares the slack too, so that the
+    slack is distributed."""
     def setUp(self):
         super().setUp()
         self.grid = copy.deepcopy(self.grid)
@@ -963,11 +966,44 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
         open_line.add_element(ElementType.line_or, 3, -1)
         open_line.add_element(ElementType.line_ex, 3, -1)
         self.actions = [TopoAction(), open_line]
+        # the lines of the grid's reference bus, all open: the row strands it (and the
+        # generator on it)
+        isolate = TopoAction()
+        nb_lines = 0
+        for line_id, line in enumerate(self.grid.get_lines()):
+            if self.grid_ref in (line.bus1_id, line.bus2_id):
+                isolate.add_element(ElementType.line_or, line_id, -1)
+                isolate.add_element(ElementType.line_ex, line_id, -1)
+                nb_lines += 1
+        self.assertGreater(nb_lines, 0)
+        self.isolate = isolate
 
-    def test_rows_agree_up_to_a_rotation(self):
+    def test_rows_match_ac_pf(self):
+        """no row strands the grid's reference: the sweep keeps it"""
         sweep = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
         self.assertEqual(sweep.get_status(), 1)
+        self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_row_stranding_it_without_handle_disconnected_grid(self):
+        """that row is NOT_SIMULATED whatever the reference: it does not move it"""
+        sweep = self._sweep(self.actions + [self.isolate], change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
+        self.assertFalse(sweep.converged_mask()[2])
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_rows_agree_up_to_a_rotation(self):
+        """a row strands the grid's reference: the sweep measures its angles from another bus"""
+        actions = self.actions + [self.isolate]
+        sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU, handle_disconnected_grid=True)
+        self.assertEqual(sweep.get_status(), 1)
         ref_bus = sweep.get_ref_slack_bus()
+        # not vacuous: the sweep and ac_pf do measure their angles from different buses here
+        self.assertNotEqual(ref_bus, self.grid_ref)
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
                 ref_V, ref_flows, ref_grid = self._reference(row, action)
@@ -979,19 +1015,20 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
                 np.testing.assert_allclose(np.angle(got[buses]) - np.angle(got[ref_bus]),
                                            np.angle(ref_V[buses]) - np.angle(ref_V[ref_bus]), rtol=0., atol=1e-8)
                 np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-6, atol=1e-8)
-        # not vacuous: the sweep and ac_pf do measure their angles from different buses here
-        self.assertNotEqual(ref_bus, self.grid_ref)
         ref_V, _, _ = self._reference(0, self.actions[0])
         self.assertGreater(abs(np.angle(ref_V[ref_bus]) - np.angle(self.Vinit[ref_bus])), 1e-6)
+        # the row stranding the grid's reference is solved, on the main component
+        self.assertTrue(sweep.converged_mask()[2])
 
     def test_forced_reference_aligns_the_angles(self):
+        """forced on the grid, the reference is kept: the row stranding it is NOT_SIMULATED"""
         grid = copy.deepcopy(self.grid)
-        unforced = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
         grid.set_reference_slack_bus(self.grid_ref)
-        sweep = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
-        self.assertEqual(sweep.get_status(), 1)
+        actions = self.actions + [self.isolate]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU,
+                            handle_disconnected_grid=True)
         self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
-        self.assertNotEqual(unforced.get_ref_slack_bus(), self.grid_ref)
+        self.assertFalse(sweep.converged_mask()[2])
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
                 self._assert_row_matches(sweep, row, action, grid=grid)

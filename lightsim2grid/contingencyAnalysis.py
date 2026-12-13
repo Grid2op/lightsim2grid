@@ -819,6 +819,33 @@ class ContingencyAnalysis(object):
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
 
+    def get_active_power_balancing(self):
+        """Per row of the last computation, the active power balancing (MW, generator convention):
+        what the units that can join the slack absorbed, losses and set-point imbalance alike --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_balancing` for each row. NaN for a
+        row with no converged solution."""
+        return self.computer.get_active_power_balancing()
+
+    def get_active_power_mismatch(self):
+        """Per row of the last computation, the part of the active power balancing no unit could
+        take, left on the angle reference (MW, generator convention) --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch` for each row. Above
+        :attr:`max_active_power_mismatch_mw` the row converged but is
+        ``ErrorType.ActivePowerUnbalanced`` (see :func:`get_row_errors`). NaN for a row with no
+        converged solution."""
+        return self.computer.get_active_power_mismatch()
+
+    @property
+    def max_active_power_mismatch_mw(self):
+        """What the active power mismatch of a row may reach before the row is
+        ``ErrorType.ActivePowerUnbalanced`` (MW, finite and >= 0): the grid's own
+        (``LSGrid.set_max_active_power_mismatch_mw``) when this object was built."""
+        return self.computer.max_active_power_mismatch_mw
+
+    @max_active_power_mismatch_mw.setter
+    def max_active_power_mismatch_mw(self, value):
+        self.computer.max_active_power_mismatch_mw = float(value)
+
     @property
     def nb_thread(self):
         """Number of OS threads used to solve the contingencies (default: 1).

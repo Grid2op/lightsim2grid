@@ -44,7 +44,8 @@ one :class:`~lightsim2grid.contingencyAnalysis.ViolationCategory`, which is the 
        Reported by ``compute_limit_violations``, not here.
    * - ``PHYSICAL``
      - A limit of the equipment itself, which nothing can leave: the solution is **not** realizable
-       (``LOW_Q``, ``HIGH_Q``, ``LOW_P``, ``HIGH_P``, ``LOW_VOLTAGE_REMOTE_CONTROL``, ``HIGH_VOLTAGE_REMOTE_CONTROL``).
+       (``LOW_Q``, ``HIGH_Q``, ``LOW_P``, ``HIGH_P``, ``LOW_VOLTAGE_REMOTE_CONTROL``, ``HIGH_VOLTAGE_REMOTE_CONTROL``,
+       ``ACTIVE_POWER_UNBALANCED``).
    * - ``CONTROL``
      - Not a limit: a control or an automaton whose action the solution did not apply. The equipment could do it
        and an outer loop would, so the state is reachable, but it is not the one the controls would settle in.
@@ -107,6 +108,13 @@ In DC, only the checks that need no reactive power nor voltage magnitude are mad
      - A unit of the distributed slack whose share of the imbalance lands it past its ``[min_p, max_p]``
        (``set_gen_p_limits`` / ``set_storage_p_limits``; a grid without them reports nothing). ``DistributedSlack``.
        Generator convention (positive: injected). AC and DC.
+   * - ``ACTIVE_POWER_UNBALANCED``
+     - PHYSICAL
+     - GRID
+     - Part of the active power balancing went to buses where no unit could take it (the angle reference when no unit
+       able to join the slack is left), above ``max_active_power_mismatch_mw``: the solve reports
+       ``ErrorType.ActivePowerUnbalanced``. ``value`` is the mismatch in MW (positive: the grid lacks production),
+       ``limit`` the threshold. Also in ``get_violations``. AC and DC.
    * - ``SLACK_MISMATCH``
      - CONTROL
      - GRID

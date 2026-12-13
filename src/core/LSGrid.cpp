@@ -2723,6 +2723,12 @@ int LSGrid::unique_sharing_bus(const std::vector<bool> & sharing)
 
 std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, const AlgorithmSelector & algo, bool ac)
 {
+    return slack_sharing_buses(layout, algo, ac, layout.slack_weights);
+}
+
+std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, const AlgorithmSelector & algo, bool ac,
+                                              const RealVect & weights)
+{
     const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
     std::vector<bool> sharing(static_cast<std::size_t>(nb_bus_solver), false);
     const SolverBusIdVect & slack = layout.slack_bus_id_solver;
@@ -2742,7 +2748,6 @@ std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, co
         // by weight, on every bus carrying one: the weights compute_results split the
         // imbalance with -- the reference alone when no unit shares (e_ref, see
         // _normalised_slack_weights)
-        const RealVect & weights = layout.slack_weights;
         for(int b = 0; b < nb_bus_solver && b < weights.size(); ++b){
             if(weights(b) > 0.) sharing[static_cast<std::size_t>(b)] = true;
         }
@@ -2778,27 +2783,9 @@ bool LSGrid::_publish_active_power_balance(bool ac, const SolveReadout & readout
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
-    const RealVect & active_mismatch = readout.active_mismatch;
-    // what the sharing buses absorbed (generator convention, MW): split onto the units that
-    // share there (compute_results), kept by a sharing bus none shares on -- the reference of a
-    // single slack without a unit, the e_ref fallback of an algorithm that distributes
-    const std::vector<bool> & sharing = readout.sharing;
-    const RealVect & raw = layout.slack_raw_weights;
-    real_type balancing = 0.;
-    real_type mismatch = 0.;
-    const Eigen::Index nb_bus = std::min<Eigen::Index>(active_mismatch.size(), static_cast<Eigen::Index>(sharing.size()));
-    for(Eigen::Index b = 0; b < nb_bus; ++b){
-        if(!sharing[static_cast<std::size_t>(b)]) continue;
-        balancing += active_mismatch(b);
-        if(!(b < raw.size() && raw(b) > 0.)) mismatch += active_mismatch(b);
-    }
     // the outer loops (NROuter_*) move the targets of the units they share the balancing on
-    // (DistributedSlack): that part is theirs too. What the loop leaves on the reference is
-    // within its own tolerance, OpenLoadFlow's slackBusPMaxMismatch, whether it shared down to
-    // it or found the mismatch within it from the start -- reported, and accepted by the loop's
-    // criterion as OpenLoadFlow does. Without such a loop, the threshold.
-    bool loops_shared = false;
-    real_type accepted = max_active_power_mismatch_mw_;
+    // (DistributedSlack): that part is theirs too
+    real_type moved_mw = 0.;
     if(ac){
         const OuterEndState & end_state = readout.end_state;
         const auto moved = [](const std::vector<real_type> & target, const RealVect & own, real_type sign){
@@ -2808,21 +2795,55 @@ bool LSGrid::_publish_active_power_balance(bool ac, const SolveReadout & readout
             }
             return res;
         };
-        balancing += moved(end_state.gen_target_p, generators_.get_target_p(), 1.);
-        balancing += moved(end_state.storage_target_p, storages_.get_target_p(), -1.);
+        moved_mw += moved(end_state.gen_target_p, generators_.get_target_p(), 1.);
+        moved_mw += moved(end_state.storage_target_p, storages_.get_target_p(), -1.);
+    }
+    // what the sharing buses absorbed: split onto the units that share there (compute_results),
+    // kept by a sharing bus none shares on -- the reference of a single slack without a unit,
+    // the e_ref fallback of an algorithm that distributes
+    const ActivePowerBalance balance = active_power_balance(readout.active_mismatch, readout.sharing,
+                                                            layout.slack_raw_weights,
+                                                            ac ? &readout.end_state : nullptr,
+                                                            moved_mw, max_active_power_mismatch_mw_);
+    active_power_balancing_mw_ = balance.balancing;
+    active_power_mismatch_mw_ = balance.mismatch;
+    return balance.unbalanced;
+}
+
+LSGrid::ActivePowerBalance LSGrid::active_power_balance(const RealVect & active_mismatch,
+                                                        const std::vector<bool> & sharing,
+                                                        const RealVect & unit_weight,
+                                                        const OuterEndState * end_state,
+                                                        real_type moved_by_loops_mw,
+                                                        real_type max_mismatch_mw)
+{
+    ActivePowerBalance res;
+    const Eigen::Index nb_bus = std::min<Eigen::Index>(active_mismatch.size(), static_cast<Eigen::Index>(sharing.size()));
+    for(Eigen::Index b = 0; b < nb_bus; ++b){
+        if(!sharing[static_cast<std::size_t>(b)]) continue;
+        res.balancing += active_mismatch(b);
+        if(!(b < unit_weight.size() && unit_weight(b) > 0.)) res.mismatch += active_mismatch(b);
+    }
+    res.balancing += moved_by_loops_mw;
+    // What a DistributedSlack loop leaves on the reference is within its own tolerance,
+    // OpenLoadFlow's slackBusPMaxMismatch, whether it shared down to it or found the mismatch
+    // within it from the start -- reported, and accepted by the loop's criterion as
+    // OpenLoadFlow does. Without such a loop, the threshold.
+    bool loops_shared = false;
+    real_type accepted = max_mismatch_mw;
+    if(end_state != nullptr){
         const auto any_shared = [](const std::vector<int> & statuses){
             for(int status : statuses){
                 if(status == static_cast<int>(SlackStatus::SHARING)) return true;
             }
             return false;
         };
-        loops_shared = any_shared(end_state.gen_slack) || any_shared(end_state.storage_slack);
+        loops_shared = any_shared(end_state->gen_slack) || any_shared(end_state->storage_slack);
         // NaN without a DistributedSlack loop in the solve: the comparison is false
-        if(end_state.slack_bus_p_max_mismatch_mw > accepted) accepted = end_state.slack_bus_p_max_mismatch_mw;
+        if(end_state->slack_bus_p_max_mismatch_mw > accepted) accepted = end_state->slack_bus_p_max_mismatch_mw;
     }
-    active_power_balancing_mw_ = balancing;
-    active_power_mismatch_mw_ = mismatch;
-    return !loops_shared && std::abs(mismatch) > accepted;
+    res.unbalanced = !loops_shared && std::abs(res.mismatch) > accepted;
+    return res;
 }
 
 RealVect LSGrid::get_gen_slack_shares() const
@@ -3989,6 +4010,30 @@ int LSGrid::choose_angle_ref_bus(){
     return bus;
 }
 
+int LSGrid::angle_ref_rule_among(const std::vector<bool> & candidates) const{
+    if(candidates.size() != static_cast<std::size_t>(substations_.nb_bus())){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::angle_ref_rule_among: expected one entry per bus (" << substations_.nb_bus()
+             << "), got " << candidates.size() << ".";
+        throw std::runtime_error(exc_.str());
+    }
+    return _angle_ref_rule(&candidates);
+}
+
+void LSGrid::adopt_angle_ref_bus(int bus_id){
+    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::adopt_angle_ref_bus: " << bus_id << " is not a bus of this grid "
+             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
+        throw std::runtime_error(exc_.str());
+    }
+    angle_ref_by_user_ = false;
+    if(bus_id == angle_ref_bus_) return;
+    angle_ref_bus_ = bus_id;
+    // which theta column goes: a pattern of both families
+    algo_controler_.tell_slack_participate_changed();
+}
+
 bool LSGrid::_unit_can_join_on(int bus, int except_gen, int except_storage) const{
     const auto on_bus = [bus](const auto & container, int el_id){
         return container.get_status(el_id) && container.get_bus(el_id).cast_int() == bus &&
@@ -4384,6 +4429,12 @@ slack_redistribution::Report LSGrid::redistribute_active_power(real_type mismatc
     return report;
 }
 
+void LSGrid::_append_active_power_unbalanced(const AlgorithmSelector & algo, std::vector<LimitViolation> & out) const{
+    // the balance a batch row reports the same way (BaseBatchSweep::_record_row_balance)
+    if(algo.get_error() != ErrorType::ActivePowerUnbalanced) return;
+    out.push_back(active_power_unbalanced_violation(active_power_mismatch_mw_, max_active_power_mismatch_mw_));
+}
+
 std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type tol_mva, real_type tol_vm_pu) const{
     const char * fun_name = "LSGrid::get_physical_violations";
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
@@ -4411,6 +4462,7 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         throw std::runtime_error(exc_.str());
     }
     std::vector<LimitViolation> out;
+    _append_active_power_unbalanced(algo, out);
     // nothing is masked and nothing is disconnected "for this row": the grid IS the row
     const std::vector<int> * no_mask = nullptr;
     // the outer loops' own triggers (detection mode, see outer_detect): what the grid's loops
@@ -4577,6 +4629,7 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
             algo.get_error(), &stats.unrealistic_voltages, substations_.get_bus_vn_kv(), substations_, out);
         return out;
     }
+    _append_active_power_unbalanced(algo, out);
     // the grid IS the row: nothing masked, nothing disconnected "by the contingency"
     const std::vector<int> no_skip;
     const Eigen::Ref<const CplxVect> V = algo.get_V();
