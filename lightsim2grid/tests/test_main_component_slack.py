@@ -681,5 +681,44 @@ class TestSlackRejoinBackend(unittest.TestCase):
             env.close()
 
 
+class TestStrandedSlackBackend(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): consider_only_main_component no longer gives the main
+    component a unit to take the active power balancing. When a step cuts off the only unit that
+    can take it, the solve converges flagged ErrorType.ActivePowerUnbalanced, and the backend
+    returned its flows as a success: grid2op went on with a grid whose production no longer
+    met the load and the losses. The step must fail instead, as a powerflow that did not
+    balance the active power."""
+    def test_stranded_slack_unit_fails_the_step(self):
+        import grid2op
+        from lightsim2grid import LightSimBackend
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            env = grid2op.make("l2rpn_case14_sandbox", test=True, allow_detachment=True,
+                               backend=LightSimBackend(automatically_disconnect=True))
+        try:
+            param = env.parameters
+            param.MAX_LINE_STATUS_CHANGED = 99
+            param.NO_OVERFLOW_DISCONNECTION = True
+            env.change_parameters(param)
+            env.reset(seed=0, options={"time serie id": 0})
+            grid = env.backend._grid
+            slack = [gen.id for gen in grid.get_generators() if gen.can_join_slack]
+            self.assertEqual(len(slack), 1, "this test wants a single unit that can take the balancing")
+            sub = int(env.gen_to_subid[slack[0]])
+            lines = np.nonzero((env.line_or_to_subid == sub) | (env.line_ex_to_subid == sub))[0]
+
+            # a step that keeps a unit able to take the balancing goes through
+            _, _, done, info = env.step(env.action_space({}))
+            self.assertFalse(done, info["exception"])
+
+            # cutting off the substation of the only one strands it
+            _, _, done, info = env.step(env.action_space({"set_line_status": [(int(l), -1) for l in lines]}))
+            self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+            self.assertTrue(done, "a powerflow that does not balance the active power is no success")
+            self.assertTrue(any("ActivePowerUnbalanced" in str(exc) for exc in info["exception"]), info["exception"])
+        finally:
+            env.close()
+
+
 if __name__ == "__main__":
     unittest.main()

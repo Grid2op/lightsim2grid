@@ -326,6 +326,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   holding it at its initial value.
 - [BREAKING] ``LightSimBackend`` uses ``NR_*`` by default, also with a single slack unit (it picked ``NRSing_*``,
   which leaves the balancing on the angle reference when an action moves the unit off its busbar).
+- [BREAKING] ``LightSimBackend``: a step that cuts off every unit able to take the active power balancing fails
+  (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
 
 
 [1.3.2] 2026-12-03
