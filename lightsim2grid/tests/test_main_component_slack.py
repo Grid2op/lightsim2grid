@@ -634,6 +634,47 @@ class TestSlackRejoin(unittest.TestCase):
 
 
 
+class TestBranchlessGrid(unittest.TestCase):
+    """PR #351 review: the main component was the largest by its number of buses, an empty bus
+    counting as a component of one, and a tie went to the component reached first. On a grid
+    with no branch every component has one bus, so the main one was the empty busbar 1 of the
+    substation when everything sat on busbar 2: ``choose_angle_ref_bus`` found "no bus
+    connected", and ``consider_only_main_component`` (the reference on that empty busbar)
+    disconnected every element before raising. A component is now as large as its connected
+    buses: an empty bus counts for none."""
+
+    @staticmethod
+    def _grid():
+        """one substation with two busbars: busbar 1 empty, a slack generator and a load on
+        busbar 2"""
+        net = pp.create_empty_network()
+        pp.create_bus(net, vn_kv=20.)
+        bus = pp.create_bus(net, vn_kv=20.)
+        pp.create_ext_grid(net, bus, vm_pu=1.0)
+        pp.create_load(net, bus, p_mw=1., q_mvar=0.2)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net, n_sub=1, n_busbar_per_sub=2)
+        assert [el.bus_id for el in grid.get_generators()] == [1]
+        assert [el.bus_id for el in grid.get_loads()] == [1]
+        return grid
+
+    def test_choose_angle_ref_bus(self):
+        grid = self._grid()
+        self.assertEqual(grid.choose_angle_ref_bus(), 1)
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+
+    def test_consider_only_main_component(self):
+        grid = self._grid()
+        grid.set_angle_ref_bus(0)   # the empty busbar: the rule chooses again
+        grid.consider_only_main_component()
+        self.assertTrue(grid.get_generators()[0].connected)
+        self.assertTrue(grid.get_loads()[0].connected)
+        self.assertEqual(grid.get_angle_ref_bus(), 1)
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 10, 1e-8)
+        self.assertGreater(V.size, 0)
+
+
 class TestSlackRejoinBackend(unittest.TestCase):
     """The same, through the grid2op backend, which calls consider_only_main_component on
     its own grid after every topology change: the generator of the leaf substation

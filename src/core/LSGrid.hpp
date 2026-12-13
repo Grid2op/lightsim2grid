@@ -3470,7 +3470,9 @@ class LS2G_API LSGrid final
         // the connected components of the grid's buses: `comp`, one id per grid bus (a bus
         // nothing is connected to is a component of its own), numbered in the order they are
         // reached from `first` (when >= 0) then from the buses in id order. Returns the main
-        // one: the largest, as OpenLoadFlow's (on a tie, the one numbered first).
+        // one: the largest by its connected buses (an empty bus counts for none), as
+        // OpenLoadFlow's (on a tie, the one numbered first). Needs the bus counts
+        // (_ensure_bus_counts).
         int _bus_components(std::vector<int> & comp, int first) const;
         // the raw (un-normalised) slack weight per solver bus, every participant of the four
         // families summed; `gen_off` / `storage_off` / `load_off` / `sgen_off` (nullable) take

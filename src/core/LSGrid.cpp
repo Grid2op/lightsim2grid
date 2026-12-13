@@ -3884,7 +3884,9 @@ int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
         while(!neighborhood.empty()){
             const int bus = neighborhood.front();
             neighborhood.pop();
-            ++size;
+            // as large as its connected buses: an empty bus counts for none (OpenLoadFlow's
+            // network has no such bus), so that it never wins a tie on a grid without a branch
+            if(substations_.is_bus_connected(GridModelBusId(bus))) ++size;
             for(Eigen::SparseMatrix<real_type>::InnerIterator it(graph, bus); it; ++it){
                 const int other = static_cast<int>(it.row());
                 if(comp[static_cast<std::size_t>(other)] != -1) continue;
@@ -3908,7 +3910,7 @@ int LSGrid::_angle_ref_rule(const std::vector<bool> * bus_in_main) const{
     std::vector<bool> in_main_own;
     if(bus_in_main == nullptr){
         // the largest component of the connected buses (a bus nothing holds is a component of
-        // its own, of one bus: never the largest of a grid with a branch)
+        // its own, which counts for none)
         std::vector<int> comp;
         const int main_comp = _bus_components(comp, -1);
         in_main_own.assign(static_cast<std::size_t>(nb_busbars), false);
