@@ -547,6 +547,38 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
         self.assertEqual(list(grid.get_slack_ids()), [bus, _EXT_GRID_BUS])
         self._check_saved(grid, bus, True)
 
+    @staticmethod
+    def _older_state(grid, forced):
+        """the state of `grid` as 1.3.2 wrote it: 6 grid settings, the 5th the forced reference
+        slack bus (-1 for none), and the set-point tolerance alone as a real setting"""
+        state = list(grid.__getstate__())
+        inner = list(state[3])
+        settings = list(inner[29])
+        settings[4] = forced
+        inner[29] = settings[:6]
+        inner[38] = list(inner[38])[:1]
+        state[3] = tuple(inner)
+        other = LSGrid.__new__(LSGrid)  # what pickle does: __setstate__ on a bare instance
+        other.__setstate__(tuple(state))
+        return other
+
+    def test_older_state(self):
+        """a forced reference becomes the user's choice; without one, the reference is the bus of
+        the first slack unit, as such a grid solved with"""
+        grid = _case14()
+        grid.add_gen_slackbus(2, 1.)
+        bus = grid.get_generators()[2].bus_id
+        grid.set_angle_ref_bus(bus)
+        forced = self._older_state(grid, bus)
+        self.assertEqual(forced.get_angle_ref_bus(), bus)
+        self.assertTrue(forced.get_angle_ref_bus_by_user())
+        self.assertEqual(forced.get_max_active_power_mismatch_mw(), 0.)
+        first_unit = min(gen.id for gen in grid.get_generators() if gen.is_slack)
+        none = self._older_state(grid, -1)
+        self.assertEqual(none.get_angle_ref_bus(), grid.get_generators()[first_unit].bus_id)
+        self.assertFalse(none.get_angle_ref_bus_by_user())
+        self.assertGreater(_ac(none).shape[0], 0)
+
     def test_user_choice_forgotten(self):
         """-1 forgets the user's choice, the bus stays the reference (as the rule's)."""
         grid = _case14()

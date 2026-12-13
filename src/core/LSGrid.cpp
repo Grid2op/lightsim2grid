@@ -509,9 +509,14 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 8) {
+        // 5 entries: written before set_uniform_voltage_start existed (1.3.0), which is then
+        // off; 6: before the angle reference was a bus of its own (1.3.2), entry 4 the reference
+        // slack bus forced, -1 for none; 8 since
+        const std::size_t nb_settings = settings.size();
+        if (nb_settings != 5 && nb_settings != 6 && nb_settings != 8) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 4 flags, the angle reference bus and 3 flags).");
+                                     "(expected 4 flags, the angle reference bus and 3 flags, or a "
+                                     "state written before them).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -522,12 +527,15 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         if (settings[4] == -1) {
             angle_ref_bus_ = -1;
             angle_ref_by_user_ = false;
+            // an older state forced none: its grid solved with the bus of its first slack unit
+            if (nb_settings < 8) _angle_ref_if_none(_first_tagged_slack_bus());
         } else {
             set_angle_ref_bus(settings[4]);
-            angle_ref_by_user_ = settings[6] != 0;
+            // an older state's forced reference slack bus is the user's choice
+            angle_ref_by_user_ = nb_settings < 8 || settings[6] != 0;
         }
-        set_uniform_voltage_start(settings[5] != 0);
-        set_fixed_phasor_slack(settings[7] != 0);
+        set_uniform_voltage_start(nb_settings > 5 && settings[5] != 0);
+        set_fixed_phasor_slack(nb_settings > 7 && settings[7] != 0);
 
         const auto to_eigen = [](const std::vector<double> & vect) {
             RealVect res_(static_cast<Eigen::Index>(vect.size()));
@@ -554,13 +562,15 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the grid-level real settings, once the containers they are pushed to are restored
     {
         const std::vector<double> & settings = std::get<GRID_REAL_SETTINGS_ID>(my_state);
-        if (settings.size() != 2) {
+        // empty: a state written before they existed; one: before the maximum mismatch (1.3.2)
+        if (settings.size() > 2) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid real settings are inconsistent "
                                      "(expected the set-point change tolerance and the maximum active "
-                                     "power mismatch).");
+                                     "power mismatch, or a state written before them).");
         }
-        set_setpoint_change_tol(static_cast<real_type>(settings[0]));
-        set_max_active_power_mismatch_mw(static_cast<real_type>(settings[1]));
+        set_setpoint_change_tol(settings.empty() ? BaseConstants::_tol_equal_float
+                                                 : static_cast<real_type>(settings[0]));
+        set_max_active_power_mismatch_mw(settings.size() > 1 ? static_cast<real_type>(settings[1]) : 0.);
     }
 
     // Now that every container has been restored, validate the whole grid: a
@@ -3977,6 +3987,20 @@ void LSGrid::_release_angle_ref_of(int bus, int except_gen, int except_storage){
     if(_unit_can_join_on(bus, except_gen, except_storage)) return;
     angle_ref_bus_ = -1;
     algo_controler_.tell_slack_participate_changed();
+}
+
+int LSGrid::_first_tagged_slack_bus() const{
+    // the reference before the angle reference had a bus of its own: the bus of the first
+    // connected unit marked by the old API, generators first
+    for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
+        if(generators_.get_status(gen_id) && generators_.get_slack_participation().has_tag(gen_id))
+            return generators_.get_bus(gen_id).cast_int();
+    }
+    for(int storage_id = 0; storage_id < storages_.nb(); ++storage_id){
+        if(storages_.get_status(storage_id) && storages_.get_slack_participation().has_tag(storage_id))
+            return storages_.get_bus(storage_id).cast_int();
+    }
+    return -1;
 }
 
 void LSGrid::_angle_ref_if_none(int bus){

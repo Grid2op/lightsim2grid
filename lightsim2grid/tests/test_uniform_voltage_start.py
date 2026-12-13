@@ -95,11 +95,12 @@ class TestUniformVoltageStart(unittest.TestCase):
         grid, _ = _grid(LINES, uniform=True)
         state = list(grid.__getstate__())
         inner = list(state[3])
-        self.assertEqual(len(inner[29]), 6)
+        self.assertEqual(len(inner[29]), 8)
         inner[29] = inner[29][:5]
         state[3] = tuple(inner)
-        other = LSGrid()
+        other = LSGrid.__new__(LSGrid)  # what pickle does: __setstate__ on a bare instance
         other.__setstate__(tuple(state))
+        self.assertGreater(len(other.get_lines()), 0)
         self.assertFalse(other.get_uniform_voltage_start())
 
     def test_low_impedance_branch_next_to_a_pv_bus(self):

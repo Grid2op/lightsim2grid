@@ -194,8 +194,8 @@ class TestVoltageControlStatus(unittest.TestCase):
 class TestSlackStatus(unittest.TestCase):
     def test_sharing_is_what_moved_the_units(self):
         # the solve shares the imbalance on the units it reads SHARING, and on no other: by
-        # weight on both slack units (NR, fast decoupled), each slack bus keeping its own residual
-        # (NRSing), or on the reference bus alone (Gauss-Seidel)
+        # weight on both slack units (NR, fast decoupled), or on the reference bus alone (NRSing,
+        # Gauss-Seidel)
         for algo in DISTRIBUTING + SINGLE_SLACK:
             with self.subTest(algo=algo):
                 grid = _case14()
@@ -204,7 +204,9 @@ class TestSlackStatus(unittest.TestCase):
                 np.testing.assert_array_equal(status == SHARING, _moved(grid))
 
     def test_per_family(self):
-        expected = {"NR_SparseLU": [0, 4], "NRSing_SparseLU": [0, 4], "FDPF_XB_SparseLU": [0, 4],
+        # NRSing_* shares on the angle reference alone, the external grid's bus (generator 4)
+        # (SLACK REFACTOR, step 2b)
+        expected = {"NR_SparseLU": [0, 4], "NRSing_SparseLU": [4], "FDPF_XB_SparseLU": [0, 4],
                     "NROuterDist_SparseLU": [0, 4]}
         for algo, sharing in expected.items():
             with self.subTest(algo=algo):
@@ -282,13 +284,14 @@ class TestReactiveLimits(unittest.TestCase):
 
     def test_curve_at_the_moved_target(self):
         # the DistributedSlack loop moves the target P of the slack units: the limits follow the
-        # curve at the target it moved the unit to. Generator 4 (the external grid's) is not on the
-        # reference bus, so its res_p_mw is that target, without a share of a bus residual on top.
+        # curve at the target it moved the unit to. Generator 0 is not on the reference bus (the
+        # external grid's, generator 4's), so its res_p_mw is that target, without a share of a
+        # bus residual on top.
         grid = _case14()
-        grid.set_gen_capability_curves(np.array([4, 4], dtype=np.int32), np.array([0., 400.]),
+        grid.set_gen_capability_curves(np.array([0, 0], dtype=np.int32), np.array([0., 400.]),
                                        np.array([-10., -30.]), np.array([10., 30.]))
         _ac(grid, "NROuter_SparseLU")
-        gen = grid.get_generators()[4]
+        gen = grid.get_generators()[0]
         moved = gen.res_p_mw
         self.assertNotAlmostEqual(moved, gen.target_p_mw, places=3)
         self.assertAlmostEqual(gen.res_min_q_mvar, -10. - 20. * moved / 400., places=9)
@@ -573,10 +576,10 @@ class TestOuterLoopEndState(unittest.TestCase):
 
     def test_below_the_threshold(self):
         # a mismatch below slack_bus_p_max_mismatch_mw: around NROuter_* the loop shares
-        # nothing and the reference bus' unit takes it all, around NROuterDist_* the Newton
-        # shares it on the loop's units whatever its size
+        # nothing and the reference bus' unit (generator 4, the external grid's) takes it all,
+        # around NROuterDist_* the Newton shares it on the loop's units whatever its size
         from lightsim2grid.algorithm import DistributedSlack, ReactiveLimits
-        expected = {"NROuter_SparseLU": [0], "NROuterDist_SparseLU": [0, 4]}
+        expected = {"NROuter_SparseLU": [4], "NROuterDist_SparseLU": [0, 4]}
         for algo, sharing in expected.items():
             with self.subTest(algo=algo):
                 grid = _case14()
@@ -590,8 +593,8 @@ class TestOuterLoopEndState(unittest.TestCase):
 
     def test_distributed_newton_without_the_loop(self):
         # no DistributedSlack loop: the Newton of NROuterDist_* shares on the reference bus
-        # alone, as NROuter_*'s does, and generator 4 -- a slack unit with a weight -- takes
-        # nothing. It reads NO_SHARE, not SHARING by its weight.
+        # (generator 4's, the external grid's) alone, as NROuter_*'s does, and generator 0 -- a
+        # slack unit with a weight -- takes nothing. It reads NO_SHARE, not SHARING by its weight.
         from lightsim2grid.algorithm import ReactiveLimits
         for algo in OUTER:
             with self.subTest(algo=algo):
@@ -599,7 +602,7 @@ class TestOuterLoopEndState(unittest.TestCase):
                 grid.clear_outer_loops()
                 grid.add_outer_loop(ReactiveLimits())
                 _ac(grid, algo)
-                self.assertEqual(np.flatnonzero(_moved(grid)).tolist(), [0])
+                self.assertEqual(np.flatnonzero(_moved(grid)).tolist(), [4])
                 status = grid.get_generators().get_res_slack_status()
                 np.testing.assert_array_equal(status == SHARING, _moved(grid))
 
