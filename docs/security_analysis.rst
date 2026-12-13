@@ -186,8 +186,10 @@ With ``handle_disconnected_grid``, every contingency is solved with **one** refe
 - otherwise, among **every bus** of the grid, one the fewest contingencies strand: the grid's
   own angle reference (``LSGrid.get_angle_ref_bus``) if it is one of them, else the one the
   grid's rule picks among them (``LSGrid.choose_angle_ref_bus``). The bus need not hold a unit
-  that shares the slack. ``ContingencyAnalysisCPP.pick_reference_slack()`` returns that choice
-  before a computation.
+  that shares the slack, except with a single-slack algorithm (``NRSing_*``), where the
+  reference takes the whole balancing: there, the candidates are the grid's reference and the
+  buses of the units that can join. ``ContingencyAnalysisCPP.pick_reference_slack()`` returns
+  that choice before a computation.
 
 A one-off ``ac_pf`` takes the grid's angle reference. The two differ only when nothing is forced
 and a contingency strands the grid's reference: the batch's voltages then agree with ``ac_pf``

@@ -687,16 +687,24 @@ TEST_CASE("the fallback also works through the multi-threaded batch path", "[bat
         ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
         ca.set_handle_disconnected_grid(true);
         ca.set_nb_thread(2);
-        ca.add_n1(0);  // the line: no stranding, just here to force nb_thread == 2
+        ca.add_n1(0);  // the line: strands bus 0, just here to force nb_thread == 2
         ca.add_n1(1);  // the trafo: strands ctrl's own bus, as in the test above
         ca.compute(CplxVect::Constant(static_cast<Eigen::Index>(grid.total_bus()), cplx_type(1., 0.)), 30, 1e-10);
         REQUIRE(ca.get_voltages().rows() == 2);
         REQUIRE(ca.converged().size() == 2);
         CHECK(ca.converged()[1] == 1);
+        // the line strands bus 0: the batch measures its angles from bus D, which no
+        // contingency strands, where the one-off solve keeps bus 0 -- a rotation. A
+        // single-slack algorithm keeps a reference among the slack buses: bus 0, the line's
+        // row NOT_SIMULATED
+        const bool single_slack = algo == AlgorithmType::NRSing_KLU;
+        CHECK(ca.get_ref_slack_bus() == (single_slack ? 0 : LEAF_BUS_D));
+        CHECK(ca.converged()[0] == (single_slack ? 0 : 1));
         for (int b : {0, LEAF_BUS_D}) {
             INFO("bus " << b);
             CHECK(std::abs(ca.get_voltages()(1, b)) == Approx(std::abs(ref(b))).epsilon(1e-8));
-            CHECK(std::arg(ca.get_voltages()(1, b)) == Approx(std::arg(ref(b))).margin(1e-9));
+            CHECK(std::arg(ca.get_voltages()(1, b)) - std::arg(ca.get_voltages()(1, LEAF_BUS_D)) ==
+                  Approx(std::arg(ref(b)) - std::arg(ref(LEAF_BUS_D))).margin(1e-9));
         }
         CHECK(std::abs(ca.get_voltages()(1, LEAF_BUS_B)) == 0.);
     }

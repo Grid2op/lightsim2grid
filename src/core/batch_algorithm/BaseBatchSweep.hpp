@@ -2584,6 +2584,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         //    angle reference among them if it is one, else the grid's selection rule among them
         //    (LSGrid::angle_ref_rule_among). It needs no unit: with no unit able to take the
         //    balancing left, a row reports it (ActivePowerUnbalanced, see _record_row_balance).
+        //    Except under a single-slack algorithm (NRSing_*), where the reference takes the
+        //    whole balancing: there, a bus of the slack list only.
         // A reference in the slack list is moved to index 0 of BOTH slack_bus_id_solver (the
         // one the solver reads) and slack_bus_id_me (kept aligned with it); one that is not is
         // left in _pending_ref_bus_, for compute() to rebuild the layout around it
@@ -2612,9 +2614,22 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             auto is_masked = [](const std::vector<int> & masked, int bus){
                 return std::binary_search(masked.begin(), masked.end(), bus);
             };
+            // a single-slack algorithm (NRSing_*) leaves the whole balancing on the reference:
+            // there, only a bus of the slack list (the grid's reference, the buses of the units
+            // that can join), not a bus with nothing to take it
+            const bool ref_balances = !_algo.distributes_slack() && !_algo.supports_outer_loops();
+            std::vector<char> in_slack_list;
+            if(ref_balances){
+                in_slack_list.assign(static_cast<std::size_t>(nb_bus_solver), 0);
+                for(int k = 0; k < nb_slack; ++k){
+                    const int b = layout.slack_bus_id_solver[k].cast_int();
+                    if(b >= 0 && b < nb_bus_solver) in_slack_list[static_cast<std::size_t>(b)] = 1;
+                }
+            }
             // an extra bus of the union layout is empty in the base case: never the reference
             auto candidate = [&](int bus_solver){
-                return bus_solver >= 0 && bus_solver < nb_bus_solver && !is_masked(_base_masked_, bus_solver);
+                if(bus_solver < 0 || bus_solver >= nb_bus_solver || is_masked(_base_masked_, bus_solver)) return false;
+                return !ref_balances || in_slack_list[static_cast<std::size_t>(bus_solver)] != 0;
             };
 
             int ref_solver = -1;

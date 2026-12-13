@@ -334,7 +334,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``LimitViolationType.ACTIVE_POWER_UNBALANCED`` (PHYSICAL): the mismatch of a solve or a row that
   reports ``ActivePowerUnbalanced``.
 - [BREAKING] batch algorithms: the angle reference is any bus the fewest rows strand, the grid's own first
-  (was: a slack bus, the largest weight first). Rows now match ``ac_pf`` unless one strands it.
+  (was: a slack bus, the largest weight first; ``NRSing_*`` keeps to the slack buses). Rows now match ``ac_pf``
+  unless one strands it.
 - [FIXED] a batch row cutting off every unit that can join is solved, reporting ``ActivePowerUnbalanced`` as a
   one-off solve does, instead of being ``NOT_SIMULATED``.
 - [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
