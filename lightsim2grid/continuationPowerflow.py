@@ -50,9 +50,9 @@ class CPFResult:
     nb_retries: int
         How many times a corrector failed and the step had to be halved.
     ref_slack_bus: int
-        The slack bus (gridmodel id) the angles of ``V`` are measured from at every point: the
-        one forced on the grid (``LSGrid.set_reference_slack_bus``), or else the grid's first
-        slack bus, as for a one-off ``ac_pf``. ``-1`` when no point was traced.
+        The bus (gridmodel id) the angles of ``V`` are measured from at every point: the grid's
+        angle reference (``LSGrid.get_angle_ref_bus``), as for a one-off ``ac_pf``. ``-1`` when
+        no point was traced.
     """
 
     def __init__(self, lam, V, tangent_lam, success, msg, nb_retries, cpp, ref_slack_bus=-1):

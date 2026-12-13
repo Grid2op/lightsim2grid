@@ -5144,9 +5144,8 @@ const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
 
     A held unit is released when its set-point is moved strictly inside its active range and off
     0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen` /
-    :func:`change_p_storage`), or when it is reconnected there. When
-    the FIRST slack generator is held, the angle reference moves to the next one (a constant
-    angle shift, the magnitudes are unchanged).
+    :func:`change_p_storage`), or when it is reconnected there. A held unit does not move the
+    angle reference (:func:`get_angle_ref_bus`), which needs no unit on its bus.
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
