@@ -67,6 +67,13 @@ struct GridDeltaAccess {
     // the other slack fields; no solve reads it, so no flag
     static void set_gen_slack_tag(LSGrid & g, int id, bool tag){ g.generators_.set_slack_tag(id, tag); }
     static void set_storage_slack_tag(LSGrid & g, int id, bool tag){ g.storages_.set_slack_tag(id, tag); }
+    // no angle reference chosen yet (the next solve applies the rule), which no setter writes
+    static void forget_angle_ref_bus(LSGrid & g){
+        g.angle_ref_by_user_ = false;
+        if(g.angle_ref_bus_ < 0) return;
+        g.angle_ref_bus_ = -1;
+        g.algo_controler_.tell_slack_participate_changed();
+    }
 };
 
 namespace {
@@ -1184,16 +1191,32 @@ std::unique_ptr<KindDef> make_bus()
 std::unique_ptr<KindDef> make_grid()
 {
     auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
-    enum {F_REFERENCE_SLACK_BUS};
+    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER};
     k->name = "grid";
     k->nb_fun = [](const LSGrid &){ return 1; };
     k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
     k->structure_fun = [](const BusInfo &, const LSGrid & g, int, std::vector<real_type> & out){ out.push_back(g.get_sn_mva()); };
-    k->add(F_REFERENCE_SLACK_BUS, "reference_slack_bus", VT::BUS, PH_GRID,
-           [](const BusInfo &, const LSGrid & g, int){ return bus_cell(g.get_reference_slack_bus(), g.get_n_sub()); },
+    // the angle reference and whether the user chose it: the bus alone when the rule chose it
+    // too, which get_reference_slack_bus() reads as -1 (see LSGrid::set_angle_ref_bus)
+    k->add(F_ANGLE_REF_BUS, "angle_ref_bus", VT::BUS, PH_GRID,
+           [](const BusInfo &, const LSGrid & g, int){ return bus_cell(g.get_angle_ref_bus(), g.get_n_sub()); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               if(!ids.empty()) g.set_reference_slack_bus(bus_of((*rows[0])[F_REFERENCE_SLACK_BUS], g.get_n_sub()));
+               if(ids.empty()) return;
+               const Row & row = *rows[0];
+               const int bus = bus_of(row[F_ANGLE_REF_BUS], g.get_n_sub());
+               if(bus < 0){
+                   GridDeltaAccess::forget_angle_ref_bus(g);
+                   return;
+               }
+               g.set_angle_ref_bus(bus);                                   // the user's choice...
+               if(row[F_ANGLE_REF_BY_USER].a == 0) g.set_reference_slack_bus(-1);  // ...or the rule's
            });
+    k->follow(F_ANGLE_REF_BY_USER, "angle_ref_bus_by_user", VT::BOOL, F_ANGLE_REF_BUS,
+              [](const BusInfo &, const LSGrid & g, int){ return B(g.get_angle_ref_bus_by_user()); });
+    k->check(F_ANGLE_REF_BY_USER, [](const BusInfo &, const Row & row){
+        return (row[F_ANGLE_REF_BY_USER].a != 0 && row[F_ANGLE_REF_BUS].a < 0)
+            ? std::string("an angle reference chosen by the user on no bus.") : std::string();
+    });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -1273,7 +1296,8 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "gen_is_slack", "gen_can_join_slack", "gen_slack_weight", "gen_slack_status",
             "storage_is_slack", "storage_can_join_slack", "storage_slack_weight", "storage_slack_status",
             "load_can_join_slack", "load_slack_weight", "load_slack_status",
-            "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_reference_slack_bus"};
+            "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_angle_ref_bus",
+            "grid_angle_ref_bus_by_user"};
         const std::vector<std::string> limits = {
             "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
             "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",

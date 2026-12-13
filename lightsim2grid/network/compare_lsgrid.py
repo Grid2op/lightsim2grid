@@ -28,8 +28,10 @@ ATTR_GRID_SETTINGS = [
     # how a branch end's status is handled
     "ignore_status_global",
     "synch_status_both_side",
-    # the reference slack bus the user chose (-1: none)
-    "reference_slack_bus",
+    # the angle reference (-1: none chosen yet, the next solve applies the rule), and whether
+    # the user chose it: a bus the rule chose counts as much, every angle is measured from it
+    "angle_ref_bus",
+    "angle_ref_bus_by_user",
 ]
 # how to solve rather than what is solved: compared under "all" only
 ATTR_GRID_SOLVER_SETTINGS = [

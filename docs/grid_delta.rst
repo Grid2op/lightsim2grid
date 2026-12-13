@@ -40,8 +40,8 @@ A grid is split in two:
   (of each end for a branch, including the busbar a disconnected element keeps), the active,
   reactive and voltage set-points, the limits (reactive, active, current, bus voltage), the
   control modes and the regulated buses, the tap positions and what they regulate, the slack
-  and its weights, the reference slack bus. A delta holds the ones that differ, compared
-  **exactly**: two NaN are equal, a NaN and a number are not.
+  and its weights, the angle reference and whether the user chose it. A delta holds the ones
+  that differ, compared **exactly**: two NaN are equal, a NaN and a number are not.
 
 The two lists are those of :mod:`lightsim2grid.network.compare_lsgrid`, ``ATTR_*_STRUCTURE``
 and ``ATTR_*_SETPOINTS``, and ``compare_network_input(g1, g2, what="setpoints")`` reports what a
@@ -110,7 +110,9 @@ an element that stays connected cannot take (it keeps its own).
 
 The slack fields of a unit are ``gen_is_slack``, ``gen_can_join_slack``, ``gen_slack_weight`` and
 ``gen_slack_status``, the same for the storage units, and for the loads and the static generators
-without ``is_slack``. A unit's weight follows its membership (``is_slack``, ``can_join_slack``):
+without ``is_slack``; the grid's are ``grid_angle_ref_bus`` and ``grid_angle_ref_bus_by_user``,
+the bus every angle is measured from and whether the user chose it (:meth:`LSGrid.set_angle_ref_bus`)
+or the rule did, written together. A unit's weight follows its membership (``is_slack``, ``can_join_slack``):
 where the delta changes whether a unit is a member of the slack, the weight is kept if one of those
 two is, dropped if neither is, whatever its own switch says, so that no unit ends a member without
 its weight. A weight that changes alone, and ``slack_status``, obey their own switch. An SVC's

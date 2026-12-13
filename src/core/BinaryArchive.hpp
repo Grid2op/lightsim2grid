@@ -156,7 +156,9 @@ namespace ls2g {
 //     of the reference slack bus, then whether it is the user's choice and the fixed-phasor
 //     opt-in (see LSGrid::set_fixed_phasor_slack) after the grid-level flags; and the
 //     tolerance on the active power mismatch (see LSGrid::set_max_active_power_mismatch_mw)
-//     after the grid-level real settings. Format 24 is no longer read.
+//     after the grid-level real settings. The GridDelta's grid section holds the angle
+//     reference and whether the user chose it in place of the reference slack bus. Format 24
+//     is no longer read.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 25;
 
 class LS2G_API BinaryArchive

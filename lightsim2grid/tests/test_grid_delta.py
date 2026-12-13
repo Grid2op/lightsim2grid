@@ -88,7 +88,8 @@ for _kind, _fields in {
                                      "pmax_2to1": "pmax_2to1_mw", "droop_enabled": "droop_enabled",
                                      "status_droop": "status_droop", "ac_emulation_frozen": "ac_emulation_frozen"}),
     "bus": {"vmin": ("buses", "vmin_kv"), "vmax": ("buses", "vmax_kv")},
-    "grid": {"reference_slack_bus": ("grid_settings", "reference_slack_bus")},
+    "grid": {"angle_ref_bus": ("grid_settings", "angle_ref_bus"),
+             "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user")},
 }.items():
     for _nm, _where in _fields.items():
         FIELD_TO_ATTR[f"{_kind}_{_nm}"] = _where
@@ -144,7 +145,55 @@ class TestFieldLists(unittest.TestCase):
             self.assertIn(name, names)
         self.assertEqual(set(GridDelta.switch_fields("topology")),
                          {nm for nm in GridDelta.all_fields() if nm.endswith(("_bus", "_bus1", "_bus2"))
-                          and "regulated" not in nm} - {"grid_reference_slack_bus"})
+                          and "regulated" not in nm} - {"grid_angle_ref_bus"})
+
+
+class TestAngleReference(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): the angle reference is a bus kept with whether the user
+    chose it. A delta recorded, and compare_network_input compared, get_reference_slack_bus()
+    alone, which is -1 for a reference the rule chose (choose_angle_ref_bus,
+    assign_slack_to_most_connected, a reference re-chosen once its bus left the grid). Two grids
+    whose rule-chosen references differ were reported equal, and the delta between them was
+    empty: applied, it left the first grid's reference, every angle of the next solve measured
+    from another bus. Both now carry the bus and whether the user chose it."""
+
+    def _rule_chosen(self):
+        """two grids differing only by a reference the rule chose, on two different buses"""
+        g1 = build_case14_full()
+        bus = g1.choose_angle_ref_bus()
+        g2 = g1.copy()
+        other = next(gen.bus_id for gen in g2.get_generators() if gen.connected and gen.bus_id != bus)
+        g2.set_angle_ref_bus(other)
+        g2.set_reference_slack_bus(-1)   # forgets the user's choice, the bus stays the rule's
+        self.assertFalse(g1.get_angle_ref_bus_by_user())
+        self.assertFalse(g2.get_angle_ref_bus_by_user())
+        self.assertNotEqual(g1.get_angle_ref_bus(), g2.get_angle_ref_bus())
+        return g1, g2
+
+    def _round_trip(self, a, b):
+        grid = GridDelta.from_grids(a, b).apply(a, copy=True)
+        self.assertEqual(grid.get_angle_ref_bus(), b.get_angle_ref_bus())
+        self.assertEqual(grid.get_angle_ref_bus_by_user(), b.get_angle_ref_bus_by_user())
+        self.assertEqual(compare_network_input(grid, b, tol=0.), {})
+
+    def test_compared(self):
+        g1, g2 = self._rule_chosen()
+        self.assertIn("grid_settings", compare_network_input(g1, g2, tol=0.))
+        # the same bus, the user's choice on one grid and the rule's on the other
+        g3 = g1.copy()
+        g3.set_angle_ref_bus(g1.get_angle_ref_bus())
+        self.assertIn("grid_settings", compare_network_input(g1, g3, tol=0.))
+
+    def test_round_trip(self):
+        g1, g2 = self._rule_chosen()
+        self._round_trip(g1, g2)
+        self._round_trip(g2, g1)
+        g3 = g1.copy()
+        g3.set_angle_ref_bus(g1.get_angle_ref_bus())
+        self._round_trip(g1, g3)
+        self._round_trip(g3, g1)
+        self._round_trip(g2, g3)
+        self._round_trip(g3, g2)
 
 
 class TestRoundTrip(unittest.TestCase):
