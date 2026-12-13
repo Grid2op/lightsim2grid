@@ -350,6 +350,8 @@ class LS2G_API BaseAlgo : public BaseConstants
             return nr_iter_;
         }
 
+        // no error at all: false for ActivePowerUnbalanced too, a solve that converged (its
+        // voltages are a solution) with the balance unmet -- read get_error() to tell them apart
         bool converged() const{
             return err_ == ErrorType::NoError;
         }

@@ -146,7 +146,11 @@ const std::string DocSolver::reset = R"mydelimiter(
     (or any of the `pv`, or `pq` or `ref` indices vector are changed).
 )mydelimiter";
 const std::string DocSolver::converged = R"mydelimiter(
-    Returns whether or not the solver has converged or not.
+    Whether the last solve ended without any error (:func:`get_error` is ``ErrorType.NoError``).
+
+    A solve flagged ``ErrorType.ActivePowerUnbalanced`` converged -- its voltages are a solution,
+    only the balance of the grid's elements is not met -- but reads ``False`` here: check
+    :func:`get_error` to tell it from a solve that failed.
 )mydelimiter";
 
 const std::string DocSolver::compute_pf = R"mydelimiter(
