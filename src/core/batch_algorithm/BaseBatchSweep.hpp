@@ -4584,7 +4584,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             ctx.Va = &Va;
             ctx.bus_mismatch = ac ? &mismatch : nullptr;
             ctx.controller_q = &ctrl_q;
-            ctx.slack_bus = layout.slack_bus_id_solver.size() == 1 ? layout.slack_bus_id_solver[0].cast_int() : -1;
+            // the one bus the row's solve left the balancing on, by the rule a single solve
+            // reads it with (LSGrid::get_physical_violations): the slack ids hold the reference
+            // and the bus of every unit that can join, so their count says nothing
+            ctx.slack_bus = LSGrid::unique_sharing_bus(LSGrid::slack_sharing_buses(layout, algo, ac));
             ctx.slack_absorbed = ac ? algo.get_slack_absorbed() : 0.;
             ctx.tol_mw = _physical_tol_mva_;
             ctx.tol_vm_pu = _physical_tol_vm_pu_;

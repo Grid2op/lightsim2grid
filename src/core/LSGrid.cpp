@@ -2692,10 +2692,25 @@ std::vector<bool> LSGrid::_slack_sharing_buses(bool ac) const
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
+    return slack_sharing_buses(layout, ac ? _algo : _dc_algo, ac);
+}
+
+int LSGrid::unique_sharing_bus(const std::vector<bool> & sharing)
+{
+    int res = -1;
+    for(std::size_t b = 0; b < sharing.size(); ++b){
+        if(!sharing[b]) continue;
+        if(res >= 0) return -1;
+        res = static_cast<int>(b);
+    }
+    return res;
+}
+
+std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, const AlgorithmSelector & algo, bool ac)
+{
     const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
     std::vector<bool> sharing(static_cast<std::size_t>(nb_bus_solver), false);
     const SolverBusIdVect & slack = layout.slack_bus_id_solver;
-    const AlgorithmSelector & algo = ac ? _algo : _dc_algo;
     auto share = [&](int bus_solver){
         if(bus_solver >= 0 && bus_solver < nb_bus_solver) sharing[static_cast<std::size_t>(bus_solver)] = true;
     };
@@ -4392,17 +4407,7 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         ctx.bus_mismatch = ac ? &mismatch : nullptr;
         ctx.controller_q = &ctrl_q;
         // the one bus the solve left the balancing on, if there is one (-1 when several share it)
-        ctx.slack_bus = -1;
-        {
-            const std::vector<bool> sharing = _slack_sharing_buses(ac);
-            int nb_sharing = 0;
-            for(std::size_t b = 0; b < sharing.size(); ++b){
-                if(!sharing[b]) continue;
-                ++nb_sharing;
-                ctx.slack_bus = static_cast<int>(b);
-            }
-            if(nb_sharing != 1) ctx.slack_bus = -1;
-        }
+        ctx.slack_bus = unique_sharing_bus(_slack_sharing_buses(ac));
         ctx.slack_absorbed = ac ? algo.get_slack_absorbed() : 0.;
         ctx.tol_mw = tol_mva;
         ctx.tol_vm_pu = tol_vm_pu;

@@ -575,6 +575,19 @@ class LS2G_API LSGrid final
         [[nodiscard]] bool has_outer_resume_point() const noexcept { return outer_resume_point_ != nullptr; }
 
         /**
+         * The solver buses that took the active imbalance in a solve of `algo` on `layout` (one
+         * entry per solver bus, see SlackStatus): for an algorithm that distributes it, every
+         * bus with a positive weight; for a single-slack Newton-Raphson, the slack buses it
+         * left without an active power equation; else the reference alone. What the physical
+         * checks read, of a grid's own solve and of a batch row alike.
+         */
+        [[nodiscard]] static std::vector<bool> slack_sharing_buses(const SolverBusLayout & layout,
+                                                                   const AlgorithmSelector & algo,
+                                                                   bool ac);
+        /// the one bus `sharing` flags (slack_sharing_buses), -1 when none or several do
+        [[nodiscard]] static int unique_sharing_bus(const std::vector<bool> & sharing);
+
+        /**
          * The limits the LAST converged powerflow (ac_pf when `ac`, dc_pf otherwise)
          * cannot physically meet -- the same checks the batch algorithms run with
          * `compute_physical_violations`, on this grid's own solve: a voltage
@@ -3916,7 +3929,8 @@ class LS2G_API LSGrid final
                                     const std::vector<bool> & hvdc2_solved,
                                     const OuterEndState & end_state);
         /// the solver buses whose units took a share of the active imbalance in that solve
-        /// (one entry per solver bus), see SlackStatus
+        /// (one entry per solver bus), see SlackStatus: slack_sharing_buses on the grid's own
+        /// layout and algorithm
         std::vector<bool> _slack_sharing_buses(bool ac) const;
         /**
         reset the results in case of divergence of the powerflow.
