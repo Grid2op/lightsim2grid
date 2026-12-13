@@ -3479,9 +3479,6 @@ class LS2G_API LSGrid final
         // the old API put a unit on `bus` in the slack (add_gen_slackbus): a grid with no angle
         // reference takes that bus (the rule's choice)
         void _angle_ref_if_none(int bus);
-        /// the bus of the first connected unit the old API marked (generators, then storage
-        /// units), -1 for none: the reference of a state written before angle_ref_bus existed
-        int _first_tagged_slack_bus() const;
         // the held generators / storage units whose status went from off (in the `*_before`
         // snapshots) to on are released if inside their range (SlackParticipation::release_if_inside)
         void _release_slack_if_reconnected(const std::vector<bool> & gen_status_before,

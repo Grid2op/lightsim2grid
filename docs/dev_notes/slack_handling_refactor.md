@@ -473,7 +473,7 @@ their code, if any, is small).
   `get_angle_ref_bus_by_user`, `choose_angle_ref_bus`), kept while its bus is connected and
   re-chosen by the rule otherwise (`_resolve_angle_ref_bus`, at the next solve, and
   `consider_only_main_component`), saved in the state and the binary format (25) with whether it
-  is the user's choice. `slack_ids` is `[angle_ref_bus]` then the buses of the connected units
+  is the user's choice; a grid pickled or saved by an older version is refused. `slack_ids` is `[angle_ref_bus]` then the buses of the connected units
   that can join (any weight, held or not: their slots), gens, storage units, loads then sgens;
   the weights are the raw `newton_weight`s of the four families per bus, normalised, `e_ref`
   when they sum to 0. Every algorithm shares on them (`NR_*` by α, FDPF and DC by weight); the
