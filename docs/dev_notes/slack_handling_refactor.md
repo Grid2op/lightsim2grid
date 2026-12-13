@@ -548,9 +548,12 @@ purpose.
    sweep refuses a topological action that moves a unit of the slack (the slack set would
    change with the row); since 2b a unit that can join shares in the Newton, so a unit only
    flagged by `set_gen_can_participate_slack` / `set_storage_can_participate_slack`, which a
-   row could move before, is refused too.
+   row could move before, is refused too. So is a load that can join, which a row could move
+   before 2b (a load had no share then); one a row disconnects leaves that row's weights, as
+   a generator does.
    Tests: `test_ScenarioSweep_topology.TestScenarioSweepTopologyRedistributeSlack.test_moved_participant_takes_its_share_where_it_lands`
-   (and its storage twin), on their `SLACK REFACTOR (step 3)` lines.
+   (and its storage twin), on their `SLACK REFACTOR (step 3)` lines;
+   `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`.
    Fixed by step 3 (a row moving a unit within the reserved slots).
 
 ## Blast radius

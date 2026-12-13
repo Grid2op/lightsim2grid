@@ -3991,12 +3991,14 @@ RealVect LSGrid::_raw_slack_weights_solver(size_t nb_bus_solver,
                                            const std::vector<bool> * gen_off,
                                            const std::vector<bool> * storage_off,
                                            const SlackWeightOverride * gen_weights,
-                                           const SlackWeightOverride * storage_weights) const{
+                                           const SlackWeightOverride * storage_weights,
+                                           const std::vector<bool> * load_off,
+                                           const std::vector<bool> * sgen_off) const{
     RealVect res = RealVect::Zero(static_cast<Eigen::Index>(nb_bus_solver));
     generators_.accumulate_slack_weights_solver(res, id_me_to_solver, gen_off, gen_weights);
     storages_.accumulate_slack_weights_solver(res, id_me_to_solver, storage_off, storage_weights);
-    loads_.accumulate_slack_weights_solver(res, id_me_to_solver);
-    sgens_.accumulate_slack_weights_solver(res, id_me_to_solver);
+    loads_.accumulate_slack_weights_solver(res, id_me_to_solver, load_off);
+    sgens_.accumulate_slack_weights_solver(res, id_me_to_solver, sgen_off);
     return res;
 }
 
@@ -4014,7 +4016,9 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
                                                   const std::vector<bool> & gen_off,
                                                   const std::vector<bool> & storage_off,
                                                   const SlackWeightOverride * gen_weights,
-                                                  const SlackWeightOverride * storage_weights) const{
+                                                  const SlackWeightOverride * storage_weights,
+                                                  const std::vector<bool> & load_off,
+                                                  const std::vector<bool> & sgen_off) const{
     if(gen_off.size() != static_cast<std::size_t>(generators_.nb())){
         std::ostringstream exc_;
         exc_ << "LSGrid::get_slack_weights_solver_without: 'gen_off' has " << gen_off.size()
@@ -4027,9 +4031,23 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
              << " elements but this grid has " << storages_.nb() << " storage units.";
         throw std::runtime_error(exc_.str());
     }
+    if(!load_off.empty() && load_off.size() != static_cast<std::size_t>(loads_.nb())){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::get_slack_weights_solver_without: 'load_off' has " << load_off.size()
+             << " elements but this grid has " << loads_.nb() << " loads.";
+        throw std::runtime_error(exc_.str());
+    }
+    if(!sgen_off.empty() && sgen_off.size() != static_cast<std::size_t>(sgens_.nb())){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::get_slack_weights_solver_without: 'sgen_off' has " << sgen_off.size()
+             << " elements but this grid has " << sgens_.nb() << " static generators.";
+        throw std::runtime_error(exc_.str());
+    }
     RealVect res = _raw_slack_weights_solver(nb_bus_solver, id_me_to_solver, &gen_off,
                                              storage_off.empty() ? nullptr : &storage_off,
-                                             gen_weights, storage_weights);
+                                             gen_weights, storage_weights,
+                                             load_off.empty() ? nullptr : &load_off,
+                                             sgen_off.empty() ? nullptr : &sgen_off);
     const real_type sum_res = res.sum();
     // no participant left: leave the vector at zero rather than dividing by it, and let
     // the caller decide (see BaseBatchSweep::_row_slack_weights)

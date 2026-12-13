@@ -321,6 +321,71 @@ class TestLoadsAndSgensJoin(unittest.TestCase):
         np.testing.assert_allclose(grid.ac_pf(_V0(grid), 30, 1e-10), V_fresh, rtol=0., atol=1e-10)
 
 
+class TestLoadsAndSgensJoinBatch(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): a load or a static generator that can join shares in the
+    Newton, batches included. A batch row tripping one (a ContingencyAnalysis contingency, a
+    ScenarioSweep mask) left its share of the balancing on its base bus, where nothing took it:
+    the row solved another grid than the one-off powerflow with that unit disconnected. A row
+    tripping a generator of the slack had its weights re-derived without it; a load and a static
+    generator now get the same."""
+
+    LOAD, SGEN, GEN = TestLoadsAndSgensJoin.LOAD, TestLoadsAndSgensJoin.SGEN, 1
+    W_LOAD, W_SGEN = TestLoadsAndSgensJoin.W_LOAD, TestLoadsAndSgensJoin.W_SGEN
+
+    def _grid(self):
+        return TestLoadsAndSgensJoin._grid(self)
+
+    def _one_off(self, grid, kind, el_id):
+        grid = grid.copy()
+        {"load": grid.deactivate_load, "sgen": grid.deactivate_sgen, "gen": grid.deactivate_gen}[kind](el_id)
+        V = grid.ac_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+        return V
+
+    def test_contingency_analysis(self):
+        from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
+        grid = self._grid()
+        for kind, el_id in (("gen", self.GEN), ("load", self.LOAD), ("sgen", self.SGEN)):
+            with self.subTest(kind=kind):
+                ca = ContingencyAnalysisCPP(grid)
+                ca.change_algorithm(AlgorithmType.NR_SparseLU)
+                if kind == "gen":
+                    ca.add_contingency_gen([el_id])
+                elif kind == "load":
+                    ca.add_contingency_load([el_id])
+                else:
+                    ca.add_contingency([], [], [], [], [], [], [el_id])
+                ca.compute(_V0(grid), 30, 1e-10)
+                np.testing.assert_allclose(ca.get_voltages()[0], self._one_off(grid, kind, el_id),
+                                           rtol=0., atol=1e-8)
+
+    def test_scenario_sweep_masks(self):
+        from lightsim2grid.lightsim2grid_cpp import ScenarioSweepCPP
+        grid = self._grid()
+        n_load, n_sgen = len(grid.get_loads()), len(grid.get_static_generators())
+        load_off = np.zeros((3, n_load), dtype=bool)
+        sgen_off = np.zeros((3, n_sgen), dtype=bool)
+        load_off[1, self.LOAD] = True
+        sgen_off[2, self.SGEN] = True
+        sweep = ScenarioSweepCPP(grid)
+        sweep.change_algorithm(AlgorithmType.NR_SparseLU)
+        sweep.set_contingency_loads(load_off)
+        sweep.set_contingency_sgens(sgen_off)
+        sweep.compute(_V0(grid), 30, 1e-10)
+        Vs = sweep.get_voltages()
+        V_base = grid.copy().ac_pf(_V0(grid), 30, 1e-10)
+        np.testing.assert_allclose(Vs[0], V_base, rtol=0., atol=1e-8)
+        np.testing.assert_allclose(Vs[1], self._one_off(grid, "load", self.LOAD), rtol=0., atol=1e-8)
+        np.testing.assert_allclose(Vs[2], self._one_off(grid, "sgen", self.SGEN), rtol=0., atol=1e-8)
+        # the masks are injections, changed between two compute() of the same sweep
+        sweep.set_contingency_loads(np.zeros((3, n_load), dtype=bool))
+        sweep.set_contingency_sgens(np.zeros((3, n_sgen), dtype=bool))
+        sweep.compute(_V0(grid), 30, 1e-10)
+        for row in range(3):
+            np.testing.assert_allclose(sweep.get_voltages()[row], V_base, rtol=0., atol=1e-8)
+
+
 class TestHeld(unittest.TestCase):
 
     def _grid_two_slacks(self):

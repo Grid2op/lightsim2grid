@@ -4986,6 +4986,21 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     return exc_.str();
                 }
             }
+            // a load sharing the Newton's slack, moved or reactivated: it would take its share
+            // on another bus, outside the slots reserved up front (one disconnected leaves the
+            // row's weights, _row_slack_weights)
+            const auto & loads = _grid_model.get_loads();
+            for(const TopoElPlacement & l : plan.loads){
+                if(l.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
+                if(abs(loads.get_newton_slack_weight(l.el_id)) <= BaseConstants::_tol_equal_float) continue;
+                const bool was_on = l.base_bus_me != BaseConstants::_deactivated_bus_id;
+                std::ostringstream exc_;
+                exc_ << algo_name() << "::set_topo_actions: the action of row " << row
+                     << (was_on ? " moves" : " reactivates") << " load " << l.el_id
+                     << ", which takes part in the distributed slack. The slack set would change "
+                        "with the row: not supported yet (see the TODO in the changelog).";
+                return exc_.str();
+            }
             const auto & storages = _grid_model.get_storages();
             for(const TopoElPlacement & st : plan.storages){
                 if(st.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
@@ -6337,6 +6352,34 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         template<class S = SbusPolicy, typename std::enable_if<!S::supports_vary, int>::type = 0>
         bool _has_regulating_storage_off() const { return _regulating_storage_tripped(); }
 
+        // the loads and static generators sharing the Newton's slack (a non-zero weight) that
+        // each row takes off their base bus: its contingency or its mask trips them (both
+        // classes), or its topological action disconnects them (ScenarioSweep; moving one is
+        // refused, _topo_plan_refusal). Their share leaves the row with them
+        // (_row_slack_weights), as a generator's does. Rebuilt at every compute(): the load and
+        // static generator masks are injections, which a compute() may change without the
+        // batch inputs.
+        void _prepare_slack_load_sgen_trips(size_t nb_steps){
+            _row_slack_loads_off_.clear();
+            _row_slack_sgens_off_.clear();
+            const auto & loads = _grid_model.get_loads();
+            const auto & sgens = _grid_model.get_static_generators();
+            std::vector<int> slack_loads, slack_sgens;
+            for(int load_id = 0; load_id < static_cast<int>(loads.nb()); ++load_id){
+                if(abs(loads.get_newton_slack_weight(load_id)) > BaseConstants::_tol_equal_float) slack_loads.push_back(load_id);
+            }
+            for(int sgen_id = 0; sgen_id < static_cast<int>(sgens.nb()); ++sgen_id){
+                if(abs(sgens.get_newton_slack_weight(sgen_id)) > BaseConstants::_tol_equal_float) slack_sgens.push_back(sgen_id);
+            }
+            if(slack_loads.empty() && slack_sgens.empty()) return;
+            _row_slack_loads_off_.assign(nb_steps, std::vector<int>());
+            _row_slack_sgens_off_.assign(nb_steps, std::vector<int>());
+            for(size_t row = 0; row < nb_steps; ++row){
+                for(int load_id : slack_loads) if(_load_leaves_base_bus(row, load_id)) _row_slack_loads_off_[row].push_back(load_id);
+                for(int sgen_id : slack_sgens) if(_sgen_off_in_row(row, sgen_id)) _row_slack_sgens_off_[row].push_back(sgen_id);
+            }
+        }
+
         // the storage units the contingencies (or the masks) trip. Their share of the
         // distributed slack goes (_row_slack_weights), and one regulating a bus a control group
         // holds is left out of the batch, for the reason a generator there is (see
@@ -6503,6 +6546,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 return false;
             };
             return any_row(_row_slack_gens_off_) || any_row(_row_slack_storages_off_) ||
+                   any_row(_row_slack_loads_off_) || any_row(_row_slack_sgens_off_) ||
                    any_row(_row_sat_gens_) || any_row(_row_sat_storages_) ||
                    !_gen_slack_weights_.empty() || !_storage_slack_weights_.empty();
         }
@@ -6529,7 +6573,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
 
         // row i's distributed-slack weights: the layout's own unless the row takes a
-        // participating generator or storage unit out, in which case they are
+        // participating generator, storage unit, load or static generator out, in which case they are
         // re-derived without it and renormalised (LSGrid::get_slack_weights_solver_without).
         // Should a row somehow leave no participant at all, the reference slack bus
         // keeps the whole share -- the angle reference is a property of the batch,
@@ -6549,8 +6593,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const SlackWeightOverride gen_w = _gen_slack_weights_.row(i);
             const SlackWeightOverride storage_w = _storage_slack_weights_.row(i);
             const bool has_gen_w = gen_w.row != nullptr, has_storage_w = storage_w.row != nullptr;
+            // ... and the loads and static generators of the slack it takes out
+            const bool has_loads_off = (i < _row_slack_loads_off_.size()) && !_row_slack_loads_off_[i].empty();
+            const bool has_sgens_off = (i < _row_slack_sgens_off_.size()) && !_row_slack_sgens_off_[i].empty();
             if(!has_gens_off && !has_sat_gens && !has_sat_storages && !has_storages_off &&
-               !has_gen_w && !has_storage_w) return base_w;
+               !has_gen_w && !has_storage_w && !has_loads_off && !has_sgens_off) return base_w;
             const auto & generators = _grid_model.get_generators();
             std::vector<bool> gen_off(generators.nb(), false);
             if(has_gens_off) for(int gen_id : _row_slack_gens_off_[i]) gen_off[gen_id] = true;
@@ -6573,9 +6620,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     }
                 }
             }
+            std::vector<bool> load_off, sgen_off;
+            if(has_loads_off){
+                load_off.assign(static_cast<size_t>(_grid_model.get_loads().nb()), false);
+                for(int load_id : _row_slack_loads_off_[i]) load_off[static_cast<size_t>(load_id)] = true;
+            }
+            if(has_sgens_off){
+                sgen_off.assign(static_cast<size_t>(_grid_model.get_static_generators().nb()), false);
+                for(int sgen_id : _row_slack_sgens_off_[i]) sgen_off[static_cast<size_t>(sgen_id)] = true;
+            }
             scratch = _grid_model.get_slack_weights_solver_without(
                 static_cast<size_t>(base_w.size()), active_layout().id_me_to_solver, gen_off, storage_off,
-                has_gen_w ? &gen_w : nullptr, has_storage_w ? &storage_w : nullptr);
+                has_gen_w ? &gen_w : nullptr, has_storage_w ? &storage_w : nullptr, load_off, sgen_off);
             if(abs(scratch.sum()) < BaseConstants::_tol_equal_float){
                 scratch.setZero();
                 if(active_layout().slack_bus_id_solver.size() > 0){
@@ -7293,6 +7349,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // per row, the storage units taking part in the slack its topological action
         // disconnects (_maybe_resolve_topology), for _row_slack_weights as well
         std::vector<std::vector<int> > _row_slack_storages_off_;
+        // per row, the loads / static generators of the slack it takes out
+        // (_prepare_slack_load_sgen_trips), for _row_slack_weights as well
+        std::vector<std::vector<int> > _row_slack_loads_off_;
+        std::vector<std::vector<int> > _row_slack_sgens_off_;
         // topological actions (ScenarioSweep only; plain, always-present state like
         // the above). topo_actions_ is a registration (one checked TopoAction per
         // row, see set_topo_actions); _row_topo_ is the plan each row plays: its action

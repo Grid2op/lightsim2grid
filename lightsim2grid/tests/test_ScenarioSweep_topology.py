@@ -1127,6 +1127,40 @@ class TestScenarioSweepTopologyRedistributeSlack(_RedistributeSlackBase):
         self.assertGreater(p_load2, 0.)
 
 
+class TestScenarioSweepTopologyLoadInSlack(_TopoSweepBase):
+    """PR #351 (slack refactor, step 2b): a load that can join shares in the Newton. A row whose
+    action disconnected it kept its share on its base bus, where nothing took it any more, and
+    a row moving it to another busbar kept it there too, the load consuming elsewhere: both rows
+    solved another grid than the one-off powerflow. A disconnected one now leaves the row's
+    weights, as a generator of the slack does; moving one is refused, as moving a generator of
+    the slack is (SLACK REFACTOR, step 3: a row moving a unit within the reserved slots)."""
+    LOAD = 2
+
+    def setUp(self):
+        super().setUp()
+        self.grid = copy.deepcopy(self.grid)
+        self.grid.change_algorithm(AlgorithmType.NR_KLU)
+        self.grid.set_load_can_join_slack(self.LOAD, True)
+        self.grid.set_load_slack_weight(self.LOAD, 1.)
+        self.assertTrue(self.grid.get_loads()[self.LOAD].is_slack)
+
+    def test_disconnected_load_leaves_the_slack(self):
+        actions = [self._act(), self._act({"set_bus": {"loads_id": [(self.LOAD, -1)]}})]
+        sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_moved_load_is_refused(self):
+        at_sub = self.env.action_space.get_obj_connect_to(substation_id=int(self.env.load_to_subid[self.LOAD]))
+        self.assertGreater(len(at_sub["lines_or_id"]), 0)
+        actions = [self._act({"set_bus": {"loads_id": [(self.LOAD, 2)],
+                                          "lines_or_id": [(int(at_sub["lines_or_id"][0]), 2)]}})]
+        with self.assertRaisesRegex(RuntimeError, "load 2, which takes part in the distributed slack"):
+            self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU)
+
+
 class TestScenarioSweepTopologyRedistributeSlackStorage(_RedistributeSlackBase):
     """the same with storage units (educ_case14_storage: storage 0 on substation 5, with
     the origin of line 7). Its action space has no set_bus: the rows are TopoAction."""

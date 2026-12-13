@@ -1267,13 +1267,17 @@ class LS2G_API LSGrid final
          *
          * `gen_weights` / `storage_weights` (nullable): the raw weights that state gives
          * some units instead of their own (a ScenarioSweep row, see SlackWeightOverride).
+         * `load_off` / `sgen_off` (empty: none): the loads and static generators taken out
+         * as if disconnected, as `storage_off`.
          */
         [[nodiscard]] RealVect get_slack_weights_solver_without(size_t nb_bus_solver,
                                                                 const SolverBusIdVect & id_me_to_solver,
                                                                 const std::vector<bool> & gen_off,
                                                                 const std::vector<bool> & storage_off = std::vector<bool>(),
                                                                 const SlackWeightOverride * gen_weights = nullptr,
-                                                                const SlackWeightOverride * storage_weights = nullptr) const;
+                                                                const SlackWeightOverride * storage_weights = nullptr,
+                                                                const std::vector<bool> & load_off = std::vector<bool>(),
+                                                                const std::vector<bool> & sgen_off = std::vector<bool>()) const;
 
         /**
          * The active and reactive output of every generator (MW, MVAr) at a state the
@@ -3455,14 +3459,17 @@ class LS2G_API LSGrid final
         // one: the largest, as OpenLoadFlow's (on a tie, the one numbered first).
         int _bus_components(std::vector<int> & comp, int first) const;
         // the raw (un-normalised) slack weight per solver bus, every participant of the four
-        // families summed; `gen_off` / `storage_off` (nullable) take units out as if
-        // disconnected, `gen_weights` / `storage_weights` (nullable) give some theirs
+        // families summed; `gen_off` / `storage_off` / `load_off` / `sgen_off` (nullable) take
+        // units out as if disconnected, `gen_weights` / `storage_weights` (nullable) give some
+        // theirs
         [[nodiscard]] RealVect _raw_slack_weights_solver(size_t nb_bus_solver,
                                                          const SolverBusIdVect & id_me_to_solver,
                                                          const std::vector<bool> * gen_off,
                                                          const std::vector<bool> * storage_off = nullptr,
                                                          const SlackWeightOverride * gen_weights = nullptr,
-                                                         const SlackWeightOverride * storage_weights = nullptr) const;
+                                                         const SlackWeightOverride * storage_weights = nullptr,
+                                                         const std::vector<bool> * load_off = nullptr,
+                                                         const std::vector<bool> * sgen_off = nullptr) const;
         // the normalised slack weights of `raw` (per solver bus): `raw` over its sum, or all on
         // the reference `ref_solver` (e_ref) when no unit shares -- what is then left there is
         // the active_power_mismatch

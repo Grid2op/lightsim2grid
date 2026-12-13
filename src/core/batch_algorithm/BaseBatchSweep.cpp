@@ -685,6 +685,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // the injections, on the other hand, are exactly what a second compute() came to
     // change: always rebuilt (a no-op where Sbus does not vary)
     _prepare_sbus_varying(ac_solver_used, static_cast<Eigen::Index>(nb_steps));
+    // ... and with the load / static generator masks, the units of the slack each row trips
+    _prepare_slack_load_sgen_trips(nb_steps);
     // ... and with them the buses several generators regulate at once, which is what a
     // per-row gen_v has to agree on (see _row_gen_v_conflicts)
     _prepare_gen_v_constraints();
