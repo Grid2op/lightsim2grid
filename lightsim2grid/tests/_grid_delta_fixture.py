@@ -16,7 +16,7 @@ import warnings
 
 import numpy as np
 
-from lightsim2grid.lightsim2grid_cpp import RegulationMode
+from lightsim2grid.lightsim2grid_cpp import RegulationMode, SlackStatus
 
 
 # the section table the fixture gives shunt 0 (cumulative p and q of 0, 1, 2 sections)
@@ -285,12 +285,8 @@ def _plus(delta):
     return lambda value: (value if np.isfinite(value) else 0.) + delta
 
 
-def _is_slack(el):
-    return el.is_slack
-
-
 def _not_slack(el):
-    return not el.is_slack
+    return not getattr(el, "is_slack", False)   # loads and sgens carry no slack tag
 
 
 def _gen_is_slack(grid, rng):
@@ -316,19 +312,21 @@ def _storage_is_slack(grid, rng):
     return True
 
 
-def _can_participate(kind, setter):
-    def fun(grid, rng):
-        container = getattr(grid, kind)()
-        i = _pick(rng, container, _not_slack)
-        if i is None:
-            return False
-        weights = np.array([el.can_participate_slack_weight for el in container], dtype=float)
-        weights[i] = 0. if weights[i] > 0. else 0.7
-        flags = [bool(w > 0.) for w in weights]
-        weights[~np.array(flags)] = 1.  # ignored where not flagged
-        getattr(grid, setter)(flags, weights)
-        return True
-    return fun
+def _slack_mutations(kind_key, getter, prefix):
+    """can_join_slack, slack_weight and slack_status, each through its own setter (LSGrid.set_gen_can_join_slack,
+    ...). can_join_slack is toggled on a unit the Newton does not share on, so that a slack unit
+    never loses its weight check; slack_weight grows, which a slack unit accepts too"""
+    def held(el, rng):
+        return SlackStatus.NO_SHARE if int(el.slack_status) in (int(SlackStatus.AT_LOWER_BOUND),
+                                                                 int(SlackStatus.AT_UPPER_BOUND)) \
+            else SlackStatus.AT_UPPER_BOUND
+    return [
+        (kind_key, "can_join_slack", _setter(getter, "", lambda g, i, v: getattr(g, f"set_{prefix}_can_join_slack")(i, v),
+                                             lambda el, r: not el.can_join_slack, _not_slack)),
+        (kind_key, "slack_weight", _setter(getter, "", lambda g, i, v: getattr(g, f"set_{prefix}_slack_weight")(i, v),
+                                           lambda el, r: el.slack_weight + 0.5)),
+        (kind_key, "slack_status", _setter(getter, "", lambda g, i, v: getattr(g, f"set_{prefix}_slack_status")(i, v), held)),
+    ]
 
 
 def _shunt_min_section(grid, rng):
@@ -626,14 +624,14 @@ MUTATIONS = (
     _one_side_mutations("loads", LOAD, "deactivate_load", "reactivate_load", "change_bus_load") + [
         ("loads", "target_p_mw", _setter(LOAD, "target_p_mw", lambda g, i, v: g.change_p_load(i, v), lambda el, r: el.target_p_mw + 1.)),
         ("loads", "target_q_mvar", _setter(LOAD, "target_q_mvar", lambda g, i, v: g.change_q_load(i, v), lambda el, r: el.target_q_mvar + 1.)),
-    ] +
+    ] + _slack_mutations("loads", LOAD, "load") +
     _one_side_mutations("static_generators", SGEN, "deactivate_sgen", "reactivate_sgen", "change_bus_sgen") + [
         ("static_generators", "target_p_mw", _setter(SGEN, "", lambda g, i, v: g.change_p_sgen(i, v), lambda el, r: el.target_p_mw + 1.)),
         ("static_generators", "target_q_mvar", _setter(SGEN, "", lambda g, i, v: g.change_q_sgen(i, v), lambda el, r: el.target_q_mvar + 1.)),
     ] + [("static_generators", attr, _sgen_limit(attr)) for attr in ("min_p_mw", "max_p_mw", "min_q_mvar", "max_q_mvar")] +
+    _slack_mutations("static_generators", SGEN, "sgen") +
     _one_side_mutations("generators", GEN, "deactivate_gen", "reactivate_gen", "change_bus_gen") + [
         ("generators", "is_slack", _gen_is_slack),
-        ("generators", "slack_weight", _setter(GEN, "", lambda g, i, v: g.add_gen_slackbus(i, v), lambda el, r: el.slack_weight * 1.5, _is_slack)),
         ("generators", "voltage_regulator_on", _setter(GEN, "", lambda g, i, v: g.set_gen_voltage_regulator_on(i, v), lambda el, r: not el.voltage_regulator_on)),
         ("generators", "target_vm_pu", _setter(GEN, "", lambda g, i, v: g.change_v_gen(i, v), lambda el, r: el.target_vm_pu + 0.01)),
         ("generators", "target_p_mw", _setter(GEN, "", lambda g, i, v: g.change_p_gen_keep_slack(i, v), lambda el, r: el.target_p_mw + 1.)),
@@ -643,10 +641,6 @@ MUTATIONS = (
         ("generators", "min_p_mw", _p_limits(GEN, "set_gen_p_limits", "min")),
         ("generators", "max_p_mw", _p_limits(GEN, "set_gen_p_limits", "max")),
         ("generators", "can_be_pv", _vector(GEN, "can_be_pv", lambda g, v: g.set_gen_can_be_pv(v), lambda el, r: not el.can_be_pv)),
-        ("generators", "can_participate_slack_weight", _can_participate(GEN, "set_gen_can_participate_slack")),
-        ("generators", "can_participate_slack_overshoot_mw",
-         _vector(GEN, "can_participate_slack_overshoot_mw", lambda g, v: g.set_gen_can_participate_slack_overshoot(np.array(v, dtype=float)),
-                 lambda el, r: el.can_participate_slack_overshoot_mw + 1.)),
         ("generators", "regulated_bus_id", _setter(GEN, "", lambda g, i, v: g.set_gen_regulated_bus(i, v),
                                                    lambda el, r: (el.regulated_bus_id + 1) % 14)),
         ("generators", "reactive_key", _setter(GEN, "", lambda g, i, v: g.set_gen_reactive_key(i, v), lambda el, r: _plus(1.)(el.reactive_key) + 1.)),
@@ -654,23 +648,18 @@ MUTATIONS = (
                                                           lambda g, v: g.set_gen_reactive_range_max(v), lambda g: len(g.get_generators()))),
         ("generators", "raw_target_q", _grid_vector(lambda g: g.get_gen_raw_target_q(),
                                                     lambda g, v: g.set_gen_raw_target_q(v), lambda g: len(g.get_generators()))),
-    ] +
+    ] + _slack_mutations("generators", GEN, "gen") +
     _one_side_mutations("storages", STO, "deactivate_storage", "reactivate_storage", "change_bus_storage") + [
         ("storages", "target_p_mw", _setter(STO, "", lambda g, i, v: g.change_p_storage(i, v), lambda el, r: el.target_p_mw + 1.)),
         ("storages", "target_q_mvar", _setter(STO, "", lambda g, i, v: g.change_q_storage(i, v), lambda el, r: el.target_q_mvar + 1.)),
         ("storages", "is_slack", _storage_is_slack),
-        ("storages", "slack_weight", _setter(STO, "", lambda g, i, v: g.add_storage_slackbus(i, v), lambda el, r: el.slack_weight * 1.5, _is_slack)),
         ("storages", "min_p_mw", _p_limits(STO, "set_storage_p_limits", "min")),
         ("storages", "max_p_mw", _p_limits(STO, "set_storage_p_limits", "max")),
-        ("storages", "can_participate_slack_weight", _can_participate(STO, "set_storage_can_participate_slack")),
-        ("storages", "can_participate_slack_overshoot_mw",
-         _vector(STO, "can_participate_slack_overshoot_mw", lambda g, v: g.set_storage_can_participate_slack_overshoot(np.array(v, dtype=float)),
-                 lambda el, r: el.can_participate_slack_overshoot_mw + 1.)),
         ("storages", "voltage_regulator_on", _setter(STO, "", lambda g, i, v: g.set_storage_voltage_regulator_on(i, v), lambda el, r: not el.voltage_regulator_on)),
         ("storages", "target_vm_pu", _setter(STO, "", lambda g, i, v: g.change_v_storage(i, v), lambda el, r: _plus(0.01)(el.target_vm_pu))),
         ("storages", "min_q_mvar", _q_limits(STO, "set_storage_q_limits", "min")),
         ("storages", "max_q_mvar", _q_limits(STO, "set_storage_q_limits", "max")),
-    ] +
+    ] + _slack_mutations("storages", STO, "storage") +
     _one_side_mutations("shunts", SHUNT, "deactivate_shunt", "reactivate_shunt", "change_bus_shunt") + [
         ("shunts", "target_p_mw", _setter(SHUNT, "", lambda g, i, v: g.change_p_shunt(i, v), lambda el, r: el.target_p_mw + 1.)),
         ("shunts", "target_q_mvar", _setter(SHUNT, "", lambda g, i, v: g.change_q_shunt(i, v), lambda el, r: el.target_q_mvar + 1.)),

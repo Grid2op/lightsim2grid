@@ -14,7 +14,7 @@ Three places, with three answers:
 |---|---|
 | the Newton (`MultiSlack`, `NR_*`) | nothing: the slack is shared by fixed weights, with no limit, so a unit can converge past `min_p_mw` / `max_p_mw`. The batches flag it afterwards (`GenPCheck`, `compute_physical_violations`) |
 | the `DistributedSlack` outer loop (`DistributedSlackLoop`, `NROuter_*` / `NROuterDist_*`) | around a distributed-slack Newton, *parks* it: its weight goes to 0 for the next Newton, its target to the bound (`parked_`, `parked_high_`), and it is reported `AT_LOWER_BOUND` / `AT_UPPER_BOUND` in `res_slack_status`. A resumed solve parks it again (`_keep_parked`) |
-| the pre-pass (`slack_redistribution::distribute_with_overshoot`: the batches' `redistribute_slack`, `LSGrid::redistribute_active_power`, `consider_only_main_component`) | clamps its share to `[min_p, max_p]`, takes it out of the pool and re-shares the rest; never makes a unit cross 0 MW; carries an *overshoot* for a unit only flagged "can participate"; when every unit of the Newton's slack saturates, keeps them all in it (`all_saturated`) and reports what no unit could take (`not_distributed_mw`) |
+| the pre-pass (`slack_redistribution::distribute`: the batches' `redistribute_slack`, `LSGrid::redistribute_active_power`, `consider_only_main_component`) | clamps its share to `[min_p, max_p]`, takes it out of the pool and re-shares the rest; never makes a unit cross 0 MW; *holds* the units it saturates at that bound (`slack_status`, on the grid: a held slack unit takes no share in the next Newton, the setters release it); when every unit of the Newton's slack saturates, keeps them all in it (`all_saturated`) and reports what no unit could take (`not_distributed_mw`) |
 
 ## What the refactor fixes, and what it leaves
 
@@ -33,8 +33,10 @@ before writing it:
    number of Newton solves, and the pre-pass and the loop must agree.
 2. **A unit beyond its bound at the start** (a set-point outside `[min_p, max_p]`): pulled
    back to the bound, left where it is and excluded, or excluded from participating at all?
-   Today the pre-pass has an answer for one case only: a unit flagged "can participate"
-   that a reference solve left beyond a limit carries the excess as an overshoot.
+   The pre-pass used to have an answer for one case only, a unit flagged "can participate"
+   that a reference solve left beyond a limit carrying the excess as an overshoot. Step 2a
+   of the refactor removed it: the bake holds such a unit at that limit (`slack_status`) and
+   the pre-pass moves it from there, so the question is open for every unit.
 3. **The 0 MW rule** ("we don't want to change the generation sign"): it is a bound of its
    own, at a value that is not one of the unit's limits. Whether a unit stopped at 0 counts
    as parked at a bound (and how `res_slack_status` reports it).

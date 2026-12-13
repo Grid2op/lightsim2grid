@@ -497,9 +497,9 @@ docstrings for the exact conventions):
 
    * - Setter
      - What it provides
-   * - ``set_gen_can_participate_slack``, ``set_storage_can_participate_slack``, ``..._overshoot``
-     - the units that share the slack, with their weight (the overshoot: how far beyond its limit a
-       unit sat in a reference solve)
+   * - ``set_gen_can_participate_slack``, ``set_storage_can_participate_slack``, ``set_gen_slack_status``, ``set_storage_slack_status``
+     - the units that share the slack, with their weight, and those held at an active limit
+       they sat at in a reference solve
    * - ``set_gen_p_limits``, ``set_storage_p_limits``
      - active power limits (optional, never enforced by an algorithm that runs no loop)
    * - ``set_gen_capability_curves``, ``gen_limits_at``

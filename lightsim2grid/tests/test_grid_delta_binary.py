@@ -17,10 +17,10 @@ from lightsim2grid.network import GridDelta, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from _grid_delta_fixture import build_case14_full
 
-# reference file saved with binary format 23 (see BINARY_FORMAT_VERSION in
+# reference file saved with binary format 24 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) by _regenerate_fixture below: guards the layout of a delta
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "binary_format_fixture", "grid_delta_format23.lsd")
+                            "binary_format_fixture", "grid_delta_format24.lsd")
 
 
 def _reference_grids():

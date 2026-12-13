@@ -17,6 +17,7 @@
 
 #include "Utils.hpp"
 #include "OneSideContainer_PQ.hpp"
+#include "SlackParticipation.hpp"
 
 namespace ls2g {
 
@@ -30,6 +31,11 @@ class LS2G_API SGenInfo  : public OneSideContainer_PQ::OneSidePQInfo
         real_type max_q_mvar;
         real_type min_p_mw;
         real_type max_p_mw;
+        // how it takes part in balancing the active power (see SlackParticipation; no solve
+        // reads it yet: step 2b of the slack refactor)
+        bool can_join_slack;
+        real_type slack_weight;
+        SlackStatus slack_status;
 
         inline SGenInfo(const SGenContainer & r_data_sgen, int my_id) noexcept;
 };
@@ -43,6 +49,10 @@ https://pandapower.readthedocs.io/en/latest/elements/sgen.html
 
 and for modeling of the Ybus matrix:
 https://pandapower.readthedocs.io/en/latest/elements/sgen.html#electric-model
+
+A static generator carries `can_join_slack`, a `slack_weight` and a `slack_status` (see
+SlackParticipation), like the generators: nothing reads it yet, the Newton gives static
+generators a share with step 2b of the slack refactor.
 **/
 class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorAdder<SGenContainer, SGenInfo>
 {
@@ -61,7 +71,10 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
            std::vector<real_type>, // p_min
            std::vector<real_type>, //  p_max
            std::vector<real_type>, //  q_min
-           std::vector<real_type> //  q_max
+           std::vector<real_type>, //  q_max
+           std::vector<bool>,      // can_join_slack
+           std::vector<real_type>, // slack_weight
+           std::vector<int>        // slack_status (a SlackStatus)
            >;
         enum StateResIdx {
             OSC_PQ_STATE = 0,
@@ -69,6 +82,9 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
             P_MAX,
             Q_MIN,
             Q_MAX,
+            CAN_JOIN_SLACK,
+            SLACK_WEIGHT,
+            SLACK_STATUS,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -104,7 +120,22 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
             q_min_mvar_(sgen_id) = min_q_mvar;
             q_max_mvar_(sgen_id) = max_q_mvar;
         }
-              
+
+        // ---- can_join_slack / slack_weight / slack_status (see SlackParticipation; LSGrid validates the ids) ----
+        void set_can_join_slack(int sgen_id, bool value, DualAlgoControl & solver_control){
+            slack_.set_can_join(sgen_id, value, solver_control);
+        }
+        void set_slack_weight(int sgen_id, real_type weight, DualAlgoControl & solver_control){
+            slack_.set_weight(sgen_id, weight, setpoint_change_tol_, solver_control, "LSGrid::set_sgen_slack_weight");
+        }
+        void set_slack_status(int sgen_id, SlackStatus status, DualAlgoControl & solver_control){
+            slack_.set_status(sgen_id, status, solver_control, "LSGrid::set_sgen_slack_status");
+        }
+        bool get_can_join_slack(int sgen_id) const {return slack_.can_join(sgen_id);}
+        real_type get_slack_weight(int sgen_id) const {return slack_.weight(sgen_id);}
+        SlackStatus get_slack_status(int sgen_id) const {return slack_.status(sgen_id);}
+        const SlackParticipation & get_slack_participation() const {return slack_;}
+
     protected:
         // generator convention: the setpoint is injected into the grid
         void _fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdVect & id_grid_to_solver, bool /*ac*/) const override
@@ -112,7 +143,15 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
             _stamp_pq(Sbus, id_grid_to_solver, +1., "SGenContainer::fillSbus");
         }
 
-    protected:
+        // the one-side checks plus the slack weights
+        void _check_valid(int nb_bus,
+                          int nb_sub,
+                          const SubstationContainer & substations,
+                          std::vector<int> & all_pos_topo_vect) const override
+        {
+            OneSideContainer_PQ::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
+            slack_.check_weights("static generator");
+        }
 
     private:
         // physical properties
@@ -120,6 +159,8 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
         RealVect p_max_mw_;
         RealVect q_min_mvar_;
         RealVect q_max_mvar_;
+        // how the static generators take part in balancing the active power (never tagged a slack)
+        SlackParticipation slack_;
 
         // input data
 
@@ -131,7 +172,10 @@ OneSidePQInfo(r_data_sgen, my_id),
 min_q_mvar(0.),
 max_q_mvar(0.),
 min_p_mw(0.),
-max_p_mw(0.)
+max_p_mw(0.),
+can_join_slack(false),
+slack_weight(0.),
+slack_status(SlackStatus::NO_SHARE)
 {
     if((my_id >= 0) && (my_id < r_data_sgen.nb()))
     {
@@ -139,6 +183,9 @@ max_p_mw(0.)
         max_q_mvar = r_data_sgen.q_max_mvar_(my_id);
         min_p_mw = r_data_sgen.p_min_mw_(my_id);
         max_p_mw = r_data_sgen.p_max_mw_(my_id);
+        can_join_slack = r_data_sgen.slack_.can_join(my_id);
+        slack_weight = r_data_sgen.slack_.weight(my_id);
+        slack_status = r_data_sgen.slack_.status(my_id);
     }
 }
 

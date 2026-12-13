@@ -28,8 +28,13 @@ class GeneratorContainer;
 class LS2G_API GenInfo : public OneSideContainer_PQ::OneSidePQInfo
 {
     public:
+        // how it takes part in balancing the active power (see SlackParticipation)
+        bool can_join_slack;
+        real_type slack_weight;   // its raw weight, kept when can_join_slack is off
+        SlackStatus slack_status; // AT_LOWER_BOUND / AT_UPPER_BOUND: held there; NO_SHARE otherwise
+        // transitional (removed by step 4 of the slack refactor): it takes a share in the
+        // Newton (a slack unit, LSGrid::add_gen_slackbus, that can join and is not held)
         bool is_slack;
-        real_type slack_weight;
 
         bool voltage_regulator_on;
         real_type target_vm_pu;
@@ -45,13 +50,10 @@ class LS2G_API GenInfo : public OneSideContainer_PQ::OneSidePQInfo
         // reactive limit, so that its PQ -> PV release is worth checking (see
         // LSGrid::set_gen_can_be_pv); false by default, never read by a powerflow
         bool can_be_pv;
-        // left out of the slack only because it sat at an active limit: takes part in the
-        // redistribution pre-pass with this weight (see LSGrid::set_gen_can_participate_slack)
+        // transitional (removed by step 4 of the slack refactor): can_join_slack with a
+        // positive weight, and that weight (0 when it cannot join)
         bool can_participate_slack;
         real_type can_participate_slack_weight;
-        // ... and how far beyond that limit it was in the reference solve, MW (see
-        // LSGrid::set_gen_can_participate_slack_overshoot)
-        real_type can_participate_slack_overshoot_mw;
         int regulated_bus_id;   // grid bus id whose voltage is regulated (== bus_id for local control)
         real_type reactive_key; // reactive sharing key, NaN when there is none
 
@@ -98,15 +100,15 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
            std::vector<real_type>,  // target_vm_pu_
            std::vector<real_type>,  // min_q_
            std::vector<real_type>,  // max_q_
-           std::vector<bool>,       // gen_slackbus
-           std::vector<real_type>,  // gen_slack_weight_
+           std::vector<bool>,       // the slack tag (see SlackParticipation)
+           std::vector<real_type>,  // slack_weight
            std::vector<int>,        // regulated_bus_id_ (appended; defaults to own bus)
            std::vector<real_type>,  // p_min_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,  // p_max_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,  // reactive_key_ (appended; NaN: no key)
            std::vector<bool>,       // can_be_pv_ (appended; all false by default)
-           std::vector<real_type>,  // can_participate_slack weight (appended; 0: not flagged)
-           std::vector<real_type>   // can_participate_slack overshoot, MW (appended; 0 by default)
+           std::vector<bool>,       // can_join_slack
+           std::vector<int>         // slack_status (a SlackStatus: held at a bound, or not)
         > ;
         enum StateResIdx {
             OSC_PQ_STATE = 0,
@@ -115,15 +117,15 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
             TARGET_VM_PU,
             MIN_Q,
             MAX_Q,
-            GEN_SLACKBUS,
-            GEN_SLACK_WEIGHT,
+            SLACK_TAG,
+            SLACK_WEIGHT,
             REGULATED_BUS_ID,
             P_MIN_MW,
             P_MAX_MW,
             REACTIVE_KEY,
             CAN_BE_PV,
-            CAN_PARTICIPATE_SLACK,
-            CAN_PARTICIPATE_SLACK_OVERSHOOT,
+            CAN_JOIN_SLACK,
+            SLACK_STATUS,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -171,19 +173,36 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         void remove_slackbus(int gen_id, DualAlgoControl & solver_control){
             slack_.remove(gen_id, solver_control);
         }
-        /// out of the slack while it sits at the limit it saturated at, still able to come back (see SlackParticipation::leave)
-        void leave_slackbus(int gen_id, DualAlgoControl & solver_control){
-            slack_.leave(gen_id, solver_control);
+        /// hold it at the bound the redistribution saturated it at (see SlackParticipation::hold)
+        void hold_slack(int gen_id, bool high, DualAlgoControl & solver_control){
+            slack_.hold(gen_id, high, solver_control);
         }
-        /// back into the slack if it can participate and is connected off its limits (see SlackParticipation::rejoin_if_able)
-        bool rejoin_slackbus_if_able(int gen_id, DualAlgoControl & solver_control){
+        /// release it if it is held and connected strictly inside its active range (see
+        /// SlackParticipation::release_if_inside)
+        bool release_slack_if_inside(int gen_id, DualAlgoControl & solver_control){
             const bool connected = status_[gen_id] && bus_id_(gen_id).cast_int() != _deactivated_bus_id;
-            return slack_.rejoin_if_able(gen_id, connected, target_p_mw_(gen_id), get_min_p(gen_id), get_max_p(gen_id),
-                                         solver_control, "GeneratorContainer::rejoin_slackbus_if_able");
+            return slack_.release_if_inside(gen_id, connected, target_p_mw_(gen_id), get_min_p(gen_id), get_max_p(gen_id),
+                                            solver_control);
         }
         void remove_all_slackbus(){ slack_.remove_all(); }
-        /// every generator out of the slack, still flagged "can participate" (see SlackParticipation::leave_all)
-        void leave_all_slackbus(){ slack_.leave_all(); }
+        /// untag every generator, each keeping whether it can join and its weight (see SlackParticipation::untag_all)
+        void untag_all_slackbus(){ slack_.untag_all(); }
+
+        // ---- can_join_slack / slack_weight / slack_status (see SlackParticipation; LSGrid validates the ids) ----
+        void set_can_join_slack(int gen_id, bool value, DualAlgoControl & solver_control){
+            slack_.set_can_join(gen_id, value, solver_control);
+        }
+        void set_slack_weight(int gen_id, real_type weight, DualAlgoControl & solver_control){
+            slack_.set_weight(gen_id, weight, setpoint_change_tol_, solver_control, "LSGrid::set_gen_slack_weight");
+        }
+        void set_slack_status(int gen_id, SlackStatus status, DualAlgoControl & solver_control){
+            slack_.set_status(gen_id, status, solver_control, "LSGrid::set_gen_slack_status");
+        }
+        const SlackParticipation & get_slack_participation() const {return slack_;}
+        /// the slack tag alone (GridDelta::apply; see SlackParticipation::set_tag)
+        void set_slack_tag(int gen_id, bool tag, DualAlgoControl & solver_control){
+            slack_.set_tag(gen_id, tag, solver_control);
+        }
 
         /// add, per bus, the active power (MW, generator convention) the connected generators
         /// produce: what LSGrid::assign_slack_to_most_connected shares the slack by
@@ -402,37 +421,32 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         // regulating one's reactive output is solved for, not set -- see fillSbus,
         // which only stamps this when voltage_regulator_on_ is false)
         real_type get_target_q_mvar(int gen_id) const {return target_q_mvar_(gen_id);}
-        // the generator's own (un-normalised) share of the distributed slack, as
-        // aggregated per bus by accumulate_slack_weights_solver
+        // the generator's raw slack weight (see SlackParticipation), kept when it cannot join
         real_type get_gen_slack_weight(int gen_id) const {return slack_.weight(gen_id);}
         /// the same, under the name every slack-participating container answers to (the
         /// storage units have one too), so that code checking both families can be written
         /// once -- see batch_algorithm/GenPCheck.hpp
         real_type get_slack_weight(int gen_id) const {return slack_.weight(gen_id);}
+        /// the weight it takes a share of the imbalance with in the Newton: its weight if it is a
+        /// slack unit (`is_slack`), 0 otherwise -- connected or not
+        real_type get_newton_slack_weight(int gen_id) const {return slack_.is_slack(gen_id) ? slack_.weight(gen_id) : 0.;}
         /// see SlackParticipation::set_can_participate (LSGrid::set_gen_can_participate_slack)
-        void set_can_participate_slack(const std::vector<bool> & flags, const Eigen::Ref<const RealVect> & weights){
-            slack_.set_can_participate(flags, weights, "GeneratorContainer::set_can_participate_slack");
+        void set_can_participate_slack(const std::vector<bool> & flags, const Eigen::Ref<const RealVect> & weights,
+                                       DualAlgoControl & solver_control){
+            slack_.set_can_participate(flags, weights, solver_control, "GeneratorContainer::set_can_participate_slack");
         }
-        bool get_can_participate_slack(int gen_id) const {return slack_.can_participate(gen_id);}
-        real_type get_can_participate_slack_weight(int gen_id) const {return slack_.can_participate_weight(gen_id);}
-        /// see SlackParticipation::set_can_participate_overshoot (LSGrid::set_gen_can_participate_slack_overshoot)
-        void set_can_participate_slack_overshoot(const Eigen::Ref<const RealVect> & overshoot_mw){
-            slack_.set_can_participate_overshoot(overshoot_mw, "GeneratorContainer::set_can_participate_slack_overshoot");
-        }
-        real_type get_can_participate_slack_overshoot(int gen_id) const {return slack_.can_participate_overshoot(gen_id);}
-        /// see SlackParticipation::set_can_participate_overshoot_of (LSGrid::redistribute_active_power)
-        void set_can_participate_slack_overshoot_of(int gen_id, real_type overshoot_mw){
-            slack_.set_can_participate_overshoot_of(gen_id, overshoot_mw);
-        }
+        bool get_can_participate_slack(int gen_id) const {return slack_.join_weight(gen_id) > 0.;}
+        real_type get_can_participate_slack_weight(int gen_id) const {return slack_.join_weight(gen_id);}
+        bool get_can_join_slack(int gen_id) const {return slack_.can_join(gen_id);}
+        SlackStatus get_slack_status(int gen_id) const {return slack_.status(gen_id);}
+        bool is_slack_held(int gen_id) const {return slack_.is_held(gen_id);}
         bool is_slack(int gen_id) const {return slack_.is_slack(gen_id);}
 
         /**
-         * pseudo off generator (with p == 0) and with no contribution to the the slack bus
+         * pseudo off generator: target_p == 0. Whatever its part in balancing the active power
+         * (a unit that can join at 0 MW is pseudo off like any other).
          */
         bool is_pseudo_off(int gen_id) const{
-            if (slack_.is_slack(gen_id)) return false;  // slack is not pseudo off
-            if (slack_.has_weight(gen_id)) return false;  // slack is not pseudo off
-            // pseudo-off <=> target_p == 0.
             return (abs(target_p_mw_(gen_id)) < _tol_equal_float);
         }
 
@@ -441,7 +455,7 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         static real_type _vm_scale(real_type target_vm, real_type current_vm) { return (1.0 / current_vm) * target_vm; }
         static const char * _element_name() { return "generator"; }
         // a generator at 0 MW is switched off, voltage included, when `turnedoff_no_pv`
-        // is set (except a slack generator, which is never pseudo off)
+        // is set
         bool _treated_as_off(int gen_id) const { return (!turnedoff_gen_pv_) && is_pseudo_off(gen_id); }
         bool _set_vm_skips(int /*gen_id*/) const { return false; }
         static constexpr bool set_vm_throws_on_unresolved = true;
@@ -481,7 +495,7 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         // set_can_be_pv); all false unless told otherwise, never read by a powerflow
         std::vector<bool> can_be_pv_;
 
-        // which generators take part in the distributed slack, and with what weight
+        // how the generators take part in balancing the active power
         SlackParticipation slack_;
 
         // results (not serialized, as res_p_ is not), see compute_res_slack_status / set_res_q_limits
@@ -495,8 +509,10 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
 
 inline GenInfo::GenInfo(const GeneratorContainer & r_data_gen, int my_id) noexcept:
 OneSidePQInfo(r_data_gen, my_id),
+can_join_slack(false),
+slack_weight(0.),
+slack_status(SlackStatus::NO_SHARE),
 is_slack(false),
-slack_weight(-1.0),
 voltage_regulator_on(false),
 target_vm_pu(0.),
 min_q_mvar(0.),
@@ -506,7 +522,6 @@ max_p_mw(std::numeric_limits<real_type>::quiet_NaN()),
 can_be_pv(false),
 can_participate_slack(false),
 can_participate_slack_weight(0.),
-can_participate_slack_overshoot_mw(0.),
 regulated_bus_id(-1),
 reactive_key(std::numeric_limits<real_type>::quiet_NaN()),
 res_voltage_control_status(VoltageControlStatus::NOT_REGULATING),
@@ -516,11 +531,12 @@ res_max_q_mvar(std::numeric_limits<real_type>::quiet_NaN())
 {
     if((my_id >= 0) && (my_id < r_data_gen.nb()))
     {
-        is_slack = r_data_gen.slack_.is_slack(my_id);
-        can_participate_slack = r_data_gen.slack_.can_participate(my_id);
-        can_participate_slack_weight = r_data_gen.slack_.can_participate_weight(my_id);
-        can_participate_slack_overshoot_mw = r_data_gen.slack_.can_participate_overshoot(my_id);
+        can_join_slack = r_data_gen.slack_.can_join(my_id);
         slack_weight = r_data_gen.slack_.weight(my_id);
+        slack_status = r_data_gen.slack_.status(my_id);
+        is_slack = r_data_gen.slack_.is_slack(my_id);
+        can_participate_slack = r_data_gen.get_can_participate_slack(my_id);
+        can_participate_slack_weight = r_data_gen.get_can_participate_slack_weight(my_id);
 
         voltage_regulator_on = r_data_gen.voltage_regulator_on_[my_id];
         target_vm_pu = r_data_gen.target_vm_pu_.coeff(my_id);

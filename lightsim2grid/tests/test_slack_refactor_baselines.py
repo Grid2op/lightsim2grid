@@ -547,11 +547,12 @@ class TestCase08SlackUnitMovedToAnotherBusbar(unittest.TestCase):
 # case 10: the rejoin rule
 # ---------------------------------------------------------------------------------------------
 class TestCase10RejoinRule(unittest.TestCase):
-    """Case 10 (cause 2): a unit flagged "can participate in the slack" without being in it joins
-    the slack set as soon as its set-point is written through change_p_gen, off its limits. The
-    same set-points written through change_p_gen_keep_slack leave it out: the dispatch depends on
-    which setter wrote them. (On a grid loaded with olf_rules every participant is in this
-    situation, and the grid2op backend writes set-points through change_p_gen.)"""
+    """Case 10 (cause 2): a unit flagged "can participate in the slack" without being in it used
+    to join the slack set as soon as its set-point was written through change_p_gen, off its
+    limits, and stay out when written through change_p_gen_keep_slack: the dispatch depended on
+    which setter wrote them. FIXED by step 2a of the slack refactor: no setter tags a unit (a
+    unit held at a limit is released, see test_main_component_slack), so both setters give the
+    same dispatch and the reference stays on bus 0."""
 
     _GEN = 1          # generator 1, on bus 2, 0 MW, limits [0, 100]
     _TARGET_MW = 10.
@@ -567,22 +568,18 @@ class TestCase10RejoinRule(unittest.TestCase):
         gens = grid.get_generators()
         return ([gen.is_slack for gen in gens], np.array(grid.get_gen_res()[0]), list(grid.get_slack_ids()), gens)
 
-    def test_dispatch_depends_on_the_setter(self):
-        """SLACK REFACTOR: can_join_slack is the caller's only and no setter changes it; both
-        setters give the same dispatch, the reference stays on bus 0."""
+    def test_dispatch_does_not_depend_on_the_setter(self):
         for family in ("NR", "NRSing"):
             with self.subTest(algo=family):
-                kept, p_kept, ids_kept, gens = self._solve("change_p_gen_keep_slack", family)
-                joined, p_joined, ids_joined, _ = self._solve("change_p_gen", family)
-                bus = gens[self._GEN].bus_id
+                kept, p_kept, ids_kept, _ = self._solve("change_p_gen_keep_slack", family)
+                moved, p_moved, ids_moved, gens = self._solve("change_p_gen", family)
                 self.assertFalse(kept[self._GEN])
-                self.assertTrue(joined[self._GEN])
+                self.assertFalse(moved[self._GEN])
+                self.assertTrue(gens[self._GEN].can_join_slack)   # the caller's flag, untouched
                 self.assertEqual(ids_kept, [_EXT_GRID_BUS])
-                # it joined with a lower id than the ext_grid's: it holds the reference (case 6)
-                self.assertEqual(ids_joined, [bus, _EXT_GRID_BUS])
-                self.assertAlmostEqual(p_kept[self._GEN], self._TARGET_MW, places=9)
-                # NR_* gives it a share; NRSing_* fixes its bus' angle too, and its P is free
-                self.assertGreater(abs(p_joined[self._GEN] - self._TARGET_MW), 1e-3)
+                self.assertEqual(ids_moved, [_EXT_GRID_BUS])
+                self.assertAlmostEqual(p_moved[self._GEN], self._TARGET_MW, places=9)
+                np.testing.assert_allclose(p_moved, p_kept, rtol=0., atol=1e-9)
 
 
 # ---------------------------------------------------------------------------------------------

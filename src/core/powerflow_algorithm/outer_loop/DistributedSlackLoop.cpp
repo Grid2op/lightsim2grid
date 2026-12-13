@@ -84,23 +84,25 @@ bool DistributedSlackLoop::_in_newton(const OuterContext & ctx)
 void DistributedSlackLoop::_declare(const OuterContext & ctx) const
 {
     if (ctx.controls == nullptr || !ctx.controls->supports_slack_share()) return;
-    // the bus every unit flagged "can participate" may share the slack from: its own in the
-    // grid, connected or not in the solve that declares, and the one this solve places it on.
-    // A batch declares once for all its rows: a row's own weights (OuterRowView::Units::
-    // slack_weight) may only re-weight these units, or take them out (ScenarioSweep refuses
-    // a positive weight to any other).
+    // the bus every unit that can join the slack may share it from: its own in the grid,
+    // connected or not in the solve that declares, and the one this solve places it on.
+    // `can_join_slack` alone, whatever the unit's weight: a weight is a value, whose change
+    // rebuilds nothing (tell_slack_weight_changed), so a unit that can join with a weight of 0
+    // holds its place for when it gets one. A batch declares once for all its rows: a row's
+    // own weights (OuterRowView::Units::slack_weight) may only re-weight these units, or take
+    // them out (ScenarioSweep refuses a positive weight to any other).
     const OuterGridView view = ctx.view();
     const GeneratorContainer & gens = view.grid().get_generators();
     const StorageContainer & storages = view.grid().get_storages();
     std::vector<int> buses;
     const auto add = [&buses](int bus){ if (bus >= 0) buses.push_back(bus); };
     for (int el_id = 0; el_id < gens.nb(); ++el_id) {
-        if (!(gens.get_can_participate_slack_weight(el_id) > 0.)) continue;
+        if (!gens.get_can_join_slack(el_id)) continue;
         add(view.bus_solver(gens.get_bus_id()(el_id).cast_int()));
         add(view.gen_bus_solver(el_id));
     }
     for (int el_id = 0; el_id < storages.nb(); ++el_id) {
-        if (!(storages.get_can_participate_slack_weight(el_id) > 0.)) continue;
+        if (!storages.get_can_join_slack(el_id)) continue;
         add(view.bus_solver(storages.get_bus_id()(el_id).cast_int()));
         add(view.storage_bus_solver(el_id));
     }
