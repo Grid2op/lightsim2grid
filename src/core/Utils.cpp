@@ -67,6 +67,9 @@ std::ostream& operator<<(std::ostream& out, const ErrorType & error_type){
     case ErrorType::UnrealisticState:
         out << "UnrealisticState";
         break;
+    case ErrorType::ActivePowerUnbalanced:
+        out << "ActivePowerUnbalanced";
+        break;
     case ErrorType::LicenseError:
         out << "LicenseError";
         break;

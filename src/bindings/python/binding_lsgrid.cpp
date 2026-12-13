@@ -113,12 +113,9 @@ void bind_gridmodel(py::module_& m) {
         .def("get_dc_algo", &LSGrid::get_dc_algo, py::return_value_policy::reference_internal, DocLSGrid::get_dc_algo.c_str())
         .def("set_dc_distribute_slack_on_can_participate", &LSGrid::set_dc_distribute_slack_on_can_participate,
              py::arg("value"),
-             "Opt-in (off by default): dc_pf distributes the active power imbalance on the units flagged "
-             "'can participate in the slack' (set_gen_can_participate_slack / set_storage_can_participate_slack), "
-             "with those weights, instead of on the grid's own slack participants. The reference bus stays the "
-             "grid's slack bus, and each unit's share is published in its active power. Without any flagged "
-             "unit the DC keeps the grid's own slack. OpenLoadFlow's DC_VALUES start with its distributed "
-             "slack on, for a single-slack Newton (NROuter_*).")
+             "Deprecated, no effect: every solve, the DC included, shares the active power balancing on the "
+             "units that can join it (set_gen_can_join_slack and the equivalent setter of each family). The "
+             "value is only stored.")
         .def("get_dc_distribute_slack_on_can_participate", &LSGrid::get_dc_distribute_slack_on_can_participate,
              "See set_dc_distribute_slack_on_can_participate.")
         .def("clear_outer_loops", &LSGrid::clear_outer_loops,
@@ -260,6 +257,18 @@ void bind_gridmodel(py::module_& m) {
         .def("assign_slack_to_most_connected", &LSGrid::assign_slack_to_most_connected, DocLSGrid::assign_slack_to_most_connected.c_str())
         .def("set_reference_slack_bus", &LSGrid::set_reference_slack_bus, DocLSGrid::set_reference_slack_bus.c_str())
         .def("get_reference_slack_bus", &LSGrid::get_reference_slack_bus, DocLSGrid::get_reference_slack_bus.c_str())
+        .def("set_angle_ref_bus", &LSGrid::set_angle_ref_bus, py::arg("bus_id"), DocLSGrid::set_angle_ref_bus.c_str())
+        .def("get_angle_ref_bus", &LSGrid::get_angle_ref_bus, DocLSGrid::get_angle_ref_bus.c_str())
+        .def("get_angle_ref_bus_by_user", &LSGrid::get_angle_ref_bus_by_user, DocLSGrid::get_angle_ref_bus_by_user.c_str())
+        .def("choose_angle_ref_bus", &LSGrid::choose_angle_ref_bus, DocLSGrid::choose_angle_ref_bus.c_str())
+        .def("set_fixed_phasor_slack", &LSGrid::set_fixed_phasor_slack, py::arg("value"), DocLSGrid::set_fixed_phasor_slack.c_str())
+        .def("get_fixed_phasor_slack", &LSGrid::get_fixed_phasor_slack, "See set_fixed_phasor_slack.")
+        .def("get_active_power_balancing", &LSGrid::get_active_power_balancing, DocLSGrid::get_active_power_balancing.c_str())
+        .def("get_active_power_mismatch", &LSGrid::get_active_power_mismatch, DocLSGrid::get_active_power_mismatch.c_str())
+        .def("set_max_active_power_mismatch_mw", &LSGrid::set_max_active_power_mismatch_mw, py::arg("value"),
+             DocLSGrid::set_max_active_power_mismatch_mw.c_str())
+        .def("get_max_active_power_mismatch_mw", &LSGrid::get_max_active_power_mismatch_mw,
+             "See set_max_active_power_mismatch_mw.")
         .def("consider_only_main_component", &LSGrid::consider_only_main_component,
              py::arg("redistribute_slack") = true, DocLSGrid::consider_only_main_component.c_str())
         .def("redistribute_active_power", &LSGrid::redistribute_active_power,
@@ -307,10 +316,10 @@ void bind_gridmodel(py::module_& m) {
              "Kept while the slack handling moves to `set_gen_can_join_slack` / "
              "`set_gen_slack_weight`: the flagged generators can join the slack, with the given "
              "weights (finite, > 0; ignored where not flagged); a slack unit not flagged keeps "
-             "joining with its own weight; the others no longer join (their weight is kept). The "
-             "bounded redistribution pre-pass (`consider_only_main_component(True)`, the batch "
-             "algorithms' `redistribute_slack`) and the DistributedSlack outer loop count every unit "
-             "that can join, within its [min_p, max_p]; the Newton solve only the slack units. "
+             "joining with its own weight; the others no longer join (their weight is kept). Every "
+             "solve, the bounded redistribution pre-pass (`consider_only_main_component(True)`, the "
+             "batch algorithms' `redistribute_slack`) and the DistributedSlack outer loop share on "
+             "every unit that can join. "
              "`init_from_pypowsybl(can_participate_slack=...)` fills it from what "
              "`bake_outer_loops(..., return_details=True)` capped, and holds those units at their "
              "limit (`set_gen_slack_status`).")

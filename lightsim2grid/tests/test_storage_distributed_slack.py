@@ -26,6 +26,7 @@ import warnings
 import numpy as np
 
 from lightsim2grid.network import LSGrid
+from lightsim2grid.algorithm import ErrorType
 
 try:
     import pypowsybl as pypo
@@ -169,10 +170,14 @@ class TestStorageSlack(unittest.TestCase):
         np.testing.assert_allclose(grid.get_gen_res()[0], [g.target_p_mw for g in gens], atol=1e-6, rtol=0)
         self.assertGreater(abs(grid.get_storages_res()[0][0] + BAT_P), 1.)
 
-        # and a grid whose only participant is disconnected is refused
+        # with its only participant disconnected, nothing takes the balancing: the grid is
+        # accepted (the angle reference needs no unit) and the solve reports it
         grid.deactivate_storage(0)
-        with self.assertRaises(RuntimeError):
-            grid.check_grid()
+        grid.check_grid()
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, 1e-8)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(grid.get_active_power_mismatch()), 1.)
 
     def test_remove_storage_slackbus(self):
         grid = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})

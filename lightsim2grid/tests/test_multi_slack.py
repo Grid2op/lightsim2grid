@@ -109,6 +109,10 @@ class BaseMVOberrheinTester(unittest.TestCase):
     def test_ac_solver(self):
         *_, V0 = self._aux_get_init_pp_data()
         self.gridmodel.change_algorithm(AlgorithmType.NRSing_SparseLU)
+        # several ext_grids are several fixed phasors, pandapower's model: an explicit opt-in
+        # since step 2b of the slack refactor (without it, NRSing_* fixes the angle of the
+        # angle reference alone)
+        self.gridmodel.set_fixed_phasor_slack(True)
         V_ls = self.gridmodel.ac_pf(1. * V0, 30, self.tol_solver)
         pp.runpp(self.net, **self.get_pp_options()) 
         assert V_ls.size > 0, f"lightsim2grid powerflow has diverged {self.gridmodel.get_solver().get_error()}"

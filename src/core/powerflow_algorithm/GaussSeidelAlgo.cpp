@@ -17,7 +17,7 @@ bool GaussSeidelAlgo::compute_pf(
     const Eigen::Ref<const IntVect>  & slack_ids,
     const Eigen::Ref<const RealVect> & /*slack_weights*/,  // currently unused
     const Eigen::Ref<const IntVect>  & pv,
-    const Eigen::Ref<const IntVect>  & pq,
+    const Eigen::Ref<const IntVect>  & pq_in,
     int                              max_iter,
     real_type                        tol
 )
@@ -33,8 +33,10 @@ bool GaussSeidelAlgo::compute_pf(
     err_ = ErrorType::NoError;
     auto timer = CustTimer();
 
-    // TODO SLACK (for now i put all slacks as PV, except the first one)
-    Eigen::VectorXi my_pv = retrieve_pv_with_slack(slack_ids, pv);
+    // the slack is not distributed: the other slack buses are ordinary PV buses, or PQ ones
+    // where the voltage-control plan has them PQ (see retrieve_pv_pq_with_slack)
+    Eigen::VectorXi my_pv, pq;
+    retrieve_pv_pq_with_slack(slack_ids, pv, pq_in, my_pv, pq);
 
     // Row-major view + diagonal of Ybus, rebuilt on EVERY call: an O(nnz) transpose
     // plus a scan, even when Ybus has not moved since the last solve.
@@ -64,8 +66,23 @@ bool GaussSeidelAlgo::compute_pf(
     Vm_ = V_.array().abs();  // update Vm and Va again in case
     Va_ = V_.array().arg();  // we wrapped around with a negative Vm
 
+    // the reference keeps its angle; its magnitude is solved, as a PQ bus's, when nothing pins
+    // it (a bus chosen as a pure angle reference): its reactive power equation joins the
+    // stopping criterion, and each sweep updates its magnitude (update_free_vm_ref)
+    const int free_vm_ref = slack_ref_vm_is_free(slack_ids) ? static_cast<int>(slack_ids(0)) : -1;
+    const auto evaluate_Fx = [&](const Eigen::Ref<const CplxVect> & V_eval, const Eigen::Ref<const CplxVect> & S_eval){
+        RealVect F_eval = _evaluate_Fx(Ybus, V_eval, S_eval, my_pv, pq);
+        if(free_vm_ref >= 0){
+            // V_ is V_eval here (the input at the first call, the iterate afterwards)
+            F_eval.conservativeResize(F_eval.size() + 1);
+            F_eval(F_eval.size() - 1) = std::imag(V_.coeff(free_vm_ref) * std::conj(ybus_row_times_V(free_vm_ref))
+                                                  - S_eval.coeff(free_vm_ref));
+        }
+        return F_eval;
+    };
+
     // first check, if the problem is already solved, i stop there
-    RealVect F = _evaluate_Fx(Ybus, V, Sbus, my_pv, pq);
+    RealVect F = evaluate_Fx(V, Sbus);
     bool converged = _check_for_convergence(F, tol);
     nr_iter_ = 0; //current step
     bool res = true;  // have i converged or not
@@ -82,12 +99,13 @@ bool GaussSeidelAlgo::compute_pf(
 
         auto timer2 = CustTimer();
         one_iter(tmp_Sbus, Ybus, my_pv, pq);
+        if(free_vm_ref >= 0) update_free_vm_ref(free_vm_ref, Sbus);
         timer_solve_ += timer2.duration();
 
         // #####################
         // stopping criteria
         // #####################
-        F = _evaluate_Fx(Ybus, V_, tmp_Sbus, my_pv, pq);
+        F = evaluate_Fx(V_, tmp_Sbus);
         bool tmp = F.allFinite();
         if(!tmp){
             err_ = ErrorType::InifiniteValue;
@@ -138,6 +156,18 @@ void GaussSeidelAlgo::refresh_ybus_cache(const EigenRefConstCplxSpMat & Ybus)
             if(it.row() == col){ ybus_diag_.coeffRef(col) = it.value(); break; }
         }
     }
+}
+
+void GaussSeidelAlgo::update_free_vm_ref(int k, const Eigen::Ref<const CplxVect> & Sbus)
+{
+    // a PQ bus's update with the active power that closes the balance at the current voltages
+    // (the reference takes it) and the reactive power set, then its angle put back: only its
+    // magnitude moves. A fixed point exactly when the reactive power balances there.
+    const cplx_type ybus_v = ybus_row_times_V(k);
+    const cplx_type v_k = V_.coeff(k);
+    const cplx_type s_k(std::real(v_k * std::conj(ybus_v)), std::imag(Sbus.coeff(k)));
+    const cplx_type v_new = v_k + (std::conj(s_k / v_k) - ybus_v) / ybus_diag_.coeff(k);
+    V_.coeffRef(k) = v_k * (std::abs(v_new) / std::abs(v_k));
 }
 
 void GaussSeidelAlgo::one_iter(

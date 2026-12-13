@@ -48,6 +48,7 @@ void OuterEndState::clear()
     gen_slack.clear();
     storage_slack.clear();
     svc_standby.clear();
+    slack_bus_p_max_mismatch_mw = std::numeric_limits<real_type>::quiet_NaN();
     robust_holds.clear();
     nb_gen = 0;
     nb_storage = 0;

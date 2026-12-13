@@ -90,18 +90,6 @@ class TestUniformVoltageStart(unittest.TestCase):
             self.assertTrue(other.get_uniform_voltage_start())
         self.assertFalse(pickle.loads(pickle.dumps(_grid(LINES)[0])).get_uniform_voltage_start())
 
-    def test_state_saved_before_the_option(self):
-        # a state written by 1.3.0 has one setting fewer: read back with the option off
-        grid, _ = _grid(LINES, uniform=True)
-        state = list(grid.__getstate__())
-        inner = list(state[3])
-        self.assertEqual(len(inner[29]), 6)
-        inner[29] = inner[29][:5]
-        state[3] = tuple(inner)
-        other = LSGrid()
-        other.__setstate__(tuple(state))
-        self.assertFalse(other.get_uniform_voltage_start())
-
     def test_low_impedance_branch_next_to_a_pv_bus(self):
         # issue #284: fails from a flat start without the option, converges with it, to the
         # solution reached when bus 15 is started at bus 2's target

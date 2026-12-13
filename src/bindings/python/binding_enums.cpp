@@ -99,5 +99,6 @@ void bind_enums(py::module_& m) {
         .value("NotImplemented", ErrorType::NotImplemented, "The linear solver does not implement the operation that was asked of it (*eg* `solve_transpose` on a solver whose `CAN_SOLVE_TRANSPOSE` is False)")
         .value("OuterLoopFailed", ErrorType::OuterLoopFailed, "An outer loop of an NROuter_* algorithm failed (*eg* the slack could not be distributed within the units' active power limits)")
         .value("UnrealisticState", ErrorType::UnrealisticState, "An NROuter_* algorithm converged to a voltage outside the realistic band on a bus whose nominal voltage is checked (OpenLoadFlow's UNREALISTIC_STATE)")
+        .value("ActivePowerUnbalanced", ErrorType::ActivePowerUnbalanced, "The powerflow converged, but no unit could take the active power balancing: more than LSGrid.get_max_active_power_mismatch_mw() is left on the angle reference (LSGrid.get_active_power_mismatch()). The voltages are a valid solution, the balance is not met")
         .export_values();
 }

@@ -175,17 +175,23 @@ class LS2G_API Contrib final
  *   - its ANGLE: fixed (no theta unknown) or not;
  *   - its ACTIVE BALANCE: a P equation, unless its P is free.
  * Which slack buses have a fixed angle and a free P depends on how the system
- * closes the active balance (see set_balance_closed_by_alpha):
+ * closes the active balance (see set_balance_closed_by_alpha, set_fixed_phasor_slacks):
  *   - with the active_power_balancing unknown alpha (the MultiSlack extension), the
  *     reference slack_ids[0] alone has its angle fixed -- a gauge -- and every bus
  *     keeps its P equation, alpha closing the balance. The other slack buses are
  *     ordinary buses, which take their share through alpha's column;
- *   - without it, every slack bus is a fixed phasor: angle fixed, P free.
+ *   - without it (NRSing_*, the outer loops' inner Newton), the reference alone is a
+ *     fixed phasor -- angle fixed, P free: it takes the whole balance, the classical
+ *     single slack -- and the other slack buses are ordinary buses, with their P
+ *     equation;
+ *   - without it and with the fixed-phasor opt-in (LSGrid::set_fixed_phasor_slack),
+ *     every slack bus is a fixed phasor: several pandapower ext_grids, or infinite
+ *     buses, whose free P close the balance.
  *
  * The base block registers, in INCREASING BUS INDEX order within each family (the
  * pv / pq input arrays are NOT assumed sorted; they are sorted internally):
  *   - theta unknowns for the buses whose angle is free: pv ∪ pq, and the slack
- *     buses other than the reference when alpha closes the balance,
+ *     buses other than the reference unless they are fixed phasors,
  *   - vm unknowns for the pq ones among them,
  *   - P equations for the same buses as the theta unknowns,
  *   - Q equations for the same buses as the vm unknowns,
@@ -202,7 +208,8 @@ class LS2G_API Base
             nb_pv_(0),
             nb_pq_(0),
             nb_pvpq_(0),
-            balance_closed_by_alpha_(false)
+            balance_closed_by_alpha_(false),
+            fixed_phasor_slacks_(false)
             {}
 
         // Position of (row, col) in a compressed column-major matrix' value
@@ -258,11 +265,12 @@ class LS2G_API Base
             const Eigen::Ref<const IntVect>  & pv,
             const Eigen::Ref<const IntVect>  & pq
         ) {
-            // With alpha, the slack buses other than the reference are ordinary buses:
-            // an angle and a P equation, PV or PQ as the plan says (pq_slack_buses_).
-            // Without it, they are fixed phasors like the reference, and in neither.
+            // The slack buses other than the reference are ordinary buses -- an angle and a
+            // P equation, PV or PQ as the plan says (pq_slack_buses_) -- unless they are
+            // fixed phasors like the reference (no alpha, and the opt-in), in neither.
+            const bool others_ordinary = balance_closed_by_alpha_ || !fixed_phasor_slacks_;
             const Eigen::Index nb_slack = slack_ids.size();
-            const Eigen::Index nb_other = balance_closed_by_alpha_ && nb_slack > 0 ? nb_slack - 1 : 0;
+            const Eigen::Index nb_other = others_ordinary && nb_slack > 0 ? nb_slack - 1 : 0;
             Eigen::Index nb_other_pq = 0;
             for (Eigen::Index k = 1; k <= nb_other; ++k) {
                 if (pq_slack_buses_.count(slack_ids(k))) ++nb_other_pq;
@@ -285,9 +293,10 @@ class LS2G_API Base
                     else pv_(next_pv++) = bus;
                 }
             }
-            // the buses whose angle is fixed: the reference alone with alpha, else every
-            // slack bus (registered as fixed phasors: no theta, no P)
-            const Eigen::Index nb_fixed = balance_closed_by_alpha_ ? std::min<Eigen::Index>(nb_slack, 1) : nb_slack;
+            // the buses whose angle is fixed: the reference alone, else (the fixed phasors)
+            // every slack bus -- registered with no theta, and no P unless alpha closes the
+            // balance
+            const Eigen::Index nb_fixed = others_ordinary ? std::min<Eigen::Index>(nb_slack, 1) : nb_slack;
             angle_fixed_.assign(slack_ids.data(), slack_ids.data() + nb_fixed);
             std::sort(angle_fixed_.begin(), angle_fixed_.end());
             angle_fixed_.erase(std::unique(angle_fixed_.begin(), angle_fixed_.end()), angle_fixed_.end());
@@ -364,6 +373,15 @@ class LS2G_API Base
         bool balance_closed_by_alpha() const { return balance_closed_by_alpha_; }
 
         /**
+         * Without alpha, whether every slack bus is a fixed phasor (true) or the reference
+         * alone (false, the default). Read off the grid by update_state
+         * (LSGrid::get_fixed_phasor_slack) when the system is given one; a caller without a
+         * grid sets it here. Ignored with alpha. See the class comment.
+         */
+        void set_fixed_phasor_slacks(bool val) { fixed_phasor_slacks_ = val; }
+        bool fixed_phasor_slacks() const { return fixed_phasor_slacks_; }
+
+        /**
          * Solver-bus ids that are PV in the labelling this system is built for,
          * but whose voltage pinning a caller may drop on a per-solve basis
          * (a batch sweep disconnecting their local voltage-regulating
@@ -421,6 +439,8 @@ class LS2G_API Base
         std::vector<int> angle_fixed_;
         // see set_balance_closed_by_alpha
         bool balance_closed_by_alpha_;
+        // see set_fixed_phasor_slacks
+        bool fixed_phasor_slacks_;
         // solver-bus ids of PV buses that may lose their voltage pinning during
         // this run; caller-set (see set_switchable_vm_buses), consumed by
         // register_in, and NOT reset per solve. Empty unless a caller asked.

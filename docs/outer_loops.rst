@@ -743,10 +743,9 @@ warns about it when it runs an ``NROuter_*`` algorithm.
 
 .. warning::
 
-    A generator flagged "can participate in the slack" without being a slack participant joins the (Newton) slack
-    as soon as its set-point is changed within its active limits (``change_p_gen``, which grid2op calls at each
-    step). With ``slack_weight_can_participate=True``, the other algorithms therefore end up distributing the slack
-    on these generators as well. This is why the option is off by default.
+    A generator flagged "can participate in the slack" shares the slack the Newton itself distributes, too. With
+    ``slack_weight_can_participate=True``, the other algorithms (``NR_*``, the default of the backend) therefore
+    distribute the slack on these generators as well. This is why the option is off by default.
 
 Performance and the linear solver
 ---------------------------------

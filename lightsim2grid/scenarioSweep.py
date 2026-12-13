@@ -1051,10 +1051,10 @@ class ScenarioSweep:
         reference of their voltages: the one forced on the grid
         (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
         topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
-        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
+        then the one with the largest slack weight, or else the grid's angle reference. ``-1``
         before a computation.
 
-        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With a
         distributed slack and nothing forced, the two may differ: a row then agrees with
         ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
         differences and flows are the same). Force the reference on the grid before building

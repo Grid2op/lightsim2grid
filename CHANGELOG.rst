@@ -301,11 +301,35 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] moving a set-point no longer puts a unit in the slack: it releases a unit held at a limit.
 - [BREAKING] a generator at 0 MW is pseudo-off whatever its part in the slack: with
   ``LightSimBackend(turned_off_pv=False)``, a slack generator at 0 MW no longer holds its bus voltage.
-- [BREAKING] binary format 24: grids and deltas saved in an older format are refused.
 - [FIXED] ``GridDelta``: an SVC's standby thresholds go with its standby flag. With the flag changing and a
   threshold switched off, ``apply`` raised once the grid was partly written.
 - [FIXED] a unit the slack redistribution stops at 0 MW (it never crosses it) stays held there: a set-point write
   or a reconnection at 0 MW no longer puts it back in the Newton's share.
+- [BREAKING] every connected unit that can join the slack with a positive weight takes its share in the solve,
+  loads and static generators included; ``add_gen_slackbus`` now only makes a unit join (slack refactor, step 2b).
+- [ADDED] ``LSGrid.set_angle_ref_bus`` / ``get_angle_ref_bus``: the angle reference is a bus, kept while it is
+  connected, else chosen by a rule (``choose_angle_ref_bus``). Saved with the grid.
+- [ADDED] ``LSGrid.get_active_power_balancing`` / ``get_active_power_mismatch``. A mismatch above
+  ``set_max_active_power_mismatch_mw`` (0 MW by default) gives ``ErrorType.ActivePowerUnbalanced``.
+- [BREAKING] tripping the only unit that can join no longer fails (``NR_*``) nor goes unreported (``NRSing_*``):
+  both report ``ActivePowerUnbalanced``.
+- [BREAKING] ``NRSing_*`` fixes the angle of the angle reference alone. Several fixed phasors (several
+  ``ext_grid``) need ``LSGrid.set_fixed_phasor_slack(True)``.
+- [BREAKING] ``consider_only_main_component`` no longer makes a unit of the main component join the slack: it only
+  moves the angle reference there.
+- [BREAKING] (C++ / plugins) ``slack_ids(0)`` is the angle reference, possibly with a weight of 0; the other entries
+  are the buses of the units that can join. ``BaseAlgo::retrieve_pv_pq_with_slack`` keeps the PQ ones PQ.
+- [DEPRECATED] ``LSGrid.set_dc_distribute_slack_on_can_participate``: no effect, the DC shares on the units that
+  can join as every solve does.
+- [BREAKING] binary format 25: grids and deltas saved in an older format are refused.
+- [FIXED] FDPF and Gauss-Seidel solve the voltage magnitude of a reference bus nothing regulates, instead of
+  holding it at its initial value.
+- [BREAKING] ``LightSimBackend`` uses ``NR_*`` by default, also with a single slack unit (it picked ``NRSing_*``,
+  which leaves the balancing on the angle reference when an action moves the unit off its busbar).
+- [BREAKING] ``LightSimBackend``: a step that cuts off every unit able to take the active power balancing fails
+  (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
+- [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
+  the active power balance and the published results, instead of once for each.
 
 
 [1.3.2] 2026-12-03

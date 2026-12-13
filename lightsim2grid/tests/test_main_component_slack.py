@@ -28,6 +28,7 @@ import pandapower as pp
 import pandapower.networks as pn
 
 from lightsim2grid.lightsim2grid_cpp import SlackStatus
+from lightsim2grid.algorithm import ErrorType
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -130,14 +131,18 @@ class TestMainComponentSlack(unittest.TestCase):
         gens = self.model.get_generators()
         self.assertFalse(gens[self.leaf_gen[0]].connected)
         self.assertEqual(sum(gen.connected for gen in gens), self.n_gen - 1)
-        # the main component got a slack of its own
-        self.assertEqual(sum(gen.is_slack for gen in gens if gen.connected), 1)
-        new_slack_bus = [gen.bus_id for gen in gens if gen.connected and gen.is_slack][0]
-        # ... which holds the angle reference now, and the report says so
+        # no unit of the main component is made to join the slack: the angle reference moves
+        # there by the rule, and the report says so
+        self.assertEqual(sum(gen.is_slack for gen in gens if gen.connected), 0)
         self.assertTrue(report.ref_slack_moved)
-        self.assertEqual(report.ref_slack_bus, new_slack_bus)
+        self.assertEqual(report.ref_slack_bus, self.model.get_angle_ref_bus())
+        self.assertFalse(self.model.get_angle_ref_bus_by_user())
+        self.assertEqual(report.ref_slack_bus, self.model.copy().choose_angle_ref_bus())
         V = self._ac_pf()
         self.assertGreater(V.shape[0], 0)
+        # nothing takes the balancing: the solve converges and reports it
+        self.assertEqual(self.model.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(self.model.get_active_power_mismatch()), 1.)
         self.assertEqual(int(self.model.get_slack_ids()[0]), report.ref_slack_bus)
         # every bus but the leaf solved
         to_solver = np.asarray(self.model.id_me_to_ac_solver())
@@ -445,9 +450,10 @@ class TestMainComponentSlack(unittest.TestCase):
 
 
 class TestMainComponentWithoutUnit(unittest.TestCase):
-    """The main component is the largest one, slack or not. When it holds no generator nor
-    storage unit, nothing in it can take the slack and consider_only_main_component refuses:
-    it must do so before cutting anything off, so the grid is still the caller's."""
+    """The main component is the largest one, slack or not, and the angle reference needs no
+    unit: consider_only_main_component keeps it even when it holds no generator nor storage
+    unit, and moves the reference there by the rule. Nothing there holds a voltage: the solve
+    fails."""
 
     def setUp(self):
         # buses 0-1 (the slack, a load) and 2-3-4-5 (loads only), joined by the line 1-2
@@ -474,16 +480,19 @@ class TestMainComponentWithoutUnit(unittest.TestCase):
                 [ld.connected for ld in m.get_loads()], [(li.connected1, li.connected2) for li in m.get_lines()],
                 m.get_reference_slack_bus())
 
-    def test_refused_before_anything_is_cut_off(self):
+    def test_kept_without_any_unit(self):
         self.model.deactivate_powerline(self.tie[0])
-        before = self._snapshot()
-        with self.assertRaises(RuntimeError):
-            self.model.consider_only_main_component(False)
-        self.assertEqual(self._snapshot(), before, "the grid changed although the call was refused")
-        # still usable: reconnect the tie line and solve
-        self.model.reactivate_powerline(self.tie[0])
+        report = self.model.consider_only_main_component(False)
+        self.assertTrue(report.ref_slack_moved)
+        # every bus is at the same voltage level: the most meshed of the main component (bus 3
+        # and bus 4 have two lines each), then the lowest id
+        self.assertEqual(self.model.get_angle_ref_bus(), 3)
+        self.assertEqual(report.ref_slack_bus, 3)
+        self.assertFalse(self.model.get_angle_ref_bus_by_user())
+        self.assertFalse(self.model.get_generators()[0].connected)
+        self.assertEqual([ld.connected for ld in self.model.get_loads()], [False, True, True, True, True])
         V = self.model.ac_pf(np.ones(self.net.bus.shape[0], dtype=np.complex128), 30, 1e-10)
-        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(V.shape[0], 0)
 
 
 class TestSlackRejoin(unittest.TestCase):
@@ -581,7 +590,7 @@ class TestSlackRejoin(unittest.TestCase):
         self.model.change_p_gen(self.other, target - 5.)
         gen = self._gen(self.other)
         self.assertEqual(gen.slack_status, SlackStatus.NO_SHARE)
-        self.assertFalse(gen.is_slack)   # released, not tagged: it can join, as before
+        self.assertTrue(gen.is_slack)    # released: it can join with a positive weight, it shares
         self.assertTrue(gen.can_join_slack)
         self.assertEqual(gen.slack_weight, 0.5)
 
@@ -625,6 +634,47 @@ class TestSlackRejoin(unittest.TestCase):
 
 
 
+class TestBranchlessGrid(unittest.TestCase):
+    """PR #351 review: the main component was the largest by its number of buses, an empty bus
+    counting as a component of one, and a tie went to the component reached first. On a grid
+    with no branch every component has one bus, so the main one was the empty busbar 1 of the
+    substation when everything sat on busbar 2: ``choose_angle_ref_bus`` found "no bus
+    connected", and ``consider_only_main_component`` (the reference on that empty busbar)
+    disconnected every element before raising. A component is now as large as its connected
+    buses: an empty bus counts for none."""
+
+    @staticmethod
+    def _grid():
+        """one substation with two busbars: busbar 1 empty, a slack generator and a load on
+        busbar 2"""
+        net = pp.create_empty_network()
+        pp.create_bus(net, vn_kv=20.)
+        bus = pp.create_bus(net, vn_kv=20.)
+        pp.create_ext_grid(net, bus, vm_pu=1.0)
+        pp.create_load(net, bus, p_mw=1., q_mvar=0.2)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net, n_sub=1, n_busbar_per_sub=2)
+        assert [el.bus_id for el in grid.get_generators()] == [1]
+        assert [el.bus_id for el in grid.get_loads()] == [1]
+        return grid
+
+    def test_choose_angle_ref_bus(self):
+        grid = self._grid()
+        self.assertEqual(grid.choose_angle_ref_bus(), 1)
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+
+    def test_consider_only_main_component(self):
+        grid = self._grid()
+        grid.set_angle_ref_bus(0)   # the empty busbar: the rule chooses again
+        grid.consider_only_main_component()
+        self.assertTrue(grid.get_generators()[0].connected)
+        self.assertTrue(grid.get_loads()[0].connected)
+        self.assertEqual(grid.get_angle_ref_bus(), 1)
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 10, 1e-8)
+        self.assertGreater(V.size, 0)
+
+
 class TestSlackRejoinBackend(unittest.TestCase):
     """The same, through the grid2op backend, which calls consider_only_main_component on
     its own grid after every topology change: the generator of the leaf substation
@@ -649,6 +699,8 @@ class TestSlackRejoinBackend(unittest.TestCase):
             for gen in grid.get_generators():
                 if not gen.is_slack:
                     grid.add_gen_slackbus(gen.id, 1.)
+            # the backend solves with NR_*, which shares on every unit that can join
+            self.assertNotIn("NRSing", grid.get_algo_type().name)
 
             _, _, done, info = env.step(env.action_space({"set_line_status": [(leaf_line, -1)]}))
             self.assertFalse(done, info["exception"])
@@ -665,6 +717,45 @@ class TestSlackRejoinBackend(unittest.TestCase):
             self.assertTrue(gen.is_slack)
             self.assertEqual(gen.slack_weight, 1.)
             self.assertGreater(abs(gen.res_p_mw - gen.target_p_mw), 1e-3, "it takes a share of the slack again")
+        finally:
+            env.close()
+
+
+class TestStrandedSlackBackend(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): consider_only_main_component no longer gives the main
+    component a unit to take the active power balancing. When a step cuts off the only unit that
+    can take it, the solve converges flagged ErrorType.ActivePowerUnbalanced, and the backend
+    returned its flows as a success: grid2op went on with a grid whose production no longer
+    met the load and the losses. The step must fail instead, as a powerflow that did not
+    balance the active power."""
+    def test_stranded_slack_unit_fails_the_step(self):
+        import grid2op
+        from lightsim2grid import LightSimBackend
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            env = grid2op.make("l2rpn_case14_sandbox", test=True, allow_detachment=True,
+                               backend=LightSimBackend(automatically_disconnect=True))
+        try:
+            param = env.parameters
+            param.MAX_LINE_STATUS_CHANGED = 99
+            param.NO_OVERFLOW_DISCONNECTION = True
+            env.change_parameters(param)
+            env.reset(seed=0, options={"time serie id": 0})
+            grid = env.backend._grid
+            slack = [gen.id for gen in grid.get_generators() if gen.can_join_slack]
+            self.assertEqual(len(slack), 1, "this test wants a single unit that can take the balancing")
+            sub = int(env.gen_to_subid[slack[0]])
+            lines = np.nonzero((env.line_or_to_subid == sub) | (env.line_ex_to_subid == sub))[0]
+
+            # a step that keeps a unit able to take the balancing goes through
+            _, _, done, info = env.step(env.action_space({}))
+            self.assertFalse(done, info["exception"])
+
+            # cutting off the substation of the only one strands it
+            _, _, done, info = env.step(env.action_space({"set_line_status": [(int(l), -1) for l in lines]}))
+            self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+            self.assertTrue(done, "a powerflow that does not balance the active power is no success")
+            self.assertTrue(any("ActivePowerUnbalanced" in str(exc) for exc in info["exception"]), info["exception"])
         finally:
             env.close()
 

@@ -497,11 +497,13 @@ class TestContinuationPowerFlowMultiSlack(unittest.TestCase):
 
 class TestContinuationRefSlackBus(unittest.TestCase):
     """issue #326: the continuation gives the bus its angles are measured from (the grid's
-    first slack bus, or the one forced on the grid), as the batch classes do."""
+    angle reference, the rule's or the one forced on the grid), as the batch classes do."""
     def setUp(self):
         self.grid = _case14()
         self.grid.change_algorithm(AlgorithmType.NR_SparseLU)
-        # a second participant, listed before the grid's slack: the first slack bus is its bus
+        # a second participant, listed before the grid's slack: the angle reference stays where
+        # it was (SLACK REFACTOR, step 2b), it no longer follows the first slack unit
+        self.ref_before = self.grid.get_angle_ref_bus()
         self.grid.add_gen_slackbus(1, 0.5)
         self.v_init = np.full(self.grid.total_bus(), 1.04, dtype=complex)
 
@@ -517,8 +519,10 @@ class TestContinuationRefSlackBus(unittest.TestCase):
         V_ref = grid.copy().ac_pf(self.v_init, 30, 1e-10)
         np.testing.assert_allclose(res.V[0], V_ref, atol=1e-8)
 
-    def test_first_slack_bus(self):
-        self._check(self.grid, self.grid.get_generators()[1].bus_id)
+    def test_angle_reference(self):
+        self.assertNotEqual(self.ref_before, self.grid.get_generators()[1].bus_id)
+        self.assertEqual(self.grid.get_angle_ref_bus(), self.ref_before)
+        self._check(self.grid, self.ref_before)
 
     def test_forced_reference(self):
         slack_gen = [el for el in self.grid.get_generators() if el.is_slack and el.id != 1][0]

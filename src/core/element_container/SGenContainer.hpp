@@ -31,11 +31,14 @@ class LS2G_API SGenInfo  : public OneSideContainer_PQ::OneSidePQInfo
         real_type max_q_mvar;
         real_type min_p_mw;
         real_type max_p_mw;
-        // how it takes part in balancing the active power (see SlackParticipation; no solve
-        // reads it yet: step 2b of the slack refactor)
+        // how it takes part in balancing the active power (see SlackParticipation)
         bool can_join_slack;
         real_type slack_weight;
         SlackStatus slack_status;
+        // it takes a share of the active power balancing when connected (see GenInfo)
+        bool is_slack;
+        // where the last solve left it: SHARING if it took a share (see ResultStatus.hpp)
+        SlackStatus res_slack_status;
 
         inline SGenInfo(const SGenContainer & r_data_sgen, int my_id) noexcept;
 };
@@ -51,8 +54,8 @@ and for modeling of the Ybus matrix:
 https://pandapower.readthedocs.io/en/latest/elements/sgen.html#electric-model
 
 A static generator carries `can_join_slack`, a `slack_weight` and a `slack_status` (see
-SlackParticipation), like the generators: nothing reads it yet, the Newton gives static
-generators a share with step 2b of the slack refactor.
+SlackParticipation), like the generators: a connected one that can join takes its share of
+the active power balancing in every algorithm that distributes it.
 **/
 class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorAdder<SGenContainer, SGenInfo>
 {
@@ -135,6 +138,41 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
         real_type get_slack_weight(int sgen_id) const {return slack_.weight(sgen_id);}
         SlackStatus get_slack_status(int sgen_id) const {return slack_.status(sgen_id);}
         const SlackParticipation & get_slack_participation() const {return slack_;}
+        /// it shares the active power balancing when connected (SlackParticipation::shares)
+        bool is_slack(int sgen_id) const {return slack_.shares(sgen_id);}
+        bool is_slack_held(int sgen_id) const {return slack_.is_held(sgen_id);}
+        /// see GeneratorContainer::get_newton_slack_weight
+        real_type get_newton_slack_weight(int sgen_id) const {return slack_.newton_weight(sgen_id);}
+        /// see GeneratorContainer::accumulate_slack_weights_solver
+        void accumulate_slack_weights_solver(Eigen::Ref<RealVect> res, const SolverBusIdVect & id_grid_to_solver,
+                                             const std::vector<bool> * sgen_off = nullptr,
+                                             const SlackWeightOverride * over = nullptr) const {
+            slack_.accumulate_raw(res, status_, bus_id_, id_grid_to_solver, sgen_off, over);
+        }
+        /// see GeneratorContainer::append_slot_bus_id
+        void append_slot_bus_id(std::vector<int> & buses) const {slack_.append_slot_buses(buses, status_, bus_id_);}
+        /// write the share of the balancing each participating static generator absorbed
+        /// (generator convention)
+        void set_p_slack(const Eigen::Ref<const RealVect> & node_mismatch,
+                         const SolverBusIdVect & id_grid_to_solver,
+                         const Eigen::Ref<const RealVect> & bus_raw_total,
+                         const std::vector<bool> & sharing_bus){
+            slack_.split(res_p_, +1., node_mismatch, bus_raw_total, status_, bus_id_, id_grid_to_solver,
+                         "SGenContainer::set_p_slack", nullptr, &sharing_bus);
+        }
+
+        // ---- where the last solve left them, besides p and q (see ResultStatus.hpp) ----
+        /// one SlackStatus per static generator
+        Eigen::Ref<const IntVect> get_res_slack_status() const {return res_slack_status_;}
+        /// fill res_slack_status (see SlackParticipation::fill_status), LSGrid::compute_results
+        void compute_res_slack_status(const SolverBusIdVect & id_grid_to_solver,
+                                      const std::vector<bool> & sharing_bus){
+            slack_.fill_status(res_slack_status_, status_, bus_id_, id_grid_to_solver, sharing_bus);
+        }
+        /// see GeneratorContainer::override_res_slack_status
+        void override_res_slack_status(const std::vector<int> & status){
+            _override_int_result(res_slack_status_, status);
+        }
 
     protected:
         // generator convention: the setpoint is injected into the grid
@@ -153,14 +191,35 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
             slack_.check_weights("static generator");
         }
 
+        // the injection flags, plus the slot of its bus in the balancing when it can join
+        void _on_deactivate(int sgen_id, DualAlgoControl & solver_control) override {
+            OneSideContainer_PQ::_on_deactivate(sgen_id, solver_control);
+            if(slack_.can_join(sgen_id)) solver_control.tell_slack_participate_changed();
+        }
+        void _on_reactivate(int sgen_id, DualAlgoControl & solver_control) override {
+            OneSideContainer_PQ::_on_reactivate(sgen_id, solver_control);
+            if(slack_.can_join(sgen_id)) solver_control.tell_slack_participate_changed();
+        }
+        void _on_change_bus(int sgen_id, GridModelBusId new_bus_id, DualAlgoControl & solver_control) override {
+            OneSideContainer_PQ::_on_change_bus(sgen_id, new_bus_id, solver_control);
+            if(slack_.can_join(sgen_id)) solver_control.tell_slack_participate_changed();
+        }
+
+        void _reset_extra_results() override {
+            OneSideContainer_PQ::_reset_extra_results();
+            _reset_int_result(res_slack_status_, nb(), static_cast<int>(SlackStatus::NO_SHARE));
+        }
+
     private:
         // physical properties
         RealVect p_min_mw_;
         RealVect p_max_mw_;
         RealVect q_min_mvar_;
         RealVect q_max_mvar_;
-        // how the static generators take part in balancing the active power (never tagged a slack)
+        // how the static generators take part in balancing the active power (the old API's mark unused)
         SlackParticipation slack_;
+        // results (not serialized, as res_p_ is not), see compute_res_slack_status
+        IntVect res_slack_status_;
 
         // input data
 
@@ -175,7 +234,9 @@ min_p_mw(0.),
 max_p_mw(0.),
 can_join_slack(false),
 slack_weight(0.),
-slack_status(SlackStatus::NO_SHARE)
+slack_status(SlackStatus::NO_SHARE),
+is_slack(false),
+res_slack_status(SlackStatus::NO_SHARE)
 {
     if((my_id >= 0) && (my_id < r_data_sgen.nb()))
     {
@@ -186,6 +247,10 @@ slack_status(SlackStatus::NO_SHARE)
         can_join_slack = r_data_sgen.slack_.can_join(my_id);
         slack_weight = r_data_sgen.slack_.weight(my_id);
         slack_status = r_data_sgen.slack_.status(my_id);
+        is_slack = r_data_sgen.slack_.shares(my_id);
+        if(my_id < r_data_sgen.res_slack_status_.size()){
+            res_slack_status = static_cast<SlackStatus>(r_data_sgen.res_slack_status_(my_id));
+        }
     }
 }
 

@@ -506,8 +506,8 @@ masked, and the row solved, in either mode.
     **The angle reference.** With actions, the sweep picks the slack bus its angles are measured
     from the way ``handle_disconnected_grid`` does (see :ref:`sa_reference_slack`): the one
     forced on the grid, or else the slack bus the fewest rows strand, then the one with the
-    largest slack weight. A one-off ``ac_pf`` takes the forced bus, or else the grid's first
-    slack bus. With a distributed slack and nothing forced, the two can differ: a row then
+    largest slack weight. A one-off ``ac_pf`` takes the grid's angle reference
+    (``LSGrid.get_angle_ref_bus``: the forced bus, or else the rule's choice). With a distributed slack and nothing forced, the two can differ: a row then
     agrees with ``ac_pf`` **up to a rotation** -- every angle shifted by the same amount, the
     moduli, the angle differences and the flows unchanged. That is a valid solution, not an
     error. To compare the angles directly, force the reference on the grid before building the

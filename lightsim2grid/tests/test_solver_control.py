@@ -28,12 +28,16 @@ from grid2op.Action import CompleteAction
 
 from lightsim2grid import LightSimBackend
 from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid.algorithm import ErrorType
 
 # TODO when line connected alone at one end, starts a Security Analysis
 # to see if it works
 
 
 class TestSolverControl(unittest.TestCase):
+    # the algorithm puts the whole active power balancing on the angle reference
+    reference_takes_balancing = False
+
     def _aux_setup_grid(self):
         self.need_dc = True  # is it worth it to run DC powerflow ?
         self.can_dist_slack = True
@@ -145,9 +149,14 @@ class TestSolverControl(unittest.TestCase):
                        el_id=0,
                        el_val=0.,
                        to_add_remove=0.,
-                       expected_diff=0.1
+                       expected_diff=0.1,
+                       up_to_rotation=False
                        ):
+        """``up_to_rotation``: the action empties the bus of the angle reference, which the rule
+        then moves for good, so that the undone grid is solved with another angle origin: its
+        voltages are compared once rotated back onto the reference of the first solve."""
         pf_mode = "AC" if runpf_fun=="_run_ac_pf" else "DC"
+        ref_init = self.gridmodel.get_angle_ref_bus()
                 
         # test "do the action"
         V_init = getattr(self, runpf_fun)(gridmodel=self.gridmodel)
@@ -192,7 +201,14 @@ class TestSolverControl(unittest.TestCase):
         assert len(V_reco), f"error for el_id={el_id}: gridmodel should converge in {pf_mode}"
         Sbus_1 = self.gridmodel.get_Sbus_solver()
         Ybus_1 = self.gridmodel.get_Ybus_solver()
-        assert np.allclose(V_reco, V_init, rtol=self.tol_equal, atol=self.tol_equal), f"error for el_id={el_id}: do an action and then undo it should not have any impact in {pf_mode}: max {np.abs(V_init - V_reco).max():.2e}"
+        V_cmp = V_reco
+        if up_to_rotation:
+            assert self.gridmodel.get_angle_ref_bus() != ref_init, "the reference should have moved"
+            # the disconnected buses keep the initial guess: only the solved ones rotate
+            connected = np.asarray(self.gridmodel.get_bus_status(), dtype=bool)
+            V_cmp = V_reco.copy()
+            V_cmp[connected] *= np.exp(1j * (np.angle(V_init[ref_init]) - np.angle(V_reco[ref_init])))
+        assert np.allclose(V_cmp, V_init, rtol=self.tol_equal, atol=self.tol_equal), f"error for el_id={el_id}: do an action and then undo it should not have any impact in {pf_mode}: max {np.abs(V_init - V_cmp).max():.2e}"
         self.gridmodel.unset_changes()
         # print("3. ac pf")
         # print("re running powerflow (unset_changes)")
@@ -751,7 +767,25 @@ class TestSolverControl(unittest.TestCase):
         gridmodel.change_bus_gen(5, 0)
         
     def test_change_bus2_slack(self, runpf_fun="_run_ac_pf"):
-        """test for bus 2, basic test I don't do it for all kind of objects (AC pf)"""
+        """test for bus 2, basic test I don't do it for all kind of objects (AC pf)
+
+        Moving everything of bus 0 to busbar 2 empties the bus of the angle reference: the rule
+        moves it, and it stays there once the action is undone (SLACK REFACTOR, step 2b)."""
+        if self.reference_takes_balancing:
+            # by design for these algorithms: the reference moved to a bus without a unit,
+            # which takes the balancing all the same, so the solve converges and reports what
+            # no unit took (LightSimBackend picks NR_* for this reason)
+            ref_init = self.gridmodel.get_angle_ref_bus()
+            self._aux_disco_slack(self.gridmodel, 0, 0)
+            assert len(getattr(self, runpf_fun)(gridmodel=self.gridmodel)), "the powerflow should converge"
+            self.gridmodel.unset_changes()
+            self._aux_reco_slack(self.gridmodel, 0, 0)
+            V = getattr(self, runpf_fun)(gridmodel=self.gridmodel)
+            assert len(V), "the powerflow should converge"
+            assert self.gridmodel.get_angle_ref_bus() != ref_init, "the reference should have moved"
+            assert self.gridmodel.get_algo().get_error() == ErrorType.ActivePowerUnbalanced
+            assert abs(self.gridmodel.get_active_power_mismatch()) > 0.
+            return
         expected_diff = 1e-2
         self.aux_do_undo_ac(funname_do="_aux_disco_slack",
                             funname_undo="_aux_reco_slack",
@@ -760,10 +794,13 @@ class TestSolverControl(unittest.TestCase):
                             expected_diff=expected_diff,
                             el_val=0,
                             to_add_remove=0,
+                            up_to_rotation=True,
                             )
         
  
 class TestSolverControlNRSing(TestSolverControl):
+    reference_takes_balancing = True
+
     def _aux_setup_grid(self):
         self.need_dc = False  # is it worth it to run DC powerflow ?
         self.can_dist_slack = False
@@ -790,6 +827,8 @@ class TestSolverControlFDPF_BX(TestSolverControl):
                
  
 class TestSolverControlGaussSeidel(TestSolverControl):
+    reference_takes_balancing = True
+
     def _aux_setup_grid(self):
         self.need_dc = False  # is it worth it to run DC powerflow ?
         self.can_dist_slack = False
@@ -798,6 +837,8 @@ class TestSolverControlGaussSeidel(TestSolverControl):
  
  
 class TestSolverControlGaussSeidelSynch(TestSolverControl):
+    reference_takes_balancing = True
+
     def _aux_setup_grid(self):
         self.need_dc = False  # is it worth it to run DC powerflow ?
         self.can_dist_slack = False

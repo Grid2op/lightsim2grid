@@ -7,9 +7,10 @@
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 """The "can participate in the slack" flag (``LSGrid.set_gen_can_participate_slack``, a
-``can_join_slack`` unit with its weight): a unit the slack tag leaves out takes part in the
-bounded redistribution pre-pass -- so it moves away from a limit, never across it -- and not in
-the Newton solve's slack. A unit at a limit is held there (``slack_status``): the pre-pass holds
+``can_join_slack`` unit with its weight): a flagged unit takes part in the bounded redistribution
+pre-pass -- so it moves away from a limit, never across it -- and, since step 2b of the slack
+refactor, in the Newton solve's share as well. A unit at a limit is held there (``slack_status``)
+and takes no share in the Newton until released: the pre-pass holds
 the units it saturates, ``bake_outer_loops(..., return_details=True)`` /
 ``init_from_pypowsybl(can_participate_slack=...)`` the units OpenLoadFlow capped, and moving one
 strictly inside its range releases it."""
@@ -83,7 +84,7 @@ class TestFlag(unittest.TestCase):
         gen = grid.get_generators()[CAPPED]
         self.assertTrue(gen.can_participate_slack)
         self.assertEqual(gen.can_participate_slack_weight, 0.5)
-        self.assertFalse(gen.is_slack)   # the Newton solve's slack is unchanged
+        self.assertTrue(gen.is_slack)    # it can join with a positive weight: it shares
         with self.assertRaises(RuntimeError):   # wrong size
             grid.set_gen_can_participate_slack(np.array([True]), np.array([1.]))
         with self.assertRaises(RuntimeError):   # flagged without a weight
@@ -129,7 +130,7 @@ class TestPrepass(unittest.TestCase):
         np.testing.assert_allclose(_target_p(grid), [20., 30.], atol=1e-9)
         gens = grid.get_generators()
         self.assertTrue(gens[0].is_slack)
-        self.assertFalse(gens[CAPPED].is_slack)   # still out of the Newton solve's slack
+        self.assertTrue(gens[CAPPED].is_slack)    # off its limit: it shares in the Newton too
 
     def test_held_unit_takes_a_share_away_from_its_bound(self):
         # held only says where the unit sits: the pre-pass still moves it off that bound
@@ -156,9 +157,10 @@ class TestPrepass(unittest.TestCase):
         # moved by the caller, on its bound: still held; strictly inside its range: released
         grid.change_p_gen(CAPPED, 40.)
         self.assertEqual(grid.get_generators()[CAPPED].slack_status, SlackStatus.AT_UPPER_BOUND)
+        self.assertFalse(grid.get_generators()[CAPPED].is_slack)   # held: no share in the Newton
         grid.change_p_gen(CAPPED, 34.)
         self.assertEqual(grid.get_generators()[CAPPED].slack_status, SlackStatus.NO_SHARE)
-        self.assertFalse(grid.get_generators()[CAPPED].is_slack)   # moving it does not tag it
+        self.assertTrue(grid.get_generators()[CAPPED].is_slack)    # released: it shares again
 
     def test_held_batch_matches_the_single_solve(self):
         ref = _grid(flagged=True, held=True)
@@ -203,24 +205,28 @@ class TestPrepass(unittest.TestCase):
         grid.set_gen_p_limits(np.zeros(3), np.array([12., 100., 100.]))
         return grid
 
-    def test_slack_kept_when_only_a_flagged_unit_has_room(self):
-        # the flagged unit takes the rest, but it is not in the slack the powerflow
-        # distributes on: the saturated slack unit must stay in it, or there is none left
+    def test_saturated_slack_unit_held_when_a_flagged_unit_has_room(self):
+        # the flagged unit takes the rest and shares in the Newton: the saturated slack unit is
+        # held at its max_p, and the powerflow leaves it there (before step 2b the flagged unit
+        # was out of the Newton's slack, so the slack unit had to stay in it and ended past its
+        # max_p)
         grid = self._grid_only_flagged_has_room()
         grid.deactivate_powerline(LEAF_LINE)
         report = grid.consider_only_main_component(True)
         self.assertAlmostEqual(report.mismatch_mw, 10., places=9)
-        self.assertTrue(report.all_saturated)
+        self.assertFalse(report.all_saturated)
         np.testing.assert_allclose(_target_p(grid)[:2], [12., 48.], atol=1e-9)
         gens = grid.get_generators()
-        self.assertTrue(gens[0].is_slack)
-        self.assertFalse(gens[CAPPED].is_slack)
+        self.assertEqual(gens[0].slack_status, SlackStatus.AT_UPPER_BOUND)
+        self.assertFalse(gens[0].is_slack)
+        self.assertTrue(gens[CAPPED].is_slack)
         V = grid.ac_pf(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-11)
         self.assertGreater(V.shape[0], 0)
+        self.assertAlmostEqual(grid.get_generators()[0].res_p_mw, 12., places=9)
 
-    def test_batch_keeps_the_slack_when_only_a_flagged_unit_has_room(self):
-        # same as above, row by row: the slack unit keeps its share of the losses, and the
-        # p-limit check sees it past its max_p, as on the single solve
+    def test_batch_holds_the_slack_unit_when_a_flagged_unit_has_room(self):
+        # same as above, row by row: the flagged unit takes the losses, and the p-limit check
+        # finds the slack unit at its max_p, not past it, as on the single solve
         ref = self._grid_only_flagged_has_room()
         ref.deactivate_powerline(LEAF_LINE)
         ref.consider_only_main_component(True)
@@ -240,7 +246,7 @@ class TestPrepass(unittest.TestCase):
         np.testing.assert_allclose(V_batch[:4], V_ref[:4], atol=1e-9)
         viol_batch = {(v.element_type, v.element_id, v.violation_type) for v in ca.get_physical_violations()[0]}
         self.assertEqual(viol_batch, viol_ref)
-        self.assertTrue(any(el_id == 0 for _, el_id, _ in viol_batch), "the slack unit ends past its max_p")
+        self.assertFalse(any(el_id == 0 for _, el_id, _ in viol_batch), "the slack unit stays at its max_p")
 
     def test_the_batch_matches_the_single_solve(self):
         ref = _grid(flagged=True)

@@ -181,9 +181,8 @@ inline Report distribute(const std::vector<Participant> & units,
 
 /**
  * Append unit `el_id` of `container` to `out` as standing on bus `bus_me` with
- * `injection_mw` (generator convention), if it takes part in the redistribution: a slack
- * unit with a positive weight, or one that can join with a positive weight, held or not (see
- * append_participants). Whether it is connected, and where, is the caller's business:
+ * `injection_mw` (generator convention), if it takes part in the redistribution: it can
+ * join with a positive weight, held or not (see append_participants). Whether it is connected, and where, is the caller's business:
  * this is what lets a batch row place a unit somewhere else than the grid does.
  */
 template<class Container>
@@ -194,9 +193,9 @@ inline void append_participant(const Container & container,
                                real_type injection_mw,
                                std::vector<Participant> & out)
 {
-    const bool in_slack = container.is_slack(el_id)
-                          && container.get_slack_weight(el_id) > BaseConstants::_tol_equal_float;
-    // a slack unit can join (SlackParticipation::is_slack): one weight either way
+    // it takes a share in the Newton (SlackParticipation::shares: it can join, is not held and
+    // has a weight); a held unit still moves here, within its limits
+    const bool in_slack = container.is_slack(el_id);
     const real_type weight = container.get_can_participate_slack_weight(el_id);
     if(weight <= BaseConstants::_tol_equal_float) return;
     Participant part;
@@ -213,9 +212,9 @@ inline void append_participant(const Container & container,
 
 /**
  * Append the participating units of one family (a GeneratorContainer or a
- * StorageContainer) to `out`: connected, a slack unit with a positive weight -- or one that
- * can join without being one (not tagged, or held at a bound, see SlackParticipation), with
- * its weight and `in_slack` false -- whose bus `keep_bus(bus_me)` accepts and that `is_off(el_id)`
+ * StorageContainer) to `out`: connected, able to join with a positive weight (`in_slack`
+ * false for a held one, which the Newton gives no share, see SlackParticipation) -- whose bus
+ * `keep_bus(bus_me)` accepts and that `is_off(el_id)`
  * does not exclude. Their injection is `target_sign * injection_of(el_id)`
  * (`target_sign` is -1 for the load-convention storage units), their limits the
  * container's (NaN when unset): a unit sitting at a limit only ever moves away from it.

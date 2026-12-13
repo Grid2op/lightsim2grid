@@ -541,10 +541,27 @@ def _bus_limit(which):
     return fun
 
 
-def _reference_slack(grid, rng):
-    ref = grid.get_reference_slack_bus()
-    bus = grid.get_generators()[0].bus_id
-    grid.set_reference_slack_bus(-1 if ref == bus else bus)
+def _angle_ref_bus(grid, rng):
+    """another bus for the angle reference, the user's choice or the rule's as it was"""
+    by_user = grid.get_angle_ref_bus_by_user()
+    buses = [gen.bus_id for gen in grid.get_generators() if gen.connected]
+    bus = next(b for b in buses if b != grid.get_angle_ref_bus())
+    grid.set_angle_ref_bus(bus)
+    if not by_user:
+        grid.set_reference_slack_bus(-1)
+    return True
+
+
+def _angle_ref_bus_by_user(grid, rng):
+    """the angle reference on the same bus, the user's choice made the rule's or the reverse
+    (none chosen yet: one bus, the user's choice)"""
+    bus = grid.get_angle_ref_bus()
+    if bus < 0:
+        grid.set_angle_ref_bus(grid.get_generators()[0].bus_id)
+    elif grid.get_angle_ref_bus_by_user():
+        grid.set_reference_slack_bus(-1)
+    else:
+        grid.set_angle_ref_bus(bus)
     return True
 
 
@@ -722,7 +739,8 @@ MUTATIONS = (
     [("stations", "reactive_range_max", _station_range(side)) for side in (1, 2)] + [
         ("buses", "vmin_kv", _bus_limit("vmin_kv")),
         ("buses", "vmax_kv", _bus_limit("vmax_kv")),
-        ("grid_settings", "reference_slack_bus", _reference_slack),
+        ("grid_settings", "angle_ref_bus", _angle_ref_bus),
+        ("grid_settings", "angle_ref_bus_by_user", _angle_ref_bus_by_user),
         ("grid_settings", "ignore_status_global", _toggle_flag("ignore_status_global")),
         ("grid_settings", "synch_status_both_side", _toggle_flag("synch_status_both_side")),
     ]

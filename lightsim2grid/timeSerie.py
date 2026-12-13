@@ -371,7 +371,7 @@ class TimeSerie:
     def get_ref_slack_bus(self):
         """The slack bus (gridmodel id) the last computation solved its rows with, the angle
         reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else the grid's first slack bus -- the one a
+        (``LSGrid.set_reference_slack_bus``), or else the grid's angle reference -- the one a
         one-off ``ac_pf`` takes. ``-1`` before a computation."""
         return self.computer.get_ref_slack_bus()
 

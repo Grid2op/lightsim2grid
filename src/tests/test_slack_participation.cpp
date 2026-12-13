@@ -6,8 +6,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-// SlackParticipation on its own: can_join, the raw weight, the held status, the (transitional)
-// slack tag, which of them says who shares in the Newton, and the flags each change raises.
+// SlackParticipation on its own: can_join, the raw weight, the held status, the old API's mark,
+// which of them says who shares in the Newton, and the flags each change raises.
 
 #include <cmath>
 #include <limits>
@@ -61,8 +61,10 @@ TEST_CASE("a unit's three fields are independent", "[slack_participation]"){
     slack.set_can_join(0, true, ctrl);
     CHECK(participate_changed(ctrl));
     CHECK(slack.join_weight(0) == 2.);
-    CHECK_FALSE(slack.is_slack(0));              // not tagged: not in the Newton's share
+    CHECK(slack.shares(0));                      // can join with a positive weight: it shares
+    CHECK_FALSE(slack.has_tag(0));               // the old API's mark has no say in it
     slack.set_can_join(0, false, ctrl);
+    CHECK_FALSE(slack.shares(0));
     CHECK(slack.weight(0) == 2.);                // kept
 
     SECTION("a weight is finite and >= 0"){
@@ -77,45 +79,49 @@ TEST_CASE("a unit's three fields are independent", "[slack_participation]"){
     }
 }
 
-TEST_CASE("who shares in the Newton: tagged, can join, not held", "[slack_participation]"){
+TEST_CASE("who shares in the Newton: can join, not held, a positive weight", "[slack_participation]"){
     SlackParticipation slack;
     slack.reset(2);
     DualAlgoControl ctrl;
     slack.add(0, 1.5, 0., ctrl, "test");
-    REQUIRE(slack.is_slack(0));
-    CHECK(slack.can_join(0));                    // transitional: the tag sets it
+    REQUIRE(slack.shares(0));
+    CHECK(slack.has_tag(0));
+    CHECK(slack.can_join(0));                    // the old API makes it join
     const std::vector<bool> connected = {true, true};
     CHECK(slack.participates(0, connected));
+    CHECK(slack.newton_weight(0) == 1.5);
 
     clear(ctrl);
     slack.hold(0, true, ctrl);
     CHECK(slack.status(0) == SlackStatus::AT_UPPER_BOUND);
-    CHECK_FALSE(slack.is_slack(0));
+    CHECK_FALSE(slack.shares(0));
     CHECK_FALSE(slack.participates(0, connected));
-    CHECK(participate_changed(ctrl));            // its bus is no slack bus any more
+    CHECK(slack.newton_weight(0) == 0.);
+    CHECK_FALSE(participate_changed(ctrl));      // its bus keeps its slot: a value
     CHECK(weight_changed(ctrl));
     CHECK(slack.join_weight(0) == 1.5);          // the pre-pass still moves it
-    CHECK(slack.participates(0, connected, true));
 
-    SECTION("holding a unit that is not tagged changes no slack bus"){
-        slack.set_can_join(1, true, ctrl);
-        slack.set_weight(1, 1., 0., ctrl, "test");
+    SECTION("a unit that can join with no weight takes no share, and keeps its slot"){
         clear(ctrl);
-        slack.hold(1, false, ctrl);
+        slack.set_can_join(1, true, ctrl);
+        CHECK(participate_changed(ctrl));
+        CHECK_FALSE(weight_changed(ctrl));       // no weight: nothing shared moved
+        CHECK_FALSE(slack.shares(1));
+        std::vector<int> buses;
+        ls2g::GlobalBusIdVect bus_id(std::vector<int>{3, 5});
+        slack.append_slot_buses(buses, connected, bus_id);
+        CHECK(buses == std::vector<int>({3, 5}));   // the held unit's bus and this one's
+        clear(ctrl);
+        slack.set_weight(1, 1., 0., ctrl, "test");
+        CHECK(slack.shares(1));
         CHECK_FALSE(participate_changed(ctrl));
         CHECK(weight_changed(ctrl));
     }
     SECTION("removed: it neither shares nor can join"){
         slack.remove(0, ctrl);
         CHECK_FALSE(slack.can_join(0));
-        CHECK(slack.status(0) == SlackStatus::NO_SHARE);
-    }
-    SECTION("untagged: it keeps whether it can join, its weight and its status"){
-        slack.untag_all();
         CHECK_FALSE(slack.has_tag(0));
-        CHECK(slack.can_join(0));
-        CHECK(slack.weight(0) == 1.5);
-        CHECK(slack.is_held(0));
+        CHECK(slack.status(0) == SlackStatus::NO_SHARE);
     }
 }
 
@@ -132,8 +138,8 @@ TEST_CASE("release_if_inside: strictly inside the range, connected", "[slack_par
     clear(ctrl);
     CHECK(slack.release_if_inside(0, true, 30., 0., 40., ctrl));
     CHECK_FALSE(slack.is_held(0));
-    CHECK(slack.is_slack(0));
-    CHECK(participate_changed(ctrl));
+    CHECK(slack.shares(0));
+    CHECK(weight_changed(ctrl));
     CHECK_FALSE(slack.release_if_inside(0, true, 30., 0., 40., ctrl));      // not held: nothing to do
     SECTION("no limit on a side (NaN): only the other one holds it"){
         slack.hold(0, false, ctrl);
@@ -153,7 +159,8 @@ TEST_CASE("set_can_participate, the API step 4 removes", "[slack_participation]"
     CHECK(slack.weight(0) == 2.);
     CHECK(slack.can_join(1));
     CHECK(slack.weight(1) == 0.5);
-    CHECK_FALSE(slack.is_slack(1));
+    CHECK(slack.shares(1));                      // it can join with a positive weight
+    CHECK_FALSE(slack.has_tag(1));
     CHECK_FALSE(slack.can_join(2));
     slack.set_can_participate({false, false, false}, w, ctrl, "test");
     CHECK_FALSE(slack.can_join(1));
@@ -179,22 +186,24 @@ TEST_CASE("set_can_participate overwrites a slack unit's Newton weight (transien
     RealVect w(2);
     w << 2., 0.;
     slack.set_can_participate({true, false}, w, ctrl, "test");
-    CHECK(slack.is_slack(0));
-    CHECK(slack.is_slack(1));
+    CHECK(slack.shares(0));
+    CHECK(slack.shares(1));
     CHECK(slack.weight(0) == 2.);   // the weight the Newton shares by (participates / accumulate_raw)
     CHECK(slack.weight(1) == 1.);
     CHECK(weight_changed(ctrl));
 }
 
-TEST_CASE("check_weights refuses a slack unit without a weight", "[slack_participation]"){
+TEST_CASE("check_weights accepts a unit that can join with no weight", "[slack_participation]"){
+    // since step 2b a weight of 0 is a valid input whatever the unit's part: it takes no share
     SlackParticipation slack;
     slack.reset(2);
     DualAlgoControl ctrl;
     slack.add(0, 1., 0., ctrl, "test");
-    slack.set_can_join(1, true, ctrl);           // can join with no weight: allowed
+    slack.set_can_join(1, true, ctrl);
     CHECK_NOTHROW(slack.check_weights("generator"));
     slack.set_weight(0, 0., 0., ctrl, "test");
-    CHECK_THROWS_AS(slack.check_weights("generator"), std::runtime_error);
+    CHECK_NOTHROW(slack.check_weights("generator"));
+    CHECK_FALSE(slack.shares(0));
 }
 
 namespace {

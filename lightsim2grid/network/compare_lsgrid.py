@@ -28,8 +28,10 @@ ATTR_GRID_SETTINGS = [
     # how a branch end's status is handled
     "ignore_status_global",
     "synch_status_both_side",
-    # the reference slack bus the user chose (-1: none)
-    "reference_slack_bus",
+    # the angle reference (-1: none chosen yet, the next solve applies the rule), and whether
+    # the user chose it: a bus the rule chose counts as much, every angle is measured from it
+    "angle_ref_bus",
+    "angle_ref_bus_by_user",
 ]
 # how to solve rather than what is solved: compared under "all" only
 ATTR_GRID_SOLVER_SETTINGS = [
@@ -75,7 +77,8 @@ ATTR_SLACK_SETPOINTS = [
 
 
 ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
-    # a slack unit the Newton shares on (LSGrid.add_gen_slackbus)
+    # whether it takes a share of the balancing: it can join, with a positive weight, and is
+    # not held at a bound
     "is_slack",
     "voltage_regulator_on",
     "target_vm_pu",
@@ -625,8 +628,9 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
     is compared too, reported as ``stored_bus_id`` (``stored_bus1_id`` / ``stored_bus2_id``
     for a branch).
 
-    The grid-level settings (``ignore_status_global``, ``synch_status_both_side``, the
-    reference slack bus and, with ``what="all"``, ``setpoint_change_tol``) are reported under
+    The grid-level settings (``ignore_status_global``, ``synch_status_both_side``, the angle
+    reference and whether the user chose it, and, with ``what="all"``, ``setpoint_change_tol``)
+    are reported under
     ``grid_settings``, the number of substations, of busbars per substation and ``sn_mva``
     under ``grid_structure``, the bus voltage limits under ``buses`` (their two numbers, as
     ``size``, when the grids do not have the same number of buses: the limits are then not

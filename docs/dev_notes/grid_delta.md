@@ -34,10 +34,10 @@ Uses:
 | lossy values (fp32, bf16) | later; each section of the file carries a one-byte value type from the start (f64 only for now) |
 | results | never in the delta (`res_p` and the like) |
 | disconnected elements | their setpoints are in the delta, and so is the bus they keep while disconnected: `apply(g1, d)` must equal `g2` even after a later reconnection |
-| bus key | the busbar within the element's substation (`LocalBusId`); a bus that is not the element's own (a regulated bus, the reference slack bus) as (substation, busbar) |
+| bus key | the busbar within the element's substation (`LocalBusId`); a bus that is not the element's own (a regulated bus, the angle reference) as (substation, busbar) |
 | grids without substation ids | not supported: the diff raises. The converters are fixed first (prerequisite PR) |
 | structure vs delta | see "Field inventory": structure is ids, names, substations, topology positions, r/x/h and admittances, nominal voltages, HVDC r and losses, converter type and losses. Everything else is in the delta, limits, bake flags and control modes included |
-| slack | in the delta: `is_slack` and `slack_weight` of generators and storage units, and the reference slack bus chosen by the user. A future batch may ignore them |
+| slack | in the delta: `is_slack` and `slack_weight` of generators and storage units, and the angle reference with whether the user chose it. A future batch may ignore them |
 | line-status flags | `ignore_status_global` and `synch_status_both_side` are stored in the delta, both grids' values. `apply` raises when the target grid's flags differ from `g1`'s |
 | status vs busbar | reconnecting an element uses `g2`'s busbar, whether or not the topology part is applied. With the status part off and the topology part on, a disconnected element stays disconnected but gets `g2`'s busbar for a later reconnection |
 | partial application | one switch per (element kind, field), all on by default, plus group names; implemented as a filter that returns a new delta |

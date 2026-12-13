@@ -6,10 +6,12 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""How a unit takes part in balancing the active power (step 2a of the slack refactor): every
-generator, storage unit, load and static generator carries ``can_join_slack``, one raw
+"""How a unit takes part in balancing the active power (steps 2a and 2b of the slack refactor):
+every generator, storage unit, load and static generator carries ``can_join_slack``, one raw
 ``slack_weight`` and ``slack_status`` (held at an active limit, or not), each with its own
-``LSGrid`` setter, kept by a copy, a pickle and the binary format."""
+``LSGrid`` setter, kept by a copy, a pickle and the binary format. A connected unit that can join,
+with a positive weight and not held, takes its share in the Newton-Raphson solve, wherever it
+sits and whatever its kind."""
 
 import copy
 import os
@@ -22,7 +24,7 @@ import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
 
-from lightsim2grid.algorithm import AlgorithmType, DistributedSlack
+from lightsim2grid.algorithm import AlgorithmType, DistributedSlack, ErrorType
 from lightsim2grid.lightsim2grid_cpp import LSGrid, SlackStatus
 from lightsim2grid.network import init_from_pandapower
 
@@ -121,12 +123,22 @@ class TestState(unittest.TestCase):
         grid.set_gen_can_join_slack(gen.id, False)
         self.assertEqual(grid.get_generators()[gen.id].slack_weight, 2.)
 
-    def test_slack_unit_without_weight_refused_by_check_grid(self):
+    def test_slack_unit_without_weight_takes_no_share(self):
+        """A weight of 0 is a valid input (check_grid accepts it): the unit takes no share, and
+        with nothing else to take it the solve reports the mismatch."""
         grid = _grid()
+        grid.change_algorithm(AlgorithmType.NR_SparseLU)
         gen = next(el for el in grid.get_generators() if el.is_slack)
         grid.set_gen_slack_weight(gen.id, 0.)
-        with self.assertRaises(RuntimeError):
-            grid.check_grid()
+        grid.check_grid()
+        gen = grid.get_generators()[gen.id]
+        self.assertTrue(gen.can_join_slack)
+        self.assertFalse(gen.is_slack)
+        V = grid.ac_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertEqual(grid.get_generators()[gen.id].res_p_mw, gen.target_p_mw)
+        self.assertGreater(abs(grid.get_active_power_mismatch()), 0.1)
 
 
 class TestSetterDocs(unittest.TestCase):
@@ -167,20 +179,211 @@ class TestSetterDocs(unittest.TestCase):
                     self.assertEqual(getattr(getattr(grid, getter)()[0], field), value)
 
 
-class TestNoSolveReadsLoadsAndSgensYet(unittest.TestCase):
-    """step 2a: loads and static generators carry the state, the Newton shares on them with
-    step 2b only"""
+class TestLoadsAndSgensJoin(unittest.TestCase):
+    """Step 2b: a load or a static generator that can join takes its share as a generator does,
+    by weight, and keeps its voltage role (a PQ bus). A load takes it in the load convention: it
+    consumes less when the units must produce more."""
 
-    def test_same_solve(self):
-        ref = _grid()
-        V_ref = ref.ac_pf(_V0(ref), 30, 1e-10)
-        self.assertGreater(V_ref.shape[0], 0)
+    LOAD, SGEN = 2, 0     # the load on bus 3 and the sgen on bus 4: no generator on either
+    W_LOAD, W_SGEN = 3., 1.
+
+    def setUp(self):
         grid = _grid()
-        for kind in ("load", "sgen"):
-            getattr(grid, f"set_{kind}_can_join_slack")(0, True)
-            getattr(grid, f"set_{kind}_slack_weight")(0, 3.)
+        gen_buses = {gen.bus_id for gen in grid.get_generators()}
+        self.assertNotIn(grid.get_loads()[self.LOAD].bus_id, gen_buses)
+        self.assertNotIn(grid.get_static_generators()[self.SGEN].bus_id, gen_buses)
+
+    def _grid(self, algo=AlgorithmType.NR_SparseLU):
+        grid = _grid()
+        grid.change_algorithm(algo)
+        grid.set_load_can_join_slack(self.LOAD, True)
+        grid.set_load_slack_weight(self.LOAD, self.W_LOAD)
+        grid.set_sgen_can_join_slack(self.SGEN, True)
+        grid.set_sgen_slack_weight(self.SGEN, self.W_SGEN)
+        return grid
+
+    def _shares(self, grid):
+        """(each unit's share per unit of weight, generator convention) of the ext_grid, the
+        load and the sgen, and the ext_grid's id"""
+        ext = next(el for el in grid.get_generators() if el.is_slack)
+        load = grid.get_loads()[self.LOAD]
+        sgen = grid.get_static_generators()[self.SGEN]
+        return ((ext.res_p_mw - ext.target_p_mw) / ext.slack_weight,
+                -(load.res_p_mw - load.target_p_mw) / self.W_LOAD,
+                (sgen.res_p_mw - sgen.target_p_mw) / self.W_SGEN), ext.id
+
+    def test_shared_by_weight(self):
+        grid = self._grid()
         V = grid.ac_pf(_V0(grid), 30, 1e-10)
-        np.testing.assert_allclose(V, V_ref, rtol=0., atol=1e-12)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+        load = grid.get_loads()[self.LOAD]
+        sgen = grid.get_static_generators()[self.SGEN]
+        self.assertTrue(load.is_slack)
+        self.assertTrue(sgen.is_slack)
+        self.assertEqual(load.res_slack_status, SlackStatus.SHARING)
+        self.assertEqual(sgen.res_slack_status, SlackStatus.SHARING)
+        np.testing.assert_array_equal(grid.get_loads().get_res_slack_status()[self.LOAD], int(SlackStatus.SHARING))
+        (ext, per_load, per_sgen), ext_id = self._shares(grid)
+        self.assertGreater(abs(ext), 1e-2)
+        self.assertAlmostEqual(per_load, ext, places=6)
+        self.assertAlmostEqual(per_sgen, ext, places=6)
+        # the balancing is what they took, all of it
+        ext_w = grid.get_generators()[ext_id].slack_weight
+        total = ext * (ext_w + self.W_LOAD + self.W_SGEN)
+        self.assertAlmostEqual(grid.get_active_power_balancing(), total, places=5)
+        self.assertEqual(grid.get_active_power_mismatch(), 0.)
+        # their buses are in the slack ids, after the reference
+        ids = list(grid.get_slack_ids())
+        self.assertEqual(ids[0], grid.get_angle_ref_bus())
+        self.assertIn(load.bus_id, ids)
+        self.assertIn(sgen.bus_id, ids)
+
+    def test_the_only_unit_that_joins(self):
+        """A load alone takes the whole balancing; its bus stays PQ."""
+        grid = _grid()
+        grid.change_algorithm(AlgorithmType.NR_SparseLU)
+        ext = next(el for el in grid.get_generators() if el.is_slack)
+        grid.remove_gen_slackbus(ext.id)
+        grid.set_load_can_join_slack(self.LOAD, True)
+        grid.set_load_slack_weight(self.LOAD, 1.)
+        V = grid.ac_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+        self.assertEqual(grid.get_active_power_mismatch(), 0.)
+        load = grid.get_loads()[self.LOAD]
+        self.assertAlmostEqual(load.target_p_mw - load.res_p_mw, grid.get_active_power_balancing(), places=6)
+        self.assertEqual(grid.get_generators()[ext.id].res_p_mw, ext.target_p_mw)
+        # the ext_grid's bus lost the reference with its last unit that could join: the rule
+        # chose another one, which needs no unit
+        ref = grid.get_angle_ref_bus()
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+        self.assertEqual(ref, grid.copy().choose_angle_ref_bus())
+        self.assertEqual(np.angle(V[ref]), 0.)
+
+    def test_nrsing_shares_on_the_reference_only(self):
+        grid = self._grid(AlgorithmType.NRSing_SparseLU)
+        V = grid.ac_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+        load = grid.get_loads()[self.LOAD]
+        sgen = grid.get_static_generators()[self.SGEN]
+        self.assertEqual(load.res_p_mw, load.target_p_mw)
+        self.assertEqual(sgen.res_p_mw, sgen.target_p_mw)
+        self.assertEqual(load.res_slack_status, SlackStatus.NO_SHARE)
+        self.assertEqual(sgen.res_slack_status, SlackStatus.NO_SHARE)
+
+    def test_fdpf_and_gauss_seidel_keep_its_bus_pq(self):
+        """The fast-decoupled algorithms distribute as NR_* does, Gauss-Seidel puts the whole
+        balancing on the reference as NRSing_* does; for all of them the load's bus keeps a
+        free voltage magnitude (it used to be made PV with the other slack buses)."""
+        for algo, same_as, max_it in ((AlgorithmType.FDPF_XB_SparseLU, AlgorithmType.NR_SparseLU, 100),
+                                      (AlgorithmType.FDPF_BX_SparseLU, AlgorithmType.NR_SparseLU, 100),
+                                      (AlgorithmType.GaussSeidel, AlgorithmType.NRSing_SparseLU, 10000)):
+            with self.subTest(algo=algo):
+                ref = self._grid(same_as)
+                V_ref = ref.ac_pf(_V0(ref), 30, 1e-10)
+                self.assertGreater(V_ref.shape[0], 0)
+                grid = self._grid(algo)
+                V = grid.ac_pf(_V0(grid), max_it, 1e-8)
+                self.assertGreater(V.shape[0], 0)
+                np.testing.assert_allclose(V, V_ref, rtol=0., atol=1e-6)
+                load = grid.get_loads()[self.LOAD]
+                self.assertGreater(abs(abs(V[load.bus_id]) - 1.), 1e-3)
+                self.assertAlmostEqual(load.res_p_mw, ref.get_loads()[self.LOAD].res_p_mw, places=4)
+
+    def test_dc(self):
+        grid = self._grid()
+        V = grid.dc_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        (ext, per_load, per_sgen), _ = self._shares(grid)
+        self.assertGreater(abs(ext), 1e-2)
+        self.assertAlmostEqual(per_load, ext, places=6)
+        self.assertAlmostEqual(per_sgen, ext, places=6)
+
+    def test_flags(self):
+        """can_join is a pattern change, the weight a value change, for every kind of unit"""
+        grid = self._grid()
+        self.assertGreater(grid.ac_pf(_V0(grid), 30, 1e-10).shape[0], 0)
+        for kind, el_id in (("load", self.LOAD), ("sgen", self.SGEN)):
+            with self.subTest(kind=kind):
+                getattr(grid, f"set_{kind}_slack_weight")(el_id, 2.)
+                self.assertTrue(grid.get_ac_algo_controler().has_slack_weight_changed())
+                self.assertFalse(grid.get_ac_algo_controler().has_slack_participate_changed())
+                self.assertGreater(grid.ac_pf(_V0(grid), 30, 1e-10).shape[0], 0)
+                getattr(grid, f"set_{kind}_can_join_slack")(el_id, False)
+                self.assertTrue(grid.get_ac_algo_controler().has_slack_participate_changed())
+                self.assertGreater(grid.ac_pf(_V0(grid), 30, 1e-10).shape[0], 0)
+        # the same as a grid that never solved with them
+        fresh = _grid()
+        fresh.change_algorithm(AlgorithmType.NR_SparseLU)
+        V_fresh = fresh.ac_pf(_V0(fresh), 30, 1e-10)
+        np.testing.assert_allclose(grid.ac_pf(_V0(grid), 30, 1e-10), V_fresh, rtol=0., atol=1e-10)
+
+
+class TestLoadsAndSgensJoinBatch(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): a load or a static generator that can join shares in the
+    Newton, batches included. A batch row tripping one (a ContingencyAnalysis contingency, a
+    ScenarioSweep mask) left its share of the balancing on its base bus, where nothing took it:
+    the row solved another grid than the one-off powerflow with that unit disconnected. A row
+    tripping a generator of the slack had its weights re-derived without it; a load and a static
+    generator now get the same."""
+
+    LOAD, SGEN, GEN = TestLoadsAndSgensJoin.LOAD, TestLoadsAndSgensJoin.SGEN, 1
+    W_LOAD, W_SGEN = TestLoadsAndSgensJoin.W_LOAD, TestLoadsAndSgensJoin.W_SGEN
+
+    def _grid(self):
+        return TestLoadsAndSgensJoin._grid(self)
+
+    def _one_off(self, grid, kind, el_id):
+        grid = grid.copy()
+        {"load": grid.deactivate_load, "sgen": grid.deactivate_sgen, "gen": grid.deactivate_gen}[kind](el_id)
+        V = grid.ac_pf(_V0(grid), 30, 1e-10)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+        return V
+
+    def test_contingency_analysis(self):
+        from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
+        grid = self._grid()
+        for kind, el_id in (("gen", self.GEN), ("load", self.LOAD), ("sgen", self.SGEN)):
+            with self.subTest(kind=kind):
+                ca = ContingencyAnalysisCPP(grid)
+                ca.change_algorithm(AlgorithmType.NR_SparseLU)
+                if kind == "gen":
+                    ca.add_contingency_gen([el_id])
+                elif kind == "load":
+                    ca.add_contingency_load([el_id])
+                else:
+                    ca.add_contingency([], [], [], [], [], [], [el_id])
+                ca.compute(_V0(grid), 30, 1e-10)
+                np.testing.assert_allclose(ca.get_voltages()[0], self._one_off(grid, kind, el_id),
+                                           rtol=0., atol=1e-8)
+
+    def test_scenario_sweep_masks(self):
+        from lightsim2grid.lightsim2grid_cpp import ScenarioSweepCPP
+        grid = self._grid()
+        n_load, n_sgen = len(grid.get_loads()), len(grid.get_static_generators())
+        load_off = np.zeros((3, n_load), dtype=bool)
+        sgen_off = np.zeros((3, n_sgen), dtype=bool)
+        load_off[1, self.LOAD] = True
+        sgen_off[2, self.SGEN] = True
+        sweep = ScenarioSweepCPP(grid)
+        sweep.change_algorithm(AlgorithmType.NR_SparseLU)
+        sweep.set_contingency_loads(load_off)
+        sweep.set_contingency_sgens(sgen_off)
+        sweep.compute(_V0(grid), 30, 1e-10)
+        Vs = sweep.get_voltages()
+        V_base = grid.copy().ac_pf(_V0(grid), 30, 1e-10)
+        np.testing.assert_allclose(Vs[0], V_base, rtol=0., atol=1e-8)
+        np.testing.assert_allclose(Vs[1], self._one_off(grid, "load", self.LOAD), rtol=0., atol=1e-8)
+        np.testing.assert_allclose(Vs[2], self._one_off(grid, "sgen", self.SGEN), rtol=0., atol=1e-8)
+        # the masks are injections, changed between two compute() of the same sweep
+        sweep.set_contingency_loads(np.zeros((3, n_load), dtype=bool))
+        sweep.set_contingency_sgens(np.zeros((3, n_sgen), dtype=bool))
+        sweep.compute(_V0(grid), 30, 1e-10)
+        for row in range(3):
+            np.testing.assert_allclose(sweep.get_voltages()[row], V_base, rtol=0., atol=1e-8)
 
 
 class TestHeld(unittest.TestCase):
@@ -259,6 +462,145 @@ class TestOuterLoopReservedBuses(unittest.TestCase):
         self.assertGreater(V_fresh.size, 0)
         self.assertEqual(decisions, decisions_fresh)
         np.testing.assert_allclose(warm.get_gen_res()[0], fresh.get_gen_res()[0], rtol=0., atol=1e-6)
+
+
+class TestOuterLoopToleranceOnTheReference(unittest.TestCase):
+    """PR #351 review: with ``NROuter_*``, the angle reference on a bus without a unit that can
+    join takes what the units leave. A ``DistributedSlack`` loop accepts what is left there within
+    its own tolerance (``slack_bus_p_max_mismatch_mw``, OpenLoadFlow's slackBusPMaxMismatch), and
+    leaves an imbalance already within it where it is, sharing nothing. The solve was flagged
+    ``ActivePowerUnbalanced`` against ``max_active_power_mismatch_mw`` (0 by default) unless the
+    loop had shared on a unit: an imbalance a little below the loop's tolerance was flagged, a
+    larger one, shared down to a residual below it, was not. Both are accepted now; without the
+    loop, the threshold applies as before."""
+
+    TOL_MW = 1.
+
+    def _grid(self, extra_mw, with_loop=True):
+        """case14 under ``NROuter_*``, every generator able to join, the angle reference on a bus
+        without one; the ext_grid's generator given `extra_mw` more"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        grid.change_algorithm("NROuter_SparseLU")
+        unit_buses = {el.bus_id for el in grid.get_generators()}
+        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in unit_buses))
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, True)
+        grid.clear_outer_loops()
+        if with_loop:
+            grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=self.TOL_MW))
+        gen = next(el for el in grid.get_generators() if el.is_slack)
+        grid.change_p_gen(gen.id, gen.target_p_mw + extra_mw)
+        return grid
+
+    @staticmethod
+    def _solve(grid):
+        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 30, 1e-8)
+        return V, grid.get_algo().get_error(), grid.get_active_power_mismatch()
+
+    def _losses_mw(self):
+        """what the units have to take on top of their targets: the losses"""
+        grid = self._grid(0.)
+        V, err, _ = self._solve(grid)
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        return grid.get_active_power_balancing()
+
+    def test_within_the_loop_tolerance(self):
+        losses = self._losses_mw()
+        self.assertGreater(losses, 4. * self.TOL_MW)
+        # an imbalance the loop shares: what it leaves on the reference is within its tolerance
+        V, err, mismatch = self._solve(self._grid(losses - 4. * self.TOL_MW))
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        self.assertLessEqual(abs(mismatch), self.TOL_MW)
+        # one within that tolerance from the start: the loop leaves it there, and accepts it
+        for left in (0.5 * self.TOL_MW, -0.5 * self.TOL_MW):
+            with self.subTest(left=left):
+                V, err, mismatch = self._solve(self._grid(losses - left))
+                self.assertGreater(V.size, 0)
+                self.assertEqual(err, ErrorType.NoError)
+                self.assertGreater(abs(mismatch), 0.1 * self.TOL_MW)   # reported all the same
+                self.assertLessEqual(abs(mismatch), self.TOL_MW)
+
+    def test_without_the_loop_the_threshold_applies(self):
+        losses = self._losses_mw()
+        V, err, mismatch = self._solve(self._grid(losses - 0.5 * self.TOL_MW, with_loop=False))
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(mismatch), 0.1 * self.TOL_MW)
+
+
+class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
+    """PR #351 review: the ``DistributedSlack`` loop of the ``NROuter*_*`` algorithms shares on
+    generators and storage units only (step 3 of the slack refactor brings the loads and the
+    static generators in, see transient bug 6 in docs/dev_notes/slack_handling_refactor.md).
+    With loads alone able to join, both left the balancing on the reference. ``NROuter_*``
+    reported it (``ActivePowerUnbalanced``); ``NROuterDist_*`` read its balance off the buses
+    of the units that can join, which its Newton had not shared on, and reported a converged,
+    balanced solve whose published injections did not add up. Both read it on the reference
+    now, and report the same."""
+
+    @staticmethod
+    def _grid(algo):
+        """case14 under `algo`, the loads alone able to join, the angle reference without one"""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        grid.change_algorithm(algo)
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        for el in grid.get_loads():
+            grid.set_load_can_join_slack(el.id, True)
+            grid.set_load_slack_weight(el.id, 1.)
+        load_buses = {el.bus_id for el in grid.get_loads()}
+        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in load_buses))
+        return grid
+
+    @staticmethod
+    def _solve(grid):
+        V = grid.ac_pf(np.full(grid.total_bus(), 1.04 + 0j), 30, 1e-8)
+        return V, grid.get_algo().get_error(), grid.get_active_power_mismatch()
+
+    @staticmethod
+    def _unpublished_mw(grid):
+        """what the published injections leave out: production - consumption - losses"""
+        gen = sum(el.res_p_mw for el in grid.get_generators() if el.connected)
+        load = sum(el.res_p_mw for el in grid.get_loads() if el.connected)
+        losses = sum(el.res_p1_mw + el.res_p2_mw for el in list(grid.get_lines()) + list(grid.get_trafos()))
+        return load + losses - gen
+
+    def test_outer_variants_report_the_reference(self):
+        res = {}
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                grid = self._grid(algo)
+                V, err, mismatch = self._solve(grid)
+                self.assertGreater(V.size, 0)
+                self.assertEqual(err, ErrorType.ActivePowerUnbalanced)
+                # what the reference took and no unit publishes: the mismatch
+                self.assertGreater(mismatch, 1.)
+                self.assertAlmostEqual(mismatch, self._unpublished_mw(grid), places=6)
+                res[algo] = mismatch
+        self.assertAlmostEqual(res["NROuter_SparseLU"], res["NROuterDist_SparseLU"], places=6)
+
+    def test_loads_take_no_share_yet(self):
+        # NR_* shares on the loads that can join
+        grid = self._grid("NR_SparseLU")
+        V, err, mismatch = self._solve(grid)
+        self.assertGreater(V.size, 0)
+        self.assertEqual(err, ErrorType.NoError)
+        self.assertTrue(all(el.res_p_mw < el.target_p_mw for el in grid.get_loads()))
+        # SLACK REFACTOR (step 3): the DistributedSlack loop shares on them too, and both
+        # outer variants end as NR_* does; until then they keep their targets
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            with self.subTest(algo=algo):
+                grid = self._grid(algo)
+                V, err, mismatch = self._solve(grid)
+                self.assertGreater(V.size, 0)
+                for el in grid.get_loads():
+                    self.assertAlmostEqual(el.res_p_mw, el.target_p_mw, places=9)
 
 
 class TestPseudoOff(unittest.TestCase):

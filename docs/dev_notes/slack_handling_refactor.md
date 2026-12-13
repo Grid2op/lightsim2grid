@@ -333,7 +333,7 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 | 0 | the out-of-scope issues and dev notes (no code); the regression baselines -- **done** (#343) | ~500-900 |
 | 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) -- **done** (#343) | ~450-800 |
 | 2a | containers: `can_join_slack` / `slack_weight` / `slack_status` on the four containers, pseudo-off decoupling, bake-only state removed -- **done** | ~3450-5050 |
-| 2b | `LSGrid`: `angle_ref_bus` and its rules, the Newton sharing on `can_join_slack`, the mismatch outcome, cache flags | (with 2a) |
+| 2b | `LSGrid`: `angle_ref_bus` and its rules, the Newton sharing on `can_join_slack`, the mismatch outcome, cache flags -- **done** | (with 2a) |
 | 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~1100-1750 |
 | 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
 
@@ -401,14 +401,13 @@ their code, if any, is small).
 
 ## Open points to settle before step 2
 
-1. Once the rule has replaced a user's `angle_ref_bus` (it left the grid), is the user's
-   choice forgotten, or restored when that bus comes back? The rule above ("never
-   invalidate a bus still connected") reads as forgotten.
+1. ~~Once the rule has replaced a user's `angle_ref_bus` (it left the grid), is the user's
+   choice forgotten, or restored when that bus comes back?~~ Settled by 2b: forgotten.
 2. `LightSimBackend`: does grid2op's `load_p` report `target_p_mw` or `res_p_mw` for a load
    that took a share? An agent may not expect a load it set to come back different.
-3. `NRSing_*` failing where the reference bus has no unit that can join (an iidm grid whose
-   OpenLoadFlow slack bus carries no generator): intended, but worth saying in its
-   `[BREAKING]` entry.
+3. ~~`NRSing_*` failing where the reference bus has no unit that can join~~: settled by 2b,
+   intended; it converges and reports `ActivePowerUnbalanced`, said in its `[BREAKING]`
+   entry.
 4. ~~The old API~~ (`add_gen_slackbus`, `remove_gen_slackbus`, `set_gen_can_participate_slack`,
    `set_reference_slack_bus`, the `redistribute_slack` option, ...): settled, removed in the
    `[BREAKING]` release. Between step 2 and step 4 they are wrappers mapping onto the new
@@ -470,15 +469,31 @@ their code, if any, is small).
   it saturates, the setters release them, and no setter tags a unit (cause 2 fixed, baseline
   10). `is_pseudo_off` reads `target_p` alone.
 
-  Transitional, until 2b: the generators' and storage units' *slack tag*
-  (`add_gen_slackbus`) still makes the slack buses, and the Newton shares on the tagged
-  units that can join and are not held (`SlackParticipation::is_slack`). `add` still sets
-  `can_join_slack` on the unit it tags (cause 9 stays until the tag goes). A unit that can
-  join without the tag -- loads and sgens all -- takes part in the pre-pass and the
-  `DistributedSlack` loop only: loads and sgens carry the state, nothing reads it yet. An
-  island fallback untags the slack units it replaces instead of removing them: they keep
-  `can_join_slack` and their weight, but are not tagged again when reconnected (a known
-  transient bug, see below).
+- **Step 2b, `LSGrid`**: `angle_ref_bus` (`set_angle_ref_bus`, `get_angle_ref_bus`,
+  `get_angle_ref_bus_by_user`, `choose_angle_ref_bus`), kept while its bus is connected and
+  re-chosen by the rule otherwise (`_resolve_angle_ref_bus`, at the next solve, and
+  `consider_only_main_component`), saved in the state and the binary format (25) with whether it
+  is the user's choice. `slack_ids` is `[angle_ref_bus]` then the buses of the connected units
+  that can join (any weight, held or not: their slots), gens, storage units, loads then sgens;
+  the weights are the raw `newton_weight`s of the four families per bus, normalised, `e_ref`
+  when they sum to 0. Every algorithm shares on them (`NR_*` by α, FDPF and DC by weight); the
+  buses taking a share are published (`res_slack_status`, `set_p_slack` on the four families).
+  `NRSing_*` fixes the reference's angle alone, the other slack buses ordinary PV / PQ buses
+  (`Base::init_topology`), unless `LSGrid::set_fixed_phasor_slack` (the opt-in, read by
+  `NRSing_*` only: the outer loops hand their Newton the reference alone). FDPF and
+  Gauss-Seidel keep a PQ slot bus PQ (`BaseAlgo::retrieve_pv_pq_with_slack`), and solve the
+  magnitude of a reference nothing regulates, its angle kept (`BaseAlgo::slack_ref_vm_is_free`),
+  as the Newton's `Base` does. After a converged
+  solve, `active_power_balancing` (what the sharing buses absorbed, the targets the outer loops
+  moved included) and `active_power_mismatch` (the part on sharing buses with no unit to take
+  it) are published; above `max_active_power_mismatch_mw`, `ErrorType::ActivePowerUnbalanced`,
+  unless a `DistributedSlack` loop shared some of it (what it leaves on the reference is within
+  its own tolerance, as OpenLoadFlow's). The physical checks and the adjoint accept such a solve.
+  `consider_only_main_component` and `check_grid` no longer require a unit that can join: the
+  island fallback is gone, the reference moves by the rule. The slack tag (`add_gen_slackbus`)
+  is the old API's mark only (`SlackParticipation::has_tag`): no solve reads it; `add` still
+  sets `can_join_slack` (cause 9 stays until step 4 removes that API).
+  `set_dc_distribute_slack_on_can_participate` is a no-op.
 - **`Base::register_in`** gives a slack bus nothing pins (PQ by the rule of every bus) a Vm
   unknown and a Q equation: the reference with theta and Q fixed works (baseline 5).
 - **The batch's switchable-Vm slots** (`set_switchable_vm_buses`, `set_pv_pinned_buses`)
@@ -491,19 +506,10 @@ release. Each is pinned by a test that checks today's behaviour and says, on a
 `SLACK REFACTOR:` line, what it becomes, so that the step fixing the bug edits the test on
 purpose.
 
-1. **A stranded slack unit never takes a share again** (since 2a). When every slack unit is
-   cut off, `consider_only_main_component`'s island fallback untags them
-   (`SlackParticipation::untag_all`) and tags a unit of the main component instead; nothing
-   tags them back. Reconnected, the unit can join and keeps its weight, but the Newton shares
-   on tagged units only, so it takes no share for the rest of the grid's life: a grid2op
-   episode that strands its slack and restores it keeps the fallback slack. Before 2a,
-   `leave_all` / `rejoin_if_able` put it back.
-   Test: `src/tests/test_slack_redistribution.cpp`, case "every slack unit stranded: the
-   units that can participate keep their flag", section "the stranded slack unit,
-   reconnected, can join but is no slack unit any more" (`CHECK_FALSE(is_slack(0))` after
-   the reconnection).
-   Fixed by 2b, once the Newton shares on every unit that can join: that section then checks
-   that the reconnected unit takes its share in the next solve.
+1. ~~**A stranded slack unit never takes a share again**~~ (2a only), fixed by 2b: nothing
+   untags it, and the Newton shares on every unit that can join. Test:
+   `src/tests/test_slack_redistribution.cpp`, section "the stranded slack unit, reconnected,
+   takes its share again".
 2. **The old `set_gen_can_participate_slack` / `set_storage_can_participate_slack` overwrite
    a slack unit's Newton weight** (since 2a). They write the unit's one `slack_weight`, which
    for a tagged unit is also the weight the Newton shares by; before 2a the can-participate
@@ -519,6 +525,45 @@ purpose.
    slack unit's Newton weight (transient until step 4)".
    Fixed by step 4: the loaders write one weight per unit, and the old API goes; the case goes
    with it.
+3. ~~**`LightSimBackend` and a slack unit moved off the reference's busbar**~~ (2b only), fixed
+   in 2b: the backend picked `NRSing_*` for a single slack unit, and a grid2op action moving
+   that unit to another busbar of its substation (or emptying the reference's bus, the
+   reference staying where the rule put it once the action is undone) left the balancing on
+   a bus without a unit, published nowhere: the grid2op backend tests found it (Kirchhoff's
+   laws not met, flows away from pandapower's). `LightSimBackend` now picks `NR_*` whatever
+   the number of slack units, which gives the balancing to the units that share it, wherever
+   they are. `NRSing_*` and Gauss-Seidel keep putting it all on the reference, by design
+   (open point 3): `test_slack_refactor_baselines.TestCase08SlackUnitMovedToAnotherBusbar.test_nrsing_reference_without_a_unit`,
+   `test_solver_control.TestSolverControlNRSing.test_change_bus2_slack` (and the two
+   Gauss-Seidel classes) pin that.
+4. **A batch row with nothing to take α is not reported** (since 2b, and before it). A single
+   solve reports `ActivePowerUnbalanced`; a batch row tripping the only unit that can join
+   converges with the balancing on the reference and no row outcome, and so does the
+   one-at-a-time fallback of a row that strands the reference.
+   Tests: `test_slack_refactor_baselines.TestCase02OnlySlackUnitTripped` (the batch tests) and
+   `TestCase04ReferenceStranded.test_fallback_solves_the_main_component`, on their
+   `SLACK REFACTOR (step 3)` lines.
+   Fixed by step 3 (the row outcomes).
+5. **A `ScenarioSweep` row may not move a unit flagged "can participate"** (since 2b). The
+   sweep refuses a topological action that moves a unit of the slack (the slack set would
+   change with the row); since 2b a unit that can join shares in the Newton, so a unit only
+   flagged by `set_gen_can_participate_slack` / `set_storage_can_participate_slack`, which a
+   row could move before, is refused too. So is a load that can join, which a row could move
+   before 2b (a load had no share then); one a row disconnects leaves that row's weights, as
+   a generator does.
+   Tests: `test_ScenarioSweep_topology.TestScenarioSweepTopologyRedistributeSlack.test_moved_participant_takes_its_share_where_it_lands`
+   (and its storage twin), on their `SLACK REFACTOR (step 3)` lines;
+   `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`.
+   Fixed by step 3 (a row moving a unit within the reserved slots).
+6. **The outer loops share on generators and storage units only** (since 2b). The
+   `DistributedSlack` loop of `NROuter_*` and `NROuterDist_*` (and the redistribution before a
+   solve: `redistribute_active_power`, a batch's `redistribute_slack`) moves the targets of
+   generators and storage units; a load or a static generator that can join keeps its target
+   there, where `NR_*` shares on it. With no other unit able to join, both outer variants
+   leave the balancing on the reference and report it (`ActivePowerUnbalanced`).
+   Test: `test_slack_participation.TestOuterLoopsAndLoadsThatJoin.test_loads_take_no_share_yet`,
+   on its `SLACK REFACTOR (step 3)` line.
+   Fixed by step 3 (`prebalance_active_power`, read by the loop, with loads and sgens).
 
 ## Blast radius
 

@@ -131,5 +131,45 @@ class TestLSGridPhysicalViolations(unittest.TestCase):
         self.assertAlmostEqual(self.grid.get_generators()[1].res_p_mw, max_p[1], places=6)
 
 
+class TestSlackMismatchSingleVsBatch(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): the slack ids hold the angle reference and the bus of
+    every connected unit that can join, so there is rarely just one. get_physical_violations
+    finds the one bus the solve left the balancing on (NRSing_* here: the reference) and its
+    DistributedSlack check reports the SLACK_MISMATCH there; a batch still took a slack bus only
+    when the slack ids held a single one, so its own check got none, read a NaN mismatch and
+    reported nothing on the same grid."""
+
+    def test_batch_reports_what_a_single_solve_does(self):
+        from lightsim2grid.algorithm import DistributedSlack
+        from lightsim2grid.lightsim2grid_cpp import LimitViolationType
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        grid.change_algorithm(AlgorithmType.NRSing_SparseLU)
+        # a second unit that can join: NRSing_* leaves the balancing on the reference, its bus is
+        # in the slack ids all the same
+        grid.set_gen_can_join_slack(1, True)
+        grid.set_gen_slack_weight(1, 1.)
+        grid.clear_outer_loops()
+        grid.add_outer_loop(DistributedSlack())
+        V0 = np.ones(grid.get_bus_vn_kv().shape[0], dtype=complex)
+        V = grid.ac_pf(1. * V0, _MAX_IT, _TOL)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(len(grid.get_slack_ids()), 2)
+        single = [v for v in grid.get_physical_violations()
+                  if v.violation_type == LimitViolationType.SLACK_MISMATCH]
+        self.assertEqual(len(single), 1)
+
+        ca = ContingencyAnalysisCPP(grid)
+        ca.change_algorithm(AlgorithmType.NRSing_SparseLU)
+        ca.add_n1(0)
+        ca.compute_physical_violations = True
+        ca.compute(1. * V0, _MAX_IT, _TOL)
+        batch = [v for v in ca.get_physical_violations_n()
+                 if v.violation_type == LimitViolationType.SLACK_MISMATCH]
+        self.assertEqual(len(batch), 1)
+        self.assertAlmostEqual(batch[0].value, single[0].value, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

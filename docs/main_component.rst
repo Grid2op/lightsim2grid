@@ -9,7 +9,7 @@ Goal
 ----
 
 A grid that is not fully connected cannot be solved as it is: a powerflow needs one synchronous
-component, with a slack bus. :meth:`LSGrid.consider_only_main_component` keeps the main
+component, with an angle reference. :meth:`LSGrid.consider_only_main_component` keeps the main
 synchronous component, disconnects everything else, and says what that cost in active power.
 It follows OpenLoadFlow, which also keeps one component only.
 
@@ -29,18 +29,14 @@ What it does
 3. **A hvdc line with a single converter station in the main component** is not fully disconnected: the converter
    in the component stays active (still injecting / regulating its scheduled power), and only the one outside
    is opened.
-4. **The generators and storage units of the distributed slack that sat on a disconnected bus** stay in the slack
-   but take no share of it while disconnected: the slack is only distributed on the main component. They take their
-   share again once reconnected (``reactivate_gen``, ``update_topo``, ...).
-5. **The reference slack bus** forced with :meth:`LSGrid.set_reference_slack_bus` that is outside the component
-   is cleared. The reference then goes to the first slack bus left in the component, or to the bus step 6 gives the
-   slack; the report says which (``ref_slack_bus``) and whether it moved (``ref_slack_moved``).
-6. **If no slack unit is left in the component**, it is given one as :meth:`LSGrid.assign_slack_to_most_connected`
-   does, with the buses compared on their nominal voltage first (OpenLoadFlow's most meshed bus is among the buses of
-   the highest nominal voltage): the highest-voltage, most connected bus that has a producing unit absorbs what the islanding
-   took out. This **replaces the whole slack**, the stranded units included: work on a copy (``grid.copy()``) if the original slack is
-   needed afterwards. It raises, leaving the grid unchanged, when no connected generator nor storage unit is in the
-   component to take it, and also when no slack was defined at all before the call.
+4. **The units that can join the slack and sat on a disconnected bus** keep ``can_join_slack`` and their weight but
+   take no share while disconnected: the slack is only distributed on the main component. They take their share again
+   once reconnected (``reactivate_gen``, ``update_topo``, ...).
+5. **An angle reference outside the component** (:meth:`LSGrid.get_angle_ref_bus`) is replaced by the rule's choice in
+   it (:meth:`LSGrid.choose_angle_ref_bus`), the user's choice forgotten; the report says which bus
+   (``ref_slack_bus``) and whether it moved (``ref_slack_moved``).
+6. **No unit is made to join the slack.** When none that can is left in the component, the next solve converges with
+   ``ErrorType.ActivePowerUnbalanced`` and reports what nothing took (:meth:`LSGrid.get_active_power_mismatch`).
 
 Redistributing the lost power
 -----------------------------
@@ -59,8 +55,8 @@ OpenLoadFlow's ``DistributedSlack`` outer loop would (see :ref:`outer_loops`):
   drawing unit stops at 0 MW on a positive one;
 - the new set-points are written in the grid, and the units that reached a bound are taken out of the distributed slack,
   so the next powerflow only shares what is left (the change in the losses) on the units that can still move.
-  If every unit reaches a bound, all stay in the slack, since a powerflow needs one, and the report says how much could not
-  be placed.
+  If every unit reaches a bound, none is held, so that the next powerflow still shares what is left on them, and the
+  report says how much could not be placed.
 
 The same sharing is available alone, for any imbalance, by :meth:`LSGrid.redistribute_active_power`, and the batch
 classes use it for their ``redistribute_slack`` option (also with the ``NROuter_*`` algorithms).
@@ -97,8 +93,7 @@ Both functions return a :class:`SlackRedistributionReport`:
        the angle reference
    * - ``ref_slack_moved``
      - ``consider_only_main_component`` only (``False`` otherwise): whether that is another bus than before the call,
-       because the island cut the reference off. The angles of the next solve are measured from the new bus, and with a
-       single slack bus it also absorbs the active power imbalance
+       because the island cut the reference off. The angles of the next solve are measured from the new bus
 
 Units that sat at a limit in a reference solve
 ----------------------------------------------
@@ -112,17 +107,16 @@ their ``[min_p, max_p]``, so that they only move away from the limit they sit at
 The redistribution holds the units it saturates at the bound they reached (their ``slack_status``), 0 MW being one
 of them since it never makes a unit cross it: a slack unit held takes no share in the next Newton solve. A held unit is
 released when its set-point is moved strictly inside its range and off 0 MW (``change_p_gen``, ``change_p_storage``) or
-when it is reconnected there; the ``..._keep_slack`` setters leave it held. Moving a set-point never puts a unit in the slack. When the first slack generator is held, the angle reference
-moves to the next one (a constant angle shift).
+when it is reconnected there; the ``..._keep_slack`` setters leave it held. Moving a set-point never puts a unit in the slack. Holding a unit never moves the angle reference.
 
 Related functions
 -----------------
 
 - :meth:`LSGrid.assign_slack_to_most_connected`: picks the bus where units able to hold the slack produce power and with the
-  most line / transformer ends, makes every producing unit on it a participant (weighted by its share of the bus' production)
-  and clears the rest of the slack. Returns ``(bus_id, gen_id)``.
-- :meth:`LSGrid.set_reference_slack_bus`: forces which slack bus is the angle reference, without changing the slack
-  set or weights; it is kept by a copy, a pickle and ``save_binary``, and used by the batch classes built from the grid
+  most line / transformer ends, makes every producing unit on it a participant (weighted by its share of the bus' production),
+  clears the rest of the generators' and storage units' slack and makes that bus the angle reference. Returns ``(bus_id, gen_id)``.
+- :meth:`LSGrid.set_angle_ref_bus` (formerly ``set_reference_slack_bus``): makes any bus the angle reference, without
+  changing who shares the balancing; it is kept by a copy, a pickle and ``save_binary``, and used by the batch classes built from the grid
   as the reference of the whole batch (a contingency that strands it is skipped with ``handle_disconnected_grid``, or
   solved with another reference by ``batch_unsupported_fallback``: see :ref:`sa_reference_slack`).
 - :meth:`LSGrid.cap_slack_at_active_limits`: after a solve, takes the units pushed past an active limit out of the slack at

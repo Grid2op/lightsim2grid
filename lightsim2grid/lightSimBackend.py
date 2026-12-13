@@ -59,7 +59,7 @@ try:
 except ImportError:
     from typing_extensions import Literal
     
-from lightsim2grid.algorithm import (AlgorithmType, AlgoConfig, BaseOuterLoop,
+from lightsim2grid.algorithm import (AlgorithmType, AlgoConfig, BaseOuterLoop, ErrorType,
                                       OuterLoopDriverParams, make_outer_loop)
 
 LOADER_KWARGS_TYPING = Dict[str, Any]  # TODO improve this
@@ -617,7 +617,7 @@ class LightSimBackend(Backend):
             env_name = ...
             env = grid2op.make(env_name, backend=LightSimBackend())
             print(env.backend.get_algo_types())
-            # >>> (<AlgorithmType.NRSing_KLU: 7>, <AlgorithmType.DC_KLU: 9>)  [can depend on your installation of lightsim2grid]
+            # >>> (<AlgorithmType.NR_KLU: 1>, <AlgorithmType.DC_KLU: 9>)  [can depend on your installation of lightsim2grid]
             
             env2 = grid2op.make(env_name, backend=LightSimBackend(algo_type=lightsim2grid.algorithm.AlgorithmType.NR_SparseLU))
             print(env2.backend.get_algo_types())
@@ -1127,27 +1127,17 @@ class LightSimBackend(Backend):
             self._grid.turnedoff_no_pv()
     
     def _assign_right_solver(self):
-        # storage units share the distributed slack with the generators: a battery
-        # taking part in it makes the slack distributed even beside a single slack generator
-        # `slack_weight` is kept on a unit that does not share (a held one, a "can join" one):
-        # only the units that do share count here
-        slack_weights = np.array([el.slack_weight if el.is_slack else 0. for el in self._grid.get_generators()] +
-                                 [el.slack_weight if el.is_slack else 0. for el in self._grid.get_storages()])
-        nb_slack_nonzero = (np.abs(slack_weights) > 1e-5).sum()
-        has_single_slack = nb_slack_nonzero == 1
-        if has_single_slack and not self._dist_slack_non_renew:
-            if AlgorithmType.NRSing_KLU in self.available_default_algorithms:
-                # use the faster KLU if available
-                self._grid.change_algorithm(AlgorithmType.NRSing_KLU)
-            else:
-                self._grid.change_algorithm(AlgorithmType.NRSing_SparseLU)
+        # NR_* even for a single slack unit, never NRSing_*: the latter puts the whole
+        # balancing on the angle reference, which is a bus and does not follow the unit. A
+        # topology action moving the unit off the reference's busbar (or emptying that busbar)
+        # would leave the balancing on a bus without any unit, published nowhere. NR_* gives
+        # it to the units that share it, wherever they are, the reference staying an angle
+        # gauge; with one unit, at the reference, both solve the same equations.
+        if AlgorithmType.NR_KLU in self.available_default_algorithms:
+            # use the faster KLU if available
+            self._grid.change_algorithm(AlgorithmType.NR_KLU)
         else:
-            # grid has multiple slacks      
-            if AlgorithmType.NR_KLU in self.available_default_algorithms:
-                # use the faster KLU if available
-                self._grid.change_algorithm(AlgorithmType.NR_KLU)
-            else:
-                self._grid.change_algorithm(AlgorithmType.NR_SparseLU)
+            self._grid.change_algorithm(AlgorithmType.NR_SparseLU)
     
     def _aux_set_correct_detach_flags_d_allowed(self):
         # user allowed detachment, I check the correct flags
@@ -2246,6 +2236,19 @@ class LightSimBackend(Backend):
             self._shunt_res = self._grid.get_shunts_res_full()
         self._timer_fetch_data_cpp += time.perf_counter() - beg_test
             
+    def _raise_if_unbalanced(self, solver, kind: str) -> None:
+        # a solve with nothing to take the active power balancing converges, its voltages
+        # returned, flagged ActivePowerUnbalanced: what it leaves on the angle reference no unit
+        # produces, and the flows grid2op would read do not balance the production with the load
+        # and the losses. That happens when a step strands every unit that can take the
+        # balancing (consider_only_main_component gives the main component none): a failure.
+        if solver.get_error() == ErrorType.ActivePowerUnbalanced:
+            raise BackendError(f"The {kind} powerflow converged but no unit takes the active power balancing "
+                               f"(ErrorType.ActivePowerUnbalanced): "
+                               f"{self._grid.get_active_power_mismatch():.3f} MW are left on the angle "
+                               f"reference. This happens when every unit that can take the balancing is "
+                               f"disconnected, or cut off from the main component.")
+
     def runpf(self, is_dc : bool=False) -> Tuple[bool, Union[Exception, None]]:
         my_exc_ = None
         res = False
@@ -2268,6 +2271,7 @@ class LightSimBackend(Backend):
                 self._timer_solver += time.perf_counter() - tick
                 if V.shape[0] == 0:
                     raise BackendError(f"Divergence of DC powerflow (non connected grid). Detailed error: {self._grid.get_dc_solver().get_error()}")
+                self._raise_if_unbalanced(self._grid.get_dc_solver(), "DC")
             else:
                 if (self.V is None) or (self.V.shape[0] == 0):
                     # create the vector V as it is not created
@@ -2294,6 +2298,7 @@ class LightSimBackend(Backend):
                 self._timer_solver += time.perf_counter() - tick
                 if V.shape[0] == 0:
                     raise BackendError(f"Divergence of AC powerflow. Detailed error: {self._grid.get_solver().get_error()}")
+                self._raise_if_unbalanced(self._grid.get_solver(), "AC")
 
             beg_postroc = time.perf_counter()
             if is_dc:

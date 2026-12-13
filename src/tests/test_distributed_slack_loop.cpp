@@ -211,9 +211,19 @@ TEST_CASE("below the threshold nothing moves", "[outer_loop][distributed_slack]"
 
 TEST_CASE("detection mode reports the slack mismatch the loop would share", "[outer_loop][distributed_slack]")
 {
-    for (const char * algo : {"NRSing_SparseLU", "NR_SparseLU"}) {
+    // NRSing_* leaves the whole balancing on the slack generator's bus: what the loop would
+    // share. NR_* already shares it on every unit that can join, so there is nothing left
+    {
         LSGrid grid = make_grid({1., 2., 3.});
-        grid.change_algorithm(algo);
+        grid.change_algorithm("NR_SparseLU");
+        REQUIRE(solve(grid).size() == 4);
+        for (const LimitViolation & v : grid.get_physical_violations(true, 1e-4, 1e-4)) {
+            CHECK(v.violation_type != LimitViolationType::SLACK_MISMATCH);
+        }
+    }
+    {
+        LSGrid grid = make_grid({1., 2., 3.});
+        grid.change_algorithm("NRSing_SparseLU");
         // the default loop list holds a DistributedSlack loop (threshold 1 MW)
         REQUIRE(solve(grid).size() == 4);
         const std::vector<LimitViolation> out = grid.get_physical_violations(true, 1e-4, 1e-4);
