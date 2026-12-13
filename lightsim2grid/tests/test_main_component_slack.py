@@ -658,9 +658,8 @@ class TestSlackRejoinBackend(unittest.TestCase):
             for gen in grid.get_generators():
                 if not gen.is_slack:
                     grid.add_gen_slackbus(gen.id, 1.)
-            # the backend picked NRSing_* for its single slack unit, which shares on the angle
-            # reference only: a distributed slack needs an algorithm that distributes it
-            grid.change_algorithm(grid.get_algo_type().name.replace("NRSing", "NR"))
+            # the backend solves with NR_*, which shares on every unit that can join
+            self.assertNotIn("NRSing", grid.get_algo_type().name)
 
             _, _, done, info = env.step(env.action_space({"set_line_status": [(leaf_line, -1)]}))
             self.assertFalse(done, info["exception"])
