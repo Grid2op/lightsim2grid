@@ -2252,12 +2252,14 @@ void LSGrid::process_results(bool conv,
         // the active power balancing and what of it no unit could take, whatever the results
         // are published or not: a converged solve whose mismatch is above the threshold is
         // ActivePowerUnbalanced, its voltages returned all the same
-        if(_publish_active_power_balance(ac)){
+        SolveReadout readout;
+        _read_solve(ac, compute_results_, readout);
+        if(_publish_active_power_balance(ac, readout)){
             (ac ? _algo : _dc_algo).set_error(ErrorType::ActivePowerUnbalanced);
         }
         if(compute_results_){
             // compute the results of the flows, P,Q,V of loads etc.
-            compute_results(ac);
+            _compute_results(ac, readout);
         }
         // was `const CplxVect & res_tmp = ...`: get_V() already returns Eigen::Ref<const
         // CplxVect>, so binding that to a concrete CplxVect& forced a full-vector copy
@@ -2527,7 +2529,23 @@ std::array<const GenericContainer *, LSGrid::NB_CONTAINERS> LSGrid::_all_contain
              &generators_, &hvdc_lines_, &svcs_}};
 }
 
+void LSGrid::_read_solve(bool ac, bool with_reactive, SolveReadout & out){
+    if(ac){
+        _fill_bus_mismatch_ac(_algo.get_V(), out.active_mismatch, with_reactive ? &out.reactive_mismatch : nullptr);
+        _algo.get_outer_end_state(out.end_state);
+    } else {
+        _fill_bus_mismatch_dc(_dc_algo.get_V().size(), out.active_mismatch);
+    }
+    out.sharing = _slack_sharing_buses(ac);
+}
+
 void LSGrid::compute_results(bool ac){
+    SolveReadout readout;
+    _read_solve(ac, true, readout);
+    _compute_results(ac, readout);
+}
+
+void LSGrid::_compute_results(bool ac, const SolveReadout & readout){
     // retrieve results from powerflow
     const auto & Va = ac ? _algo.get_Va() : _dc_algo.get_Va();
     const auto & Vm = ac ? _algo.get_Vm() : _dc_algo.get_Vm();
@@ -2536,8 +2554,7 @@ void LSGrid::compute_results(bool ac){
     const SolverBusIdVect & id_me_to_solver = ac ? ac_cache_.id_me_to_solver : dc_cache_.id_me_to_solver;
     // where the outer loops (NROuter_*) left what they act on: the flows are published in the
     // hvdc regimes they chose, at the taps and sections they settled on
-    OuterEndState end_state;
-    if(ac) _algo.get_outer_end_state(end_state);
+    const OuterEndState & end_state = readout.end_state;
     hvdc_lines_.set_results_status_override(end_state.hvdc_status);
     trafos_.set_results_phase_tap_override(end_state.phase_tap);
     trafos_.set_results_ratio_tap_override(end_state.ratio_tap);
@@ -2560,15 +2577,13 @@ void LSGrid::compute_results(bool ac){
 
     // ---- active power of the units that took a share of the balancing ---------
     // (generators, storage units, loads, static generators)
-    RealVect reactive_mismatch;  // not used in dc mode (DO NOT ATTEMPT TO USE IT THERE)
-    RealVect active_mismatch;
-    if(ac) _fill_bus_mismatch_ac(V, active_mismatch, reactive_mismatch);
-    else _fill_bus_mismatch_dc(V.size(), active_mismatch);
+    const RealVect & reactive_mismatch = readout.reactive_mismatch;  // empty in dc mode
+    const RealVect & active_mismatch = readout.active_mismatch;
     // each sharing bus' share is split by raw weight over EVERY participant of that bus, so
     // all families read the same per-bus total; a sharing bus without one keeps its share,
     // the active_power_mismatch (see _publish_active_power_balance)
     const RealVect & slack_raw_weights = ac ? ac_cache_.slack_raw_weights : dc_cache_.slack_raw_weights;
-    const std::vector<bool> sharing = _slack_sharing_buses(ac);
+    const std::vector<bool> & sharing = readout.sharing;
     generators_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
     storages_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
     loads_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
@@ -2617,7 +2632,7 @@ void LSGrid::compute_results(bool ac){
         }
         _write_back_controller_q(ctrl_q, ctrl_kind, ctrl_elem);
     }
-    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved, end_state);
+    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved, end_state, sharing);
     results_gen_target_p_.clear();
 }
 
@@ -2627,7 +2642,8 @@ void LSGrid::_compute_result_status(bool ac,
                                     const std::vector<bool> & svc_solved,
                                     const std::vector<bool> & hvdc1_solved,
                                     const std::vector<bool> & hvdc2_solved,
-                                    const OuterEndState & end_state)
+                                    const OuterEndState & end_state,
+                                    const std::vector<bool> & sharing)
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
@@ -2653,7 +2669,6 @@ void LSGrid::_compute_result_status(bool ac,
     hvdc_lines_.compute_res_voltage_control_status(vm_pinned, hvdc1_solved, hvdc2_solved, id_me_to_solver, ac);
 
     // ---- the slack: the units that took a share of the imbalance --------------------
-    const std::vector<bool> sharing = _slack_sharing_buses(ac);
     generators_.compute_res_slack_status(id_me_to_solver, sharing);
     storages_.compute_res_slack_status(id_me_to_solver, sharing);
     loads_.compute_res_slack_status(id_me_to_solver, sharing);
@@ -2759,21 +2774,15 @@ std::vector<bool> LSGrid::slack_sharing_buses(const SolverBusLayout & layout, co
     return sharing;
 }
 
-bool LSGrid::_publish_active_power_balance(bool ac)
+bool LSGrid::_publish_active_power_balance(bool ac, const SolveReadout & readout)
 {
     const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
                                         : static_cast<const SolverBusLayout &>(dc_cache_);
-    RealVect active_mismatch;
-    if(ac){
-        RealVect reactive_mismatch;
-        _fill_bus_mismatch_ac(_algo.get_V(), active_mismatch, reactive_mismatch);
-    } else {
-        _fill_bus_mismatch_dc(static_cast<Eigen::Index>(layout.id_solver_to_me.size()), active_mismatch);
-    }
+    const RealVect & active_mismatch = readout.active_mismatch;
     // what the sharing buses absorbed (generator convention, MW): split onto the units that
     // share there (compute_results), kept by a sharing bus none shares on -- the reference of a
     // single slack without a unit, the e_ref fallback of an algorithm that distributes
-    const std::vector<bool> sharing = _slack_sharing_buses(ac);
+    const std::vector<bool> & sharing = readout.sharing;
     const RealVect & raw = layout.slack_raw_weights;
     real_type balancing = 0.;
     real_type mismatch = 0.;
@@ -2791,8 +2800,7 @@ bool LSGrid::_publish_active_power_balance(bool ac)
     bool loops_shared = false;
     real_type accepted = max_active_power_mismatch_mw_;
     if(ac){
-        OuterEndState end_state;
-        _algo.get_outer_end_state(end_state);
+        const OuterEndState & end_state = readout.end_state;
         const auto moved = [](const std::vector<real_type> & target, const RealVect & own, real_type sign){
             real_type res = 0.;
             for(std::size_t k = 0; k < target.size() && static_cast<Eigen::Index>(k) < own.size(); ++k){
@@ -2980,7 +2988,7 @@ void LSGrid::_throw_unknown_controller_kind(const std::string & fun_name, int ki
 
 void LSGrid::_fill_bus_mismatch_ac(const Eigen::Ref<const CplxVect> & V,
                                    RealVect & active_mismatch,
-                                   RealVect & reactive_mismatch)
+                                   RealVect * reactive_mismatch)
 {
     // What the elements at each bus actually produced.
     //
@@ -3021,7 +3029,7 @@ void LSGrid::_fill_bus_mismatch_ac(const Eigen::Ref<const CplxVect> & V,
     if(_algo.fills_bus_mismatch()){
         const Eigen::Ref<const CplxVect> mis = _algo.get_bus_mismatch();
         const real_type slack_absorbed = _algo.get_slack_absorbed();
-        reactive_mismatch = mis.imag() * sn_mva_;
+        if(reactive_mismatch != nullptr) *reactive_mismatch = mis.imag() * sn_mva_;
         active_mismatch = (mis.real().array() -
                            slack_absorbed * ac_cache_.slack_weights.array()) * sn_mva_;
     } else {
@@ -3031,7 +3039,7 @@ void LSGrid::_fill_bus_mismatch_ac(const Eigen::Ref<const CplxVect> & V,
         const CplxVect mismatch = V.array() * ybus_v_res_.array().conjugate()
                                   - ac_cache_.inj.array();
         active_mismatch = mismatch.real() * sn_mva_;
-        reactive_mismatch = mismatch.imag() * sn_mva_;
+        if(reactive_mismatch != nullptr) *reactive_mismatch = mismatch.imag() * sn_mva_;
     }
 }
 

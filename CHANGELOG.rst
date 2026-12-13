@@ -328,6 +328,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   which leaves the balancing on the angle reference when an action moves the unit off its busbar).
 - [BREAKING] ``LightSimBackend``: a step that cuts off every unit able to take the active power balancing fails
   (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
+- [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
+  the active power balance and the published results, instead of once for each.
 
 
 [1.3.2] 2026-12-03

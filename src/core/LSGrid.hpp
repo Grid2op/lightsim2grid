@@ -3845,6 +3845,18 @@ class LS2G_API LSGrid final
         **/
         void compute_results(bool ac);
 
+        /// What a converged solve leaves for its balance and its results to read, derived once
+        /// per solve (process_results) rather than by each reader: the per-bus mismatch, the
+        /// buses that took the balancing, where the outer loops left what they act on.
+        struct SolveReadout {
+            RealVect active_mismatch;    ///< MW, per solver bus
+            RealVect reactive_mismatch;  ///< MVAr, per solver bus: AC, and only when asked
+            std::vector<bool> sharing;   ///< see _slack_sharing_buses
+            OuterEndState end_state;     ///< see BaseAlgo::get_outer_end_state (AC only)
+        };
+        void _read_solve(bool ac, bool with_reactive, SolveReadout & out);
+        void _compute_results(bool ac, const SolveReadout & readout);
+
         /// one machine's participation in the reactive residual of its bus, see compute_results
         struct QShare {
             int bus_id;      ///< GRID bus id
@@ -3871,9 +3883,10 @@ class LS2G_API LSGrid final
 
         /// what the elements at each bus produced, from the algorithm's own mismatch
         /// when it leaves one behind and re-derived here when it does not (AC)
+        /// (`reactive_mismatch` null: the active part alone)
         void _fill_bus_mismatch_ac(const Eigen::Ref<const CplxVect> & V,
                                    RealVect & active_mismatch,
-                                   RealVect & reactive_mismatch);
+                                   RealVect * reactive_mismatch);
 
         /// the active imbalance shared among the participating slack buses (DC)
         void _fill_bus_mismatch_dc(Eigen::Index nb_bus_solver, RealVect & active_mismatch) const;
@@ -3930,7 +3943,8 @@ class LS2G_API LSGrid final
                                     const std::vector<bool> & svc_solved,
                                     const std::vector<bool> & hvdc1_solved,
                                     const std::vector<bool> & hvdc2_solved,
-                                    const OuterEndState & end_state);
+                                    const OuterEndState & end_state,
+                                    const std::vector<bool> & sharing);
         /// the solver buses whose units took a share of the active imbalance in that solve
         /// (one entry per solver bus), see SlackStatus: slack_sharing_buses on the grid's own
         /// layout and algorithm
@@ -4209,7 +4223,7 @@ class LS2G_API LSGrid final
         real_type active_power_mismatch_mw_ = std::numeric_limits<real_type>::quiet_NaN();
         // see process_results: the balancing and its mismatch of the solve just converged, and
         // whether the mismatch is above the threshold (ErrorType::ActivePowerUnbalanced)
-        bool _publish_active_power_balance(bool ac);
+        bool _publish_active_power_balance(bool ac, const SolveReadout & readout);
 };
 
 
