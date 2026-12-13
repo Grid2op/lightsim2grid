@@ -180,8 +180,7 @@ class ContinuationPowerFlow:
 
     def get_ref_slack_bus(self):
         """The slack bus (gridmodel id) the last :func:`run` measured every point's angles from:
-        the one forced on the grid (``LSGrid.set_reference_slack_bus``), or else the grid's
-        first slack bus, as for a one-off ``ac_pf``. ``-1`` before a run, or when no point was
+        the grid's angle reference (``LSGrid.get_angle_ref_bus``), as for a one-off ``ac_pf``. ``-1`` before a run, or when no point was
         traced. :func:`run` gives it as the result's ``ref_slack_bus``."""
         return self._cpp.get_ref_slack_bus()
 

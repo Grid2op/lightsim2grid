@@ -19,7 +19,8 @@ note. A test pins what the code does today:
 
 Two cases have no class here: they are pinned elsewhere, by tests that already existed:
 
-- case 9, several pandapower ``ext_grid`` against ``pp.runpp`` with ``NRSing_*``:
+- case 9, several pandapower ``ext_grid`` against ``pp.runpp`` with ``NRSing_*`` and the fixed-phasor
+  opt-in (``set_fixed_phasor_slack``):
   ``test_multi_slack.py`` (``test_ac_solver``);
 - case 12, only the slack unit flagged (#269):
   ``test_outer_loops.TestDistributedSlack.test_run_without_participant``.
@@ -209,7 +210,9 @@ class TestCase01PlainGrids(unittest.TestCase):
 # ---------------------------------------------------------------------------------------------
 class TestCase02OnlySlackUnitTripped(unittest.TestCase):
     """Case 2 (cause 7 of the note): case14's ext_grid is the only slack unit, and it is tripped.
-    One physical situation, three answers today."""
+    One physical situation, three answers before step 2b; a single solve now gives one, explicit:
+    it converges with the whole imbalance left on the reference bus, where nothing is connected
+    any more, reported as active_power_mismatch, and ErrorType.ActivePowerUnbalanced."""
 
     def setUp(self):
         self.grid = _case14()
@@ -222,35 +225,56 @@ class TestCase02OnlySlackUnitTripped(unittest.TestCase):
         """what the network injects at the reference bus, where nothing is connected any more"""
         return _bus_p_injection_mw(grid, V)[_EXT_GRID_BUS]
 
-    def test_nr_single_solve_fails(self):
-        """NR_* fails: the slack weights sum to zero and are divided by it.
-
-        SLACK REFACTOR: converges, and reports ErrorType.ActivePowerUnbalanced with the
-        imbalance as active_power_mismatch on angle_ref_bus."""
+    def _tripped(self, family):
         grid = self.grid.copy()
-        grid.change_algorithm(_algo("NR"))
+        grid.change_algorithm(_algo(family))
         grid.deactivate_gen(_EXT_GRID_GEN)
-        V = _ac(grid)
-        self.assertEqual(V.shape[0], 0)
-        self.assertEqual(grid.get_algo().get_error(), ErrorType.InifiniteValue)
+        return grid, _ac(grid)
 
-    def test_nrsing_single_solve_puts_the_imbalance_on_the_empty_bus(self):
-        """NRSing_* converges, the whole imbalance injected at the reference bus, which has
-        nothing connected any more; the tripped unit reports 0 MW and nothing says it.
+    def test_single_solve_reports_the_mismatch(self):
+        """NR_* (it used to fail, the weights summing to zero) and NRSing_* (it used to say
+        nothing) both converge, the imbalance left on the reference bus and reported."""
+        res = {}
+        for family in ("NR", "NRSing"):
+            with self.subTest(algo=family):
+                grid, V = self._tripped(family)
+                self.assertGreater(V.shape[0], 0)
+                self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+                self.assertEqual(grid.get_angle_ref_bus(), _EXT_GRID_BUS)
+                self.assertEqual(grid.get_gen_res()[0][_EXT_GRID_GEN], 0.)
+                mismatch = grid.get_active_power_mismatch()
+                self.assertAlmostEqual(mismatch, self._phantom_mw(grid, V), places=6)
+                # no unit took any of it
+                self.assertEqual(grid.get_active_power_balancing(), mismatch)
+                loads = float(np.sum(grid.get_loads_res()[0]))
+                others = float(np.sum(grid.get_gen_res()[0]))
+                # more than the loads minus the other units' production: the losses on top
+                self.assertGreater(mismatch, loads - others)
+                res[family] = V
+        # one physical situation, one answer
+        np.testing.assert_allclose(res["NR"], res["NRSing"], rtol=0., atol=1e-8)
 
-        SLACK REFACTOR: ErrorType.ActivePowerUnbalanced, the same injection reported as
-        active_power_mismatch."""
-        grid = self.grid.copy()
-        grid.change_algorithm(_algo("NRSing"))
-        grid.deactivate_gen(_EXT_GRID_GEN)
-        V = _ac(grid)
-        self.assertGreater(V.shape[0], 0)
-        self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
-        self.assertEqual(grid.get_gen_res()[0][_EXT_GRID_GEN], 0.)
-        loads = float(np.sum(grid.get_loads_res()[0]))
-        others = float(np.sum(grid.get_gen_res()[0]))
-        # more than the loads minus the other units' production: the losses on top
-        self.assertGreater(self._phantom_mw(grid, V), loads - others)
+    def test_threshold(self):
+        """Within max_active_power_mismatch_mw the same solve is a success; the mismatch is
+        still reported."""
+        for family in ("NR", "NRSing"):
+            with self.subTest(algo=family):
+                grid = self.grid.copy()
+                grid.change_algorithm(_algo(family))
+                grid.deactivate_gen(_EXT_GRID_GEN)
+                self.assertEqual(grid.get_max_active_power_mismatch_mw(), 0.)
+                grid.set_max_active_power_mismatch_mw(1e4)
+                V = _ac(grid)
+                self.assertGreater(V.shape[0], 0)
+                self.assertEqual(grid.get_algo().get_error(), ErrorType.NoError)
+                self.assertGreater(grid.get_active_power_mismatch(), 1.)
+                grid.set_max_active_power_mismatch_mw(0.5 * grid.get_active_power_mismatch())
+                self.assertGreater(_ac(grid).shape[0], 0)
+                self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        for bad in (-1., float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                with self.assertRaises(RuntimeError):
+                    self.grid.set_max_active_power_mismatch_mw(bad)
 
     def _batch(self, family, physical=False):
         ca = ContingencyAnalysisCPP(self.grid)
@@ -263,13 +287,10 @@ class TestCase02OnlySlackUnitTripped(unittest.TestCase):
 
     def test_batch_row_puts_the_imbalance_on_the_empty_bus(self):
         """A batch row tripping the unit converges with NR_* and NRSing_* alike, the imbalance
-        on the reference bus, as NRSing_* solved one-off.
+        on the reference bus, as a single solve.
 
-        SLACK REFACTOR: the row reports LimitViolationType.ActivePowerUnbalanced."""
-        grid = self.grid.copy()
-        grid.change_algorithm(_algo("NRSing"))
-        grid.deactivate_gen(_EXT_GRID_GEN)
-        V_one_off = _ac(grid)
+        SLACK REFACTOR (step 3): the row reports LimitViolationType.ActivePowerUnbalanced."""
+        grid, V_one_off = self._tripped("NRSing")
         self.assertGreater(V_one_off.shape[0], 0)
         for family in ("NR", "NRSing"):
             with self.subTest(algo=family):
@@ -284,9 +305,9 @@ class TestCase02OnlySlackUnitTripped(unittest.TestCase):
                 self.assertAlmostEqual(self._phantom_mw(grid, V), self._phantom_mw(grid, V_one_off), places=5)
 
     def test_physical_violations_say_nothing(self):
-        """Not even compute_physical_violations flags it.
+        """Not even compute_physical_violations flags it in a batch.
 
-        SLACK REFACTOR: an ActivePowerUnbalanced entry."""
+        SLACK REFACTOR (step 3): an ActivePowerUnbalanced entry."""
         for family in ("NR", "NRSing"):
             with self.subTest(algo=family):
                 ca = self._batch(family, physical=True)
@@ -373,17 +394,37 @@ class TestCase04ReferenceStranded(unittest.TestCase):
                 self.assertEqual(ca.get_row_ref_slack_bus()[row], -1)
 
     def test_fallback_solves_the_main_component(self):
-        """The fallback solves the row one at a time, on its main component, where a unit was
-        made the slack (the unit on the most connected bus) and holds the reference.
+        """The fallback solves the row one at a time, on its main component, where nothing can
+        join the slack: angle_ref_bus is chosen there by the selection rule and the leaf's power
+        is lost, which a single solve reports (see test_single_solve_on_the_main_component).
 
-        SLACK REFACTOR: nothing there can join the slack; angle_ref_bus is chosen by the
-        selection rule and the row is ActivePowerUnbalanced (the leaf's power is lost)."""
+        SLACK REFACTOR (step 3): the row is ActivePowerUnbalanced."""
         ca, row = self._ca(True, True)
         self.assertTrue(ca.converged_mask()[row])
         self.assertEqual(list(ca.get_violations()[row]), [])
         ref = ca.get_row_ref_slack_bus()[row]
         self.assertNotIn(ref, (-1, _LEAF_BUS))
         self.assertEqual(np.abs(ca.get_voltages()[row][_LEAF_BUS]), 0.)
+
+    def test_single_solve_on_the_main_component(self):
+        """The same situation solved one-off: no unit is made the slack, the reference moves by
+        the rule (the most meshed bus among the highest nominal voltages) and the solve reports
+        the lost power."""
+        grid = self.grid.copy()
+        self.assertEqual(grid.get_angle_ref_bus(), _LEAF_BUS)
+        grid.deactivate_trafo(self.leaf_branch - len(grid.get_lines()))
+        report = grid.consider_only_main_component(False)
+        self.assertTrue(report.ref_slack_moved)
+        expected = grid.choose_angle_ref_bus()
+        self.assertEqual(grid.get_angle_ref_bus(), expected)
+        self.assertEqual(report.ref_slack_bus, expected)
+        self.assertNotIn(expected, (-1, _LEAF_BUS))
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+        self.assertEqual([gen.id for gen in grid.get_generators() if gen.is_slack], [_LEAF_GEN])
+        V = _ac(grid)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(grid.get_active_power_mismatch(), 1.)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -440,11 +481,11 @@ class TestCase05ReferenceThetaAndQFixed(unittest.TestCase):
 # case 6: the reference moving when a unit with a lower id joins
 # ---------------------------------------------------------------------------------------------
 class TestCase06ReferenceMovesWhenALowerIdJoins(unittest.TestCase):
-    """Case 6 (cause 3): the slack buses are listed in generator order, the first one holding
-    the angle reference, so a unit with a lower id joining the slack takes the reference."""
+    """Case 6 (cause 3): the slack buses used to be listed in generator order, the first one
+    holding the angle reference, so a unit with a lower id joining the slack took the reference.
+    FIXED by step 2b: angle_ref_bus stays where it is, the joining unit's bus comes after it."""
 
-    def test_reference_moves(self):
-        """SLACK REFACTOR: angle_ref_bus stays on bus 0; get_slack_ids()[0] is still 0."""
+    def test_reference_stays(self):
         grid = _case14()
         self.assertGreater(_ac(grid).shape[0], 0)
         self.assertEqual(list(grid.get_slack_ids()), [_EXT_GRID_BUS])
@@ -454,44 +495,69 @@ class TestCase06ReferenceMovesWhenALowerIdJoins(unittest.TestCase):
         grid.add_gen_slackbus(joining, 1.)
         V = _ac(grid)
         self.assertGreater(V.shape[0], 0)
-        self.assertEqual(list(grid.get_slack_ids()), [bus, _EXT_GRID_BUS])
-        self.assertEqual(np.angle(V[bus]), 0.)
-        self.assertNotEqual(np.angle(V[_EXT_GRID_BUS]), 0.)
+        self.assertEqual(grid.get_angle_ref_bus(), _EXT_GRID_BUS)
+        self.assertEqual(list(grid.get_slack_ids()), [_EXT_GRID_BUS, bus])
+        self.assertEqual(np.angle(V[_EXT_GRID_BUS]), 0.)
+        self.assertNotEqual(np.angle(V[bus]), 0.)
 
 
 # ---------------------------------------------------------------------------------------------
 # case 7: the forced reference through get_state and save_binary
 # ---------------------------------------------------------------------------------------------
 class TestCase07ForcedReferenceSaved(unittest.TestCase):
-    """Case 7: a reference forced with set_reference_slack_bus survives a copy, a pickle and the
-    binary format.
+    """Case 7: the angle reference, the user's choice or the rule's, survives a copy, a pickle and
+    the binary format, with the settings that go with it.
 
-    The note's cause 6 says it is lost; it no longer is (the grid settings get_state keeps carry
-    it), so this pins that it stays saved."""
+    The note's cause 6 says the forced reference is lost; it no longer was before the refactor
+    (the grid settings get_state keeps carried it), and angle_ref_bus stays saved the same way."""
 
-    def test_kept(self):
-        grid = _case14()
-        joining = 2
-        grid.add_gen_slackbus(joining, 1.)
-        natural = [grid.get_generators()[joining].bus_id, _EXT_GRID_BUS]
-        self.assertGreater(_ac(grid).shape[0], 0)
-        self.assertEqual(list(grid.get_slack_ids()), natural)
-        grid.set_reference_slack_bus(_EXT_GRID_BUS)
-        self.assertGreater(_ac(grid).shape[0], 0)
-        self.assertEqual(list(grid.get_slack_ids()), natural[::-1])
-
+    def _check_saved(self, grid, ref, by_user):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "grid.lsb")
             grid.save_binary(path)
             from_binary = LSGrid.load_binary(path)
+        expected_ids = list(grid.get_slack_ids())
         for how, other in (("copy", grid.copy()),
                            ("deepcopy", copy.deepcopy(grid)),
                            ("pickle", pickle.loads(pickle.dumps(grid))),
                            ("binary", from_binary)):
             with self.subTest(how=how):
-                self.assertEqual(other.get_reference_slack_bus(), _EXT_GRID_BUS)
+                self.assertEqual(other.get_angle_ref_bus(), ref)
+                self.assertEqual(other.get_angle_ref_bus_by_user(), by_user)
+                self.assertEqual(other.get_reference_slack_bus(), ref if by_user else -1)
+                self.assertEqual(other.get_fixed_phasor_slack(), grid.get_fixed_phasor_slack())
+                self.assertEqual(other.get_max_active_power_mismatch_mw(), grid.get_max_active_power_mismatch_mw())
                 self.assertGreater(_ac(other).shape[0], 0)
-                self.assertEqual(list(other.get_slack_ids()), natural[::-1])
+                self.assertEqual(list(other.get_slack_ids()), expected_ids)
+
+    def test_kept(self):
+        grid = _case14()
+        joining = 2
+        grid.add_gen_slackbus(joining, 1.)
+        bus = grid.get_generators()[joining].bus_id
+        self.assertGreater(_ac(grid).shape[0], 0)
+        self.assertEqual(list(grid.get_slack_ids()), [_EXT_GRID_BUS, bus])
+        # the rule's (the loader's) reference
+        self._check_saved(grid, _EXT_GRID_BUS, False)
+        # the user's, through the former name
+        grid.set_reference_slack_bus(bus)
+        grid.set_fixed_phasor_slack(True)
+        grid.set_max_active_power_mismatch_mw(0.25)
+        self.assertGreater(_ac(grid).shape[0], 0)
+        self.assertEqual(list(grid.get_slack_ids()), [bus, _EXT_GRID_BUS])
+        self._check_saved(grid, bus, True)
+
+    def test_user_choice_forgotten(self):
+        """-1 forgets the user's choice, the bus stays the reference (as the rule's)."""
+        grid = _case14()
+        grid.set_angle_ref_bus(3)
+        self.assertTrue(grid.get_angle_ref_bus_by_user())
+        grid.set_reference_slack_bus(-1)
+        self.assertEqual(grid.get_angle_ref_bus(), 3)
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+        self.assertEqual(grid.get_reference_slack_bus(), -1)
+        with self.assertRaises(Exception):
+            grid.set_angle_ref_bus(grid.total_bus())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -500,7 +566,8 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
 class TestCase08SlackUnitMovedToAnotherBusbar(unittest.TestCase):
     """Case 8: case14 with two busbars per substation (busbar 2 of substation k is bus k + 14);
     the ext_grid is moved onto busbar 2 of its substation, with one of the two lines of bus 0
-    (what a grid2op topology action does). The reference follows the unit."""
+    (what a grid2op topology action does). Before step 2b, the reference followed the unit; it now
+    stays on its bus while that bus is connected, and is re-chosen by the rule when it empties."""
 
     def setUp(self):
         net = pn.case14()
@@ -518,29 +585,49 @@ class TestCase08SlackUnitMovedToAnotherBusbar(unittest.TestCase):
             self.assertEqual(self.grid.get_lines()[line_id].bus1_id, _EXT_GRID_BUS)
         self.busbar_2 = _EXT_GRID_BUS + self.n_sub
 
-    def test_reference_follows_the_unit(self):
-        """Bus 0 keeps a line and stays in the grid; the reference moves to busbar 2 with the unit.
-
-        SLACK REFACTOR: angle_ref_bus stays on bus 0, still connected and in the main component."""
+    def test_reference_stays_on_its_bus(self):
+        """Bus 0 keeps a line and stays in the grid: it keeps the reference, the unit shares the
+        balancing from busbar 2 (NR_*)."""
         self.grid.change_bus_gen(_EXT_GRID_GEN, self.busbar_2)
         self.grid.change_bus1_powerline(self.lines[0], self.busbar_2)
         V = _ac(self.grid)
         self.assertGreater(V.shape[0], 0)
-        self.assertEqual(list(self.grid.get_slack_ids()), [self.busbar_2])
-        self.assertEqual(np.angle(V[self.busbar_2]), 0.)
-        self.assertNotEqual(np.angle(V[_EXT_GRID_BUS]), 0.)
+        self.assertEqual(self.grid.get_algo().get_error(), ErrorType.NoError)
+        self.assertEqual(self.grid.get_angle_ref_bus(), _EXT_GRID_BUS)
+        self.assertEqual(list(self.grid.get_slack_ids()), [_EXT_GRID_BUS, self.busbar_2])
+        self.assertEqual(np.angle(V[_EXT_GRID_BUS]), 0.)
+        self.assertNotEqual(np.angle(V[self.busbar_2]), 0.)
+        self.assertEqual(self.grid.get_active_power_mismatch(), 0.)
+
+    def test_nrsing_reference_without_a_unit(self):
+        """With NRSing_* the reference takes the whole balancing, and has no unit any more.
+
+        SLACK REFACTOR (step 4): LightSimBackend picks NRSing_* for a single slack unit, so a
+        grid2op action moving that unit off the reference's busbar reports
+        ActivePowerUnbalanced (a known transient bug of the note)."""
+        self.grid.change_algorithm(_algo("NRSing"))
+        self.grid.change_bus_gen(_EXT_GRID_GEN, self.busbar_2)
+        self.grid.change_bus1_powerline(self.lines[0], self.busbar_2)
+        V = _ac(self.grid)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(self.grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(self.grid.get_active_power_mismatch(), 1.)
 
     def test_reference_on_the_emptied_bus_moves(self):
-        """Both lines follow the unit: bus 0 is empty and the reference is on busbar 2.
-
-        SLACK REFACTOR: bus 0 left the grid, so angle_ref_bus is re-chosen by the selection rule
-        (the most meshed bus among the highest nominal voltages), not by where the unit went."""
+        """Both lines follow the unit: bus 0 is empty, so angle_ref_bus is re-chosen by the
+        selection rule (the most meshed bus among the highest nominal voltages), not by where
+        the unit went."""
         self.grid.change_bus_gen(_EXT_GRID_GEN, self.busbar_2)
         for line_id in self.lines:
             self.grid.change_bus1_powerline(line_id, self.busbar_2)
         V = _ac(self.grid)
         self.assertGreater(V.shape[0], 0)
-        self.assertEqual(list(self.grid.get_slack_ids()), [self.busbar_2])
+        ref = self.grid.get_angle_ref_bus()
+        self.assertNotIn(ref, (_EXT_GRID_BUS, -1))
+        self.assertFalse(self.grid.get_angle_ref_bus_by_user())
+        self.assertEqual(ref, self.grid.copy().choose_angle_ref_bus())
+        self.assertEqual(list(self.grid.get_slack_ids()), [ref, self.busbar_2])
+        self.assertEqual(np.angle(V[ref]), 0.)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -552,7 +639,8 @@ class TestCase10RejoinRule(unittest.TestCase):
     limits, and stay out when written through change_p_gen_keep_slack: the dispatch depended on
     which setter wrote them. FIXED by step 2a of the slack refactor: no setter tags a unit (a
     unit held at a limit is released, see test_main_component_slack), so both setters give the
-    same dispatch and the reference stays on bus 0."""
+    same dispatch and the reference stays on bus 0. Since step 2b the flagged unit shares the
+    balancing with NR_* (with NRSing_* the reference takes it all)."""
 
     _GEN = 1          # generator 1, on bus 2, 0 MW, limits [0, 100]
     _TARGET_MW = 10.
@@ -573,12 +661,16 @@ class TestCase10RejoinRule(unittest.TestCase):
             with self.subTest(algo=family):
                 kept, p_kept, ids_kept, _ = self._solve("change_p_gen_keep_slack", family)
                 moved, p_moved, ids_moved, gens = self._solve("change_p_gen", family)
-                self.assertFalse(kept[self._GEN])
-                self.assertFalse(moved[self._GEN])
+                self.assertTrue(kept[self._GEN])
+                self.assertTrue(moved[self._GEN])
                 self.assertTrue(gens[self._GEN].can_join_slack)   # the caller's flag, untouched
-                self.assertEqual(ids_kept, [_EXT_GRID_BUS])
-                self.assertEqual(ids_moved, [_EXT_GRID_BUS])
-                self.assertAlmostEqual(p_moved[self._GEN], self._TARGET_MW, places=9)
+                bus = gens[self._GEN].bus_id
+                self.assertEqual(ids_kept, [_EXT_GRID_BUS, bus])
+                self.assertEqual(ids_moved, [_EXT_GRID_BUS, bus])
+                if family == "NR":
+                    self.assertGreater(abs(p_moved[self._GEN] - self._TARGET_MW), 1e-3)
+                else:
+                    self.assertAlmostEqual(p_moved[self._GEN], self._TARGET_MW, places=9)
                 np.testing.assert_allclose(p_moved, p_kept, rtol=0., atol=1e-9)
 
 

@@ -70,7 +70,9 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     // its P equation, as a PV bus -- Base gives it a Vm unknown and a Q equation as well
     // when the voltage-control plan has it PQ (pq_slack_buses). Left as slack buses, they
     // would take whatever P closes the balance, and a target the loop moves onto one of
-    // their units would change nothing.
+    // their units would change nothing. NRSing_*'s default layout does the same (Base, "the
+    // reference alone is a fixed phasor"); handing the Newton the reference alone keeps the
+    // fixed-phasor opt-in (LSGrid::set_fixed_phasor_slack), NRSing_*'s only, out of the loops.
     slack_ref_ = slack_ids.head(std::min<Eigen::Index>(slack_ids.size(), 1));
     const Eigen::Index nb_other_slack = slack_ids.size() - slack_ref_.size();
     pv_with_slack_.resize(pv.size() + nb_other_slack);

@@ -1924,12 +1924,13 @@ const std::string DocIterator::res_voltage_control_status = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::res_slack_status = R"mydelimiter(
-    Whether the last solve gave this unit a share of the active imbalance, a
+    Whether the last solve gave this unit a share of the active power balancing, a
     :class:`lightsim2grid.elements.SlackStatus`. ``SHARING`` for the units the solve shared it on:
-    by their weights for an algorithm that distributes the slack (``NR_*``, the fast-decoupled
-    ones, the DC), the units of the buses left without an active power equation otherwise (every
-    slack bus for ``NRSing_*``, the reference bus for the others). ``NO_SHARE`` for every other
-    unit, and before any solve.
+    the units of :attr:`is_slack` by their weights for an algorithm that distributes the slack
+    (``NR_*``, the fast-decoupled ones, the DC), the ones of the buses left without an active
+    power equation otherwise (the angle reference for ``NRSing_*``, every bus of the units that
+    can join with :func:`lightsim2grid.network.LSGrid.set_fixed_phasor_slack`). ``NO_SHARE`` for
+    every other unit, and before any solve.
 
     With the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``), its units read
     ``SHARING``, or ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for the ones it left at a bound.
@@ -2152,21 +2153,19 @@ const std::string DocIterator::GenInfo = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::is_slack = R"mydelimiter(
-    Whether the Newton-Raphson solve shares the active imbalance on this unit: it was made a slack
-    unit (:func:`lightsim2grid.network.LSGrid.add_gen_slackbus`), it :attr:`can_join_slack` and it
-    is not held at a bound (:attr:`slack_status`). Its bus is then a slack bus.
+    Whether this unit takes a share of the active power balancing: it :attr:`can_join_slack`,
+    with a positive :attr:`slack_weight`, and it is not held at a bound (:attr:`slack_status`).
+    Wherever it sits: its bus stays an ordinary PV / PQ bus, and the angle reference
+    (:func:`lightsim2grid.network.LSGrid.get_angle_ref_bus`) needs no such unit on it.
 
     .. note::
-        Depending on the solver used, it is possible that a generator we asked to participate to the distributed slack bus
-        do not participate to it (for example if there is a more than one generator where `is_slack` is ``True`` but the model used
-        to computed the powerflow do not support distributed slack buses - **eg** :class:`lightsim2grid.algorithm.NRSing_SparseLU`)
+        An algorithm that distributes the slack (``NR_*``, the fast-decoupled ones, the DC)
+        shares the balancing on every such unit, by weight. ``NRSing_*`` puts it all on the
+        angle reference: only the units of that bus share it (see :attr:`res_slack_status`),
+        and with none there it is left as
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch`.
 
-        This is why we recommend to use the (slower) but more accurate :class:`lightsim2grid.algorithm.NR_SparseLU` or
-        :class:`lightsim2grid.algorithm.NR_KLU` for example.
-
-    Read-only here. Kept while the slack handling moves to :attr:`can_join_slack` (a unit that can
-    join but was never made a slack unit takes part in the redistribution pre-pass and the
-    ``DistributedSlack`` outer loop, not in the Newton's own share yet).
+    Read-only.
 
 )mydelimiter";
 
@@ -2471,22 +2470,21 @@ const std::string DocIterator::can_participate_slack = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::can_participate_slack_weight = R"mydelimiter(
-    Its :attr:`slack_weight` when it :attr:`can_join_slack`, ``0`` otherwise: the weight the
-    redistribution pre-pass and the ``DistributedSlack`` outer loop share by. Kept while the
+    Its :attr:`slack_weight` when it :attr:`can_join_slack`, ``0`` otherwise. Kept while the
     slack handling moves to those two.
 
 )mydelimiter";
 
 const std::string DocIterator::can_join_slack = R"mydelimiter(
     Whether this unit's :attr:`slack_weight` may be non-zero: whether it can take a share of the
-    active imbalance. A property of the problem: written by the caller only (a loader, or
+    active power balancing. A property of the problem: written by the caller only (a loader, or
     :func:`lightsim2grid.network.LSGrid.set_gen_can_join_slack` and the equivalent setter of each
     family). Nothing a solve, an outer loop or another setter does changes it.
 
-    Generators, storage units, loads and static generators carry it. For now the Newton-Raphson
-    solve shares the imbalance on the slack units only (:attr:`is_slack`); a generator or storage
-    unit that can join takes part in the redistribution pre-pass and the ``DistributedSlack``
-    outer loop. No solve reads it on a load or a static generator yet.
+    Generators, storage units, loads and static generators carry it. A connected unit that can
+    join, with a positive weight and not held at a bound (:attr:`is_slack`), takes its share in
+    the Newton-Raphson solve, the redistribution pre-pass and the ``DistributedSlack`` outer
+    loop alike. One with a weight of ``0`` takes none.
 
 )mydelimiter";
 
@@ -4392,25 +4390,106 @@ const std::string DocLSGrid::turnedoff_pv = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
-    Force a (gridmodel) bus to be the angle reference among the slack buses (reordered to
-    ``slack_ids[0]``) without changing the slack set / weights; ``-1`` clears it. Any other
-    id outside the buses of the grid raises.
-
-    It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
-    it as the reference of the whole batch. Without it, a batch with ``handle_disconnected_grid``
-    or topological actions picks its own reference (see their ``get_ref_slack_bus``), so its
-    angles can differ from those of an ``ac_pf`` by a rotation: forcing it aligns the two.
-    With ``handle_disconnected_grid``, the
-    contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
-    ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
-    another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
-    works on a copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
-    Kept by a pickle and by :func:`save_binary` as well.
+    The former name of :func:`set_angle_ref_bus`, kept while the slack handling moves to it:
+    ``set_reference_slack_bus(bus)`` is ``set_angle_ref_bus(bus)``. ``-1`` forgets the user's
+    choice: the bus stays the angle reference, as the rule's, until it leaves the grid.
 
 )mydelimiter";
 
 const std::string DocLSGrid::get_reference_slack_bus = R"mydelimiter(
-    Forced angle-reference slack bus (gridmodel id), or ``-1`` if none.
+    The former name of :func:`get_angle_ref_bus`, kept while the slack handling moves to it: the
+    bus the user chose (:func:`set_angle_ref_bus`), ``-1`` when the angle reference is the rule's
+    (see :func:`get_angle_ref_bus_by_user`).
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
+    Make a bus (gridmodel id) the angle reference: the one bus whose voltage angle is fixed
+    (``slack_ids[0]`` for the algorithms). It is a pure gauge -- flows depend on angle
+    differences only -- and needs no unit on it: the active power balancing is shared by the
+    units that can join it (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`), wherever
+    they are.
+
+    Any bus of the grid is accepted (another id raises); a bus that is disconnected at the next
+    solve is replaced by the rule (:func:`choose_angle_ref_bus`), which forgets the user's
+    choice. Kept otherwise: nothing else moves it, neither a unit joining or leaving the
+    balancing, a weight nor a set-point.
+
+    Kept by :func:`copy`, a pickle and :func:`save_binary`, hence by the batch algorithms built
+    from this grid, which use it as the reference of the whole batch. Without a user's choice, a
+    batch with ``handle_disconnected_grid`` or topological actions picks its own reference (see
+    their ``get_ref_slack_bus``), so its angles can differ from those of an ``ac_pf`` by a
+    rotation: setting it aligns the two. Set it before building the batch object (it works on a
+    copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_bus = R"mydelimiter(
+    The bus (gridmodel id) holding the angle reference (see :func:`set_angle_ref_bus`), the
+    user's choice or the rule's (:func:`get_angle_ref_bus_by_user`). ``-1`` while none was
+    chosen yet: the next solve applies the rule.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_bus_by_user = R"mydelimiter(
+    Whether :func:`get_angle_ref_bus` is the user's choice (:func:`set_angle_ref_bus`) or the
+    rule's (:func:`choose_angle_ref_bus`).
+
+)mydelimiter";
+
+const std::string DocLSGrid::choose_angle_ref_bus = R"mydelimiter(
+    Apply the selection rule of the angle reference now and keep its choice, as the rule's (the
+    user's choice, if any, is forgotten). Returns the bus (gridmodel id).
+
+    Among the connected buses of the main component (the largest), deterministically: the
+    highest nominal voltage; then the most meshed one (the most powerline / transformer ends
+    connected to it, as OpenLoadFlow's ``MostMeshedSlackBusSelector``); then the largest total
+    ``max_p`` of the connected generators on it; then the lowest bus id.
+
+    The next solve applies the same rule by itself when no reference was chosen yet, or when the
+    bus holding it left the grid.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_fixed_phasor_slack = R"mydelimiter(
+    Opt-in (``False`` by default), read by ``NRSing_*`` only: every bus of the units that can
+    join the active power balancing is a fixed phasor (fixed magnitude and angle), as several
+    pandapower ``ext_grid`` or infinite buses are. Each extra fixed angle removes an active power
+    equation, and the free active power of those buses closes the balance between them.
+
+    Without it, ``NRSing_*`` fixes the angle of :func:`get_angle_ref_bus` alone, that bus takes
+    the whole balancing, and the other buses of units that can join are ordinary PV / PQ buses.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_active_power_balancing = R"mydelimiter(
+    The active power balancing of the last converged solve (MW, generator convention): what the
+    units that joined it absorbed in total, the losses and the set-point imbalance alike, the
+    part no unit could take (:func:`get_active_power_mismatch`) included. ``NaN`` before any
+    solve, and after a solve that did not converge.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_active_power_mismatch = R"mydelimiter(
+    The part of the active power balancing of the last converged solve that no unit could take
+    (MW, generator convention): power the grid model cannot account for, left on the angle
+    reference with no unit to publish it. It is not ``0`` when no unit that can join the
+    balancing (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`, with a positive weight
+    and not held at a bound) sits on a bus that had to take a share of it: with ``NRSing_*``,
+    the angle reference without such a unit; with an algorithm that distributes the slack, the
+    angle reference when no unit could take any share at all.
+
+    Above :func:`get_max_active_power_mismatch_mw` in magnitude, the solve converged but reports
+    ``ErrorType.ActivePowerUnbalanced``: its voltages are a valid solution, the balance of the
+    grid's elements is not. A ``DistributedSlack`` outer loop that shared some of the mismatch on
+    its units accepts what it left on the reference within its own tolerance. ``NaN`` before any
+    solve, and after a solve that did not converge.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_max_active_power_mismatch_mw = R"mydelimiter(
+    What the magnitude of :func:`get_active_power_mismatch` may reach (MW, finite and ``>= 0``,
+    ``0`` by default) before a converged solve reports ``ErrorType.ActivePowerUnbalanced``.
 
 )mydelimiter";
 
@@ -4862,7 +4941,9 @@ const std::string DocLSGrid::assign_slack_to_most_connected = R"mydelimiter(
     powerline / transformer ends connected to it. Every such unit of that bus producing power
     takes part in the slack, weighted by its share of the bus' production.
 
-    Clears every existing slack assignment first, so the slack ends up on that one bus.
+    Clears every existing slack assignment of the generators and storage units first, so that
+    they share only on that one bus, and makes that bus the angle reference
+    (:func:`get_angle_ref_bus`), forgetting any bus given with :func:`set_angle_ref_bus`.
 
     Returns ``(bus_id, gen_id)`` (gridmodel ids): the bus picked, and its generator producing the
     most (``-1`` when only storage units are on it).
@@ -4880,18 +4961,15 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     power), and only the out-of-component one is opened -- see
     :class:`lightsim2grid.elements.HvdcLineContainer`.
 
-    The generators and storage units of the (distributed) slack whose bus is outside the main
-    component are disconnected with the rest of their island: they stay in the slack but take no
-    share of it while disconnected, so that the slack is only distributed on the main component,
-    and take their share again once reconnected (:func:`reactivate_gen`, :func:`update_topo`,
-    ...), unless the main component had to be given a slack of its own (below). A reference slack bus forced with :func:`set_reference_slack_bus` that is outside the
-    main component is cleared. When no slack is left in the main component, it is given one as
-    :func:`assign_slack_to_most_connected` does, the buses compared on their nominal voltage
-    first (OpenLoadFlow's most meshed bus is among the highest nominal voltage ones): a strong bus
-    absorbs what the islanding took out. That replaces the whole slack, the stranded units
-    included (they keep :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` and their weight,
-    and are no slack units any more): work on a copy (:func:`copy`) if the original slack is
-    needed afterwards.
+    The units that can join the slack whose bus is outside the main component are disconnected
+    with the rest of their island: they keep
+    :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` and their weight but take no share
+    while disconnected, so that the slack is only distributed on the main component, and take
+    their share again once reconnected (:func:`reactivate_gen`, :func:`update_topo`, ...). No unit
+    is made to join: when none is left in the main component, the next solve reports what nothing
+    took (:func:`get_active_power_mismatch`). An angle reference (:func:`get_angle_ref_bus`) outside
+    the main component is replaced by the rule's choice in it (:func:`choose_angle_ref_bus`), the
+    user's choice forgotten.
 
     With ``redistribute_slack`` (default ``True``), the active power the islanding takes out --
     the set-points of the stranded generators and static generators, minus the stranded loads,
@@ -4908,14 +4986,8 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     ``redistribute_slack`` is ``False``), the other fields say what was done with it.
     ``ref_slack_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
     and ``ref_slack_moved`` is ``True`` when that is no longer the bus it took before the call:
-    the island cut the reference off, and another slack bus of the main component, or the bus
-    given the slack above, now holds it. The angles of the next solve are then measured from
-    that bus, and with a single slack bus it also absorbs the active power imbalance.
-
-    Requires at least one slack bus to already be defined (see
-    :func:`assign_slack_to_most_connected`); raises otherwise. Also raises, leaving the grid
-    unchanged, when no slack is left in the main component and no connected generator nor storage
-    unit is in it to take one.
+    the island cut the reference off, and the rule chose another bus of the main component. The
+    angles of the next solve are then measured from that bus.
 
 )mydelimiter";
 
@@ -7296,10 +7368,9 @@ const std::string DocLSGrid::remove_storage_slackbus = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::storage_is_slack = R"mydelimiter(
-    Whether the Newton-Raphson solve shares the active imbalance on this storage unit, as for a
-    generator (see :attr:`~lightsim2grid.elements.GenInfo.is_slack`;
-    :func:`lightsim2grid.network.LSGrid.add_storage_slackbus` makes it a slack unit). The share
-    it absorbs is part of its active power result, in the load convention.
+    Whether this storage unit takes a share of the active power balancing, as for a generator
+    (see :attr:`~lightsim2grid.elements.GenInfo.is_slack`). The share it absorbs is part of its
+    active power result, in the load convention.
 
 )mydelimiter";
 
@@ -8367,11 +8438,11 @@ const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
     reference of their voltages: the one forced on the grid
     (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
     ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
-    with the largest slack weight (``pick_reference_slack``), or else the grid's first slack
-    bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
+    with the largest slack weight (``pick_reference_slack``), or else the grid's angle
+    reference. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
     another one.
 
-    A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+    A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With a
     distributed slack and nothing forced, the batch may therefore measure its angles from
     another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
     by the same amount); moduli, angle differences and flows are the same. To compare the

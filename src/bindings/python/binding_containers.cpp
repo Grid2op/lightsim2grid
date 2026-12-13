@@ -162,7 +162,8 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const SGenContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &SGenContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id", &SGenContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &SGenContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(sgen_cls, "SGenContainer");
     add_binary_serialization(sgen_cls);
 
@@ -182,11 +183,13 @@ void bind_containers(py::module_& m) {
         .def_readonly("can_join_slack", &SGenInfo::can_join_slack, DocIterator::can_join_slack.c_str())
         .def_readonly("slack_weight", &SGenInfo::slack_weight, DocIterator::slack_weight.c_str())
         .def_readonly("slack_status", &SGenInfo::slack_status, DocIterator::slack_status.c_str())
+        .def_readonly("is_slack", &SGenInfo::is_slack, DocIterator::is_slack.c_str())
         .def_readonly("has_res", &SGenInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &SGenInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &SGenInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &SGenInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &SGenInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_slack_status", &SGenInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &SGenInfo::sub_id, DocIterator::sgen_sub_id.c_str());
 
     auto load_cls = py::class_<LoadContainer>(m, "LoadContainer", DocIterator::LoadContainer.c_str())
@@ -195,7 +198,8 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const LoadContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &LoadContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
+        .def("get_bus_id", &LoadContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &LoadContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(load_cls, "LoadContainer");
     add_binary_serialization(load_cls);
 
@@ -211,11 +215,13 @@ void bind_containers(py::module_& m) {
         .def_readonly("can_join_slack", &LoadInfo::can_join_slack, DocIterator::can_join_slack.c_str())
         .def_readonly("slack_weight", &LoadInfo::slack_weight, DocIterator::slack_weight.c_str())
         .def_readonly("slack_status", &LoadInfo::slack_status, DocIterator::slack_status.c_str())
+        .def_readonly("is_slack", &LoadInfo::is_slack, DocIterator::is_slack.c_str())
         .def_readonly("has_res", &LoadInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &LoadInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &LoadInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &LoadInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &LoadInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_slack_status", &LoadInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &LoadInfo::sub_id, DocIterator::load_sub_id.c_str());
 
     // storage units share the LoadContainer / LoadInfo documentation (they are PQ

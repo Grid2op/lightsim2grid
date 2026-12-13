@@ -78,6 +78,10 @@ class LS2G_API GaussSeidelAlgo : public BaseAlgo
         // product summed them in, so the sums are unchanged to the last bit.
         void refresh_ybus_cache(const EigenRefConstCplxSpMat & Ybus);
 
+        // the magnitude of a reference nothing pins (BaseAlgo::slack_ref_vm_is_free), its angle
+        // kept: one Gauss-Seidel update of bus `k`, after each sweep
+        void update_free_vm_ref(int k, const Eigen::Ref<const CplxVect> & Sbus);
+
         // row k of Ybus times the current voltages: sum_j Ybus(k, j) * V_(j)
         cplx_type ybus_row_times_V(int k) const {
             cplx_type res(0., 0.);

@@ -16,7 +16,7 @@ bool BaseFDPFAlgo<LinearSolver, XB_BX>::compute_pf(
     const Eigen::Ref<const IntVect>  & slack_ids,
     const Eigen::Ref<const RealVect> & slack_weights,
     const Eigen::Ref<const IntVect>  & pv,
-    const Eigen::Ref<const IntVect>  & pq,
+    const Eigen::Ref<const IntVect>  & pq_in,
     int                              max_iter,
     real_type                        tol
 )
@@ -41,7 +41,10 @@ bool BaseFDPFAlgo<LinearSolver, XB_BX>::compute_pf(
     err_ = ErrorType::NoError;  // reset the error if previous error happened
     auto timer = CustTimer();
 
-    Eigen::VectorXi my_pv = retrieve_pv_with_slack(slack_ids, pv);  // retrieve_pv_with_slack (not all), add_slack_to_pv (all)
+    // the other slack buses are PV, but for the ones the voltage-control plan has PQ (a load
+    // or a static generator joining the active power balancing): see retrieve_pv_pq_with_slack
+    Eigen::VectorXi my_pv, pq;
+    retrieve_pv_pq_with_slack(slack_ids, pv, pq_in, my_pv, pq);
     // the member, not a local: LSGrid::compute_results needs the converged value to
     // recover the raw per-bus mismatch out of mis_bus_ (see slack_absorbed_)
     //
@@ -59,10 +62,16 @@ bool BaseFDPFAlgo<LinearSolver, XB_BX>::compute_pf(
     
     // initialize once and for all the "inverse" of these vectors
     const auto n_pv = my_pv.size();
-    const auto n_pq = pq.size();
-    Eigen::VectorXi pvpq(n_pv + n_pq);
+    Eigen::VectorXi pvpq(n_pv + pq.size());
     pvpq << my_pv, pq;  // pvpq = r_[pv, pq]
     const auto n_pvpq = pvpq.size();
+    // the reference keeps its angle; its magnitude is solved, as a PQ bus's, when nothing
+    // pins it (a bus chosen as a pure angle reference): it joins the Q / Vm half only
+    if(slack_ref_vm_is_free(slack_ids)){
+        pq.conservativeResize(pq.size() + 1);
+        pq(pq.size() - 1) = slack_bus_id;
+    }
+    const auto n_pq = pq.size();
 
     // fill the sparse matrix Bp and Bpp (depends on the method: BX or XB)
     bool new_grid_bp_bpp = false;

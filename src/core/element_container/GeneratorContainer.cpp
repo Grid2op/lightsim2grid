@@ -173,9 +173,8 @@ void GeneratorContainer::_check_valid(int nb_bus,
     // one-side index checks (bus / subid / pos_topo_vect) + the regulated bus range
     VoltageSourceContainer<GeneratorContainer>::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
 
-    // every slack weight finite and >= 0, a slack unit's positive. Whether ANY slack unit is
-    // connected is a grid-wide question -- storage units take part in the slack too --
-    // answered by LSGrid::check_grid.
+    // every slack weight finite and >= 0 (a grid may have no unit able to join: its solves
+    // then report the whole balancing as active_power_mismatch, see LSGrid)
     slack_.check_weights(_element_name());
 }
 
@@ -249,18 +248,21 @@ void GeneratorContainer::_on_change_p(int gen_id, real_type new_p, DualAlgoContr
 void GeneratorContainer::_on_deactivate(int el_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<GeneratorContainer>::_on_deactivate(el_id, solver_control);
     if(!turnedoff_gen_pv_){ solver_control.tell_pv_changed(); }
-    if(slack_.is_slack(el_id)){ solver_control.tell_slack_participate_changed(); }
+    // a unit that can join gives its bus a slot in the balancing (SlackParticipation::append_slot_buses)
+    if(slack_.can_join(el_id)){ solver_control.tell_slack_participate_changed(); }
 }
 
 void GeneratorContainer::_on_reactivate(int el_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<GeneratorContainer>::_on_reactivate(el_id, solver_control);
     if(!turnedoff_gen_pv_){ solver_control.tell_pv_changed(); }
-    if(slack_.is_slack(el_id)){ solver_control.tell_slack_participate_changed(); }
+    // a unit that can join gives its bus a slot in the balancing (SlackParticipation::append_slot_buses)
+    if(slack_.can_join(el_id)){ solver_control.tell_slack_participate_changed(); }
 }
 
 void GeneratorContainer::_on_change_bus(int el_id, GridModelBusId new_bus_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<GeneratorContainer>::_on_change_bus(el_id, new_bus_id, solver_control);
-    if(slack_.is_slack(el_id)) { solver_control.tell_slack_participate_changed(); }
+    // a unit that can join gives its bus a slot in the balancing (SlackParticipation::append_slot_buses)
+    if(slack_.can_join(el_id)){ solver_control.tell_slack_participate_changed(); }
 }
 
 void GeneratorContainer::update_slack_weights(

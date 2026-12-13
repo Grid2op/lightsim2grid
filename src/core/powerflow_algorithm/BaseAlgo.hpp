@@ -751,6 +751,29 @@ class LS2G_API BaseAlgo : public BaseConstants
         }
 
         /**
+         * retrieve_pv_with_slack, for an algorithm that solves voltage magnitudes: the other
+         * slack buses the grid's voltage-control plan has PQ (VoltageControlPlan::pq_slack_buses:
+         * a load, a static generator or a unit not regulating that can join the active power
+         * balancing, on a bus nothing pins) go to `my_pq` (`pq` plus them) instead of `my_pv`, as
+         * the Newton-Raphson's `Base` treats them. Without a grid (an algorithm driven on its
+         * own) every other slack bus is PV, as retrieve_pv_with_slack has it.
+         */
+        void retrieve_pv_pq_with_slack(const Eigen::Ref<const IntVect> & slack_ids,
+                                       const Eigen::Ref<const IntVect> & pv,
+                                       const Eigen::Ref<const IntVect> & pq,
+                                       Eigen::VectorXi & my_pv,
+                                       Eigen::VectorXi & my_pq) const;
+
+        /**
+         * For an algorithm that fixes the phasor of the reference (slack_ids(0)): whether the
+         * grid's voltage-control plan leaves its magnitude free (VoltageControlPlan::
+         * pq_slack_buses: no unit regulating there, as on a bus chosen as a pure angle
+         * reference). Its angle stays fixed, and its magnitude is then an unknown with a
+         * reactive power equation, as the Newton-Raphson's `Base` has it. False without a grid.
+         */
+        bool slack_ref_vm_is_free(const Eigen::Ref<const IntVect> & slack_ids) const;
+
+        /**
         When there are multiple slacks, add the other "slack buses" in the PV buses indexes
         **/
         Eigen::VectorXi add_slack_to_pv(const Eigen::Ref<const IntVect> & slack_ids,

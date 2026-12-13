@@ -1153,10 +1153,11 @@ class TestSwitches(unittest.TestCase):
                 f"gen {joins}": before[joins], f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
                 "storage": sto_before},
             # half of a membership: the weight comes with the half that is kept, and nobody
-            # ends a member of the slack without it
+            # ends a member of the slack without it. A unit that can join with a weight
+            # shares (``is_slack``) whatever the old API's mark the delta left out
             ("gen_is_slack", "storage_is_slack"): {
-                f"gen {joins}": (False, True, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, False, 0.),
-                "storage": (False, True, 0.2)},
+                f"gen {joins}": (True, True, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, False, 0.),
+                "storage": (True, True, 0.2)},
             ("gen_can_join_slack", "storage_can_join_slack"): {
                 f"gen {joins}": (False, False, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, True, 0.),
                 "storage": (False, False, 0.2)},

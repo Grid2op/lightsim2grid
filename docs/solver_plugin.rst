@@ -182,9 +182,13 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
 +-------------------+------------------------------------------------------+
 | ``Sbus``          | Complex bus power injections (loads + generators).   |
 +-------------------+------------------------------------------------------+
-| ``slack_ids``     | Indices of slack (reference) buses.                  |
+| ``slack_ids``     | ``slack_ids(0)`` is the angle reference: its angle   |
+|                   | is fixed, it may carry no unit and a weight of 0.    |
+|                   | The others are the buses of the units that can join  |
+|                   | the active power balancing (see the note below).     |
 +-------------------+------------------------------------------------------+
-| ``slack_weights`` | Per-slack participation factors (sum to 1).          |
+| ``slack_weights`` | Per-bus participation factors (one per bus, sum to   |
+|                   | 1): how the active power balancing is shared.        |
 +-------------------+------------------------------------------------------+
 | ``pv``            | Indices of PV buses (voltage-controlled generators). |
 +-------------------+------------------------------------------------------+
@@ -202,6 +206,17 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
     :class:`lightsim2grid.lightSimBackend.LightSimBackend` or a batch algorithm is in MVA,
     and lightsim2grid divides it by the grid's ``sn_mva`` before calling your algorithm. Your
     algorithm has no ``sn_mva`` to convert with, and must not try to.
+
+.. note::
+    ``slack_ids(0)`` is the angle reference (``LSGrid.get_angle_ref_bus``), a gauge that needs
+    no unit: its weight in ``slack_weights`` may be 0. The other entries are the buses of the
+    units that can join the active power balancing, whatever their weight (a held unit, or one
+    with a weight of 0, keeps its bus there, so that a weight change is a change of values
+    only). Such a bus keeps its active power equation and is PV or PQ by the voltage-control
+    plan: ``retrieve_pv_with_slack`` makes them all PV, ``retrieve_pv_pq_with_slack`` keeps as
+    PQ the ones the plan has PQ (a load joining the balancing). When no unit can take any of
+    it, ``slack_weights`` is 1 on ``slack_ids(0)``: lightsim2grid then reports what is left
+    there as ``LSGrid.get_active_power_mismatch``.
 
 Return ``true`` on convergence; store results in the protected members
 listed below and set ``err_ = ErrorType::NoError`` (or an appropriate

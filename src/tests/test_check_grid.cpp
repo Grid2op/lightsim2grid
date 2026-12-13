@@ -310,15 +310,19 @@ TEST_CASE("check_grid rejects a connected element sitting on the -1 (disconnecte
     CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
 }
 
-TEST_CASE("check_grid rejects a slack generator with a non-positive weight", "[check_grid]")
+TEST_CASE("check_grid rejects a negative slack weight, not a zero one", "[check_grid]")
 {
     LSGrid grid = make_valid_grid();
     LSGrid::StateRes st = grid.get_state();
     REQUIRE(gen_slack_weight(st).size() == 1);
-    gen_slack_weight(st)[0] = 0.;  // gen 0 is the (only) slack
-
+    // gen 0 is the (only) slack: with a weight of 0 it takes no share, a valid input
+    gen_slack_weight(st)[0] = 0.;
     LSGrid restored;
-    CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
+    CHECK_NOTHROW(restored.set_state(st));
+
+    gen_slack_weight(st)[0] = -1.;
+    LSGrid restored_neg;
+    CHECK_THROWS_AS(restored_neg.set_state(st), std::runtime_error);
 }
 
 TEST_CASE("check_grid rejects an out-of-range remote-regulated bus id", "[check_grid]")

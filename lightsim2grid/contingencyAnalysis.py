@@ -755,10 +755,10 @@ class ContingencyAnalysis(object):
         angle reference of their voltages: the one forced on the grid
         (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
         slack bus the fewest contingencies strand, then the one with the largest slack weight, or
-        else the grid's first slack bus. ``-1`` before a computation. :func:`run` gives it as
+        else the grid's angle reference. ``-1`` before a computation. :func:`run` gives it as
         ``pre_contingency_result.ref_slack_bus``.
 
-        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
+        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With a
         distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
         differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
         the same amount), with the same moduli, angle differences and flows. Force the

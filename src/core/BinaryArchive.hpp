@@ -152,7 +152,12 @@ namespace ls2g {
 //     place of the "can participate" weight and its overshoot; the LoadContainer and
 //     SGenContainer StateRes append can_join_slack, the slack weight and the slack status.
 //     Format 22 is no longer read.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 24;
+// v25: LSGrid::StateRes carries the angle reference (see LSGrid::set_angle_ref_bus) in place
+//     of the reference slack bus, then whether it is the user's choice and the fixed-phasor
+//     opt-in (see LSGrid::set_fixed_phasor_slack) after the grid-level flags; and the
+//     tolerance on the active power mismatch (see LSGrid::set_max_active_power_mismatch_mw)
+//     after the grid-level real settings. Format 24 is no longer read.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 25;
 
 class LS2G_API BinaryArchive
 {

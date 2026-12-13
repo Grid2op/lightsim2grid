@@ -493,6 +493,14 @@ struct LS2G_API DocLSGrid
     static const std::string turnedoff_pv;
     static const std::string set_reference_slack_bus;
     static const std::string get_reference_slack_bus;
+    static const std::string set_angle_ref_bus;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_angle_ref_bus_by_user;
+    static const std::string choose_angle_ref_bus;
+    static const std::string set_fixed_phasor_slack;
+    static const std::string get_active_power_balancing;
+    static const std::string get_active_power_mismatch;
+    static const std::string set_max_active_power_mismatch_mw;
     static const std::string set_ignore_status_global;
     static const std::string set_synch_status_both_side;
 

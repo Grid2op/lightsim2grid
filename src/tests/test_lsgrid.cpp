@@ -615,9 +615,15 @@ TEST_CASE("the slack can rest on storage units alone", "[LSGrid][slack][storage]
     REQUIRE(solve_ac(grid).size() == 3);
     CHECK(-std::get<0>(grid.get_storages_res())(0) > 50.);  // the load and the losses
 
-    SECTION("but a connected participant is needed") {
+    SECTION("without a connected one, the solve reports what nothing took") {
+        // the angle reference needs no unit: check_grid accepts the grid, the solve converges
+        // and reports the balancing left on the reference
         grid.deactivate_storage(0);
-        CHECK_THROWS_WITH(grid.check_grid(), ContainsSubstring("none of the slack participants is connected"));
+        CHECK_NOTHROW(grid.check_grid());
+        REQUIRE(solve_ac(grid).size() == 3);
+        CHECK(grid.get_algo().get_error() == ls2g::ErrorType::ActivePowerUnbalanced);
+        CHECK(grid.get_active_power_mismatch() > 50.);
+        CHECK(grid.get_active_power_balancing() == grid.get_active_power_mismatch());
     }
     SECTION("invalid storage slack declarations") {
         CHECK_THROWS_AS(grid.add_storage_slackbus(1, 1.), std::runtime_error);

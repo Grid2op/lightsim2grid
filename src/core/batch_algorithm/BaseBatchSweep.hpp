@@ -1382,8 +1382,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // the last compute() solved its rows with -- the one forced on the grid
         // (LSGrid::set_reference_slack_bus), or else, in the masked loop (handle_disconnected_grid,
         // or topological actions: _mask_mode), the slack bus the fewest rows strand, then the
-        // largest slack weight (pick_reference_slack), or else the grid's first slack bus. A
-        // one-off ac_pf takes the forced bus or the first slack bus: with a distributed slack
+        // largest slack weight (pick_reference_slack), or else the grid's angle reference. A
+        // one-off ac_pf takes the grid's angle reference (LSGrid::get_angle_ref_bus): with a distributed slack
         // and nothing forced, the two may differ by a rotation of the angles (issue #326);
         // -1 before a compute(). get_row_ref_slack_bus(): per row, the bus that row's angles
         // are measured from, -1 for a row with no converged solution. It is the batch's

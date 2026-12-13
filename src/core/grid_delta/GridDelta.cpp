@@ -63,10 +63,10 @@ struct GridDeltaAccess {
     static void forget_bus_line(LSGrid & g, int id, bool side_1){ g.powerlines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_trafo(LSGrid & g, int id, bool side_1){ g.trafos_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_dcline(LSGrid & g, int id, bool side_1){ g.hvdc_lines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
-    // the slack tag alone (SlackParticipation::set_tag), which add_gen_slackbus writes with the
-    // other slack fields
-    static void set_gen_slack_tag(LSGrid & g, int id, bool tag){ g.generators_.set_slack_tag(id, tag, g.algo_controler_); }
-    static void set_storage_slack_tag(LSGrid & g, int id, bool tag){ g.storages_.set_slack_tag(id, tag, g.algo_controler_); }
+    // the old API's mark alone (SlackParticipation::set_tag), which add_gen_slackbus writes with
+    // the other slack fields; no solve reads it, so no flag
+    static void set_gen_slack_tag(LSGrid & g, int id, bool tag){ g.generators_.set_slack_tag(id, tag); }
+    static void set_storage_slack_tag(LSGrid & g, int id, bool tag){ g.storages_.set_slack_tag(id, tag); }
 };
 
 namespace {

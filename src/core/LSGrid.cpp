@@ -51,7 +51,12 @@ LSGrid::LSGrid(const LSGrid & other)
     _bus_fusion_rep = other._bus_fusion_rep;
     // a batch (ContingencyAnalysis...) works on its own copy of the grid and has to
     // see the reference chosen for it, see set_reference_slack_bus
-    _forced_ref_slack_bus_id = other._forced_ref_slack_bus_id;
+    angle_ref_bus_ = other.angle_ref_bus_;
+    angle_ref_by_user_ = other.angle_ref_by_user_;
+    fixed_phasor_slack_ = other.fixed_phasor_slack_;
+    max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
+    active_power_balancing_mw_ = other.active_power_balancing_mw_;
+    active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
 
     // copy the powersystem representation
     // 1. bus
@@ -263,8 +268,10 @@ LSGrid::StateRes LSGrid::get_state() const
                                       hold_frozen_regulators_ ? 1 : 0,
                                       dc_slack_on_can_participate_ ? 1 : 0,
                                       reactive_dispatch_olf_ ? 1 : 0,
-                                      _forced_ref_slack_bus_id,
-                                      uniform_voltage_start_ ? 1 : 0};
+                                      angle_ref_bus_,
+                                      uniform_voltage_start_ ? 1 : 0,
+                                      angle_ref_by_user_ ? 1 : 0,
+                                      fixed_phasor_slack_ ? 1 : 0};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -319,7 +326,8 @@ LSGrid::StateRes LSGrid::get_state() const
                             curve_p,
                             curve_min_q,
                             curve_max_q,
-                            std::vector<double>{static_cast<double>(setpoint_change_tol_)}
+                            std::vector<double>{static_cast<double>(setpoint_change_tol_),
+                                                static_cast<double>(max_active_power_mismatch_mw_)}
                             );
     return res;
 };
@@ -501,18 +509,25 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        // 5 entries: written before set_uniform_voltage_start existed (1.3.0), which
-        // is then off -- the behaviour such a grid was saved with
-        if (settings.size() != 5 && settings.size() != 6) {
+        if (settings.size() != 8) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 4 flags, the reference slack bus and an optional fifth flag).");
+                                     "(expected 4 flags, the angle reference bus and 3 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
         set_dc_distribute_slack_on_can_participate(settings[2] != 0);
         set_reactive_dispatch_olf(settings[3] != 0);
-        set_reference_slack_bus(settings[4]);
-        set_uniform_voltage_start(settings.size() > 5 && settings[5] != 0);
+        // the angle reference and whose choice it is: -1 (none chosen yet), or a bus of the grid
+        // restored above (set_angle_ref_bus checks it)
+        if (settings[4] == -1) {
+            angle_ref_bus_ = -1;
+            angle_ref_by_user_ = false;
+        } else {
+            set_angle_ref_bus(settings[4]);
+            angle_ref_by_user_ = settings[6] != 0;
+        }
+        set_uniform_voltage_start(settings[5] != 0);
+        set_fixed_phasor_slack(settings[7] != 0);
 
         const auto to_eigen = [](const std::vector<double> & vect) {
             RealVect res_(static_cast<Eigen::Index>(vect.size()));
@@ -539,13 +554,13 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the grid-level real settings, once the containers they are pushed to are restored
     {
         const std::vector<double> & settings = std::get<GRID_REAL_SETTINGS_ID>(my_state);
-        // empty: a state written before they existed
-        if (settings.size() > 1) {
+        if (settings.size() != 2) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid real settings are inconsistent "
-                                     "(expected the set-point change tolerance, or nothing).");
+                                     "(expected the set-point change tolerance and the maximum active "
+                                     "power mismatch).");
         }
-        set_setpoint_change_tol(settings.empty() ? BaseConstants::_tol_equal_float
-                                                 : static_cast<real_type>(settings[0]));
+        set_setpoint_change_tol(static_cast<real_type>(settings[0]));
+        set_max_active_power_mismatch_mw(static_cast<real_type>(settings[1]));
     }
 
     // Now that every container has been restored, validate the whole grid: a
@@ -682,20 +697,9 @@ void LSGrid::check_grid() const
         container->check_valid(nb_bus, nb_sub, substations_,
                                container->in_topo_vect() ? all_pos_topo_vect : pos_topo_vect_not_in_topo);
     }
-    // If a slack is declared at all, at least one slack participant must be connected
-    // (the powerflow cannot solve otherwise) -- a grid-wide question, since generators
-    // and storage units share the distributed slack. We do NOT require a slack to exist:
-    // that stays the solver's responsibility, exactly as before.
-    {
-        bool any_slack = false;
-        bool any_connected_slack = false;
-        generators_.slack_summary(any_slack, any_connected_slack);
-        storages_.slack_summary(any_slack, any_connected_slack);
-        if(any_slack && !any_connected_slack){
-            throw std::runtime_error("LSGrid::check_grid: at least one generator or storage unit is flagged as a "
-                                     "slack, but none of the slack participants is connected.");
-        }
-    }
+    // No unit able to join the slack has to be connected, nor to exist: the angle reference
+    // needs none (angle_ref_bus), and a solve with nothing to share the balancing on reports it
+    // as active_power_mismatch (see LSGrid::get_active_power_mismatch).
     if(!pos_topo_vect_not_in_topo.empty())
     {
         throw std::runtime_error(
@@ -1151,7 +1155,9 @@ const LSGrid::AdjointPrep & LSGrid::_prepare_adjoint(const char * fun_name)
                 "none. Use `change_algorithm` (NR_*, NROuter_*, NROuterDist_*).";
         throw std::runtime_error(exc_.str());
     }
-    const bool solved = _has_ac_cache() && _algo.get_error() == ErrorType::NoError &&
+    // (an ActivePowerUnbalanced solve converged: its voltages are a solution)
+    const bool solved = _has_ac_cache() &&
+                        (_algo.get_error() == ErrorType::NoError || _algo.get_error() == ErrorType::ActivePowerUnbalanced) &&
                         _algo.get_V().size() == static_cast<Eigen::Index>(ac_cache_.id_solver_to_me.size());
     if(!solved){
         std::ostringstream exc_;
@@ -1756,29 +1762,18 @@ CplxVect LSGrid::_build_into_cache(
     } else if (redo_all || solver_control.has_one_el_changed_bus()){
         init_bus_status();
     }
-    // (before the slack bus list below: a slack bus that left the grid is dropped
-    // from it, which reads these counts -- see _slack_bus_id_me)
+    // (before the slack bus list below: whether angle_ref_bus is still in the grid reads
+    // these counts -- see _resolve_angle_ref_bus)
 
+    // The slack bus list: angle_ref_bus, then the slots of the active power balancing. The
+    // reference only moves when its bus leaves the grid, which empties it (a count crossing
+    // 0 raises tell_dimension_changed, hence `redo_all`); the slots move with who can join
+    // (tell_slack_participate_changed).
     if (redo_all || solver_control.has_slack_participate_changed()){
+        _resolve_angle_ref_bus();
         cache.slack_bus_id_me = _slack_bus_id_me();
         // this is the slack bus ids with the gridmodel ordering, not the solver ordering.
         // conversion to solver ordering is done in init_slack_bus
-
-        // Optional forced angle reference: move the requested (gridmodel) bus to
-        // the front so the NR uses it as slack_ids[0] (the reference) without
-        // changing the slack set or weights. See LSGrid::set_reference_slack_bus.
-        if (_forced_ref_slack_bus_id >= 0){
-            std::vector<int> sids = cache.slack_bus_id_me.to_int_vector();
-            for (std::size_t i = 1; i < sids.size(); ++i){
-                if (sids[i] == _forced_ref_slack_bus_id){
-                    const int ref = sids[i];
-                    sids.erase(sids.begin() + static_cast<std::ptrdiff_t>(i));
-                    sids.insert(sids.begin(), ref);
-                    cache.slack_bus_id_me = GlobalBusIdVect(sids);
-                    break;
-                }
-            }
-        }
     }
 
     bool converter_changed = false;
@@ -1911,24 +1906,13 @@ CplxVect LSGrid::_build_into_cache(
        solver_control.has_slack_participate_changed() ||
        solver_control.has_pv_changed() ||
        solver_control.has_slack_weight_changed()){
-        // generators and storage units share the distributed slack: the raw weights are
-        // kept, per family, to split each bus' share back onto its participants
+        // the units of the four families that share the balancing: the raw weights are kept,
+        // per bus, to split each bus' share back onto its participants (compute_results); the
+        // normalised ones fall back on the reference alone when no unit shares (e_ref)
         const size_t nb_bus_solver = static_cast<size_t>(cache.mat.rows());
         cache.slack_raw_weights = _raw_slack_weights_solver(nb_bus_solver, cache.id_me_to_solver, nullptr);
-        // the grid's own DC, with set_dc_distribute_slack_on_can_participate: the units flagged
-        // "can participate" share it instead (unless none is)
-        if(static_cast<const void *>(&cache) == static_cast<const void *>(&dc_cache_)){
-            dc_cache_on_can_participate_ = false;
-            if(dc_slack_on_can_participate_){
-                RealVect can = _raw_slack_weights_solver(nb_bus_solver, cache.id_me_to_solver,
-                                                         nullptr, nullptr, true);
-                if(can.sum() > 0.){
-                    cache.slack_raw_weights = can;
-                    dc_cache_on_can_participate_ = true;
-                }
-            }
-        }
-        cache.slack_weights = cache.slack_raw_weights / cache.slack_raw_weights.sum();
+        cache.slack_weights = _normalised_slack_weights(cache.slack_raw_weights,
+                                                        cache.slack_bus_id_solver(0).cast_int());
     }
 
     return V;
@@ -2265,6 +2249,12 @@ void LSGrid::process_results(bool conv,
     bool & algo_needs_rebuild = ac ? ac_cache_.algo_needs_rebuild : dc_cache_.algo_needs_rebuild;
     if (conv){
         algo_needs_rebuild = false;  // the algorithm just ran and rebuilt what it needed
+        // the active power balancing and what of it no unit could take, whatever the results
+        // are published or not: a converged solve whose mismatch is above the threshold is
+        // ActivePowerUnbalanced, its voltages returned all the same
+        if(_publish_active_power_balance(ac)){
+            (ac ? _algo : _dc_algo).set_error(ErrorType::ActivePowerUnbalanced);
+        }
         if(compute_results_){
             // compute the results of the flows, P,Q,V of loads etc.
             compute_results(ac);
@@ -2281,6 +2271,8 @@ void LSGrid::process_results(bool conv,
     } else {
         //powerflow diverge
         reset_results();
+        active_power_balancing_mw_ = std::numeric_limits<real_type>::quiet_NaN();
+        active_power_mismatch_mw_ = std::numeric_limits<real_type>::quiet_NaN();
         // The data this solve built (Ybus / Sbus, the bus labelling, the pv-pq
         // split, the slack weights) is a correct picture of the grid: divergence
         // is a numerical failure, not a data one. Keep it -- the next attempt,
@@ -2566,18 +2558,21 @@ void LSGrid::compute_results(bool ac){
         if(!end_state.storage_target_p.empty()) storages_.override_res_p(end_state.storage_target_p);
     }
 
-    // ---- active power of the slack participants (generators, storage units) ---
+    // ---- active power of the units that took a share of the balancing ---------
+    // (generators, storage units, loads, static generators)
     RealVect reactive_mismatch;  // not used in dc mode (DO NOT ATTEMPT TO USE IT THERE)
     RealVect active_mismatch;
     if(ac) _fill_bus_mismatch_ac(V, active_mismatch, reactive_mismatch);
     else _fill_bus_mismatch_dc(V.size(), active_mismatch);
-    // each bus' share is split by raw weight over EVERY participant of that bus, so
-    // both families read the same per-bus total
+    // each sharing bus' share is split by raw weight over EVERY participant of that bus, so
+    // all families read the same per-bus total; a sharing bus without one keeps its share,
+    // the active_power_mismatch (see _publish_active_power_balance)
     const RealVect & slack_raw_weights = ac ? ac_cache_.slack_raw_weights : dc_cache_.slack_raw_weights;
-    // a DC distributing on the "can participate" units shares it back onto them
-    const bool on_can_participate = !ac && dc_cache_on_can_participate_;
-    generators_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, on_can_participate);
-    storages_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, on_can_participate);
+    const std::vector<bool> sharing = _slack_sharing_buses(ac);
+    generators_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
+    storages_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
+    loads_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
+    sgens_.set_p_slack(active_mismatch, id_me_to_solver, slack_raw_weights, sharing);
 
     // ---- reactive output of every element ------------------------------------
     // Two mechanisms publish one, and every element is served by exactly one: either
@@ -2659,9 +2654,10 @@ void LSGrid::_compute_result_status(bool ac,
 
     // ---- the slack: the units that took a share of the imbalance --------------------
     const std::vector<bool> sharing = _slack_sharing_buses(ac);
-    const bool on_can_participate = !ac && dc_cache_on_can_participate_;
-    generators_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
-    storages_.compute_res_slack_status(id_me_to_solver, sharing, on_can_participate);
+    generators_.compute_res_slack_status(id_me_to_solver, sharing);
+    storages_.compute_res_slack_status(id_me_to_solver, sharing);
+    loads_.compute_res_slack_status(id_me_to_solver, sharing);
+    sgens_.compute_res_slack_status(id_me_to_solver, sharing);
 
     // ---- what the outer loops changed on top of the solve's reading ------------------
     // (empty without them): the units ReactiveLimits held at a reactive limit, the SVCs
@@ -2704,17 +2700,18 @@ std::vector<bool> LSGrid::_slack_sharing_buses(bool ac) const
         if(bus_solver >= 0 && bus_solver < nb_bus_solver) sharing[static_cast<std::size_t>(bus_solver)] = true;
     };
     if(algo.distributes_slack()){
-        // by weight, on every bus carrying one (the "can participate" units' for a DC sharing
-        // on them): the weights compute_results split the imbalance with
-        const RealVect & raw = layout.slack_raw_weights;
-        for(int b = 0; b < nb_bus_solver && b < raw.size(); ++b){
-            if(raw(b) > 0.) sharing[static_cast<std::size_t>(b)] = true;
+        // by weight, on every bus carrying one: the weights compute_results split the
+        // imbalance with -- the reference alone when no unit shares (e_ref, see
+        // _normalised_slack_weights)
+        const RealVect & weights = layout.slack_weights;
+        for(int b = 0; b < nb_bus_solver && b < weights.size(); ++b){
+            if(weights(b) > 0.) sharing[static_cast<std::size_t>(b)] = true;
         }
         return sharing;
     }
     // a single-slack algorithm: the buses it left without an active power equation absorb the
-    // imbalance (every slack bus for NRSing_*, the reference one for NROuter_*), which a
-    // Newton-Raphson says through its equations ...
+    // imbalance (the reference for NRSing_* and NROuter_*, every slack bus for NRSing_* with
+    // the fixed-phasor opt-in), which a Newton-Raphson says through its equations ...
     if(ac && algo.supports_jacobian()){
         try{
             const IntVect p_buses = algo.get_p_buses_python();
@@ -2738,6 +2735,61 @@ std::vector<bool> LSGrid::_slack_sharing_buses(bool ac) const
     return sharing;
 }
 
+bool LSGrid::_publish_active_power_balance(bool ac)
+{
+    const SolverBusLayout & layout = ac ? static_cast<const SolverBusLayout &>(ac_cache_)
+                                        : static_cast<const SolverBusLayout &>(dc_cache_);
+    RealVect active_mismatch;
+    if(ac){
+        RealVect reactive_mismatch;
+        _fill_bus_mismatch_ac(_algo.get_V(), active_mismatch, reactive_mismatch);
+    } else {
+        _fill_bus_mismatch_dc(static_cast<Eigen::Index>(layout.id_solver_to_me.size()), active_mismatch);
+    }
+    // what the sharing buses absorbed (generator convention, MW): split onto the units that
+    // share there (compute_results), kept by a sharing bus none shares on -- the reference of a
+    // single slack without a unit, the e_ref fallback of an algorithm that distributes
+    const std::vector<bool> sharing = _slack_sharing_buses(ac);
+    const RealVect & raw = layout.slack_raw_weights;
+    real_type balancing = 0.;
+    real_type mismatch = 0.;
+    const Eigen::Index nb_bus = std::min<Eigen::Index>(active_mismatch.size(), static_cast<Eigen::Index>(sharing.size()));
+    for(Eigen::Index b = 0; b < nb_bus; ++b){
+        if(!sharing[static_cast<std::size_t>(b)]) continue;
+        balancing += active_mismatch(b);
+        if(!(b < raw.size() && raw(b) > 0.)) mismatch += active_mismatch(b);
+    }
+    // the outer loops (NROuter_*) move the targets of the units they share the balancing on
+    // (DistributedSlack): that part is theirs too, and what they leave on the reference is
+    // within the loop's own tolerance, OpenLoadFlow's slackBusPMaxMismatch -- reported, and
+    // accepted by the loop's criterion as OpenLoadFlow does. A loop that shared on no unit
+    // leaves the mismatch to the threshold.
+    bool loops_shared = false;
+    if(ac){
+        OuterEndState end_state;
+        _algo.get_outer_end_state(end_state);
+        const auto moved = [](const std::vector<real_type> & target, const RealVect & own, real_type sign){
+            real_type res = 0.;
+            for(std::size_t k = 0; k < target.size() && static_cast<Eigen::Index>(k) < own.size(); ++k){
+                if(std::isfinite(target[k])) res += sign * (target[k] - own(static_cast<Eigen::Index>(k)));
+            }
+            return res;
+        };
+        balancing += moved(end_state.gen_target_p, generators_.get_target_p(), 1.);
+        balancing += moved(end_state.storage_target_p, storages_.get_target_p(), -1.);
+        const auto any_shared = [](const std::vector<int> & statuses){
+            for(int status : statuses){
+                if(status == static_cast<int>(SlackStatus::SHARING)) return true;
+            }
+            return false;
+        };
+        loops_shared = any_shared(end_state.gen_slack) || any_shared(end_state.storage_slack);
+    }
+    active_power_balancing_mw_ = balancing;
+    active_power_mismatch_mw_ = mismatch;
+    return !loops_shared && std::abs(mismatch) > max_active_power_mismatch_mw_;
+}
+
 RealVect LSGrid::get_gen_slack_shares() const
 {
     const int nb_gen = static_cast<int>(generators_.nb());
@@ -2747,15 +2799,26 @@ RealVect LSGrid::get_gen_slack_shares() const
     RealVect res = RealVect::Zero(nb_gen);
     real_type total = 0.;
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        if(!gen_status[gen_id] || !generators_.is_slack(gen_id)) continue;
-        const real_type w = generators_.get_gen_slack_weight(gen_id);
+        if(!gen_status[gen_id]) continue;
+        const real_type w = generators_.get_newton_slack_weight(gen_id);
         if(w <= BaseConstants::_tol_equal_float) continue;
         res(gen_id) = w;
         total += w;
     }
     for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-        if(!storage_status[storage_id] || !storages_.is_slack(storage_id)) continue;
-        const real_type w = storages_.get_slack_weight(storage_id);
+        if(!storage_status[storage_id]) continue;
+        const real_type w = storages_.get_newton_slack_weight(storage_id);
+        if(w > BaseConstants::_tol_equal_float) total += w;
+    }
+    // the loads and static generators that share take their part of the total too
+    for(int load_id = 0; load_id < loads_.nb(); ++load_id){
+        if(!loads_.get_status(load_id)) continue;
+        const real_type w = loads_.get_newton_slack_weight(load_id);
+        if(w > BaseConstants::_tol_equal_float) total += w;
+    }
+    for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
+        if(!sgens_.get_status(sgen_id)) continue;
+        const real_type w = sgens_.get_newton_slack_weight(sgen_id);
         if(w > BaseConstants::_tol_equal_float) total += w;
     }
     if(total > BaseConstants::_tol_equal_float) res /= total;
@@ -2824,7 +2887,7 @@ void LSGrid::generator_results(bool ac,
     const RealVect raw_weights = _raw_slack_weights_solver(static_cast<size_t>(active_mismatch_mw.size()),
                                                            id_me_to_solver, &slack_off,
                                                            storage_no_slack_share.empty() ? nullptr : &storage_no_slack_share,
-                                                           false, gen_weights, storage_weights);
+                                                           gen_weights, storage_weights);
     generators_.add_p_slack(p_mw, active_mismatch_mw, id_me_to_solver, raw_weights, slack_off, gen_weights);
 
     // ---- Q: what needs no powerflow, the residual shares, the write-back -------------
@@ -3629,6 +3692,7 @@ void LSGrid::add_gen_slackbus(int gen_id, real_type weight){
         throw std::runtime_error(exc_.str());
     }
     generators_.add_slackbus(gen_id, weight, algo_controler_);
+    if(generators_.get_status(gen_id)) _angle_ref_if_none(generators_.get_bus(gen_id).cast_int());
 }
 
 void LSGrid::remove_gen_slackbus(int gen_id){
@@ -3649,6 +3713,7 @@ void LSGrid::remove_gen_slackbus(int gen_id){
         throw std::runtime_error(exc_.str());
     }
     generators_.remove_slackbus(gen_id, algo_controler_);
+    if(generators_.get_status(gen_id)) _release_angle_ref_of(generators_.get_bus(gen_id).cast_int(), gen_id, -1);
 }
 
 void LSGrid::add_storage_slackbus(int storage_id, real_type weight){
@@ -3665,6 +3730,7 @@ void LSGrid::add_storage_slackbus(int storage_id, real_type weight){
         throw std::runtime_error(exc_.str());
     }
     storages_.add_slackbus(storage_id, weight, algo_controler_);
+    if(storages_.get_status(storage_id)) _angle_ref_if_none(storages_.get_bus(storage_id).cast_int());
 }
 
 void LSGrid::remove_storage_slackbus(int storage_id){
@@ -3676,6 +3742,7 @@ void LSGrid::remove_storage_slackbus(int storage_id){
         throw std::runtime_error(exc_.str());
     }
     storages_.remove_slackbus(storage_id, algo_controler_);
+    if(storages_.get_status(storage_id)) _release_angle_ref_of(storages_.get_bus(storage_id).cast_int(), -1, storage_id);
 }
 
 namespace {
@@ -3692,12 +3759,10 @@ void check_slack_unit_id(int el_id, int nb_el, const char * fun_name, const char
 void LSGrid::set_gen_can_join_slack(int gen_id, bool value){
     check_slack_unit_id(gen_id, generators_.nb(), "set_gen_can_join_slack", "generators");
     generators_.set_can_join_slack(gen_id, value, algo_controler_);
-    _tell_dc_can_participate_changed();
 }
 void LSGrid::set_gen_slack_weight(int gen_id, real_type weight){
     check_slack_unit_id(gen_id, generators_.nb(), "set_gen_slack_weight", "generators");
     generators_.set_slack_weight(gen_id, weight, algo_controler_);
-    _tell_dc_can_participate_changed();
 }
 void LSGrid::set_gen_slack_status(int gen_id, SlackStatus status){
     check_slack_unit_id(gen_id, generators_.nb(), "set_gen_slack_status", "generators");
@@ -3706,12 +3771,10 @@ void LSGrid::set_gen_slack_status(int gen_id, SlackStatus status){
 void LSGrid::set_storage_can_join_slack(int storage_id, bool value){
     check_slack_unit_id(storage_id, storages_.nb(), "set_storage_can_join_slack", "storage units");
     storages_.set_can_join_slack(storage_id, value, algo_controler_);
-    _tell_dc_can_participate_changed();
 }
 void LSGrid::set_storage_slack_weight(int storage_id, real_type weight){
     check_slack_unit_id(storage_id, storages_.nb(), "set_storage_slack_weight", "storage units");
     storages_.set_slack_weight(storage_id, weight, algo_controler_);
-    _tell_dc_can_participate_changed();
 }
 void LSGrid::set_storage_slack_status(int storage_id, SlackStatus status){
     check_slack_unit_id(storage_id, storages_.nb(), "set_storage_slack_status", "storage units");
@@ -3743,37 +3806,206 @@ void LSGrid::set_sgen_slack_status(int sgen_id, SlackStatus status){
 }
 
 GlobalBusIdVect LSGrid::_slack_bus_id_me() const{
-    // the generators' buses first, in the order they always came in, then the storage
-    // units' that are not already there: a grid where no storage unit takes part keeps
-    // its slack order -- and so its angle reference, slack_ids[0] -- bit for bit
-    std::vector<int> buses;
-    generators_.append_slack_bus_id(buses);
-    storages_.append_slack_bus_id(buses);
-    if(buses.empty()) throw std::runtime_error("LSGrid: no generator nor storage unit is tagged slack bus for this grid.");
-    // a slack bus no longer in the grid -- the island consider_only_main_component cut a
-    // slack unit off with -- is dropped: its units stay in the slack and come back with it.
-    // A slack bus still in the grid stays one even when its units are disconnected (it
-    // then holds the angle reference and the imbalance on its own, as before).
-    _ensure_bus_counts();
-    std::vector<int> kept;
-    kept.reserve(buses.size());
-    for(int bus : buses){
-        if(substations_.is_bus_connected(GridModelBusId(bus))) kept.push_back(bus);
+    // the angle reference first (slack_ids(0) for every algorithm), then the slots of the
+    // active power balancing: the buses of the connected units that can join, each once, the
+    // generators' first in their order, then the storage units', the loads', the static
+    // generators' (a grid where only generators can join keeps its order)
+    if(angle_ref_bus_ < 0){
+        throw std::runtime_error("LSGrid: no angle reference (angle_ref_bus) was chosen for this grid.");
     }
-    if(kept.empty()) throw std::runtime_error("LSGrid: every bus with a generator or storage unit tagged slack bus is out of the grid.");
-    return GlobalBusIdVect(kept);
+    std::vector<int> buses;
+    buses.push_back(angle_ref_bus_);
+    generators_.append_slot_bus_id(buses);
+    storages_.append_slot_bus_id(buses);
+    loads_.append_slot_bus_id(buses);
+    sgens_.append_slot_bus_id(buses);
+    return GlobalBusIdVect(buses);
+}
+
+void LSGrid::_resolve_angle_ref_bus(){
+    _ensure_bus_counts();
+    const int nb_bus = static_cast<int>(substations_.nb_bus());
+    if(angle_ref_bus_ >= 0 && angle_ref_bus_ < nb_bus &&
+       substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))) return;
+    // none chosen yet, or its bus left the grid: the rule's choice, the user's forgotten
+    const int bus = _angle_ref_rule(nullptr);
+    if(bus < 0){
+        throw std::runtime_error("LSGrid: no bus is connected, there is no angle reference to choose.");
+    }
+    angle_ref_bus_ = bus;
+    angle_ref_by_user_ = false;
+}
+
+int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
+    const auto nb_busbars = substations_.nb_bus();
+    std::vector<Eigen::Triplet<real_type> > tripletList;
+    tripletList.reserve(2 * powerlines_.nb() + 2 * trafos_.nb());
+    for(const GenericContainer * container : _all_containers()) container->get_graph(tripletList);
+    Eigen::SparseMatrix<real_type> graph = Eigen::SparseMatrix<real_type>(nb_busbars, nb_busbars);
+    graph.setFromTriplets(tripletList.begin(), tripletList.end());
+    graph.makeCompressed();
+
+    comp.assign(nb_busbars, -1);
+    int nb_comp = 0;
+    std::vector<int> nb_bus_per_comp;
+    std::queue<int> neighborhood;
+    const auto visit_from = [&](int start){
+        if(comp[static_cast<std::size_t>(start)] != -1) return;
+        int size = 0;
+        comp[static_cast<std::size_t>(start)] = nb_comp;
+        neighborhood.push(start);
+        while(!neighborhood.empty()){
+            const int bus = neighborhood.front();
+            neighborhood.pop();
+            ++size;
+            for(Eigen::SparseMatrix<real_type>::InnerIterator it(graph, bus); it; ++it){
+                const int other = static_cast<int>(it.row());
+                if(comp[static_cast<std::size_t>(other)] != -1) continue;
+                comp[static_cast<std::size_t>(other)] = nb_comp;
+                neighborhood.push(other);
+            }
+        }
+        nb_bus_per_comp.push_back(size);
+        ++nb_comp;
+    };
+    if(first >= 0 && first < static_cast<int>(nb_busbars)) visit_from(first);
+    for(int bus = 0; bus < static_cast<int>(nb_busbars); ++bus) visit_from(bus);
+    if(nb_bus_per_comp.empty()) return -1;
+    return static_cast<int>(std::distance(nb_bus_per_comp.begin(),
+                                          std::max_element(nb_bus_per_comp.begin(), nb_bus_per_comp.end())));
+}
+
+int LSGrid::_angle_ref_rule(const std::vector<bool> * bus_in_main) const{
+    _ensure_bus_counts();
+    const int nb_busbars = static_cast<int>(substations_.nb_bus());
+    std::vector<bool> in_main_own;
+    if(bus_in_main == nullptr){
+        // the largest component of the connected buses (a bus nothing holds is a component of
+        // its own, of one bus: never the largest of a grid with a branch)
+        std::vector<int> comp;
+        const int main_comp = _bus_components(comp, -1);
+        in_main_own.assign(static_cast<std::size_t>(nb_busbars), false);
+        for(int bus = 0; bus < nb_busbars; ++bus){
+            in_main_own[static_cast<std::size_t>(bus)] = comp[static_cast<std::size_t>(bus)] == main_comp;
+        }
+        bus_in_main = &in_main_own;
+    }
+    // OpenLoadFlow's MostMeshedSlackBusSelector among the highest nominal voltages: the most
+    // branch ends; then the generators' total max_p (a NaN limit counts for 0); then the id
+    std::vector<int> nb_line_end_per_bus(static_cast<std::size_t>(nb_busbars), 0);
+    for(const GenericContainer * container : _all_containers()) container->nb_line_end(nb_line_end_per_bus);
+    std::vector<real_type> max_p_per_bus(static_cast<std::size_t>(nb_busbars), 0.);
+    for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
+        if(!generators_.get_status(gen_id)) continue;
+        const int bus = generators_.get_bus(gen_id).cast_int();
+        if(bus < 0 || bus >= nb_busbars) continue;
+        const real_type max_p = generators_.get_max_p(gen_id);
+        if(std::isfinite(max_p)) max_p_per_bus[static_cast<std::size_t>(bus)] += max_p;
+    }
+    const Eigen::Ref<const RealVect> vn_kv = get_bus_vn_kv();
+    int res = -1;
+    for(int bus = 0; bus < nb_busbars; ++bus){
+        const std::size_t b = static_cast<std::size_t>(bus);
+        if(!(*bus_in_main)[b] || !substations_.is_bus_connected(GridModelBusId(bus))) continue;
+        if(res < 0){
+            res = bus;
+            continue;
+        }
+        const std::size_t r = static_cast<std::size_t>(res);
+        if(vn_kv(bus) != vn_kv(res)){
+            if(vn_kv(bus) > vn_kv(res)) res = bus;
+            continue;
+        }
+        if(nb_line_end_per_bus[b] != nb_line_end_per_bus[r]){
+            if(nb_line_end_per_bus[b] > nb_line_end_per_bus[r]) res = bus;
+            continue;
+        }
+        if(max_p_per_bus[b] > max_p_per_bus[r]) res = bus;  // a tie keeps the lower id
+    }
+    return res;
+}
+
+void LSGrid::set_angle_ref_bus(int bus_id){
+    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_angle_ref_bus: " << bus_id << " is not a bus of this grid "
+             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
+        throw std::runtime_error(exc_.str());
+    }
+    angle_ref_by_user_ = true;
+    if(bus_id == angle_ref_bus_) return;
+    angle_ref_bus_ = bus_id;
+    // which theta column goes: a pattern of both families
+    algo_controler_.tell_slack_participate_changed();
+}
+
+int LSGrid::choose_angle_ref_bus(){
+    const int bus = _angle_ref_rule(nullptr);
+    if(bus < 0){
+        throw std::runtime_error("LSGrid::choose_angle_ref_bus: no bus is connected, there is no angle reference to choose.");
+    }
+    angle_ref_by_user_ = false;
+    if(bus != angle_ref_bus_){
+        angle_ref_bus_ = bus;
+        algo_controler_.tell_slack_participate_changed();
+    }
+    return bus;
+}
+
+bool LSGrid::_unit_can_join_on(int bus, int except_gen, int except_storage) const{
+    const auto on_bus = [bus](const auto & container, int el_id){
+        return container.get_status(el_id) && container.get_bus(el_id).cast_int() == bus &&
+               container.get_slack_participation().can_join(el_id);
+    };
+    for(int el_id = 0; el_id < generators_.nb(); ++el_id){
+        if(el_id != except_gen && on_bus(generators_, el_id)) return true;
+    }
+    for(int el_id = 0; el_id < storages_.nb(); ++el_id){
+        if(el_id != except_storage && on_bus(storages_, el_id)) return true;
+    }
+    for(int el_id = 0; el_id < loads_.nb(); ++el_id){
+        if(on_bus(loads_, el_id)) return true;
+    }
+    for(int el_id = 0; el_id < sgens_.nb(); ++el_id){
+        if(on_bus(sgens_, el_id)) return true;
+    }
+    return false;
+}
+
+void LSGrid::_release_angle_ref_of(int bus, int except_gen, int except_storage){
+    if(angle_ref_by_user_ || bus < 0 || bus != angle_ref_bus_) return;
+    if(_unit_can_join_on(bus, except_gen, except_storage)) return;
+    angle_ref_bus_ = -1;
+    algo_controler_.tell_slack_participate_changed();
+}
+
+void LSGrid::_angle_ref_if_none(int bus){
+    if(angle_ref_bus_ >= 0 || bus < 0) return;
+    angle_ref_bus_ = bus;
+    angle_ref_by_user_ = false;
+    algo_controler_.tell_slack_participate_changed();
 }
 
 RealVect LSGrid::_raw_slack_weights_solver(size_t nb_bus_solver,
                                            const SolverBusIdVect & id_me_to_solver,
                                            const std::vector<bool> * gen_off,
                                            const std::vector<bool> * storage_off,
-                                           bool can_participate,
                                            const SlackWeightOverride * gen_weights,
                                            const SlackWeightOverride * storage_weights) const{
     RealVect res = RealVect::Zero(static_cast<Eigen::Index>(nb_bus_solver));
-    generators_.accumulate_slack_weights_solver(res, id_me_to_solver, gen_off, can_participate, gen_weights);
-    storages_.accumulate_slack_weights_solver(res, id_me_to_solver, storage_off, can_participate, storage_weights);
+    generators_.accumulate_slack_weights_solver(res, id_me_to_solver, gen_off, gen_weights);
+    storages_.accumulate_slack_weights_solver(res, id_me_to_solver, storage_off, storage_weights);
+    loads_.accumulate_slack_weights_solver(res, id_me_to_solver);
+    sgens_.accumulate_slack_weights_solver(res, id_me_to_solver);
+    return res;
+}
+
+RealVect LSGrid::_normalised_slack_weights(const RealVect & raw, int ref_solver){
+    const real_type total = raw.sum();
+    if(total > BaseConstants::_tol_equal_float) return raw / total;
+    // no unit shares: the reference absorbs it all, reported as the active_power_mismatch
+    RealVect res = RealVect::Zero(raw.size());
+    if(ref_solver >= 0 && ref_solver < res.size()) res(ref_solver) = 1.;
     return res;
 }
 
@@ -3797,7 +4029,7 @@ RealVect LSGrid::get_slack_weights_solver_without(size_t nb_bus_solver,
     }
     RealVect res = _raw_slack_weights_solver(nb_bus_solver, id_me_to_solver, &gen_off,
                                              storage_off.empty() ? nullptr : &storage_off,
-                                             false, gen_weights, storage_weights);
+                                             gen_weights, storage_weights);
     const real_type sum_res = res.sum();
     // no participant left: leave the vector at zero rather than dividing by it, and let
     // the caller decide (see BaseBatchSweep::_row_slack_weights)
@@ -3954,10 +4186,6 @@ void LSGrid::fillBf_for_PTDF(Eigen::SparseMatrix<real_type> & Bf, bool transpose
 // returns only the gen_id with the highest p that is connected to this bus !
 // returns bus_id, gen_bus_id
 std::tuple<int, int> LSGrid::assign_slack_to_most_connected(){
-    return _assign_slack_most_connected(false);
-}
-
-std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
     auto res = std::tuple<int, int>(-1, -1);
     int res_bus_id = -1;
     int res_gen_id = -1;
@@ -3974,26 +4202,19 @@ std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
 
     // computes the total number of "neighbors" (extremity of connected powerlines and trafo, not real neighbors)
     for(const GenericContainer * container : _all_containers()) container->nb_line_end(nb_line_end_per_bus);
-    
-    // now find the most connected buses (OpenLoadFlow's MOST_MESHED order with
-    // `highest_voltage_first`: the highest nominal voltage, then the most branches -- a bus a
-    // unit is on, which the slack of lightsim2grid has to be)
-    const Eigen::Ref<const RealVect> vn_kv = get_bus_vn_kv();
-    real_type max_vn = -1.;
+
+    // now find the most connected bus a unit produces on
     for(unsigned int bus_id = 0; bus_id < nb_busbars; ++bus_id)
     {
         if(!(gen_p_per_bus[bus_id] > 0.)) continue;
         const auto & nb_lines_this = nb_line_end_per_bus[bus_id];
-        const real_type vn = island_fallback ? vn_kv(bus_id) : 0.;
-        if((vn > max_vn) || ((vn == max_vn) && (nb_lines_this > max_line))){
+        if(nb_lines_this > max_line){
             res_bus_id = bus_id;
             max_line = nb_lines_this;
-            max_vn = vn;
         }
     }
     // no unit produces anything (synchronous condensers, units at 0 MW): any connected one
-    // may hold the slack, in the same order (OpenLoadFlow's most meshed bus is any bus, its
-    // slack needs no unit: lightsim2grid's does)
+    // may take the slack, in the same order
     const bool none_produces = res_bus_id == -1;
     if(none_produces){
         std::vector<char> has_unit(nb_busbars, 0);
@@ -4007,11 +4228,9 @@ std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
         {
             if(!has_unit[bus_id]) continue;
             const auto & nb_lines_this = nb_line_end_per_bus[bus_id];
-            const real_type vn = island_fallback ? vn_kv(bus_id) : 0.;
-            if((vn > max_vn) || ((vn == max_vn) && (nb_lines_this > max_line))){
+            if(nb_lines_this > max_line){
                 res_bus_id = bus_id;
                 max_line = nb_lines_this;
-                max_vn = vn;
             }
         }
     }
@@ -4019,17 +4238,10 @@ std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
     if(res_bus_id == -1) throw std::runtime_error("LSGrid::assign_slack_to_most_connected: impossible to find anything connected to a node.");
     std::get<0>(res) = res_bus_id;
 
-    // and reset the slack bus. Losing the slack to an island moves the slack, not the units
-    // able to share it: they keep whether they can join and their weight, so the redistribution
-    // below and a DistributedSlack loop still count them (see SlackParticipation::untag_all).
-    // A stranded slack unit reconnected later can join, but is no slack unit any more.
-    if(island_fallback){
-        generators_.untag_all_slackbus();
-        storages_.untag_all_slackbus();
-    }else{
-        generators_.remove_all_slackbus();
-        storages_.remove_all_slackbus();
-    }
+    // the old API (removed by step 4 of the slack refactor): the units of that bus are the
+    // only ones that can join, and the bus holds the angle reference (the rule's choice)
+    generators_.remove_all_slackbus(algo_controler_);
+    storages_.remove_all_slackbus(algo_controler_);
     res_gen_id = generators_.assign_slack_bus(res_bus_id, gen_p_per_bus, algo_controler_);
     const int res_storage_id = storages_.assign_slack_bus(res_bus_id, gen_p_per_bus, algo_controler_);
     if(res_gen_id == -1 && res_storage_id == -1){
@@ -4042,21 +4254,12 @@ std::tuple<int, int> LSGrid::_assign_slack_most_connected(bool island_fallback){
         else storages_.add_slackbus(res_storage_id, 1., algo_controler_);
     }
     std::get<1>(res) = res_gen_id;
-    ac_cache_.slack_bus_id_solver = SolverBusIdVect();
-    dc_cache_.slack_bus_id_solver = SolverBusIdVect();
-    ac_cache_.slack_weights = RealVect();
-    dc_cache_.slack_weights = RealVect();
+    angle_ref_by_user_ = false;
+    if(angle_ref_bus_ != static_cast<int>(res_bus_id)){
+        angle_ref_bus_ = static_cast<int>(res_bus_id);
+        algo_controler_.tell_slack_participate_changed();
+    }
     return res;
-}
-
-bool LSGrid::_main_component_has_unit(const std::vector<bool> & bus_in_main_cc) const{
-    for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
-        if(generators_.get_status(gen_id) && bus_in_main_cc[static_cast<std::size_t>(generators_.get_bus(gen_id).cast_int())]) return true;
-    }
-    for(int storage_id = 0; storage_id < storages_.nb(); ++storage_id){
-        if(storages_.get_status(storage_id) && bus_in_main_cc[static_cast<std::size_t>(storages_.get_bus(storage_id).cast_int())]) return true;
-    }
-    return false;
 }
 
 real_type LSGrid::_lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) const{
@@ -4136,7 +4339,8 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         exc_ << fun_name << ": no " << (ac ? "AC" : "DC") << " powerflow has run on this grid yet.";
         throw std::runtime_error(exc_.str());
     }
-    if(algo.get_error() != ErrorType::NoError){
+    // (an ActivePowerUnbalanced solve converged: its voltages are a solution to check)
+    if(algo.get_error() != ErrorType::NoError && algo.get_error() != ErrorType::ActivePowerUnbalanced){
         std::ostringstream exc_;
         exc_ << fun_name << ": the last " << (ac ? "AC" : "DC")
              << " powerflow did not converge, there is no solution to check.";
@@ -4169,7 +4373,18 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         ctx.Va = &Va;
         ctx.bus_mismatch = ac ? &mismatch : nullptr;
         ctx.controller_q = &ctrl_q;
-        ctx.slack_bus = layout.slack_bus_id_solver.size() == 1 ? layout.slack_bus_id_solver[0].cast_int() : -1;
+        // the one bus the solve left the balancing on, if there is one (-1 when several share it)
+        ctx.slack_bus = -1;
+        {
+            const std::vector<bool> sharing = _slack_sharing_buses(ac);
+            int nb_sharing = 0;
+            for(std::size_t b = 0; b < sharing.size(); ++b){
+                if(!sharing[b]) continue;
+                ++nb_sharing;
+                ctx.slack_bus = static_cast<int>(b);
+            }
+            if(nb_sharing != 1) ctx.slack_bus = -1;
+        }
         ctx.slack_absorbed = ac ? algo.get_slack_absorbed() : 0.;
         ctx.tol_mw = tol_mva;
         ctx.tol_vm_pu = tol_vm_pu;
@@ -4277,8 +4492,7 @@ std::vector<LimitViolation> LSGrid::cap_slack_at_active_limits(int max_iter, rea
             }
             capped.push_back(v);
         }
-        _tell_dc_can_participate_changed();
-
+    
         const CplxVect V = ac_pf(Vinit, max_iter, tol);
         if(V.size() == 0){
             std::ostringstream exc_;
@@ -4342,123 +4556,33 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
 
 // TODO DC LINE: one side might be in the connected comp and not the other !
 slack_redistribution::Report LSGrid::consider_only_main_component(bool redistribute_slack){
-    const GlobalBusIdVect slack_buses_id = _slack_bus_id_me();
+    // the angle reference before anything is cut off, to tell the caller whether it moved (-1:
+    // none chosen yet, or a bus that already left the grid: the rule's choice below)
+    _ensure_bus_counts();
+    const int nb_busbars = static_cast<int>(substations_.nb_bus());
+    const bool ref_valid = angle_ref_bus_ >= 0 && angle_ref_bus_ < nb_busbars &&
+                           substations_.is_bus_connected(GridModelBusId(angle_ref_bus_));
+    const int ref_before = ref_valid ? angle_ref_bus_ : -1;
 
-    // TODO DEBUG MODE
-    if(slack_buses_id.size() == 0) throw std::runtime_error("LSGrid::consider_only_main_component: no slack is defined on your grid. This function cannot be used.");
-    // the angle reference before anything is cut off, to tell the caller whether it moved
-    const int ref_before = _reference_among(slack_buses_id);
-    
-    // build the graph
-    const auto nb_busbars = substations_.nb_bus();
-    std::vector<Eigen::Triplet<real_type> > tripletList;
-    tripletList.reserve(2 * powerlines_.nb() + 2 * trafos_.nb());
-    for(const GenericContainer * container : _all_containers()) container->get_graph(tripletList);
-    Eigen::SparseMatrix<real_type> graph = Eigen::SparseMatrix<real_type>(nb_busbars, nb_busbars);
-    graph.setFromTriplets(tripletList.begin(), tripletList.end());
-    graph.makeCompressed();
-
-    // find the connected buses
-    // TODO copy paste from SecurityAnalysis
-    std::vector<bool> tmp_visited(nb_busbars, false);
-    std::vector<int> conn_comp(nb_busbars, -1);
-    std::vector<bool> already_added(nb_busbars, false);
-
-    // every bus starts a component until it is reached: the slack buses first (their components
-    // are numbered first), then all the others -- the main component is the largest, as
-    // OpenLoadFlow's, whether a slack is in it or not (a bus nothing holds is a component of
-    // its own, never the largest)
-    std::vector<int> starts;
-    starts.reserve(slack_buses_id.size() + nb_busbars);
-    for(const auto & el : slack_buses_id) starts.push_back(el.cast_int());
-    for(int bus_id = 0; bus_id < static_cast<int>(nb_busbars); ++bus_id) starts.push_back(bus_id);
-    std::size_t next_start = 0;
-
-    int connected_comp = 0;
-    std::queue<GlobalBusId> neighborhood;
-    while(true)
-    {
-        neighborhood = std::queue<GlobalBusId>();
-
-        // choose the bus to start from
-        bool one_added = false;
-        for(; next_start < starts.size(); ++next_start){
-            const int el = starts[next_start];
-            if(!tmp_visited[el] && !already_added[el])
-            {
-                one_added = true;
-                neighborhood.push(GlobalBusId(el));
-                already_added[el] = true;
-                break;
-            }
-        }
-        if(!one_added) break; // every connected bus is in a component
-
-        // start the bfs
-        while (true)
-        {
-            const GlobalBusId col_id = neighborhood.front();
-            neighborhood.pop();
-            tmp_visited[col_id.cast_int()] = true;
-            conn_comp[col_id.cast_int()] = connected_comp;
-            for (Eigen::SparseMatrix<real_type>::InnerIterator it(graph, col_id.cast_int()); it; ++it)
-            {
-                // add in the queue all my neighbor
-                if(!tmp_visited[it.row()] && !already_added[it.row()]){
-                    neighborhood.push(GlobalBusId(it.row()));
-                    already_added[it.row()] = true;
-                }
-            }
-            if(neighborhood.empty()) break;  // no more neighbors
-        }
-
-        // go to the next connected comp
-        ++connected_comp;
-    }
-
-    // TODO speed optim: if connected_comp == 1 => don't do the following 2 steps
-    
-    // find the connected comp with the most buses
-    int main_cc_id = -1;
-    std::vector<int> nb_bus_per_cc(connected_comp, 0);
-    for(const auto el : conn_comp){
-        if(el == -1) continue;
-        nb_bus_per_cc[el] += 1;
-    }
-    main_cc_id = std::distance(nb_bus_per_cc.begin(),
-                               std::max_element(nb_bus_per_cc.begin(), nb_bus_per_cc.end()));
-
-    // mark as visited the element in this cc
-    std::vector<bool> bus_in_main_cc(nb_busbars, false);
-    for(size_t bus_id = 0; bus_id < nb_busbars; ++bus_id){
-        if(conn_comp[bus_id] == main_cc_id) bus_in_main_cc[bus_id] = true;
+    // the components, the reference's numbered first: the main one is the largest, as
+    // OpenLoadFlow's, whether the reference is in it or not (on a tie, the reference's)
+    std::vector<int> conn_comp;
+    const int main_cc_id = _bus_components(conn_comp, ref_before);
+    std::vector<bool> bus_in_main_cc(static_cast<std::size_t>(nb_busbars), false);
+    for(int bus_id = 0; bus_id < nb_busbars; ++bus_id){
+        if(conn_comp[static_cast<std::size_t>(bus_id)] == main_cc_id) bus_in_main_cc[static_cast<std::size_t>(bus_id)] = true;
     }
     // what the islanding takes out, measured BEFORE anything is disconnected (see
-    // _lost_setpoints_mw): shared on the remaining slack units at the end, OLF-style,
-    // and reported either way (a few passes over the elements: nothing next to the BFS)
+    // _lost_setpoints_mw): shared on the units of the main component that can join at the
+    // end, OLF-style, and reported either way (a few passes over the elements: nothing next to
+    // the BFS)
     const real_type lost_mw = _lost_setpoints_mw(bus_in_main_cc);
 
-    // the generators / storage units of the distributed slack stranded outside the main
-    // component are deactivated below with the rest of their island, and a disconnected
-    // participant takes no share (as OLF, which only distributes on the main component).
-    // They stay in the slack, so that reconnecting one puts it back where it was; their
-    // buses, out of the grid, are no slack buses meanwhile (see _slack_bus_id_me). The
-    // main component, the largest one, may then have no slack left: it is given one at the
-    // end, and the stranded units are no slack units any more, still able to join (see
-    // _assign_slack_most_connected).
-    bool slack_in_main = false;
-    for(const auto & el : slack_buses_id) slack_in_main = slack_in_main || bus_in_main_cc[el.cast_int()];
-    // a slack needs a unit: a main component holding none cannot be given one. Refused here,
-    // before anything is cut off, so the caller still has the grid it passed
-    if(!slack_in_main && !_main_component_has_unit(bus_in_main_cc)){
-        throw std::runtime_error("LSGrid::consider_only_main_component: the main component (the "
-                                 "largest one) holds no connected generator nor storage unit to "
-                                 "take the slack. The grid was left unchanged.");
-    }
-    if((_forced_ref_slack_bus_id >= 0) && !bus_in_main_cc[_forced_ref_slack_bus_id]){
-        // the forced angle reference is now in an island: back to the natural order
-        set_reference_slack_bus(-1);
-    }
+    // the units that can join stranded outside the main component are deactivated below with
+    // the rest of their island, and a disconnected unit takes no share (as OLF, which only
+    // distributes on the main component). They keep whether they can join and their weight, so
+    // that reconnecting one puts it back where it was. A main component where no unit can join
+    // gets none: its solve leaves the balancing on the reference, as its active_power_mismatch.
 
     // disconnected elements not in main component
     // (svcs_ is in the list now; it used to be left out, which kept a bus whose only
@@ -4468,31 +4592,30 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
     }
     // and finally deal with the buses
     init_bus_status();
-    // every slack was stranded: the main component's highest-voltage, most connected producing
-    // bus takes it (OpenLoadFlow falls back to its most meshed bus, among the highest nominal
-    // voltage ones, when the slack it was named is not in the main component)
-    if(!slack_in_main) _assign_slack_most_connected(true);
+    // a reference outside the main component (or none) is chosen there by the rule, the user's
+    // choice forgotten (OpenLoadFlow falls back to its most meshed bus, among the highest
+    // nominal voltage ones, when the slack bus it was named is not in the main component)
+    if(ref_before < 0 || !bus_in_main_cc[static_cast<std::size_t>(ref_before)]){
+        const int bus = _angle_ref_rule(&bus_in_main_cc);
+        if(bus < 0){
+            throw std::runtime_error("LSGrid::consider_only_main_component: no bus of the main component "
+                                     "is connected, there is no angle reference to choose.");
+        }
+        angle_ref_bus_ = bus;
+        angle_ref_by_user_ = false;
+        algo_controler_.tell_slack_participate_changed();
+    }
 
-    // the lost power is shared on the units of the main component that take part in the
-    // slack or can (the stranded ones are off by now), with their bounds
+    // the lost power is shared on the units of the main component that can join (the
+    // stranded ones are off by now), with their bounds
     slack_redistribution::Report report;
     if(redistribute_slack && std::abs(lost_mw) > slack_redistribution::default_eps_mw){
         report = redistribute_active_power(lost_mw);
     }
     report.mismatch_mw = lost_mw;
-    // where the angle reference went: a forced one in an island was cleared above, a slack
-    // bus in an island left the slack list (see _slack_bus_id_me)
-    report.ref_slack_bus = _reference_among(_slack_bus_id_me());
-    report.ref_slack_moved = report.ref_slack_bus != ref_before;
+    report.ref_slack_bus = angle_ref_bus_;
+    report.ref_slack_moved = angle_ref_bus_ != ref_before;
     return report;
-}
-
-int LSGrid::_reference_among(const GlobalBusIdVect & slack_buses_me) const {
-    if(slack_buses_me.size() == 0) return -1;
-    for(const auto & el : slack_buses_me){
-        if(el.cast_int() == _forced_ref_slack_bus_id) return _forced_ref_slack_bus_id;
-    }
-    return slack_buses_me[0].cast_int();
 }
 
 } // namespace ls2g

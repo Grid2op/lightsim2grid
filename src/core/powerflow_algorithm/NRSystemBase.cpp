@@ -38,6 +38,11 @@ void Base::update_state(
     if (lsgrid_ptr != nullptr)
         pq_slack_buses_ = lsgrid_ptr->get_ac_voltage_control_plan().pq_slack_buses();
 
+    // whether the slack buses other than the reference are fixed phasors (the opt-in of a
+    // system without alpha), a pattern: changing it raises tell_slack_participate_changed,
+    // so init_topology runs after this
+    if (lsgrid_ptr != nullptr) fixed_phasor_slacks_ = lsgrid_ptr->get_fixed_phasor_slack();
+
     // the uniform start, same window and same reason (see NRSystem::begin_vm_lift)
     if (lsgrid_ptr != nullptr) uniform_start_vm_ = lsgrid_ptr->get_ac_uniform_start_vm();
     else uniform_start_vm_.resize(0);

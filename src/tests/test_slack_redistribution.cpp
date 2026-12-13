@@ -277,7 +277,7 @@ ls2g::LSGrid make_capped_grid(bool flagged)
 }  // namespace
 
 TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from its limit", "[slack_redistribution]"){
-    SECTION("flagged: it takes half of what the island takes out, and stays out of the slack"){
+    SECTION("flagged: it takes half of what the island takes out, and shares in the Newton"){
         ls2g::LSGrid grid = make_capped_grid(true);
         grid.deactivate_powerline(3);
         const Report rep = grid.consider_only_main_component(true);
@@ -286,7 +286,7 @@ TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from
         CHECK_THAT(grid.get_gen_target_p()(0), Catch::Matchers::WithinAbs(20., 1e-9));
         CHECK_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(30., 1e-9));
         CHECK(grid.get_generators().is_slack(0));
-        CHECK_FALSE(grid.get_generators().is_slack(1));
+        CHECK(grid.get_generators().is_slack(1));   // it can join with a positive weight
     }
     SECTION("not flagged: the slack unit takes it all"){
         ls2g::LSGrid grid = make_capped_grid(false);
@@ -304,12 +304,16 @@ TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from
     }
 }
 
-TEST_CASE("moving a unit that can join does not put it in the slack", "[slack_redistribution]"){
+TEST_CASE("moving a unit that can join changes nothing of its part in the slack", "[slack_redistribution]"){
     // the rejoin rule is gone: whether a unit shares no longer depends on which set-points were
-    // changed before
+    // changed before, and a set-point is no slack change
     ls2g::LSGrid grid = make_capped_grid(true);
+    REQUIRE(grid.get_generators().is_slack(1));
+    grid.ac_pf(ls2g::CplxVect::Constant(5, ls2g::cplx_type(1., 0.)), 20, 1e-8);
     grid.change_p_gen(1, 35.);
-    CHECK_FALSE(grid.get_generators().is_slack(1));
+    CHECK(grid.get_generators().is_slack(1));
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_weight_changed());
     CHECK(grid.get_generators().get_can_join_slack(1));
     CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
 }
@@ -455,8 +459,9 @@ TEST_CASE("a held unit released back into the slack invalidates the cached slack
 
     grid.change_p_gen(1, 35.);   // off it: released, back into the slack
     REQUIRE(grid.get_generators().is_slack(1));
-    CHECK(grid.get_ac_algo_controler().has_slack_participate_changed());
-    CHECK(grid.get_dc_algo_controler().has_slack_participate_changed());
+    // its bus kept its slot while it was held: a value change
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
+    CHECK_FALSE(grid.get_dc_algo_controler().has_slack_participate_changed());
     CHECK(grid.get_ac_algo_controler().has_slack_weight_changed());
     CHECK(grid.get_dc_algo_controler().has_slack_weight_changed());
     {
@@ -542,7 +547,10 @@ TEST_CASE("every slack unit stranded: the units that can participate keep their 
     grid.deactivate_powerline(0);   // bus 0, and the only slack unit with it, cut off
     const Report rep = grid.consider_only_main_component(true);
     CHECK_THAT(rep.mismatch_mw, Catch::Matchers::WithinAbs(40., 1e-9));
-    REQUIRE(grid.get_generators().is_slack(1));   // the most connected producing bus took the slack
+    // nothing is made to join the slack: gen 1 and gen 2 could already
+    CHECK(grid.get_generators().is_slack(1));
+    CHECK(grid.get_angle_ref_bus() != 0);   // bus 0 left the grid: the rule chose another one
+    CHECK_FALSE(grid.get_angle_ref_bus_by_user());
     CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(1., 1e-15));
 
     // gen 2 can still participate, and shares what gen 0 produced with the new slack unit
@@ -552,22 +560,22 @@ TEST_CASE("every slack unit stranded: the units that can participate keep their 
     CHECK_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(40., 1e-9));
     CHECK_THAT(grid.get_gen_target_p()(2), Catch::Matchers::WithinAbs(60., 1e-9));
 
-    SECTION("the stranded slack unit, reconnected, can join but is no slack unit any more"){
-        // SLACK REFACTOR: a known transient bug (docs/dev_notes/slack_handling_refactor.md,
-        // "Known transient bugs"). Reconnected, the unit should take its share again, as it did
-        // before step 2a: once step 2b has the Newton share on every unit that can join, this
-        // section checks it does in the next solve instead of `CHECK_FALSE(is_slack(0))`.
-        CHECK_FALSE(grid.get_generators().is_slack(0));
-        CHECK(grid.get_generators().get_can_join_slack(0));
-        grid.reactivate_powerline(0);
-        grid.reactivate_gen(0);
-        CHECK_FALSE(grid.get_generators().is_slack(0));
+    SECTION("the stranded slack unit, reconnected, takes its share again"){
+        // a transient bug of step 2a (docs/dev_notes/slack_handling_refactor.md), fixed by 2b:
+        // nothing untags it, and the Newton shares on every unit that can join
         CHECK(grid.get_generators().get_can_join_slack(0));
         CHECK_THAT(grid.get_generators().get_slack_weight(0), Catch::Matchers::WithinAbs(1., 1e-15));
+        grid.reactivate_powerline(0);
+        grid.reactivate_gen(0);
+        CHECK(grid.get_generators().is_slack(0));
+        const ls2g::CplxVect V = grid.ac_pf(ls2g::CplxVect::Constant(4, ls2g::cplx_type(1., 0.)), 20, 1e-8);
+        REQUIRE(V.size() == 4);
+        CHECK(grid.get_algo().get_error() == ls2g::ErrorType::NoError);
+        CHECK(std::abs(std::get<0>(grid.get_gen_res())(0) - grid.get_gen_target_p()(0)) > 1e-3);
     }
 }
 
-TEST_CASE("a main component whose units all sit at 0 MW takes the slack on one of them", "[slack_redistribution]"){
+TEST_CASE("a main component without a unit that can join keeps the reference, and reports the mismatch", "[slack_redistribution]"){
     // buses 0-1 (the slack generator, a load) and 2-3-4-5 (a synchronous condenser at 3, at
     // 0 MW, loads at 4 and 5), joined by the line 1-2: open it and the larger part, the main
     // component, has lost the slack with no unit producing in it
@@ -599,11 +607,16 @@ TEST_CASE("a main component whose units all sit at 0 MW takes the slack on one o
     grid.deactivate_powerline(4);
     REQUIRE_NOTHROW(grid.consider_only_main_component(false));
     CHECK_FALSE(grid.get_generators().get_status()[0]);
-    CHECK(grid.get_generators().is_slack(1));
+    // nothing is made to join: the angle reference moves to the main component by the rule
+    CHECK_FALSE(grid.get_generators().is_slack(1));
+    const int ref = grid.get_angle_ref_bus();
+    CHECK(ref >= 2);
+    CHECK_FALSE(grid.get_angle_ref_bus_by_user());
     const ls2g::CplxVect V = grid.ac_pf(ls2g::CplxVect::Constant(6, ls2g::cplx_type(1., 0.)), 20, 1e-8);
     REQUIRE(V.size() > 0);
-    // it produces what the main component consumes, losses included
-    const real_type p1 = std::get<0>(grid.get_gen_res())(1);
-    CHECK(p1 > 25.);
-    CHECK(p1 < 26.);
+    CHECK(grid.get_algo().get_error() == ls2g::ErrorType::ActivePowerUnbalanced);
+    CHECK(std::get<0>(grid.get_gen_res())(1) == 0.);
+    // what the main component consumes, losses included, left on the reference
+    CHECK(grid.get_active_power_mismatch() > 25.);
+    CHECK(grid.get_active_power_mismatch() < 26.);
 }

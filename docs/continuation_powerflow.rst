@@ -40,8 +40,8 @@ Basic usage
 
 ``res`` is a :class:`lightsim2grid.continuationPowerflow.CPFResult`: ``lam``, ``V``,
 ``Vm``, ``Va_deg``, ``tangent_lam``, ``lam_max``, ``success``, ``msg`` and ``ref_slack_bus`` (the
-bus the angles are measured from: the one forced with ``LSGrid.set_reference_slack_bus``, or else
-the grid's first slack bus, as for ``ac_pf``). The helper
+bus the angles are measured from: the grid's angle reference, ``LSGrid.get_angle_ref_bus``, as
+for ``ac_pf``). The helper
 ``plot_pv_curve(res)`` draws the PV curve of the worst buses if matplotlib is installed.
 
 Steering which elements move

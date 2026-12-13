@@ -183,24 +183,23 @@ void StorageContainer::_check_valid(int nb_bus,
         throw std::runtime_error(exc_.str());
     }
 
-    // a unit flagged as a slack participant carries a usable weight (whether ANY
-    // participant is connected is a grid-wide question, see LSGrid::check_grid)
+    // every slack weight finite and >= 0
     slack_.check_weights(_element_name());
 }
 
 void StorageContainer::_on_deactivate(int storage_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<StorageContainer>::_on_deactivate(storage_id, solver_control);
-    if(slack_.is_slack(storage_id)){ solver_control.tell_slack_participate_changed(); }
+    if(slack_.can_join(storage_id)){ solver_control.tell_slack_participate_changed(); }  // its bus' slot
 }
 
 void StorageContainer::_on_reactivate(int storage_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<StorageContainer>::_on_reactivate(storage_id, solver_control);
-    if(slack_.is_slack(storage_id)){ solver_control.tell_slack_participate_changed(); }
+    if(slack_.can_join(storage_id)){ solver_control.tell_slack_participate_changed(); }  // its bus' slot
 }
 
 void StorageContainer::_on_change_bus(int storage_id, GridModelBusId new_bus_id, DualAlgoControl & solver_control) {
     VoltageSourceContainer<StorageContainer>::_on_change_bus(storage_id, new_bus_id, solver_control);
-    if(slack_.is_slack(storage_id)){ solver_control.tell_slack_participate_changed(); }
+    if(slack_.can_join(storage_id)){ solver_control.tell_slack_participate_changed(); }  // its bus' slot
 }
 
 } // namespace ls2g
