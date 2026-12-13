@@ -209,7 +209,6 @@ class TestOlfRules(unittest.TestCase):
             init_from_pypowsybl(net, gen_slack_id="B1-G", olf_rules="yes")
 
 
-@unittest.skipIf(not PP_OK, "pypowsybl is not installed")
 def _not_distributed(grid):
     """OpenLoadFlow is run below without distributing the slack, B1-G's bus taking it all.
     `olf_rules` flags the units its distributed slack would share on, and NR_* shares on
@@ -219,6 +218,9 @@ def _not_distributed(grid):
     assert [grid.get_angle_ref_bus()] == [el.bus_id for el in grid.get_generators() if el.name == "B1-G"]
 
 
+# (the decorator goes on the class: put on the helper above, it left the class to run, and
+# fail on the pypowsybl names, where pypowsybl is not installed)
+@unittest.skipIf(not PP_OK, "pypowsybl is not installed")
 class TestOlfRulesAgainstOLF(unittest.TestCase):
     """The rules, end to end: OpenLoadFlow run without any outer loop, its loading rules
     explicitly on (they differ between pypowsybl builds), and lightsim2grid built with the
