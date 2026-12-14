@@ -258,6 +258,7 @@ void bind_gridmodel(py::module_& m) {
         .def("set_reference_slack_bus", &LSGrid::set_reference_slack_bus, DocLSGrid::set_reference_slack_bus.c_str())
         .def("get_reference_slack_bus", &LSGrid::get_reference_slack_bus, DocLSGrid::get_reference_slack_bus.c_str())
         .def("set_angle_ref_bus", &LSGrid::set_angle_ref_bus, py::arg("bus_id"), DocLSGrid::set_angle_ref_bus.c_str())
+        .def("adopt_angle_ref_bus", &LSGrid::adopt_angle_ref_bus, py::arg("bus_id"), DocLSGrid::adopt_angle_ref_bus.c_str())
         .def("get_angle_ref_bus", &LSGrid::get_angle_ref_bus, DocLSGrid::get_angle_ref_bus.c_str())
         .def("get_angle_ref_bus_by_user", &LSGrid::get_angle_ref_bus_by_user, DocLSGrid::get_angle_ref_bus_by_user.c_str())
         .def("choose_angle_ref_bus", &LSGrid::choose_angle_ref_bus, DocLSGrid::choose_angle_ref_bus.c_str())

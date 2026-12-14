@@ -1207,8 +1207,11 @@ class TestSwitches(unittest.TestCase):
             ("gen_is_slack", "storage_is_slack"): {
                 f"gen {joins}": (True, True, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, False, 0.),
                 "storage": (True, True, 0.2)},
+            # (the unit that leaves was made the slack by the loader, which writes
+            # can_join_slack and carries no old-API mark: without its can_join_slack, nothing
+            # of its membership changes, so it keeps its weight too)
             ("gen_can_join_slack", "storage_can_join_slack"): {
-                f"gen {joins}": (False, False, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, True, 0.),
+                f"gen {joins}": (False, False, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
                 "storage": (False, False, 0.2)},
         }
         for off, expected in cases.items():

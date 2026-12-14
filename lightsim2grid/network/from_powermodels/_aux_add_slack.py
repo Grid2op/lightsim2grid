@@ -16,8 +16,9 @@ from ._bus_remap import pm_bus_to_ls
 def _aux_add_slack(model, network, pm_to_ls, isolated_ls_bus):
     """
     Resolve the slack bus(es) from `network["bus"][k]["bus_type"] == 3` (the
-    PowerModels/matpower reference bus) and assign every in-service generator
-    connected to it as a (possibly distributed) slack generator, with equal weight.
+    PowerModels/matpower reference bus): every in-service generator connected to it can
+    join the active power balancing (`LSGrid.set_gen_can_join_slack`), with a weight of 1,
+    and the (first) reference bus is the angle reference (`LSGrid.adopt_angle_ref_bus`).
 
     Note
     ----
@@ -25,9 +26,8 @@ def _aux_add_slack(model, network, pm_to_ls, isolated_ls_bus):
     PowerModels/matpower has no fallback: if the reference bus has no in-service
     generator connected to it, there is no slack source and a `RuntimeError` is raised.
 
-    Several generators can be connected to the reference bus: they are all assigned as
-    slack, each with weight 1.0 (equal-weight distributed slack), consistent with the
-    `add_gen_slackbus` weighting convention already used by the pandapower loader.
+    Several generators can be connected to the reference bus: they all join, each with
+    weight 1.0 (they share equally).
 
     Parameters
     ----------
@@ -45,7 +45,7 @@ def _aux_add_slack(model, network, pm_to_ls, isolated_ls_bus):
     if len(ref_keys) == 0:
         warnings.warn("No bus with `bus_type == 3` (reference bus) found. lightsim2grid "
                       "could not assign any slack bus, you will need to do it manually "
-                      "with `model.add_gen_slackbus(...)`.")
+                      "with `model.set_gen_can_join_slack(...)` and `model.set_angle_ref_bus(...)`.")
         return
     if len(ref_keys) > 1:
         warnings.warn(f"{len(ref_keys)} buses found with `bus_type == 3` (reference bus), "
@@ -75,4 +75,8 @@ def _aux_add_slack(model, network, pm_to_ls, isolated_ls_bus):
                            "as slack.")
 
     for gen_id in slack_gen_ids:
-        model.add_gen_slackbus(int(gen_id), 1.0)
+        model.set_gen_slack_weight(int(gen_id), 1.0)
+        model.set_gen_can_join_slack(int(gen_id), True)
+    # the angle reference: the (first) reference bus, as the rule's choice (re-chosen when it
+    # leaves the grid, see LSGrid.adopt_angle_ref_bus)
+    model.adopt_angle_ref_bus(int(ref_bus_ls[0]))

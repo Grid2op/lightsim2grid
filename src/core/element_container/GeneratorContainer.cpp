@@ -295,9 +295,11 @@ void GeneratorContainer::update_slack_weights_by_id(
     const Eigen::Ref<const IntVect> & gen_slack_id,
     DualAlgoControl & solver_control)
 {
-    // TODO speed: the solver_control will always tell that the slacks changed
-    // even if it's not the case.
-    // Because the
+    // On the model of set_can_join_slack / set_slack_weight (no old-API mark): the connected
+    // generators of `gen_slack_id` can join the slack, weighted by |target_p| (equal weights
+    // when they all produce nothing), and released if they were held; every other generator
+    // can no longer join, its weight kept. The setters raise a flag only for what changes, so
+    // calling this again with the same generators and set-points rebuilds nothing.
     int nb_gen = nb();
     std::vector<bool> maybe_slack_bus(nb_gen, false);
 
@@ -317,23 +319,23 @@ void GeneratorContainer::update_slack_weights_by_id(
         }
     }
 
-    // assign the slack to the generators
-    if(abs(total_target_p) < _tol_equal_float){
-        // all gen to the slacks produces 0.
-        // slacks weights are equal for all generators
-        real_type slack_weight = 1. / static_cast<real_type>(gen_slack_id.size());
-        for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-            if(maybe_slack_bus[gen_id])
-                add_slackbus(gen_id, slack_weight, solver_control);
-            else remove_slackbus(gen_id, solver_control);
-        }
-    }else{
-        // slack weights prop to abs(target_p)
-        for(int gen_id : gen_slack_id)
-        {
-            if(maybe_slack_bus[gen_id] && (abs(target_p_mw_[gen_id]) > _tol_equal_float))
-                add_slackbus(gen_id, abs(target_p_mw_[gen_id]), solver_control);
-            else remove_slackbus(gen_id, solver_control);
+    // the weight of each generator that joins, 0 for the others
+    const bool all_at_zero = abs(total_target_p) < _tol_equal_float;
+    std::vector<real_type> weight(nb_gen, 0.);
+    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
+        if(!maybe_slack_bus[gen_id]) continue;
+        if(all_at_zero) weight[gen_id] = 1. / static_cast<real_type>(gen_slack_id.size());
+        else if(abs(target_p_mw_[gen_id]) > _tol_equal_float) weight[gen_id] = abs(target_p_mw_[gen_id]);
+    }
+    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
+        if(weight[gen_id] > 0.){
+            slack_.set_weight(gen_id, weight[gen_id], setpoint_change_tol_, solver_control,
+                              "GeneratorContainer::update_slack_weights_by_id");
+            slack_.set_status(gen_id, SlackStatus::NO_SHARE, solver_control,
+                              "GeneratorContainer::update_slack_weights_by_id");
+            slack_.set_can_join(gen_id, true, solver_control);
+        }else{
+            slack_.set_can_join(gen_id, false, solver_control);
         }
     }
 }

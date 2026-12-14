@@ -332,16 +332,13 @@ class TestDistributedSlack(unittest.TestCase):
         self.assertLess(np.abs(p - p_ref).max(), 2e-3)
 
     def test_run_without_participant(self):
-        """No unit takes part but the slack one (#269). That one carries the "can participate in
-        the slack" flag (a slack unit keeps it), so with run_without_participant the loop runs and
-        it takes the mismatch, as any flagged unit does (#336). When it cannot (at its max_p), the
+        """No unit can join the slack (#269, regression baseline 12): the generator the loader
+        made the slack no longer can once the caller says so, since a loader writes
+        ``can_join_slack`` and the old API's mark (cause 9) is gone. Nothing then takes the
+        mismatch, whatever the unit's limits: with run_without_participant and fail_on_residue the
         loop fails at its first check, as OpenLoadFlow with distributedSlack on and nothing to
-        share on; without run_without_participant the single slack is kept, whatever its limits.
-
-        Uncapped, with run_without_participant and fail_on_residue, OpenLoadFlow fails where this
-        converges: its slack unit has no flag. A known difference until the flag is the caller's
-        only (docs/dev_notes/slack_handling_refactor.md, cause 9 and regression baseline 12); that
-        sub-test then expects FAILED."""
+        share on; otherwise the solve converges, the mismatch left on the angle reference
+        (ActivePowerUnbalanced)."""
         from lightsim2grid.network.from_pypowsybl import init as init_from_pypowsybl
         net = self._net()
         net.update_loads(id="B3-L", p0=150.)
@@ -349,15 +346,16 @@ class TestDistributedSlack(unittest.TestCase):
             warnings.filterwarnings("ignore")
             grid = init_from_pypowsybl(net, gen_slack_id=0)
         n_gen = len(grid.get_generators())
+        self.assertTrue(grid.get_generators()[0].can_join_slack)
         grid.set_gen_can_participate_slack([False] * n_gen, np.ones(n_gen))
-        self.assertTrue(grid.get_generators()[0].can_participate_slack)
+        self.assertFalse(any(gen.can_join_slack for gen in grid.get_generators()))
         min_p = np.array([gen.min_p_mw for gen in grid.get_generators()])
         max_p = np.array([gen.max_p_mw for gen in grid.get_generators()])
         at_max_p = max_p.copy()
         at_max_p[0] = grid.get_generators()[0].target_p_mw
         for algo in (OUTER, DIST):
             for capped, run, fail, expected in ((False, False, True, OuterLoopStatus.STABLE),
-                                                (False, True, True, OuterLoopStatus.STABLE),
+                                                (False, True, True, OuterLoopStatus.FAILED),
                                                 (True, False, True, OuterLoopStatus.STABLE),
                                                 (True, True, False, OuterLoopStatus.STABLE),
                                                 (True, True, True, OuterLoopStatus.FAILED)):
@@ -378,6 +376,9 @@ class TestDistributedSlack(unittest.TestCase):
                         self.assertEqual(grid.get_algo().get_error(), ErrorType.OuterLoopFailed)
                         self.assertEqual(stats.failed_loop, "DistributedSlack")
                         self.assertEqual(stats.nb_outer_iterations, 0)
+                    else:
+                        self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+                        self.assertGreater(abs(grid.get_active_power_mismatch()), 1.)
 
     def test_residue_below_the_threshold_is_no_failure(self):
         """Every unit at its max_p, more load than their targets: what they cannot take is a
@@ -595,7 +596,9 @@ class TestDistributedSlack(unittest.TestCase):
             grid = init_from_pypowsybl(net, olf_rules=True, gen_slack_id="B1-G")
         grid.change_algorithm(SING)
         nb_gen = len(list(grid.get_generators()))
-        grid.set_gen_can_participate_slack([False] * nb_gen, np.zeros(nb_gen))
+        # B1-G alone can join: the loader writes can_join_slack, so the other units leave the
+        # slack here and B1-G is kept in it explicitly
+        grid.set_gen_can_participate_slack([gen_id == 0 for gen_id in range(nb_gen)], np.ones(nb_gen))
         grid.set_storage_can_participate_slack([], np.zeros(0))
         self.assertGreater(_solve(grid).shape[0], 0)
         self.assertEqual(len([v for v in grid.get_physical_violations()
