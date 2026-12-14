@@ -276,43 +276,92 @@ class TestCase02OnlySlackUnitTripped(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.grid.set_max_active_power_mismatch_mw(bad)
 
-    def _batch(self, family, physical=False):
+    def _batch(self, family, physical=False, limit=False, threshold=None):
         ca = ContingencyAnalysisCPP(self.grid)
         ca.change_algorithm(_algo(family))
         if physical:
             ca.compute_physical_violations = True
+        if limit:
+            # (before the contingencies: changing this flag clears them)
+            ca.compute_limit_violations = True
+        if threshold is not None:
+            ca.max_active_power_mismatch_mw = threshold
         ca.add_contingency_gen([_EXT_GRID_GEN])
         ca.compute(_v0(self.grid), _MAX_IT, _TOL)
         return ca
 
-    def test_batch_row_puts_the_imbalance_on_the_empty_bus(self):
-        """A batch row tripping the unit converges with NR_* and NRSing_* alike, the imbalance
-        on the reference bus, as a single solve.
-
-        SLACK REFACTOR (step 3): the row reports LimitViolationType.ActivePowerUnbalanced."""
+    def test_batch_row_reports_the_mismatch(self):
+        """A batch row tripping the unit converges with NR_* and NRSing_* alike, the imbalance on
+        the reference bus, as a single solve, and reports it as the single solve does:
+        ErrorType.ActivePowerUnbalanced, its voltages kept, the same active_power_mismatch."""
         grid, V_one_off = self._tripped("NRSing")
         self.assertGreater(V_one_off.shape[0], 0)
         for family in ("NR", "NRSing"):
             with self.subTest(algo=family):
+                one_off, _ = self._tripped(family)
                 ca = self._batch(family)
                 self.assertEqual(list(ca.converged_mask()), [True])
-                self.assertEqual(list(ca.get_row_errors()), [ErrorType.NoError])
+                self.assertEqual(list(ca.get_row_errors()), [ErrorType.ActivePowerUnbalanced])
                 self.assertEqual(int(ca.get_ref_slack_bus()), _EXT_GRID_BUS)
                 V = ca.get_voltages()[0]
                 np.testing.assert_allclose(np.abs(V), np.abs(V_one_off), rtol=0., atol=1e-8)
                 np.testing.assert_allclose(_rel_angles(V), _rel_angles(V_one_off), rtol=0., atol=1e-8)
                 # (read through the one-off grid's Ybus: the same buses, and it has solved)
                 self.assertAlmostEqual(self._phantom_mw(grid, V), self._phantom_mw(grid, V_one_off), places=5)
+                mismatch = ca.get_active_power_mismatch()
+                self.assertEqual(mismatch.shape, (1,))
+                self.assertAlmostEqual(mismatch[0], one_off.get_active_power_mismatch(), places=5)
+                # no unit took any of it
+                self.assertAlmostEqual(ca.get_active_power_balancing()[0], mismatch[0], places=8)
 
-    def test_physical_violations_say_nothing(self):
-        """Not even compute_physical_violations flags it in a batch.
-
-        SLACK REFACTOR (step 3): an ActivePowerUnbalanced entry."""
+    def test_batch_threshold(self):
+        """Within max_active_power_mismatch_mw the row is a success, its mismatch still
+        reported; the batch's threshold is the grid's when it is built."""
+        grid = self.grid.copy()
+        grid.set_max_active_power_mismatch_mw(1e4)
+        self.assertEqual(ContingencyAnalysisCPP(grid).max_active_power_mismatch_mw, 1e4)
         for family in ("NR", "NRSing"):
             with self.subTest(algo=family):
-                ca = self._batch(family, physical=True)
-                self.assertEqual(list(ca.converged_mask()), [True])
+                ca = self._batch(family, limit=True, physical=True, threshold=1e4)
+                self.assertEqual(list(ca.get_row_errors()), [ErrorType.NoError])
+                self.assertEqual(list(ca.get_violations()[0]), [])
                 self.assertEqual(list(ca.get_physical_violations()[0]), [])
+                self.assertGreater(ca.get_active_power_mismatch()[0], 1.)
+        ca = ContingencyAnalysisCPP(self.grid)
+        for bad in (-1., float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                with self.assertRaises(RuntimeError):
+                    ca.max_active_power_mismatch_mw = bad
+
+    def test_batch_violations(self):
+        """The row carries one ACTIVE_POWER_UNBALANCED entry, first, in its limit violations
+        and in its physical violations: the mismatch against the threshold."""
+        for family in ("NR", "NRSing"):
+            with self.subTest(algo=family):
+                ca = self._batch(family, physical=True, limit=True)
+                self.assertEqual(list(ca.converged_mask()), [True])
+                mismatch = ca.get_active_power_mismatch()[0]
+                for entries in (ca.get_violations()[0], ca.get_physical_violations()[0]):
+                    self.assertGreaterEqual(len(entries), 1)
+                    first = entries[0]
+                    self.assertEqual(str(first.violation_type), "LimitViolationType.ACTIVE_POWER_UNBALANCED")
+                    self.assertEqual(str(first.element_type), "ViolationElementType.GRID")
+                    self.assertEqual(str(first.category), "ViolationCategory.PHYSICAL")
+                    self.assertAlmostEqual(first.value, mismatch, places=8)
+                    self.assertEqual(first.limit, 0.)
+                    self.assertEqual([str(v.violation_type) for v in entries].count(
+                        "LimitViolationType.ACTIVE_POWER_UNBALANCED"), 1)
+
+    def test_single_solve_violations(self):
+        """LSGrid's own violation lists carry the same entry for a single solve."""
+        for family in ("NR", "NRSing"):
+            with self.subTest(algo=family):
+                grid, V = self._tripped(family)
+                self.assertGreater(V.shape[0], 0)
+                for entries in (grid.get_violations(), grid.get_physical_violations()):
+                    kinds = [str(v.violation_type) for v in entries]
+                    self.assertEqual(kinds[0], "LimitViolationType.ACTIVE_POWER_UNBALANCED")
+                    self.assertAlmostEqual(entries[0].value, grid.get_active_power_mismatch(), places=8)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -353,10 +402,14 @@ class TestCase03EveryGeneratorTripped(unittest.TestCase):
 # case 4: a batch row stranding the reference
 # ---------------------------------------------------------------------------------------------
 class TestCase04ReferenceStranded(unittest.TestCase):
-    """Case 4: the only slack unit stands on a leaf behind a single transformer; the row opening
-    that transformer strands the reference. The batch does not simulate it, today and after the
-    refactor; with batch_unsupported_fallback the row is solved one at a time on its main
-    component, as today."""
+    """Case 4: the only slack unit stands on a leaf behind a single transformer, and the grid's
+    angle reference on its bus; a row opens that transformer.
+
+    With that reference set by the user, the row strands it: the batch does not simulate it, as
+    before the refactor, and with batch_unsupported_fallback the row is solved one at a time on its
+    main component, where nothing can join the slack (ActivePowerUnbalanced). Without it, the batch
+    takes as its reference a bus no row strands (any bus, not only one where a unit can join), and
+    solves the row itself: ActivePowerUnbalanced as well."""
 
     def setUp(self):
         self.grid = _case14()
@@ -365,13 +418,18 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         self.grid.change_p_gen(_LEAF_GEN, 40.)
         self.assertGreater(_ac(self.grid).shape[0], 0)
         self.assertEqual(list(self.grid.get_slack_ids()), [_LEAF_BUS])
+        self.assertEqual(self.grid.get_angle_ref_bus(), _LEAF_BUS)
+        self.assertFalse(self.grid.get_angle_ref_bus_by_user())
         nb_line = len(self.grid.get_lines())
         leaf = [nb_line + trafo.id for trafo in self.grid.get_trafos() if _LEAF_BUS in (trafo.bus1_id, trafo.bus2_id)]
         self.assertEqual(len(leaf), 1)
         self.leaf_branch = leaf[0]
 
-    def _ca(self, handle, fallback):
-        ca = ContingencyAnalysisCPP(self.grid)
+    def _ca(self, handle, fallback, by_user=True):
+        grid = self.grid.copy()
+        if by_user:
+            grid.set_angle_ref_bus(_LEAF_BUS)
+        ca = ContingencyAnalysisCPP(grid)
         # (before the contingencies: changing this flag clears them)
         ca.compute_limit_violations = True
         ca.handle_disconnected_grid = handle
@@ -381,7 +439,9 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         ca.compute(_v0(self.grid), _MAX_IT, _TOL)
         rows = {tuple(cont[0]): k for k, cont in enumerate(ca.my_contingencies())}
         self.assertTrue(ca.converged_mask()[rows[(0,)]])
-        self.assertEqual(int(ca.get_ref_slack_bus()), _LEAF_BUS)
+        self.assertEqual(ca.get_row_errors()[rows[(0,)]], ErrorType.NoError)
+        if by_user:
+            self.assertEqual(int(ca.get_ref_slack_bus()), _LEAF_BUS)
         return ca, rows[(self.leaf_branch,)]
 
     def test_row_not_simulated(self):
@@ -396,15 +456,70 @@ class TestCase04ReferenceStranded(unittest.TestCase):
     def test_fallback_solves_the_main_component(self):
         """The fallback solves the row one at a time, on its main component, where nothing can
         join the slack: angle_ref_bus is chosen there by the selection rule and the leaf's power
-        is lost, which a single solve reports (see test_single_solve_on_the_main_component).
-
-        SLACK REFACTOR (step 3): the row is ActivePowerUnbalanced."""
+        is lost, which the row reports as a single solve does (see
+        test_single_solve_on_the_main_component)."""
         ca, row = self._ca(True, True)
         self.assertTrue(ca.converged_mask()[row])
-        self.assertEqual(list(ca.get_violations()[row]), [])
+        self.assertEqual(ca.get_row_errors()[row], ErrorType.ActivePowerUnbalanced)
+        self.assertEqual([str(v.violation_type) for v in ca.get_violations()[row]][:1],
+                         ["LimitViolationType.ACTIVE_POWER_UNBALANCED"])
+        self.assertGreater(ca.get_active_power_mismatch()[row], 1.)
         ref = ca.get_row_ref_slack_bus()[row]
         self.assertNotIn(ref, (-1, _LEAF_BUS))
         self.assertEqual(np.abs(ca.get_voltages()[row][_LEAF_BUS]), 0.)
+
+    def test_batch_reference_no_row_strands(self):
+        """Without the user's reference, the batch takes one no row strands, by the grid's rule,
+        and solves the leaf's row itself on its main component: ActivePowerUnbalanced, with the
+        mismatch a single solve of that component reports. Without handle_disconnected_grid the
+        batch has no reference to choose (no row is masked): the row stays NOT_SIMULATED."""
+        ca, row = self._ca(False, False, by_user=False)
+        self.assertEqual(int(ca.get_ref_slack_bus()), _LEAF_BUS)
+        self.assertFalse(ca.converged_mask()[row])
+
+        ca, row = self._ca(True, False, by_user=False)
+        one_off = self.grid.copy()
+        one_off.deactivate_trafo(self.leaf_branch - len(one_off.get_lines()))
+        one_off.consider_only_main_component(False)
+        V_one_off = _ac(one_off)
+        self.assertGreater(V_one_off.shape[0], 0)
+        ref = int(ca.get_ref_slack_bus())
+        # the rule's choice among every bus but the leaf: the one-off's on its main component
+        self.assertEqual(ref, one_off.get_angle_ref_bus())
+        self.assertEqual(list(ca.get_row_ref_slack_bus()), [ref, ref])
+        self.assertTrue(ca.converged_mask()[row])
+        self.assertEqual(ca.get_row_errors()[row], ErrorType.ActivePowerUnbalanced)
+        self.assertEqual([str(v.violation_type) for v in ca.get_violations()[row]][:1],
+                         ["LimitViolationType.ACTIVE_POWER_UNBALANCED"])
+        self.assertAlmostEqual(ca.get_active_power_mismatch()[row], one_off.get_active_power_mismatch(), places=5)
+        V = ca.get_voltages()[row]
+        self.assertEqual(np.abs(V[_LEAF_BUS]), 0.)
+        # (a one-off solve hands back its seed at the bus it cut off)
+        keep = np.arange(V.shape[0]) != _LEAF_BUS
+        np.testing.assert_allclose(np.abs(V[keep]), np.abs(V_one_off[keep]), rtol=0., atol=1e-8)
+        np.testing.assert_allclose(_rel_angles(V, ref)[keep], _rel_angles(V_one_off, ref)[keep], rtol=0., atol=1e-8)
+
+        # the other row: the leaf unit takes the balancing, as a single solve, up to a rotation
+        other = 1 - row
+        one_off = self.grid.copy()
+        one_off.deactivate_powerline(0)
+        V_one_off = _ac(one_off)
+        self.assertGreater(V_one_off.shape[0], 0)
+        self.assertEqual(ca.get_active_power_mismatch()[other], 0.)
+        V = ca.get_voltages()[other]
+        np.testing.assert_allclose(np.abs(V), np.abs(V_one_off), rtol=0., atol=1e-8)
+        np.testing.assert_allclose(_rel_angles(V), _rel_angles(V_one_off), rtol=0., atol=1e-8)
+
+    def test_pick_reference_slack(self):
+        """pick_reference_slack suggests the bus the batch would take, a bus without any unit
+        included, and leaves the next compute()'s reference as it was."""
+        ca = ContingencyAnalysisCPP(self.grid)
+        ca.handle_disconnected_grid = True
+        ca.add_n1(self.leaf_branch)
+        suggested = ca.pick_reference_slack()
+        self.assertNotEqual(suggested, _LEAF_BUS)
+        ca.compute(_v0(self.grid), _MAX_IT, _TOL)
+        self.assertEqual(int(ca.get_ref_slack_bus()), suggested)
 
     def test_single_solve_on_the_main_component(self):
         """The same situation solved one-off: no unit is made the slack, the reference moves by

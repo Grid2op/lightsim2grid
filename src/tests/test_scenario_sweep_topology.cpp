@@ -242,12 +242,16 @@ TEST_CASE("what this version refuses: moves, reconnections, DC, invalid actions"
 {
     LSGrid grid = make_grid();
 
-    SECTION("moving the slack generator is refused at compute") {
+    SECTION("moving the slack generator alone to another busbar strands it: NOT_SIMULATED") {
+        // (a row may move a unit that can join since the slack refactor's step 3a: it
+        // shares where it lands, see test_ScenarioSweep_topology.py)
         std::vector<TopoAction> actions(2);
         actions[1].add_element(ElementType::gen, 0, 2);
         ScenarioSweep sweep(grid);
         sweep.set_topo_actions(actions);
-        REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+        sweep.compute(flat_start(grid), 30, 1e-10);
+        REQUIRE(sweep.converged_mask()[0]);
+        REQUIRE_FALSE(sweep.converged_mask()[1]);
     }
     SECTION("a no-op reconnection of a connected line is a plain row") {
         std::vector<TopoAction> actions(1);
@@ -337,15 +341,18 @@ TEST_CASE("a base-off generator reactivated on its bus: PQ -> PV at constant spa
         // the injection really reached the row: bus 3 is not where it is without it
         REQUIRE(std::abs(sweep.get_voltages()(0, 3) - sweep.get_voltages()(1, 3)) > 1e-4);
     }
-    SECTION("refused: a slack participant") {
+    SECTION("a slack participant: it takes its share again (refused until the slack refactor's step 3a)") {
         LSGrid grid = make_grid();
         grid.add_gen_slackbus(1, 0.5);
         grid.deactivate_gen(1);
-        std::vector<TopoAction> actions(1);
+        std::vector<TopoAction> actions(2);
         actions[0].add_element(ElementType::gen, 1, 1);
         ScenarioSweep sweep(grid);
         sweep.set_topo_actions(actions);
-        REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+        sweep.compute(flat_start(grid), 30, 1e-10);
+        REQUIRE(sweep.get_status() == 1);
+        for(int row = 0; row < 2; ++row) require_row_matches(sweep, row, grid, actions[static_cast<size_t>(row)]);
+        REQUIRE(sweep.get_linear_solver_stats().nb_analyze == 1);
     }
 }
 

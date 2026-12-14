@@ -330,18 +330,24 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         """PR #334: an action the strategies' batch does not support yet raised out of compute(),
         losing the contingencies and every other strategy. Only its own strategy is left out now:
         reported BATCH_UNSUPPORTED with the reason, as a contingency the batch does not support
-        is. Two such actions, refused at two stages of the batch: one moves a generator that
-        takes part in the distributed slack, the other puts a generator back on a bus another
-        one holds at another magnitude."""
-        slack_grid = copy.deepcopy(self.grid)
-        slack_grid.add_gen_slackbus(0, 0.5)  # generator 0 now takes part in the slack
-        moved = self._act({"set_bus": {"generators_id": [(0, 2)], "lines_or_id": [(4, 2)]}})
+        is. Two such actions, refused at two stages of the batch: one puts a generator back on
+        the angle reference bus, the other puts a generator back on a bus another one holds at
+        another magnitude. (Moving a generator that takes part in the slack was the first one
+        until the slack refactor's step 3a: it is played now.)"""
+        ref_grid = copy.deepcopy(self.grid)
+        ref_bus = ref_grid.get_angle_ref_bus()
+        on_ref = [g for g in range(len(ref_grid.get_generators())) if ref_grid.get_generators()[g].bus_id == ref_bus]
+        self.assertTrue(on_ref)
+        others = [g for g in range(len(ref_grid.get_generators())) if g not in on_ref]
+        ref_grid.add_gen_slackbus(others[0], 0.5)  # a unit left to take the balancing
+        ref_grid.deactivate_gen(on_ref[0])
+        back_on_ref = self._act({"set_bus": {"generators_id": [(on_ref[0], 1)]}})
         # generators 2 and 3 share a bus: 3 off, with a set-point of its own
         vm_grid = copy.deepcopy(self.grid)
         vm_grid.change_v_gen(3, vm_grid.get_generators()[2].target_vm_pu + 0.02)
         vm_grid.deactivate_gen(3)
         back = self._act({"set_bus": {"generators_id": [(3, 1)]}})
-        for name, grid, act, why in (("slack participant moved", slack_grid, moved, "distributed slack"),
+        for name, grid, act, why in (("generator back on the angle reference", ref_grid, back_on_ref, "angle reference"),
                                      ("two set-points on a bus", vm_grid, back, "one magnitude")):
             with self.subTest(name):
                 self._check_left_out(grid, act, why)

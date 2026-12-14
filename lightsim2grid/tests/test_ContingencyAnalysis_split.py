@@ -21,7 +21,7 @@ import pandapower as pp
 
 from lightsim2grid.gridmodel import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, LimitViolationType
-from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid.algorithm import AlgorithmType, ErrorType
 
 
 def _line(net, f, t):
@@ -641,13 +641,30 @@ class TestContingencySplitReferenceSlack(unittest.TestCase):
         assert not self._not_simulated(SA, row)
         assert SA.get_voltages()[row][self.LEAF_BUS] == 0.
 
-    def test_pick_reference_slack_is_slack_and_not_stranded(self):
+    def test_pick_reference_slack_is_not_stranded(self):
+        """the automatic choice: a bus the fewest rows strand, the grid's own angle reference
+        among them (the ext_grid's bus here, which no row strands)"""
         SA = self._analysis()
         ref = SA.pick_reference_slack()
-        assert ref in np.asarray(self.grid.get_slack_ids()).tolist(), f"{ref} is not a slack bus"
         assert ref != self.LEAF_BUS, "the leaf is stranded by a contingency, it should not be picked"
-        assert ref == self.BIG_SLACK_BUS, \
-            f"expected bus {self.BIG_SLACK_BUS} (not stranded, largest weight), got {ref}"
+        assert self.grid.get_angle_ref_bus() == 5
+        assert ref == 5, f"expected the grid's angle reference (5, not stranded), got {ref}"
+
+    def test_pick_reference_slack_any_bus(self):
+        """the candidates are every bus, not only the slack buses: with the leaf's generator the
+        only one that can join, the choice is the grid's rule among the buses no row strands, which
+        picks a bus without any unit (the most meshed)"""
+        for gen in self.grid.get_generators():
+            if gen.bus_id != self.LEAF_BUS:
+                self.grid.remove_gen_slackbus(gen.id)
+        SA = self._analysis()
+        ref = SA.pick_reference_slack()
+        assert ref != self.LEAF_BUS
+        one = self.grid.copy()
+        one.deactivate_powerline(self.LEAF_LINE)
+        one.consider_only_main_component(False)
+        assert ref == one.get_angle_ref_bus(), f"expected the rule's choice {one.get_angle_ref_bus()}, got {ref}"
+        assert all(gen.bus_id != ref for gen in self.grid.get_generators())
 
     def test_reference_used_by_solver(self):
         # the NR keeps the angle of its reference bus at its starting value
@@ -733,18 +750,31 @@ class TestContingencySplitReferenceSlack(unittest.TestCase):
         SA.compute(1. * self.V_ang, self.MAX_IT, self.TOL)
         self._check_leaf_row_solved(SA, self.grid)
 
-    def test_fallback_solves_row_stranding_picked_reference(self):
-        # the leaf generator is the only slack: the batch picks its bus, which the leaf line strands
+    def test_batch_solves_row_stranding_the_only_unit(self):
+        # the leaf generator is the only one that can join: the batch takes a reference no row
+        # strands, and solves the leaf row itself, where nothing is left to take the balancing
         for gen in self.grid.get_generators():
             if gen.bus_id != self.LEAF_BUS:
                 self.grid.remove_gen_slackbus(gen.id)
         assert self.grid.get_reference_slack_bus() == -1
         SA = self._fallback_analysis()
-        assert SA.pick_reference_slack() == self.LEAF_BUS
+        ref = SA.pick_reference_slack()
+        assert ref != self.LEAF_BUS
         SA.compute(1. * self.V_ang, self.MAX_IT, self.TOL)
-        row_leaf = self._check_leaf_row_solved(SA, self.grid)
-        # the main component got the slack on its most connected bus, which takes the imbalance
-        assert SA.get_row_ref_slack_bus()[row_leaf] != self.LEAF_BUS
+        assert SA.get_ref_slack_bus() == ref
+        row_leaf = self._row_of(SA, self.LEAF_LINE)
+        assert SA.converged()[row_leaf]
+        assert SA.get_batch_unsupported_reasons()[row_leaf] == ""
+        assert SA.get_row_ref_slack_bus()[row_leaf] == ref
+        assert SA.get_row_errors()[row_leaf] == ErrorType.ActivePowerUnbalanced
+        assert SA.get_violations()[row_leaf][0].violation_type == LimitViolationType.ACTIVE_POWER_UNBALANCED
+        assert SA.get_voltages()[row_leaf][self.LEAF_BUS] == 0.
+        # the same mismatch as a one-off solve of its main component
+        one = self.grid.copy()
+        one.deactivate_powerline(self.LEAF_LINE)
+        one.consider_only_main_component(False)
+        assert one.ac_pf(1. * self.V0, self.MAX_IT, self.TOL).shape[0] > 0
+        assert abs(SA.get_active_power_mismatch()[row_leaf] - one.get_active_power_mismatch()) <= 1e-6
 
     def test_fallback_toggled_off_skips_again(self):
         self.grid.set_reference_slack_bus(self.LEAF_BUS)

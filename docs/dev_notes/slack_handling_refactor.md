@@ -65,8 +65,9 @@ because the angle reference has to be a unit's bus.
    (`_slack_bus_id_me` keeps a slack bus whose units are off; `_row_slack_weights` puts
    the share back on the reference when no participant is left). Nothing flags it, not
    even with `compute_physical_violations`.
-8. **A batch row that strands the reference is not simulated**, and the candidates for the
-   reference are only the slack buses (`_select_ref_slack_and_masks`).
+8. ~~**A batch row that strands the reference is not simulated**, and the candidates for the
+   reference are only the slack buses~~ (fixed by step 3a: every bus is a candidate, see
+   "Pieces already in place"; a row stranding the reference the batch keeps still is).
 9. **"Can participate" is not what the caller said.** It should be a property of the problem,
    "this unit may have a non-zero slack weight", set by the loader or the user and never
    changed by a solve. It is forced on every slack unit instead (`SlackParticipation::add`,
@@ -334,12 +335,16 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 | 1 | the Newton on the participant path, `free_vm_slack_buses` gone (internal, no API change) -- **done** (#343) | ~450-800 |
 | 2a | containers: `can_join_slack` / `slack_weight` / `slack_status` on the four containers, pseudo-off decoupling, bake-only state removed -- **done** | ~3450-5050 |
 | 2b | `LSGrid`: `angle_ref_bus` and its rules, the Newton sharing on `can_join_slack`, the mismatch outcome, cache flags -- **done** | (with 2a) |
-| 3 | batch: reference among all buses, `prebalance_active_power`, row outcomes | ~1100-1750 |
+| 3a | batch: reference among all buses, row outcomes, a row moving a unit that can join -- **done** | ~1100-1750 |
+| 3b | `prebalance_active_power`, the `DistributedSlack` loop sharing on loads and sgens | (with 3a) |
 | 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
 
 Step 2 is too large for one pull request: the containers (`SlackParticipation`, loads and
 sgens joining, the bake-only state removed) first, then `LSGrid` (`angle_ref_bus`, the
-mismatch outcome, the cache flags).
+mismatch outcome, the cache flags). Step 3 is split the same way: the batch first, then the
+loop and the pre-pass, which bring two more unit kinds through every piece of the outer-loop
+machinery (`OuterEndState`, `OuterInjections`, `OuterGridView` / `OuterRowView`, the fold of
+the shares, the results).
 
 ## Cost estimate
 
@@ -498,6 +503,19 @@ their code, if any, is small).
   unknown and a Q equation: the reference with theta and Q fixed works (baseline 5).
 - **The batch's switchable-Vm slots** (`set_switchable_vm_buses`, `set_pv_pinned_buses`)
   already turn a bus PQ by value when a row trips its regulator.
+- **Step 3a, the batch.** A converged row reads its `active_power_balancing` and
+  `active_power_mismatch` by the rule of a single solve (`LSGrid::active_power_balance`,
+  shared by both), and is `ActivePowerUnbalanced` above `max_active_power_mismatch_mw`, with an
+  `ACTIVE_POWER_UNBALANCED` entry (PHYSICAL) in its violations; the fallback rows report the
+  same off their one-off solve. The batch's reference is any bus outside the base mask, the one
+  the fewest solved rows strand, the grid's own first, else `LSGrid::angle_ref_rule_among`; one
+  outside the slack list is adopted on the batch's grid copy (`adopt_angle_ref_bus`) and the
+  layout rebuilt around it (`_maybe_adopt_batch_reference`). A row of a `ScenarioSweep` may
+  move or reactivate a unit that can join: the bus it lands on gets a slot of the balancing
+  once for the batch (`build_solver_input`'s `slack_slots_me`, weight 0 in the base case,
+  reserved by the `DistributedSlack` loop too), and the row writes the unit's weight there by
+  value (`_row_slack_placed`). Only a generator reactivated on the reference bus is still
+  refused.
 
 ## Known transient bugs
 
@@ -536,15 +554,15 @@ purpose.
    (open point 3): `test_slack_refactor_baselines.TestCase08SlackUnitMovedToAnotherBusbar.test_nrsing_reference_without_a_unit`,
    `test_solver_control.TestSolverControlNRSing.test_change_bus2_slack` (and the two
    Gauss-Seidel classes) pin that.
-4. **A batch row with nothing to take α is not reported** (since 2b, and before it). A single
+4. ~~**A batch row with nothing to take α is not reported**~~ (since 2b, and before it), fixed by 3a. A single
    solve reports `ActivePowerUnbalanced`; a batch row tripping the only unit that can join
    converges with the balancing on the reference and no row outcome, and so does the
    one-at-a-time fallback of a row that strands the reference.
    Tests: `test_slack_refactor_baselines.TestCase02OnlySlackUnitTripped` (the batch tests) and
    `TestCase04ReferenceStranded.test_fallback_solves_the_main_component`, on their
    `SLACK REFACTOR (step 3)` lines.
-   Fixed by step 3 (the row outcomes).
-5. **A `ScenarioSweep` row may not move a unit flagged "can participate"** (since 2b). The
+   Fixed by step 3a (the row outcomes): the tests now pin the report.
+5. ~~**A `ScenarioSweep` row may not move a unit flagged "can participate"**~~ (since 2b), fixed by 3a. The
    sweep refuses a topological action that moves a unit of the slack (the slack set would
    change with the row); since 2b a unit that can join shares in the Newton, so a unit only
    flagged by `set_gen_can_participate_slack` / `set_storage_can_participate_slack`, which a
@@ -553,8 +571,9 @@ purpose.
    a generator does.
    Tests: `test_ScenarioSweep_topology.TestScenarioSweepTopologyRedistributeSlack.test_moved_participant_takes_its_share_where_it_lands`
    (and its storage twin), on their `SLACK REFACTOR (step 3)` lines;
-   `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`.
-   Fixed by step 3 (a row moving a unit within the reserved slots).
+   `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`
+   (now `test_moved_load_shares_where_it_lands`).
+   Fixed by step 3a (a row moving a unit within the reserved slots).
 6. **The outer loops share on generators and storage units only** (since 2b). The
    `DistributedSlack` loop of `NROuter_*` and `NROuterDist_*` (and the redistribution before a
    solve: `redistribute_active_power`, a batch's `redistribute_slack`) moves the targets of
@@ -563,7 +582,7 @@ purpose.
    leave the balancing on the reference and report it (`ActivePowerUnbalanced`).
    Test: `test_slack_participation.TestOuterLoopsAndLoadsThatJoin.test_loads_take_no_share_yet`,
    on its `SLACK REFACTOR (step 3)` line.
-   Fixed by step 3 (`prebalance_active_power`, read by the loop, with loads and sgens).
+   Fixed by step 3b (`prebalance_active_power`, read by the loop, with loads and sgens).
 
 ## Blast radius
 

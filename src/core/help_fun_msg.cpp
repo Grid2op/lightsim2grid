@@ -5073,7 +5073,10 @@ const std::string DocLSGrid::get_physical_violations = R"mydelimiter(
       limit, in MW; AC and DC);
     - a generator or storage unit of the distributed slack whose share of the imbalance lands it
       past its ``[min_p, max_p]`` (:func:`set_gen_p_limits` / :func:`set_storage_p_limits`;
-      ``LOW_P`` / ``HIGH_P``).
+      ``LOW_P`` / ``HIGH_P``);
+    - a powerflow flagged ``ErrorType.ActivePowerUnbalanced``: one ``ACTIVE_POWER_UNBALANCED``
+      entry on the ``GRID``, first, ``value`` :func:`get_active_power_mismatch` and ``limit``
+      :func:`get_max_active_power_mismatch_mw` (AC and DC).
 
     Nothing is enforced: the solution is what it is, this only reports it. ``tol_mva`` is the
     absolute slack (MW / MVAr) on every power comparison, ``tol_vm_pu`` the one (pu) on the
@@ -5110,7 +5113,8 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
     for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. A
     powerflow flagged ``ErrorType.ActivePowerUnbalanced`` converged: its solution is checked as
-    any other (:func:`get_physical_violations` reports its mismatch). Raises if no powerflow of
+    any other, after one ``ACTIVE_POWER_UNBALANCED`` entry on the ``GRID`` (``value`` its
+    :func:`get_active_power_mismatch`, ``limit`` the threshold). Raises if no powerflow of
     that kind has run. See :func:`get_physical_violations` for the limits the solution cannot
     physically meet.
 
@@ -9252,6 +9256,10 @@ const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
       voltage, ``limit`` the bound crossed, in kV).
     - ``OUTER_LOOP_FAILED``: an outer loop declared the solve failed.
     - ``SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
+    - ``ACTIVE_POWER_UNBALANCED``: the row converged, but part of its active power balancing
+      went to buses where no unit could take it (the angle reference when no unit able to join
+      the slack is left), above ``max_active_power_mismatch_mw``. ``value`` the mismatch (MW),
+      ``limit`` the threshold. Its voltages are kept: they are a solution.
 
 )mydelimiter";
 

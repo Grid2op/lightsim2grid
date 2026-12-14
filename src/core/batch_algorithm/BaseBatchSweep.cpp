@@ -82,7 +82,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
             // the layout's own weights and injection on the common row; this row's own
             // where the slack pre-pass moved set-points / saturated units
             // (_prepare_slack_redistribution) -- both by reference, no row allocates
-            const RealVect & sw = _row_slack_weights(i, sw_scratch);
+            bool no_unit = false;
+            const RealVect & sw = _row_slack_weights(i, sw_scratch, no_unit);
             const CplxVect & sb = _step_sbus_row(i, sbus_scratch);
             const LinearSolverStats lin_before = algo.get_linear_solver_stats_before_solve();
             conv = compute_one_powerflow(algo, control, nb_solved, nb_converged, timer_solver,
@@ -95,6 +96,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
             // (and _record_row_bus_q, which reads the mismatch of the system this row
             // solved)
             if(conv){
+                _record_row_balance(i, algo, Ybus, V, sw, no_unit, sb, nullptr);
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
@@ -112,7 +114,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
             // actually flips one touches the pinning (see _row_flips_pv).
             const bool flips = _row_flips_pv(i);
             if(flips) algo.set_pv_pinned_buses(_row_pv_pinned(i));
-            const RealVect & sw = _row_slack_weights(i, sw_scratch);
+            bool no_unit = false;
+            const RealVect & sw = _row_slack_weights(i, sw_scratch, no_unit);
             const CplxVect & sb = _step_sbus_row(i, sbus_scratch);
             const LinearSolverStats lin_before = algo.get_linear_solver_stats_before_solve();
             conv = compute_one_powerflow(algo, control, nb_solved, nb_converged, timer_solver,
@@ -125,6 +128,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
             // refreshed Jacobian has to describe the system THIS row solved, and so does
             // the state the physical-limit checks read
             if(conv){
+                _record_row_balance(i, algo, Ybus, V, sw, no_unit, sb, nullptr);
                 _maybe_store_jacobian(i, algo);
                 _record_row_physical(i, algo, V, sw, sb);
                 _record_row_gen_results(i, algo, Ybus, V, sw, sb);
@@ -582,6 +586,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _row_solve_time_.assign(nb_steps, 0.);
     _row_nb_iter_.assign(nb_steps, 0);
     _row_errors_.assign(nb_steps, ErrorType::NoError);
+    _row_active_power_balancing_.assign(nb_steps, std::numeric_limits<real_type>::quiet_NaN());
+    _row_active_power_mismatch_.assign(nb_steps, std::numeric_limits<real_type>::quiet_NaN());
     _row_lin_stats_.assign(nb_steps, LinearSolverStats());
     _row_J_dim_.assign(nb_steps, 0);
     _row_J_nnz_.assign(nb_steps, 0);
@@ -628,6 +634,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         _maybe_reserve_union_pattern(ac_solver_used);
     }
     _maybe_seed_extra_buses(Vinit_solver);
+    _refresh_base_no_unit();
     // LSGrid::set_uniform_voltage_start: what the "n" solve and the rows seeded from
     // Vinit start from, withdrawn when this call returns, however it does -- nothing
     // solved on this batch's grid afterwards started from this Vinit
@@ -663,6 +670,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // ScenarioSweep; no-op elsewhere -- and _handle_disconnected_grid can never be
         // true elsewhere, since no setter exists to set it there)
         _maybe_prepare_masks();
+        // ... whose reference may be a bus the layout does not hold as a slack bus: the layout
+        // is rebuilt around it, nothing of the above depending on the reference
+        _maybe_adopt_batch_reference(Vinit, ac_solver_used, Vinit_solver);
 
         // a regulating shunt a row trips is not supported under the outer loops: that row
         // is left out of the batch (after the two above, which say which rows are skipped anyway)

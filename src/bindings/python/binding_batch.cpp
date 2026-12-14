@@ -455,7 +455,27 @@ void bind_batch_shared(py::class_<T, Opts...> & cls)
              "solved did not converge (ErrorType.UnrealisticState, OuterLoopFailed, "
              "TooManyIterations, SingularMatrix, ...). ErrorType.NoError for a row that converged, "
              "and for a row never handed to the solver (see converged_mask()). Filled whatever "
-             "compute_limit_violations says, and for every algorithm.")
+             "compute_limit_violations says, and for every algorithm. "
+             "ErrorType.ActivePowerUnbalanced for a row that converged with an active power "
+             "mismatch above max_active_power_mismatch_mw (see get_active_power_mismatch): its "
+             "voltages are kept, converged_mask() reads 1.")
+        .def("get_active_power_balancing", &T::get_active_power_balancing,
+             "Per row of the last compute(), the active power balancing (MW, generator "
+             "convention): what the units that can join the slack absorbed, losses and set-point "
+             "imbalance alike, as LSGrid.get_active_power_balancing for a single solve. NaN for a "
+             "row with no converged solution.")
+        .def("get_active_power_mismatch", &T::get_active_power_mismatch,
+             "Per row of the last compute(), the part of the active power balancing no unit "
+             "could take, left on the angle reference (MW, generator convention), as "
+             "LSGrid.get_active_power_mismatch for a single solve. Above "
+             "max_active_power_mismatch_mw, the row is ErrorType.ActivePowerUnbalanced (and "
+             "carries an ACTIVE_POWER_UNBALANCED violation where violations are computed). NaN "
+             "for a row with no converged solution.")
+        .def_property("max_active_power_mismatch_mw", &T::get_max_active_power_mismatch_mw,
+                      &T::set_max_active_power_mismatch_mw,
+                      "What the active power mismatch of a row may reach before it is "
+                      "ActivePowerUnbalanced (MW, finite and >= 0). The grid's own "
+                      "(LSGrid.set_max_active_power_mismatch_mw) when the batch was built.")
         .def("get_row_linear_solver_stats", &T::get_row_linear_solver_stats,
              "Per row of the last compute(), what the linear solver ran for it (a "
              "LinearSolverStats): the counters are the row's own (what they grew by during "
@@ -863,6 +883,15 @@ void bind_batch(py::module_& m) {
                "The linear solver failed (ErrorType.SingularMatrix, SolverAnalyze, SolverFactor, "
                "SolverReFactor, SolverSolve) or the algorithm could not run, as OpenLoadFlow's "
                "SOLVER_FAILED. element_type is ViolationElementType.GRID. Category SOLVER.")
+        .value("ACTIVE_POWER_UNBALANCED", LimitViolationType::ACTIVE_POWER_UNBALANCED,
+               "The row converged, but part of its active power balancing went to buses where no "
+               "unit could take it -- the angle reference when no unit able to join the slack is "
+               "left (ErrorType.ActivePowerUnbalanced): power the grid model cannot account for. "
+               "Reported when its magnitude is above max_active_power_mismatch_mw. element_type is "
+               "ViolationElementType.GRID, `value` the mismatch (MW, > 0 when the grid lacks "
+               "production) and `limit` the threshold. Category PHYSICAL: the voltages are a "
+               "solution, of a grid with an injection no element makes. Reported by "
+               "compute_limit_violations and compute_physical_violations alike.")
         .value("BATCH_UNSUPPORTED", LimitViolationType::BATCH_UNSUPPORTED,
                "The batch does not support what this contingency trips (eg a static var "
                "compensator with a standby automaton): it was left out of the batch instead of failing the whole "
@@ -1396,10 +1425,10 @@ void bind_batch(py::module_& m) {
                       "largest connected component is solved while the buses of the other "
                       "component(s) are masked (their voltage is reported as 0). Every row is "
                       "then solved with one reference slack, chosen once (get_ref_slack_bus): the "
-                      "one forced on the grid (LSGrid.set_reference_slack_bus), or else the slack "
-                      "bus the fewest rows strand, then the largest slack weight -- with a "
-                      "distributed slack, possibly not the one a one-off ac_pf takes, so the angles "
-                      "agree with it up to a rotation. Supported by the "
+                      "one forced on the grid (LSGrid.set_angle_ref_bus), or else, among every "
+                      "bus, one the fewest rows strand, the grid's angle reference first -- not "
+                      "the one a one-off ac_pf takes only when a row strands that one, and the "
+                      "angles then agree with it up to a rotation. Supported by the "
                       "Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "
                       "algorithm is rejected.")
         .def("get_batch_unsupported_reasons", &ScenarioSweep::get_batch_unsupported_reasons<>,
@@ -1687,10 +1716,10 @@ void bind_batch(py::module_& m) {
                       "the buses of the other component(s) are masked (their voltage is "
                       "reported as 0). Every contingency is solved with one reference slack, "
                       "chosen once (get_ref_slack_bus): the one forced on the grid "
-                      "(LSGrid.set_reference_slack_bus), or else the slack bus the fewest "
-                      "contingencies strand, then the largest slack weight -- with a distributed "
-                      "slack, possibly not the one a one-off ac_pf takes, so the angles agree with "
-                      "it up to a rotation. A contingency that strands it is skipped "
+                      "(LSGrid.set_angle_ref_bus), or else, among every bus, one the fewest "
+                      "contingencies strand, the grid's angle reference first -- not the one a "
+                      "one-off ac_pf takes only when a contingency strands that one, and the "
+                      "angles then agree with it up to a rotation. A contingency that strands it is skipped "
                       "(NOT_SIMULATED), unless batch_unsupported_fallback (AC) solves it one at "
                       "a time with another reference (see get_row_ref_slack_bus). Supported by "
                       "the Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "
@@ -1783,8 +1812,8 @@ void bind_batch(py::module_& m) {
         .def("my_contingencies", &ContingencyAnalysis::my_contingencies<>, DocContingencyAnalysis::my_contingencies.c_str())
         .def("is_grid_connected_after_contingency", &ContingencyAnalysis::is_grid_connected_after_contingency<>, DocLSGrid::_internal_do_not_use.c_str())
         .def("pick_reference_slack", &ContingencyAnalysis::pick_reference_slack<>,
-             "Over the registered contingencies, return the slack bus (gridmodel id) "
-             "stranded by the fewest of them — feed it to LSGrid.set_reference_slack_bus "
+             "Over the registered contingencies, return a bus (gridmodel id) stranded by "
+             "the fewest of them, the grid's angle reference first — feed it to LSGrid.set_angle_ref_bus "
              "(before building this object: it works on a copy of the grid) so "
              "handle_disconnected_grid skips as few contingencies as possible. A suggestion "
              "only: it ignores a reference already forced on the grid, and does not change "

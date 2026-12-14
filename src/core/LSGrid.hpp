@@ -307,6 +307,16 @@ class LS2G_API LSGrid final
          * connected generators on it; then the lowest bus id. Returns the bus.
          */
         int choose_angle_ref_bus();
+        /// the selection rule (choose_angle_ref_bus) among `candidates` (one entry per grid bus,
+        /// the connected ones only count), -1 when none is: what a batch that picks its own
+        /// reference applies to the buses its rows strand the least
+        [[nodiscard]] int angle_ref_rule_among(const std::vector<bool> & candidates) const;
+        /**
+         * Take `bus_id` as the angle reference, as the rule's choice (not the user's: it is
+         * re-chosen when its bus leaves the grid, and get_reference_slack_bus() stays -1). What a
+         * batch does on its own copy of the grid when it picks a reference no row strands.
+         */
+        void adopt_angle_ref_bus(int bus_id);
 
         /**
          * The old API (removed by step 4 of the slack refactor), over the angle reference:
@@ -585,6 +595,38 @@ class LS2G_API LSGrid final
         [[nodiscard]] static std::vector<bool> slack_sharing_buses(const SolverBusLayout & layout,
                                                                    const AlgorithmSelector & algo,
                                                                    bool ac);
+        /// the same, with `weights` (per solver bus, normalised) in place of the layout's: a
+        /// batch row that solved with weights of its own
+        [[nodiscard]] static std::vector<bool> slack_sharing_buses(const SolverBusLayout & layout,
+                                                                   const AlgorithmSelector & algo,
+                                                                   bool ac,
+                                                                   const RealVect & weights);
+
+        /// The active power balancing of one converged solve, and what of it no unit took (MW,
+        /// generator convention): see get_active_power_balancing / get_active_power_mismatch.
+        struct ActivePowerBalance {
+            real_type balancing = 0.;
+            real_type mismatch = 0.;
+            /// |mismatch| above what is accepted: ErrorType::ActivePowerUnbalanced
+            bool unbalanced = false;
+        };
+        /**
+         * The rule every solve is judged by, a grid's own and a batch row's alike.
+         * `active_mismatch` is what the elements of each solver bus produced on top of their
+         * targets (MW), `sharing` the buses that took the balancing (slack_sharing_buses),
+         * `unit_weight` the weight of the units that take a share on each bus (> 0 where one
+         * does: the rest of a sharing bus' power is the mismatch). `end_state` is where the outer
+         * loops left the solve (nullptr without them), `moved_by_loops_mw` what their
+         * DistributedSlack loop moved the units' targets by: that part is the balancing's too,
+         * and what the loop leaves on the reference is accepted up to its own tolerance when it
+         * shared some of it. `max_mismatch_mw` is the threshold.
+         */
+        [[nodiscard]] static ActivePowerBalance active_power_balance(const RealVect & active_mismatch,
+                                                                     const std::vector<bool> & sharing,
+                                                                     const RealVect & unit_weight,
+                                                                     const OuterEndState * end_state,
+                                                                     real_type moved_by_loops_mw,
+                                                                     real_type max_mismatch_mw);
         /// the one bus `sharing` flags (slack_sharing_buses), -1 when none or several do
         [[nodiscard]] static int unique_sharing_bus(const std::vector<bool> & sharing);
 
@@ -1282,7 +1324,9 @@ class LS2G_API LSGrid final
          * `gen_weights` / `storage_weights` (nullable): the raw weights that state gives
          * some units instead of their own (a ScenarioSweep row, see SlackWeightOverride).
          * `load_off` / `sgen_off` (empty: none): the loads and static generators taken out
-         * as if disconnected, as `storage_off`.
+         * as if disconnected, as `storage_off`. `placed` (nullable): raw weights added on
+         * solver buses, for the units the caller places elsewhere (a batch row's topological
+         * action; taken out of their own bus by the masks above).
          */
         [[nodiscard]] RealVect get_slack_weights_solver_without(size_t nb_bus_solver,
                                                                 const SolverBusIdVect & id_me_to_solver,
@@ -1291,7 +1335,8 @@ class LS2G_API LSGrid final
                                                                 const SlackWeightOverride * gen_weights = nullptr,
                                                                 const SlackWeightOverride * storage_weights = nullptr,
                                                                 const std::vector<bool> & load_off = std::vector<bool>(),
-                                                                const std::vector<bool> & sgen_off = std::vector<bool>()) const;
+                                                                const std::vector<bool> & sgen_off = std::vector<bool>(),
+                                                                const std::vector<std::pair<int, real_type> > * placed = nullptr) const;
 
         /**
          * The active and reactive output of every generator (MW, MVAr) at a state the
@@ -3383,13 +3428,20 @@ class LS2G_API LSGrid final
          * (BaseAlgo::supports_outer_loops), for who the plan holds for them (see
          * _holds_svc_monitors): this grid's own algorithm says nothing about it.
          *
+         * `slack_slots_me`: gridmodel buses appended to the slack list (after the units'),
+         * each holding a slot in the active power balancing's column with a weight of 0:
+         * where the caller moves a unit that can join (a batch's topological action), so
+         * that it can give the unit its weight there by value. Each must be in the
+         * labelling (a bus of the grid, or of `extra_buses_me`).
+         *
          * Throws if handed this grid's own cache -- that is `pre_process_solver`.
          */
         CplxVect build_solver_input(const Eigen::Ref<const CplxVect> & Vinit,
                                     AcSolverCache & out,
                                     const AlgoControl & solver_control,
                                     const std::vector<int> * extra_buses_me = nullptr,
-                                    bool runs_outer_loops = false);
+                                    bool runs_outer_loops = false,
+                                    const std::vector<int> * slack_slots_me = nullptr);
 
         /// DC counterpart of `build_solver_input`: real Bbus / Pbus into `out`.
         CplxVect build_dc_solver_input(const Eigen::Ref<const CplxVect> & Vinit,
@@ -3690,7 +3742,8 @@ class LS2G_API LSGrid final
                                    bool init_pv_vm_targets,
                                    bool supports_voltage_control,
                                    bool holds_svc_monitors,
-                                   const std::vector<int> * extra_buses_me = nullptr);
+                                   const std::vector<int> * extra_buses_me = nullptr,
+                                   const std::vector<int> * slack_slots_me = nullptr);
 
         /**
          * `pre_process_solver` / `pre_process_dc_solver` for either family: the reuse
@@ -3743,7 +3796,8 @@ class LS2G_API LSGrid final
                                       SolverSideCache<MatScalar> & out,
                                       const AlgoControl & solver_control,
                                       const std::vector<int> * extra_buses_me,
-                                      bool runs_outer_loops);
+                                      bool runs_outer_loops,
+                                      const std::vector<int> * slack_slots_me = nullptr);
 
         // Is `cache` this grid's own cache for its family, or someone else's?
         // No longer a dispatch -- which entry point you called is what decides that
@@ -4224,6 +4278,9 @@ class LS2G_API LSGrid final
         // see process_results: the balancing and its mismatch of the solve just converged, and
         // whether the mismatch is above the threshold (ErrorType::ActivePowerUnbalanced)
         bool _publish_active_power_balance(bool ac, const SolveReadout & readout);
+        // the GRID entry of get_violations / get_physical_violations for a solve that is
+        // ActivePowerUnbalanced (nothing otherwise)
+        void _append_active_power_unbalanced(const AlgorithmSelector & algo, std::vector<LimitViolation> & out) const;
 };
 
 

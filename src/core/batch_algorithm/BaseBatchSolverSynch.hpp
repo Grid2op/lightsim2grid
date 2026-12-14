@@ -840,7 +840,8 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             CplxVect res;
             if(ac_solver_used){
                 res = _grid_model.build_solver_input(Vinit, ac_cache_, _algo_controler, extra_buses_me,
-                                                     _algo.supports_outer_loops());
+                                                     _algo.supports_outer_loops(),
+                                                     _slack_slots_me_.empty() ? nullptr : &_slack_slots_me_);
                 nb_buses_solver_ = static_cast<int>(ac_cache_.mat.cols());
             } else {
                 // native real DC path: build the real Bbus / Pbus
@@ -1273,6 +1274,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         DcSolverCache dc_cache_;
         /// which of the two above this sweep is building into; see active_layout()
         bool _ac_solver_used = true;
+        // gridmodel buses the AC build reserves a slot of the active power balancing on, with a
+        // weight of 0 (LSGrid::build_solver_input's `slack_slots_me`): where a row moves a unit
+        // that can join. Written by the derived batch before it builds its cache, empty for none.
+        std::vector<int> _slack_slots_me_;
         int nb_buses_solver_;
 
 };
