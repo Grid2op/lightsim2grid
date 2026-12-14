@@ -544,6 +544,39 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         sweep.compute(self.V0, self.MAX_IT, self.TOL)
         self.assertTrue(np.all(sweep.converged_mask()))
 
+    def test_a_unit_joining_with_a_weight_of_0_takes_the_row_weight(self):
+        """PR #355: under outer loops, a unit that can join the grid's slack with a weight of 0
+        holds its place (DistributedSlackLoop::_declare reserves it on can_join alone), so a row
+        may give it a positive weight -- what the refusal's own message tells the user to do.
+        The check required a positive weight on the grid as well, and refused the batch. Here
+        generator 2 joins with 0; the row giving it a weight solves as the grid holding that
+        weight."""
+        for algo in (OUTER, OUTER_DIST):
+            with self.subTest(algo=algo):
+                def make():
+                    grid = self._grid(algo)
+                    grid.set_gen_slack_weight(2, 0.)
+                    self.assertTrue(grid.get_generators()[2].can_join_slack)
+                    return grid
+                sweep = ScenarioSweepCPP(make())
+                sweep.compute_gen_results = True
+                sweep.modify_load_p(self.load_p[:2])
+                sweep.set_gen_slack_weights(np.array([2]), np.array([[np.nan], [600.]]))
+                sweep.compute(self.V0, self.MAX_IT, self.TOL)
+                self.assertTrue(np.all(sweep.converged_mask()))
+                self.assertEqual(set(sweep.get_batch_unsupported_reasons()), {""})
+                ref = make()
+                ref.set_uniform_voltage_start(True)
+                ref.set_gen_slack_weight(2, 600.)
+                for load_id, p in enumerate(self.load_p[1]):
+                    ref.change_p_load(load_id, float(p))
+                V_ref = ref.ac_pf(self.V0, self.MAX_IT, self.TOL)
+                self.assertGreater(V_ref.shape[0], 0, "the one-off reference diverged")
+                self.assertLess(_gap_up_to_rotation(sweep.get_voltages()[1], V_ref), 1e-9)
+                # ... and the weight changes the solve: generator 2 takes a share it does not in row 0
+                P = sweep.get_gen_results()[:, :, 0]
+                self.assertGreater(abs(P[1, 2] - P[0, 2]), 1.)
+
     def test_a_row_disconnecting_the_unit_ignores_its_weight(self):
         """issue #318: a row disconnecting a unit ignores the weight it gives it (the unit takes no
         share), and without outer loops compute() accepts it. Under outer loops the check that a

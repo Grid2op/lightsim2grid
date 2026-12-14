@@ -6428,14 +6428,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // redistribution pre-pass shares with the row's weights (_apply_row_slack_weights).
         // Under outer loops the DistributedSlack loop shares the slack, with the row's
         // weights (OuterRowView::Units::slack_weight), but the buses its Newton share uses
-        // are reserved once for the batch, from the units that can take part in the grid's
-        // slack (DistributedSlackLoop::_declare): a positive weight is refused to any other.
+        // are reserved once for the batch, from the units that can join the grid's slack
+        // (DistributedSlackLoop::_declare, on can_join alone: one joining with a weight of 0
+        // holds its place): a positive weight is refused to any other.
         void _check_slack_weight_rows(size_t nb_steps){
             if(_gen_slack_weights_.empty() && _storage_slack_weights_.empty()) return;
             if(_algo.supports_outer_loops()){
                 const auto check_outer = [&](const SlackWeightTable & table, const char * what, const char * setter,
                                              const std::vector<bool> & status,
-                                             const std::function<real_type(int)> & grid_weight,
+                                             const std::function<bool(int)> & can_join,
                                              const std::function<bool(size_t, int)> & placed,
                                              const std::function<bool(size_t, int)> & off){
                     for(size_t row = 0; row < nb_steps; ++row){
@@ -6453,7 +6454,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             }
                             // a unit the row disconnects takes no share, under the DistributedSlack loop too
                             if(!status[static_cast<size_t>(el_id)] || off(row, el_id)) continue;
-                            if(grid_weight(el_id) > 0.) continue;
+                            if(can_join(el_id)) continue;
                             exc_ << algo_name() << "::" << setter << ": row " << row << " gives " << what << " " << el_id
                                  << " a slack weight, but it takes no part in the grid's distributed slack, with an algorithm "
                                     "running outer loops (" << _algo.get_name() << "): the units sharing the slack are reserved "
@@ -6466,11 +6467,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 const auto & gens = _grid_model.get_generators();
                 const auto & stos = _grid_model.get_storages();
                 check_outer(_gen_slack_weights_, "generator", "set_gen_slack_weights", gens.get_status(),
-                            [&gens](int gen_id){ return gens.get_join_slack_weight(gen_id); },
+                            [&gens](int gen_id){ return gens.get_can_join_slack(gen_id); },
                             [this](size_t row, int gen_id){ return this->_gen_placed_in_row(row, gen_id); },
                             [this](size_t row, int gen_id){ return this->_gen_off_in_row(row, gen_id); });
                 check_outer(_storage_slack_weights_, "storage unit", "set_storage_slack_weights", stos.get_status(),
-                            [&stos](int storage_id){ return stos.get_join_slack_weight(storage_id); },
+                            [&stos](int storage_id){ return stos.get_can_join_slack(storage_id); },
                             [this](size_t row, int storage_id){ return this->_storage_placed_in_row(row, storage_id); },
                             [this](size_t row, int storage_id){ return this->_storage_leaves_base_bus(row, storage_id); });
                 return;
