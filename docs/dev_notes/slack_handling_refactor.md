@@ -338,7 +338,7 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 | 3a | batch: reference among all buses, row outcomes, a row moving a unit that can join -- **done** | ~1100-1750 |
 | 3b | `prebalance_active_power`, the `DistributedSlack` loop sharing on loads and sgens -- **done** | (with 3a) |
 | 4a | loaders, `LightSimBackend` -- **done** | ~2000-3450 |
-| 4b | the old API removed (bindings, Python, tests), plugin examples, the user page, docs, changelog | (with 4a) |
+| 4b | the old API removed (bindings, Python, tests), plugin examples, the user page, docs, changelog -- **done** | (with 4a) |
 
 Step 2 is too large for one pull request: the containers (`SlackParticipation`, loads and
 sgens joining, the bake-only state removed) first, then `LSGrid` (`angle_ref_bus`, the
@@ -537,6 +537,15 @@ their code, if any, is small).
   `dist_slack_non_renew` / `gen_slack_id`) writes the same setters, a unit it leaves out keeping
   its weight. Tests: `test_slack_loaders.py`.
 
+- **Step 4b, the old API removed.** `add_gen_slackbus` and the rest of the old API are gone
+  from `LSGrid`, the bindings and the containers, with `SlackParticipation`'s mark; the binary
+  format (26) and `GridDelta` (`is_slack` fields) no longer carry it. The tests write the slack
+  with the new setters (`src/tests/slack_helpers.hpp`, `lightsim2grid/tests/_slack_helpers.py`;
+  leaving the slack does not move the angle reference, so a test wanting the reference on its
+  unit's bus says so with `adopt_angle_ref_bus`). User-facing names follow the vocabulary
+  (`prebalance_active_power`, `pick_angle_ref_bus`, `angle_ref_bus`, `slack_held_at_limit`).
+  The user page is `docs/slack.rst`.
+
 ## Known transient bugs
 
 Bugs an intermediate step leaves on the development branch, which must be gone before the
@@ -548,22 +557,13 @@ purpose.
    untags it, and the Newton shares on every unit that can join. Test:
    `src/tests/test_slack_redistribution.cpp`, section "the stranded slack unit, reconnected,
    takes its share again".
-2. **The old `set_gen_can_participate_slack` / `set_storage_can_participate_slack` overwrite
-   a slack unit's Newton weight** (since 2a). They write the unit's one `slack_weight`, which
-   for a tagged unit is also the weight the Newton shares by; before 2a the can-participate
-   weight was a field of its own, which the Newton never read. The loaders call them after
-   tagging the slack: pandapower's `_aux_add_can_participate_slack`
-   (`slack_weight_can_participate=True`) writes the raw `slack_weight` of each `gen` over the
-   weight `_aux_add_slack` gave it, which differ when `_aux_add_slack` reset them all to 1 (a
-   NaN or a negative weight among them); pypowsybl's `_aux_olf_slack_participation` (`olf_rules`) writes OpenLoadFlow's raw
-   keys over the normalised weights of the slack units it flags and leaves the others
-   normalised, so a Newton that distributes on them (`NR_*` with a multi-generator
-   `gen_slack_id`) mixes the two scales.
-   Test: `src/tests/test_slack_participation.cpp`, case "set_can_participate overwrites a
-   slack unit's Newton weight (transient until step 4)".
-   The loaders write one weight per unit since step 4a (`test_slack_loaders.TestPandapowerLoader.test_one_weight_per_unit`,
-   `TestPypowsyblLoader.test_olf_rules_one_scale`); the old setters still overwrite a weight
-   until step 4b removes them, and the case goes with them.
+2. ~~**The old `set_gen_can_participate_slack` / `set_storage_can_participate_slack` overwrite
+   a slack unit's Newton weight**~~ (since 2a), gone with 4b. They wrote the unit's one
+   `slack_weight` over the weight the loaders had given a slack unit, mixing two scales. The
+   loaders write one weight per unit since 4a
+   (`test_slack_loaders.TestPandapowerLoader.test_one_weight_per_unit`,
+   `TestPypowsyblLoader.test_olf_rules_one_scale`), and 4b removed the setters with the
+   Catch2 case that pinned them.
 3. ~~**`LightSimBackend` and a slack unit moved off the reference's busbar**~~ (2b only), fixed
    in 2b: the backend picked `NRSing_*` for a single slack unit, and a grid2op action moving
    that unit to another busbar of its substation (or emptying the reference's bus, the

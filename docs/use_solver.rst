@@ -14,6 +14,12 @@ Advanced usage
 
 LightSim2grid can be used as a specific implementation of the pandapower "newtonpf" function.
 
+.. seealso::
+
+    :ref:`slack_doc` for the model behind `ref` and `slack_weight`: `ref[0]` is the angle
+    reference, and the active power balancing is shared by `slack_weight`. Through a grid model
+    (:class:`~lightsim2grid.network.LSGrid`), both are set on the units, not on the buses.
+
 Suppose you somehow get:
 
 - `Ybus` the admittance matrix of your powersystem, for example given by pandapower
@@ -171,9 +177,9 @@ result if violated:
 
 - all buses should appear in the union `ref U pv U pq` (a bus missing from all three is silently
   dropped from the system of equations instead of raising an error).
-- `slack_weight[node id] > 0.` for all node id in `ref`, and `sum(slack_weight) = 1.` (an
-  inconsistent `slack_weight` will not raise, it will just distribute the slack power
-  differently than you might expect).
+- `sum(slack_weight) = 1.`, with a positive weight only on buses of `ref` (an inconsistent
+  `slack_weight` will not raise, it will just distribute the slack power differently than you
+  might expect). `ref[0]`, the angle reference, may carry a weight of 0.
 
 .. warning::
 
@@ -188,24 +194,14 @@ result if violated:
 AC solvers using Newton Raphson
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There are 8 solvers in this categorie. They can in turn, be split into two main sub categories. The first one (`NR_*`) allows
-for a distributed slack bus (but can be a bit slower); the other one (`NRSing_*`) does not distribute the slack according to
-`slack_weight` at all.
+There are 8 solvers in this categorie. They can in turn, be split into two main sub categories. The first one (`NR_*`)
+shares the active power balancing between the buses of `ref` according to `slack_weight` (a distributed slack); the
+other one (`NRSing_*`) puts it all on `ref[0]`.
 
-.. warning::
-
-   For `NRSing_*`, if `ref` contains more than one bus id, they are **not** converted to PV buses (unlike what a
-   quick reading of "single slack" might suggest): every bus in `ref` keeps both its voltage angle **and**
-   magnitude fixed (exactly like a lone slack bus would), `slack_weight` is entirely ignored, and there is no
-   equation coupling the buses in `ref` together. In practice this means each bus in `ref` independently absorbs
-   whatever active / reactive mismatch shows up locally at that bus -- it behaves like an (uncoordinated)
-   multi-reference powerflow, not like a single-slack powerflow with the extra buses silently downgraded to PV.
-   Verified empirically: with a second bus added to `ref` for a `NRSing_KLU` solve, that bus' resulting voltage
-   angle is exactly ``0.`` (the same as the "real" slack bus), whereas the Gauss-Seidel and Fast-Decoupled solvers
-   below, running on the very same grid, converge with that second bus' angle at a genuine, non-zero, solved
-   value (*ie* they do actually convert it to a PV bus). If you rely on "single slack" behaviour, make sure `ref`
-   truly contains a single bus id -- see the general recommendation at the end of the Gauss-Seidel section below
-   about removing all but one generator from the slack in the first place.
+In both, `ref[0]` alone has its voltage angle fixed: it is the angle reference. The other buses of `ref` are ordinary
+PV buses, which keep their active power equation (with `NR_*`, it carries their share of the balancing). With
+`NRSing_*`, `slack_weight` is not read: `ref[0]` takes all of the balancing, exactly as the lone slack bus of a
+textbook powerflow. See :ref:`slack_doc`.
 
 The list is:
 
@@ -217,13 +213,13 @@ The list is:
   fast `CKTSO` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
 - `NR_SparseLU`: implementation of the Newton Raphson algorithm supporting the distributed slack bus, where the
   Eigen default implementation is used to solve the linear system `J.dx = mismatch` at each iteration (instead of the faster `KLU`, `NICSLU` or `CKTSO`)
-- `NRSing_KLU` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_KLU` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `KLU` implementation is used to solve the linear system `J.dx = mismatch` at each iteration
-- `NRSing_NICSLU` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_NICSLU` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `NICSLU` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
-- `NRSing_CKTSO` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_CKTSO` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `CKTSO` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
-- `NRSing_SparseLU`: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_SparseLU`: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   Eigen default implementation is used to solve the linear system `J.dx = mismatch` at each iteration (instead of the faster `KLU`, `NICSLU` or `CKTSO`)
 
 You can use them as:
@@ -246,19 +242,9 @@ You can use them as:
 AC solvers using Gauss Seidel method
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There are 2 solvers in this categorie. Neither of them supports distributed slack bus [they both ignore `slack_weight` and
-assign all elements of `ref` into `pv` except the first one]. If a grid with more
-than 1 slack bus is provided, only the first one will be used as a slack bus, the others will be considered as "PV" nodes
-(verified empirically: unlike the `NRSing_*` solvers above, the "extra" buses in `ref` do get a genuine, non-zero solved
-voltage angle here, confirming they are indeed treated as PV and not kept fixed).
-
-.. warning::
-
-   In any case (whichever solver you use, `NRSing_*`, Gauss-Seidel or Fast-Decoupled), if your grid has more than
-   one generator tagged as slack, we advise removing all but one of them from `ref` beforehand (typically by
-   picking, among the generators tagged as slack, the one connected to a high voltage level, well connected, and
-   as "central" as possible in the powerflow graph) rather than relying on whichever of the two behaviours above
-   the algorithm you picked happens to implement.
+There are 2 solvers in this categorie. Neither of them distributes the slack: as `NRSing_*`, they ignore
+`slack_weight`, put the whole active power balancing on `ref[0]`, the angle reference, and treat the other buses of
+`ref` as PV buses.
 
 These solvers use the Gauss Seidel method to compute powerflows. This method will iteratively update the component
 of a bus based on the mismatch of the KCL. The "Gauss Seidel Synch" method is a custom implementation of this method
@@ -276,7 +262,8 @@ are often really fast compared to full AC powerflow.
 The DC equations comes from the linearization of the AC equation, and solving a DC powerflow is basically equivalent to 
 inverting a sparse matrix (or said differently solving for an equation of the sort `Ybus * Theta = Sbus` - strictly speaking 
 it's not exactly this equation as we need a slack bus, for various reasons out of the scope of this documentation). 
-In the current implementation it does not uses `slack_weight` and does not model distributed slack.
+The active power balancing is shared between the buses of `ref` according to `slack_weight`, `ref[0]` being the
+angle reference.
 
 There are 4 solvers of this type that are different in the way they solve `Ybus * Theta = Sbus`:
 
@@ -300,8 +287,10 @@ Fast Decoupled solvers
 There are 8 solvers of this type. The "Fast Decoupled Power Flow" (FDPF) method exploits the (approximate)
 decoupling between active power / voltage angle on one side, and reactive power / voltage magnitude on the
 other, to avoid rebuilding the full Newton-Raphson jacobian at each iteration. Two variants are available,
-`XB` and `BX`, that differ in which simplifying assumption is made on the B' / B'' matrices; neither supports
-distributed slack bus [ignores `slack_weight`, assign all elements of `ref` into `pv` except the first one].
+`XB` and `BX`, that differ in which simplifying assumption is made on the B' / B'' matrices. Both share the active
+power balancing according to `slack_weight`, `ref[0]` being the angle reference and the other buses of `ref` PV
+buses. They build B' / B'' from the grid data, so they only run through a grid model
+(``LSGrid.change_algorithm`` then ``ac_pf``), not standalone.
 
 The list is:
 

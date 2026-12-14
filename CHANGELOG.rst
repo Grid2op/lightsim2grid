@@ -3,9 +3,6 @@ Change Log
 
 [TODO]
 --------
-- ``DistributedSlack`` with ``run_without_participant`` (``olf_rules``): a slack unit carries the "can
-  participate" flag whatever the caller set, so a grid with no OpenLoadFlow participant (#269)
-  converges where OpenLoadFlow fails. Follow-up: step 2 of ``docs/dev_notes/slack_handling_refactor.md``.
 - ``compute_physical_violations`` in the batches: each converged row builds its own row view, clones
   every outer loop and builds the bus reactive plan once per loop reading it. Reusing the view the row
   was solved with and sharing one plan did not change the timing measurably on the default loop list.
@@ -39,14 +36,6 @@ Change Log
   iteration around the solve. It also covers state-dependent slack weights (OLF's
   ``balanceType``) and the hydro produce / absorb mode question. Nothing of it is implemented
   and none of its cost claims is benchmarked.
-- The Newton-Raphson conflates two different things under one flag. "Participates in the
-  DISTRIBUTED SLACK" is a purely active statement -- this element takes a share of the
-  power imbalance, by a participation factor -- and says nothing about voltage. "Is the
-  REFERENCE slack" is much stronger: theta known, |V| known, P and Q unknown. Today an
-  element participating in the distributed slack is necessarily PV, which does not follow:
-  a load could take a share of the imbalance without controlling any voltage. Separate the
-  two roles (``SlackParticipation`` vs the voltage-control plan) so that participation can
-  be given to an element that is not a voltage source.
 - ``lightsim2grid/network/from_pypowsybl/_olf_bake.py`` has grown past what one file should
   hold. Split it into sub-files along what each rule bakes (taps and sections, generator
   voltage control, reactive-limit switches, SVCs, active power and slack participation),
@@ -257,7 +246,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   around ``NROuter_*``, it now stays on the slack bus.
 - [FIXED] ``DistributedSlack`` with ``run_without_participant`` (OpenLoadFlow's outer loops) failed when
   every unit flagged "can participate in the slack" sat on the slack bus: they now take the
-  mismatch, within their limits (#336). A slack unit always carries the flag: see [TODO] for #269.
+  mismatch, within their limits (#336).
 - [FIXED] a branch opened at both ends then closed at one stayed out of the solver: a line or
   transformer with ``set_synch_status_both_side(False)``, an HVDC line always. It is now on while
   one end is; an HVDC line then drops its angle droop, as when one station is opened (#337).
@@ -343,7 +332,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``) shares on the loads and static
   generators that can join, as ``NR_*`` does (slack refactor, step 3b).
 - [ADDED] ``LSGrid.prebalance_active_power``: the batches' ``redistribute_slack`` pre-pass as one function, now
-  on loads and static generators too. A load stops at 0 MW. ``redistribute_active_power`` is deprecated.
+  on loads and static generators too. A load stops at 0 MW. It replaces ``redistribute_active_power``.
 - [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
   and static generators' moved targets and slack statuses.
 - [FIXED] ``init_from_pandapower``: a static generator's NaN ``min_p_mw`` / ``max_p_mw`` is no bound, not 0 MW,
@@ -356,8 +345,6 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   so a forward depended on the previous one. Added ``LSGrid.change_p_load_keep_slack`` / ``change_p_sgen_keep_slack``.
 - [FIXED] ``NROuterDist_*`` adjoint: a load or static generator the ``DistributedSlack`` loop parks at a bound kept
   a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
-- [IMPROVED] docs: ``prebalance_active_power`` names the batch option ``redistribute_slack``; the docs point to
-  ``prebalance_active_power``, not its deprecated name.
 - [BREAKING] the loaders write ``can_join_slack`` and one raw ``slack_weight`` per unit, not the old slack API,
   and set the angle reference (slack refactor, step 4a). A caller saying who can join is obeyed for the slack unit too.
 - [BREAKING] ``init_from_pandapower``: a NaN or negative ``slack_weight`` of a slack unit is 0, no longer all of
@@ -368,6 +355,27 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``gen_slack_id`` only sets the angle reference.
 - [ADDED] ``LSGrid.adopt_angle_ref_bus``: the angle reference as the rule's choice, what the loaders set.
 - [BREAKING] ``LSGrid.update_slack_weights``: a generator it leaves out keeps its ``slack_weight``.
+- [BREAKING] the old slack API is removed (slack refactor, step 4b): ``add_gen_slackbus`` / ``remove_gen_slackbus``
+  (and storage), ``set_*_can_participate_slack``, ``set_reference_slack_bus`` / ``get_reference_slack_bus``,
+  ``assign_slack_to_most_connected``, ``redistribute_active_power``, ``set_dc_distribute_slack_on_can_participate``.
+  Use ``set_*_can_join_slack``, ``set_*_slack_weight``, ``set_angle_ref_bus`` and ``prebalance_active_power``.
+- [BREAKING] ``GenInfo`` / ``StorageInfo``: ``can_participate_slack`` and ``can_participate_slack_weight`` are gone;
+  read ``can_join_slack`` and ``slack_weight``.
+- [BREAKING] renamed: the batch option and ``consider_only_main_component`` keyword ``redistribute_slack`` to
+  ``prebalance_active_power``; ``pick_reference_slack`` to ``pick_angle_ref_bus``; ``get_ref_slack_bus`` /
+  ``get_row_ref_slack_bus`` to ``get_angle_ref_bus`` / ``get_row_angle_ref_bus``; the result and report fields
+  ``ref_slack_bus`` / ``ref_slack_moved`` to ``angle_ref_bus`` / ``angle_ref_moved``.
+- [BREAKING] ``init_from_pypowsybl(can_participate_slack=...)`` and ``BakeResult.can_participate_slack`` are renamed
+  ``slack_held_at_limit``.
+- [BREAKING] ``GridDelta``: the ``gen_is_slack`` / ``storage_is_slack`` fields are gone, ``can_join_slack`` carries
+  the membership. ``compare_network_input`` no longer reports the derived ``is_slack``.
+- [BREAKING] binary format 26: the old API's slack mark is no longer saved; older files are refused.
+- [BREAKING] (C++ / plugins) ``SlackParticipation`` lost its mark (``has_tag``, ``add``, ``remove``,
+  ``set_can_participate``) and ``LS2G_HAS_CAN_PARTICIPATE_SLACK``.
+- [FIXED] ``examples/dist_slack_algorithm``: a bus of the slack the voltage-control plan has PQ (a load joining) was
+  solved as PV.
+- [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
+  algorithm does with them).
 
 
 [1.3.2] 2026-12-03

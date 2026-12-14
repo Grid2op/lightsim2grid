@@ -58,7 +58,8 @@ You can customize the way the backend behaves in different ways:
   the grid's `sn_mva` before reaching the solver. Default is `1e-8`.
 - `algo_type`: which type of powerflow algorithm (combined with which linear solver) you want to use. See
   :ref:`solvers_doc` for more information. By default it uses the Newton-Raphson with the fastest linear solver
-  available, which is likely to be :class:`lightsim2grid.algorithm.NR_KLU`, whatever the number of slack units.
+  available, which is likely to be :class:`lightsim2grid.algorithm.NR_KLU`, whatever the number of units in the slack
+  (see :ref:`slack_doc` for what the algorithms do with the slack).
 
   .. deprecated:: 1.0.0
       This kwarg used to be called `solver_type`. That name is kept for backward
@@ -69,11 +70,11 @@ You can customize the way the backend behaves in different ways:
       rationale.
 - `turned_off_pv` : by default (set to `turned_off_pv=True`) all generators partipate in the voltage regulation, which is not completely realistic.
   When you initialize a backend with `turned_off_pv=False` then the generators whose active set-point is 0 MW or that are
-  turned off are excluded from the voltage regulation. This includes a slack generator at 0 MW: it still balances the
-  active power, but no longer holds the voltage of its bus.
-- `dist_slack_non_renew`: by default in most grid2op environment, the slack bus is "centralize" / "single slack". This parameters
-  allows to bypass this restriction and use all non renewable generators (and turned on and with  > 0.) in a distributed
-  slack bus setting. It might change the default `algo_type` used.
+  turned off are excluded from the voltage regulation. This includes a generator of the slack at 0 MW: it still takes its
+  share of the active power balancing, but no longer holds the voltage of its bus.
+- `dist_slack_non_renew`: by default in most grid2op environment, the slack is "centralize" / "single slack": one
+  generator takes all of the active power balancing. This parameters lets all non renewable generators (turned on and
+  with a set-point > 0.) share it instead, by weight (see :ref:`slack_doc`).
 - \* `use_static_gen`: bool=False, DO NOT USE AT THE MOMENT. When it will be available, you will be able to load
   both "static" generators (pq generators) and "regular" (pv generators) as generators in lightsim2grid. It does
   not work at the moment and has no effect.
