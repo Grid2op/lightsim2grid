@@ -86,12 +86,18 @@ def init(net : pypo.network.Network,
     :param net: The pypowsybl network
     :type net: pypo.network.Network
 
-    :param gen_slack_id: The id of the generator that should be used as the slack
-                         (either it's given by id (int) or by name (str))
+    :param gen_slack_id: The generator(s) that can join the active power balancing (by id
+        (int) or by name (str)), a list of them, or a ``{name: weight}`` dict, a
+        ``(name, weight)`` tuple. The bus of the first one is the angle reference. ``None``
+        (default, with ``slack_bus_id`` ``None`` too): OpenLoadFlow's distributed slack, its
+        participants (generators and batteries) with its key, the angle reference on its slack
+        bus (the network's ``slackTerminal`` extension, else the grid's rule,
+        ``LSGrid.choose_angle_ref_bus``).
     :type gen_slack_id: Union[int, str]
 
     :param slack_bus_id: If you don't provide a generator ID as a slack bus, you can
-            provide a bus id (int). We do not recommend setting the slack this way.
+            provide a bus id (int): the generators on it join with equal weights, and it is
+            the angle reference. We do not recommend setting the slack this way.
     :type slack_bus_id: int
 
     :param sn_mva: The nominal apparent power used when converting the grid to
@@ -253,13 +259,14 @@ def init(net : pypo.network.Network,
     :param can_participate_slack: The generators and batteries an outer loop left out of the
         distributed slack ONLY because they sat at an active limit in the reference solve --
         the ids ``bake_outer_loops(..., return_details=True).can_participate_slack`` returns.
-        They can join the slack, with the weight OpenLoadFlow's rule gives a participant,
-        normalised with the slack weights (``LSGrid.set_gen_can_participate_slack``), and are
+        They can join the slack, with the weight OpenLoadFlow's rule gives a participant
+        (``LSGrid.set_gen_can_join_slack``, ``LSGrid.set_gen_slack_weight``), and are
         held at the limit they sit at (``slack_status`` ``AT_LOWER_BOUND`` /
         ``AT_UPPER_BOUND``, see ``LSGrid.set_gen_slack_status``): the bounded redistribution
         pre-pass (``consider_only_main_component(True)``, the batch algorithms'
         ``redistribute_slack``) counts them within their ``[min_p, max_p]``, so they only move
-        away from that limit, as OpenLoadFlow lets them. Not read by the Newton solve. Needs OpenLoadFlow's default distributed slack
+        away from that limit, as OpenLoadFlow lets them. Held, they take no share in the
+        Newton solve until released. Needs OpenLoadFlow's default distributed slack
         (``gen_slack_id`` and ``slack_bus_id`` left to ``None``). ``None`` (default) flags
         nothing. An unknown id raises.
     :type can_participate_slack: None or Iterable[str]
@@ -287,10 +294,11 @@ def init(net : pypo.network.Network,
         reactive range, an unreachable regulated bus, an implausible target, inconsistent
         controls on its bus) is added without voltage control, and a non-regulating
         generator injects its target Q clamped into its reactive limits at its target P. Every
-        generator and battery OpenLoadFlow's distributed slack would share on is flagged "can
-        participate in the slack" with OpenLoadFlow's key, and its active power limits are its
-        ``activePowerControl`` target range: what the ``DistributedSlack`` outer loop of the
-        ``NROuter_*`` algorithms reads. A line or transformer with both ends on the same bus
+        generator and battery OpenLoadFlow's distributed slack would share on can join the
+        active power balancing with OpenLoadFlow's key, and no other unit (an explicit
+        ``gen_slack_id`` then only sets the angle reference), and its active power limits are
+        its ``activePowerControl`` target range: what the ``DistributedSlack`` outer loop of
+        the ``NROuter_*`` algorithms reads. A line or transformer with both ends on the same bus
         is disconnected, as OpenLoadFlow discards it. ``True`` uses the default parameters (``OlfLoadingParameters()``), an
         ``OlfLoadingParameters`` is used as is. ``False`` (default) reads the network as it
         is written.
@@ -415,7 +423,8 @@ def init(net : pypo.network.Network,
                                        df_batt=df_batt,
                                        battery_active_power_control=battery_active_power_control,
                                        can_participate_slack=can_participate_slack,
-                                       can_participate_slack_overshoot=can_participate_slack_overshoot)
+                                       can_participate_slack_overshoot=can_participate_slack_overshoot,
+                                       bus_df=bus_df)
     if olf_rules is not None:
         # who OpenLoadFlow's DistributedSlack outer loop shares the slack on, and within what
         _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control)

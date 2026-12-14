@@ -101,10 +101,11 @@ class TestStorageSlack(unittest.TestCase):
     def test_share_equals_a_generator_share_on_the_same_bus(self):
         for ac in (True, False):
             with self.subTest(ac=ac):
-                # gen weights normalised to (0.5, 0.5), the storage adds 0.25 raw: 0.4 / 0.4 / 0.2
+                # raw weights (1, 1) for the generators, the storage adds 0.25: the same bus
+                # weights as the generators (1, 1, 0.25)
                 grid_sto = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
                 grid_sto.add_storage_slackbus(0, 0.25)
-                grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.5})
+                grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.25})
                 sto = grid_sto.get_storages()[0]
                 self.assertTrue(sto.is_slack)
                 self.assertAlmostEqual(sto.slack_weight, 0.25)
@@ -127,10 +128,10 @@ class TestStorageSlack(unittest.TestCase):
     def test_split_between_a_generator_and_a_storage_unit_on_one_bus(self):
         for ac in (True, False):
             with self.subTest(ac=ac):
-                # raw (1, 1, 0.25) / 2.25 for the generators and 0.25 / 2.25 for the storage:
-                # bus B3 carries 0.5 / 2.25, the same bus weights as (1, 1, 0.5) / 2.5
+                # raw (1, 1, 0.25) for the generators and 0.25 for the storage: bus B3 carries
+                # 0.5, the same bus weights as (1, 1, 0.5)
                 grid_mix = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.25})
-                grid_mix.add_storage_slackbus(0, 0.25 / 2.25)
+                grid_mix.add_storage_slackbus(0, 0.25)
                 grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.5})
                 np.testing.assert_allclose(_solve(grid_mix, ac), _solve(grid_gen, ac), atol=1e-8, rtol=0)
 
@@ -327,10 +328,10 @@ class TestStorageSlackOpenLoadFlow(unittest.TestCase):
                 self.assertAlmostEqual(grid_default.get_storages()[0].slack_weight / b1.slack_weight,
                                        300. / 9999., places=9)
 
-    def test_fallback_slack_on_a_battery_flags_no_generator(self):
-        """No generator takes part in the default distributed slack (all at 0 MW): the slack
-        falls back to the most connected producing bus, the battery's, which holds it alone.
-        No generator is then reported as the slack one."""
+    def test_battery_alone_flags_no_generator(self):
+        """No generator takes part in the default distributed slack (all at 0 MW): the battery,
+        which OpenLoadFlow's rule keeps, takes it alone. No generator is then reported as the
+        slack one."""
         net = _network(bus="B4")
         gens = net.get_generators()
         net.update_generators(id=list(gens.index), target_p=[0.] * len(gens))

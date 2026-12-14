@@ -358,6 +358,16 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
 - [IMPROVED] docs: ``prebalance_active_power`` names the batch option ``redistribute_slack``; the docs point to
   ``prebalance_active_power``, not its deprecated name.
+- [BREAKING] the loaders write ``can_join_slack`` and one raw ``slack_weight`` per unit, not the old slack API,
+  and set the angle reference (slack refactor, step 4a). A caller saying who can join is obeyed for the slack unit too.
+- [BREAKING] ``init_from_pandapower``: a NaN or negative ``slack_weight`` of a slack unit is 0, no longer all of
+  them 1; a slack unit of weight 0 takes no share beside units with one (``slack_weight_can_participate``).
+- [BREAKING] ``init_from_pypowsybl``: OpenLoadFlow's raw key, not normalised; the angle reference is the network's
+  ``slackTerminal`` bus, else the grid's rule. Without any participant, no unit is made the slack.
+- [BREAKING] ``init_from_pypowsybl(olf_rules=True)``: OpenLoadFlow's participants alone can join; an explicit
+  ``gen_slack_id`` only sets the angle reference.
+- [ADDED] ``LSGrid.adopt_angle_ref_bus``: the angle reference as the rule's choice, what the loaders set.
+- [BREAKING] ``LSGrid.update_slack_weights``: a generator it leaves out keeps its ``slack_weight``.
 
 
 [1.3.2] 2026-12-03

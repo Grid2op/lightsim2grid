@@ -237,7 +237,7 @@ bounds). Its handling of units at a limit is the at_min / at_max question, out o
 |---|---|---|
 | pandapower | the `ext_grid` units (and the `gen`s with `slack=True`) | the `ext_grid` bus |
 | MATPOWER | the generators of the REF bus | the REF bus |
-| pypowsybl / iidm | OpenLoadFlow's participants (`olf_rules`) | OpenLoadFlow's slack bus (the one it reports, or the selection rule above) |
+| pypowsybl / iidm | OpenLoadFlow's participants (`olf_rules`) | OpenLoadFlow's slack bus (the network's `slackTerminal` extension, which OpenLoadFlow reads first, or the selection rule above) |
 | PowerModels | the generators of the reference bus | the reference bus |
 
 The `olf_rules` proxy generator disappears.
@@ -337,14 +337,17 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 | 2b | `LSGrid`: `angle_ref_bus` and its rules, the Newton sharing on `can_join_slack`, the mismatch outcome, cache flags -- **done** | (with 2a) |
 | 3a | batch: reference among all buses, row outcomes, a row moving a unit that can join -- **done** | ~1100-1750 |
 | 3b | `prebalance_active_power`, the `DistributedSlack` loop sharing on loads and sgens -- **done** | (with 3a) |
-| 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
+| 4a | loaders, `LightSimBackend` -- **done** | ~2000-3450 |
+| 4b | the old API removed (bindings, Python, tests), plugin examples, the user page, docs, changelog | (with 4a) |
 
 Step 2 is too large for one pull request: the containers (`SlackParticipation`, loads and
 sgens joining, the bake-only state removed) first, then `LSGrid` (`angle_ref_bus`, the
 mismatch outcome, the cache flags). Step 3 is split the same way: the batch first, then the
 loop and the pre-pass, which bring two more unit kinds through every piece of the outer-loop
 machinery (`OuterEndState`, `OuterInjections`, `OuterGridView` / `OuterRowView`, the fold of
-the shares, the results).
+the shares, the results). Step 4 likewise: the loaders and the backend first, written on the
+new setters while the old API still exists, then the old API's removal, which renames most of
+the tests, with the documentation that names the final API.
 
 ## Cost estimate
 
@@ -408,8 +411,10 @@ their code, if any, is small).
 
 1. ~~Once the rule has replaced a user's `angle_ref_bus` (it left the grid), is the user's
    choice forgotten, or restored when that bus comes back?~~ Settled by 2b: forgotten.
-2. `LightSimBackend`: does grid2op's `load_p` report `target_p_mw` or `res_p_mw` for a load
-   that took a share? An agent may not expect a load it set to come back different.
+2. ~~`LightSimBackend`: does grid2op's `load_p` report `target_p_mw` or `res_p_mw` for a load
+   that took a share?~~ Settled by 4a: `res_p_mw`, as it already did and as `gen_p` reports a
+   generator's share. It is what the grid consumes, the one value Kirchhoff's laws and the flows
+   agree with; no loader makes a load join, so only a caller who opted in sees it.
 3. ~~`NRSing_*` failing where the reference bus has no unit that can join~~: settled by 2b,
    intended; it converges and reports `ActivePowerUnbalanced`, said in its `[BREAKING]`
    entry.
@@ -517,6 +522,21 @@ their code, if any, is small).
   value (`_row_slack_placed`). Only a generator reactivated on the reference bus is still
   refused.
 
+- **Step 4a, the loaders and the backend.** Every loader writes `can_join_slack` and one raw
+  `slack_weight` per unit (`set_*_can_join_slack`, `set_*_slack_weight`), and the angle
+  reference as the rule's choice (`LSGrid.adopt_angle_ref_bus`: re-chosen when its bus leaves
+  the grid, as the old API's reference was): no unit carries the old API's mark, so cause 9 is
+  gone on a loaded grid (baseline 12, `test_outer_loops.TestDistributedSlack.test_run_without_participant`).
+  pandapower: the slack units' own `slack_weight`s, a NaN or negative one 0, equal weights only
+  when no unit that can join has one; the reference on the first ext_grid's bus, or the first
+  slack generator's. MATPOWER / PowerModels: the reference bus. pypowsybl: OpenLoadFlow's
+  participants with its raw key, the reference on the `slackTerminal` extension's bus or by the
+  rule (the loader's own reference heuristic is gone), no fallback unit when nothing passes
+  OpenLoadFlow's rule; with `olf_rules`, OpenLoadFlow's participants alone (an explicit
+  `gen_slack_id` then only sets the reference). `update_slack_weights` (the backend's
+  `dist_slack_non_renew` / `gen_slack_id`) writes the same setters, a unit it leaves out keeping
+  its weight. Tests: `test_slack_loaders.py`.
+
 ## Known transient bugs
 
 Bugs an intermediate step leaves on the development branch, which must be gone before the
@@ -541,8 +561,9 @@ purpose.
    `gen_slack_id`) mixes the two scales.
    Test: `src/tests/test_slack_participation.cpp`, case "set_can_participate overwrites a
    slack unit's Newton weight (transient until step 4)".
-   Fixed by step 4: the loaders write one weight per unit, and the old API goes; the case goes
-   with it.
+   The loaders write one weight per unit since step 4a (`test_slack_loaders.TestPandapowerLoader.test_one_weight_per_unit`,
+   `TestPypowsyblLoader.test_olf_rules_one_scale`); the old setters still overwrite a weight
+   until step 4b removes them, and the case goes with them.
 3. ~~**`LightSimBackend` and a slack unit moved off the reference's busbar**~~ (2b only), fixed
    in 2b: the backend picked `NRSing_*` for a single slack unit, and a grid2op action moving
    that unit to another busbar of its substation (or emptying the reference's bus, the
