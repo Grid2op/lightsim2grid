@@ -3223,6 +3223,15 @@ class LS2G_API LSGrid final
         /// froze at a limit of its capability curve, one the distributed slack holds at a
         /// bound), one entry per generator (see BaseBatchSweep::gen_p_indirect_grad)
         RealVect gen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda);
+        /// the same for the loads' / static generators' target P: a unit the distributed slack
+        /// holds at a bound, whose target reaches nothing, takes its P row back off; one entry
+        /// per load / static generator (see BaseBatchSweep::load_p_indirect_grad)
+        RealVect load_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda) {
+            return _p_terms_indirect_grad(lambda, true, "load_p_indirect_grad");
+        }
+        RealVect sgen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda) {
+            return _p_terms_indirect_grad(lambda, false, "sgen_p_indirect_grad");
+        }
         /// the GRID bus whose magnitude each generator's set-point fixes, -1 where it fixes
         /// none (see BaseBatchSweep::get_gen_v_target_bus)
         [[nodiscard]] IntVect get_gen_v_target_bus();
@@ -3597,6 +3606,8 @@ class LS2G_API LSGrid final
         // the old API put a unit on `bus` in the slack (add_gen_slackbus): a grid with no angle
         // reference takes that bus (the rule's choice)
         void _angle_ref_if_none(int bus);
+        // load_p_indirect_grad (load) / sgen_p_indirect_grad
+        RealVect _p_terms_indirect_grad(const Eigen::Ref<const RealVect> & lambda, bool load, const char * fun_name);
         // the held generators / storage units / loads whose status went from off (in the
         // `*_before` snapshots) to on are released if inside their range
         // (SlackParticipation::release_if_inside)

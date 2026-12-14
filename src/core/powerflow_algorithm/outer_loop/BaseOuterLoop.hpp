@@ -331,15 +331,20 @@ struct OuterQSlope
  * - `q_slopes`: the units whose reactive output follows their target P (OuterQSlope);
  * - `fixed_p`: the generators whose target P reaches nothing, a unit the distributed slack
  *   holds at a bound whatever its set-point: (generator id, solver bus), and the pu per MW
- *   of its P row (1 / sn_mva) the adjoint takes back off its gradient.
+ *   of its P row (1 / sn_mva) the adjoint takes back off its gradient;
+ * - `fixed_p_load` / `fixed_p_sgen`: the same for the loads and static generators (load /
+ *   static generator id, solver bus).
  */
 struct OuterAdjointTerms
 {
     std::vector<OuterQSlope> q_slopes;
     std::vector<std::pair<int, int> > fixed_p;
+    std::vector<std::pair<int, int> > fixed_p_load;
+    std::vector<std::pair<int, int> > fixed_p_sgen;
     real_type inv_sn = 0.;
 
-    void clear() { q_slopes.clear(); fixed_p.clear(); inv_sn = 0.; }
+    void clear() { q_slopes.clear(); fixed_p.clear(); fixed_p_load.clear(); fixed_p_sgen.clear(); inv_sn = 0.; }
+    bool empty() const { return q_slopes.empty() && fixed_p.empty() && fixed_p_load.empty() && fixed_p_sgen.empty(); }
 };
 
 /**

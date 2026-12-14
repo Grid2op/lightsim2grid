@@ -918,6 +918,31 @@ BatchAdjoint::RealMatRM BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::gen_p_indi
 }
 
 template<class YbusPolicy, class SbusPolicy, BatchInitKind INIT>
+BatchAdjoint::RealMatRM BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_p_terms_indirect_grad(
+    const Eigen::Ref<const BatchAdjoint::RealMatRM> & lambda, bool load, const char * fun_name) const
+{
+    const Eigen::Index nb_el = static_cast<Eigen::Index>(load ? _grid_model.get_loads().nb()
+                                                              : _grid_model.get_static_generators().nb());
+    const Eigen::Index nb_rows = _nb_result_rows();
+    BatchAdjoint::RealMatRM res = BatchAdjoint::RealMatRM::Zero(nb_rows, nb_el);
+    if(nb_rows == 0 || nb_el == 0) return res;
+    if(lambda.rows() != nb_rows || lambda.cols() < dim_J()){
+        std::ostringstream exc_;
+        exc_ << algo_name() << "::" << fun_name << ": got lambda of shape (" << lambda.rows() << ", "
+             << lambda.cols() << ") for a batch of " << nb_rows << " rows and a Jacobian of dimension "
+             << dim_J() << ". Pass what solve_JT() returned for this batch.";
+        throw std::runtime_error(exc_.str());
+    }
+    for(Eigen::Index i = 0; i < nb_rows; ++i){
+        if(!_adjoint_.has_row(i) || static_cast<size_t>(i) >= _adjoint_info_.size()) continue;
+        const AdjointSolveInfo & info = _adjoint_info_[static_cast<size_t>(i)];
+        power_flow_adjoint::p_terms_indirect(load ? info.load_p_terms : info.sgen_p_terms, lambda.row(i).data(),
+                                             res.row(i).data(), nb_el);
+    }
+    return res;
+}
+
+template<class YbusPolicy, class SbusPolicy, BatchInitKind INIT>
 BatchAdjoint::RealMatRM BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::get_gen_v_share_rows() const
 {
     const Eigen::Index nb_gen = static_cast<Eigen::Index>(_grid_model.get_generators_as_data().nb());

@@ -1901,6 +1901,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // its target at all, and this takes its P row back off. Zero everywhere without
         // such a unit. `lambda` is solve_JT's.
         BatchAdjoint::RealMatRM gen_p_indirect_grad(const Eigen::Ref<const BatchAdjoint::RealMatRM> & lambda) const;
+        // The same for the loads' / static generators' target P (AdjointSolveInfo::load_p_terms /
+        // sgen_p_terms): a unit the distributed slack holds at a bound takes its P row back off.
+        // (n_rows, n_load) / (n_rows, n_sgen).
+        BatchAdjoint::RealMatRM load_p_indirect_grad(const Eigen::Ref<const BatchAdjoint::RealMatRM> & lambda) const {
+            return _p_terms_indirect_grad(lambda, true, "load_p_indirect_grad");
+        }
+        BatchAdjoint::RealMatRM sgen_p_indirect_grad(const Eigen::Ref<const BatchAdjoint::RealMatRM> & lambda) const {
+            return _p_terms_indirect_grad(lambda, false, "sgen_p_indirect_grad");
+        }
 
         // The transformers each row's outer loops left at another tap than the grid's, with
         // the pi block (y11, y12, y21, y22, pu) they have there -- what that row's flows are
@@ -2098,7 +2107,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(!_adjoint_.is_allocated()) return;
             algo.refresh_J_at_solution();
             _adjoint_.store_row(static_cast<Eigen::Index>(i), algo.get_J());
-            if(i < _adjoint_info_.size()) algo.get_adjoint_solve_info(_adjoint_gen_v_.vm_buses, _adjoint_info_[i]);
+            if(i < _adjoint_info_.size()){
+                _adjoint_info_[i].clear();  // every list: an algorithm built against an older header clears its own
+                algo.get_adjoint_solve_info(_adjoint_gen_v_.vm_buses, _adjoint_info_[i]);
+            }
         }
 
         // Which equations each row froze to the identity, as Jacobian row indices --
@@ -6861,6 +6873,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // disconnects, and the ones its pre-pass saturated (see _prepare_slack_redistribution).
         // What _row_slack_weights leaves out of the weights, and _record_row_gen_results out
         // of the per-bus totals a generator's share is split with.
+        // load_p_indirect_grad (load) / sgen_p_indirect_grad
+        BatchAdjoint::RealMatRM _p_terms_indirect_grad(const Eigen::Ref<const BatchAdjoint::RealMatRM> & lambda,
+                                                       bool load, const char * fun_name) const;
+
         void _row_slack_loads_sgens_off(size_t i, std::vector<bool> & load_off, std::vector<bool> & sgen_off) const {
             load_off.clear();
             sgen_off.clear();

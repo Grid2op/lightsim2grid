@@ -587,7 +587,7 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
     for(std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k){
         if(in_last_solve_[k]) loops_[k]->adjoint_terms(terms);
     }
-    if(terms.q_slopes.empty() && terms.fixed_p.empty()) return;
+    if(terms.empty()) return;
     const IntVect p_row = inner_.algo().get_p_to_J_row_python();
     const IntVect q_row = inner_.algo().get_q_to_J_row_python();
     const auto row_of = [](const IntVect & map, int bus) { return bus >= 0 && bus < map.size() ? map(bus) : -1; };
@@ -596,6 +596,16 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
         fixed.push_back(unit.first);
         const int row = row_of(p_row, unit.second);
         if(row >= 0) out.gen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
+    }
+    // a parked load or static generator: its P row back off its own gradient, with the sign it
+    // enters its bus with (a load draws its P)
+    for(const auto & unit : terms.fixed_p_load){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.load_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, terms.inv_sn});
+    }
+    for(const auto & unit : terms.fixed_p_sgen){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.sgen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
     }
     for(const OuterQSlope & slope : terms.q_slopes){
         // a unit whose P is held does not move its limit either

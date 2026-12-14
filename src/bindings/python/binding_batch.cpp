@@ -367,6 +367,16 @@ void bind_batch_shared(py::class_<T, Opts...> & cls)
              "unit the distributed slack of NROuterDist_* holds at a bound is not moved by "
              "its set-point at all (this takes its P row back off). ``lambda_`` is what "
              "solve_JT() returned.")
+        .def("load_p_indirect_grad", &T::load_p_indirect_grad, py::arg("lambda_"),
+             "What the ``load_p`` gradient owes beyond ``-lambda[get_p_row_of_bus()[bus]] / "
+             "sn_mva``, ``(n_scenarios, n_load)``: zero but for a load the distributed slack of "
+             "NROuterDist_* holds at a bound, whose set-point moves nothing (this takes its P "
+             "row back off). ``lambda_`` is what solve_JT() returned.")
+        .def("sgen_p_indirect_grad", &T::sgen_p_indirect_grad, py::arg("lambda_"),
+             "What the ``sgen_p`` gradient owes beyond ``lambda[get_p_row_of_bus()[bus]] / "
+             "sn_mva``, ``(n_scenarios, n_sgen)``: zero but for a static generator the "
+             "distributed slack of NROuterDist_* holds at a bound, whose set-point moves "
+             "nothing (this takes its P row back off). ``lambda_`` is what solve_JT() returned.")
         .def("solve_JT", &T::solve_JT, py::arg("xbar"),
              "Solve the adjoint system ``J_i^T lambda_i = xbar_i`` of every row, and return "
              "lambda. Requires `keep_jacobian` to have been True during compute().\n\n"

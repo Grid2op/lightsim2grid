@@ -4779,6 +4779,26 @@ const std::string DocLSGrid::gen_p_indirect_grad = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::load_p_indirect_grad = R"mydelimiter(
+    What the ``load_p`` gradient of the last AC powerflow owes beyond
+    ``-lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per load: zero but for a load the
+    distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves nothing).
+    ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.3.3
+
+)mydelimiter";
+
+const std::string DocLSGrid::sgen_p_indirect_grad = R"mydelimiter(
+    What the ``sgen_p`` gradient of the last AC powerflow owes beyond
+    ``lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per static generator: zero but for
+    one the distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves
+    nothing). ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.3.3
+
+)mydelimiter";
+
 const std::string DocLSGrid::get_gen_v_target_bus = R"mydelimiter(
     Per generator, the grid bus whose voltage magnitude its set-point fixes in the last AC
     powerflow, -1 where it fixes none (disconnected, not regulating, regulating a bus a

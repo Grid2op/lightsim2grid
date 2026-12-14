@@ -354,6 +354,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   of the slack (tripped, or saturated by the pre-pass) published only part of the slack it absorbed.
 - [FIXED] ``GridPowerFlow``: a forward wrote ``load_p`` / ``sgen_p`` with setters that now release a held unit,
   so a forward depended on the previous one. Added ``LSGrid.change_p_load_keep_slack`` / ``change_p_sgen_keep_slack``.
+- [FIXED] ``NROuterDist_*`` adjoint: a load or static generator the ``DistributedSlack`` loop parks at a bound kept
+  a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
 
 
 [1.3.2] 2026-12-03

@@ -288,5 +288,11 @@ class _GridSolver:
     def gen_p_indirect_grad(self, lam):
         return np.asarray(self._grid.gen_p_indirect_grad(lam[0]))[None, :]
 
+    def load_p_indirect_grad(self, lam):
+        return np.asarray(self._grid.load_p_indirect_grad(lam[0]))[None, :]
+
+    def sgen_p_indirect_grad(self, lam):
+        return np.asarray(self._grid.sgen_p_indirect_grad(lam[0]))[None, :]
+
     def gen_v_share(self):
         return np.asarray(self._grid.get_gen_v_share())[None, :]

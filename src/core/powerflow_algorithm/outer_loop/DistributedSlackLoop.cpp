@@ -589,10 +589,20 @@ void DistributedSlackLoop::_adjoint_terms(OuterAdjointTerms & out) const
     if (sn_mva_ > 0.) out.inv_sn = 1. / sn_mva_;
     // As the last Newton solve had them: a unit parked by a check that did not re-solve still
     // shared the slack in that solve.
+    // Generators, loads and static generators: the families whose target P is an input of the
+    // adjoint (a storage unit's is not).
+    using slack_redistribution::UnitKind;
     for (std::size_t k = 0; k < units_.size() && k < solved_parked_.size() && k < unit_solver_bus_.size(); ++k) {
-        if (!solved_parked_[k] || units_[k].kind != slack_redistribution::UnitKind::GENERATOR) continue;
+        if (!solved_parked_[k]) continue;
         if (k < solved_mw_.size() && k < initial_mw_.size() && solved_mw_[k] == initial_mw_[k]) continue;
-        out.fixed_p.emplace_back(units_[k].el_id, unit_solver_bus_[k]);
+        std::vector<std::pair<int, int> > * fixed = nullptr;
+        switch (units_[k].kind) {
+            case UnitKind::GENERATOR: fixed = &out.fixed_p; break;
+            case UnitKind::LOAD: fixed = &out.fixed_p_load; break;
+            case UnitKind::SGEN: fixed = &out.fixed_p_sgen; break;
+            default: break;
+        }
+        if (fixed != nullptr) fixed->emplace_back(units_[k].el_id, unit_solver_bus_[k]);
     }
 }
 

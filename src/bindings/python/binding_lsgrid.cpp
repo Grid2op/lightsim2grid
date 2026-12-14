@@ -822,6 +822,8 @@ void bind_gridmodel(py::module_& m) {
         .def("solve_JT", &LSGrid::solve_JT, py::arg("xbar"), DocLSGrid::solve_JT.c_str())
         .def("gen_v_indirect_grad", &LSGrid::gen_v_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_v_indirect_grad.c_str())
         .def("gen_p_indirect_grad", &LSGrid::gen_p_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_p_indirect_grad.c_str())
+        .def("load_p_indirect_grad", &LSGrid::load_p_indirect_grad, py::arg("lambda_"), DocLSGrid::load_p_indirect_grad.c_str())
+        .def("sgen_p_indirect_grad", &LSGrid::sgen_p_indirect_grad, py::arg("lambda_"), DocLSGrid::sgen_p_indirect_grad.c_str())
         .def("get_gen_v_target_bus", &LSGrid::get_gen_v_target_bus, DocLSGrid::get_gen_v_target_bus.c_str())
         .def("get_gen_v_share", &LSGrid::get_gen_v_share, DocLSGrid::get_gen_v_share.c_str())
         .def("get_outer_trafo_admittances", &LSGrid::get_outer_trafo_admittances, DocLSGrid::get_outer_trafo_admittances.c_str())

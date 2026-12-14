@@ -1184,6 +1184,7 @@ const LSGrid::AdjointPrep & LSGrid::_prepare_adjoint(const char * fun_name)
     if(!adjoint_prep_.valid){
         _algo.refresh_J_at_solution();
         adjoint_prep_.layout = power_flow_adjoint::gen_v_layout(*this, ac_cache_, ac_cache_.voltage_control);
+        adjoint_prep_.info.clear();  // every list: an algorithm built against an older header clears its own
         _algo.get_adjoint_solve_info(adjoint_prep_.layout.vm_buses, adjoint_prep_.info);
         adjoint_prep_.valid = true;
     }
@@ -1272,6 +1273,20 @@ RealVect LSGrid::gen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda)
     RealVect res = RealVect::Zero(nb_gen);
     const RealVect lam = lambda;
     power_flow_adjoint::gen_p_indirect(prep.info, lam.data(), res.data(), nb_gen);
+    return res;
+}
+
+RealVect LSGrid::_p_terms_indirect_grad(const Eigen::Ref<const RealVect> & lambda, bool load, const char * fun_name)
+{
+    const AdjointPrep & prep = _prepare_adjoint(fun_name);
+    if(lambda.size() != _algo.get_J().rows()){
+        throw std::runtime_error(std::string("LSGrid::") + fun_name + ": lambda must have dim_J entries: pass what solve_JT returned.");
+    }
+    const Eigen::Index nb_el = static_cast<Eigen::Index>(load ? loads_.nb() : sgens_.nb());
+    RealVect res = RealVect::Zero(nb_el);
+    const RealVect lam = lambda;
+    power_flow_adjoint::p_terms_indirect(load ? prep.info.load_p_terms : prep.info.sgen_p_terms,
+                                         lam.data(), res.data(), nb_el);
     return res;
 }
 
