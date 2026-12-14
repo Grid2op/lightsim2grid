@@ -340,8 +340,12 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   one-off solve does, instead of being ``NOT_SIMULATED``.
 - [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
   a storage unit). It takes its share on the bus the row gives it.
+- [FIXED] the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``) shares on the loads and static
+  generators that can join, as ``NR_*`` does (slack refactor, step 3b).
 - [ADDED] ``LSGrid.prebalance_active_power``: the batches' ``redistribute_slack`` pre-pass as one function, now
   on loads and static generators too. A load stops at 0 MW. ``redistribute_active_power`` is deprecated.
+- [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
+  and static generators' moved targets and slack statuses.
 
 
 [1.3.2] 2026-12-03

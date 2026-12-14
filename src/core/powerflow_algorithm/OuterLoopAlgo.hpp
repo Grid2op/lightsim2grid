@@ -325,16 +325,16 @@ private:
     // solver buses, and the input of each unit a loop moved (OuterResumePoint::gen_input_p)
     bool has_carry_ = false;
     std::vector<int> last_bus_grid_;
-    std::vector<real_type> last_gen_input_p_;
-    std::vector<real_type> last_storage_input_p_;
+    // indexed by slack_redistribution::UnitKind
+    std::vector<real_type> last_input_p_[4];
     // a solve resuming from the algorithm's own last one: that one's end state, read before
     // this solve resets the controls and the injections that hold it
     OuterEndState own_state_;
     // the units the last solve's distributed-slack Newton gave no share to although they may
     // carry a weight: every one off the reference bus when no loop handed it units
     // (_record_newton_unshared, reported by get_outer_end_state)
-    std::vector<int> newton_unshared_gen_;
-    std::vector<int> newton_unshared_storage_;
+    // indexed by slack_redistribution::UnitKind
+    std::vector<int> newton_unshared_[4];
     void _record_newton_unshared();
     OuterInjections injections_;  // what the loops inject; kept after the solve for its results
     OuterSolveCache solve_cache_;  // what the loops share, emptied at each solve (see _context)

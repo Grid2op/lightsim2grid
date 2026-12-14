@@ -47,7 +47,12 @@ enum class LS2G_API ViolationElementType : int {
     // (LOW_VOLTAGE_SVC_STANDBY / HIGH_VOLTAGE_SVC_STANDBY, see SvcStandbyCheck.hpp), or a
     // fixed-Q SVC an outer loop froze at a reactive limit that would regulate again
     // (LOW_VOLTAGE_AT_MIN_Q / HIGH_VOLTAGE_AT_MAX_Q, see GenPvReleaseCheck.hpp)
-    SVC = 7
+    SVC = 7,
+    // a load / a static generator, by its own id: one that can join the slack, which the
+    // DistributedSlack outer loop parks at a bound of its active range or releases
+    // (OuterDecision PARK / UNPARK, LOW_P / HIGH_P, in the generator convention)
+    LOAD = 8,
+    SGEN = 9
 };
 
 // the kind of limit that was violated

@@ -202,6 +202,10 @@ void LSGrid::set_outer_resume_point(const std::shared_ptr<const OuterResumePoint
     check(point->gen_input_p, generators_.nb(), "generators");
     check(point->state.storage_target_p, storages_.nb(), "storage units");
     check(point->storage_input_p, storages_.nb(), "storage units");
+    check(point->state.load_target_p, loads_.nb(), "loads");
+    check(point->load_input_p, loads_.nb(), "loads");
+    check(point->state.sgen_target_p, sgens_.nb(), "static generators");
+    check(point->sgen_input_p, sgens_.nb(), "static generators");
     outer_resume_point_ = point;
 }
 
@@ -2586,6 +2590,8 @@ void LSGrid::_compute_results(bool ac, const SolveReadout & readout){
         if(!end_state.gen_target_p.empty()) generators_.override_res_p(end_state.gen_target_p);
         results_gen_target_p_ = end_state.gen_target_p;
         if(!end_state.storage_target_p.empty()) storages_.override_res_p(end_state.storage_target_p);
+        if(!end_state.load_target_p.empty()) loads_.override_res_p(end_state.load_target_p);
+        if(!end_state.sgen_target_p.empty()) sgens_.override_res_p(end_state.sgen_target_p);
     }
 
     // ---- active power of the units that took a share of the balancing ---------
@@ -2700,6 +2706,8 @@ void LSGrid::_compute_result_status(bool ac,
     svcs_.override_res_standby_status(end_state.svc_standby);
     generators_.override_res_slack_status(end_state.gen_slack);
     storages_.override_res_slack_status(end_state.storage_slack);
+    loads_.override_res_slack_status(end_state.load_slack);
+    sgens_.override_res_slack_status(end_state.sgen_slack);
 
     // ---- the reactive limits in force: at the target P the outer loops left -----------
     const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
@@ -2810,6 +2818,8 @@ bool LSGrid::_publish_active_power_balance(bool ac, const SolveReadout & readout
         };
         moved_mw += moved(end_state.gen_target_p, generators_.get_target_p(), 1.);
         moved_mw += moved(end_state.storage_target_p, storages_.get_target_p(), -1.);
+        moved_mw += moved(end_state.load_target_p, loads_.get_target_p(), -1.);
+        moved_mw += moved(end_state.sgen_target_p, sgens_.get_target_p(), 1.);
     }
     // what the sharing buses absorbed: split onto the units that share there (compute_results),
     // kept by a sharing bus none shares on -- the reference of a single slack without a unit,
@@ -2851,7 +2861,8 @@ LSGrid::ActivePowerBalance LSGrid::active_power_balance(const RealVect & active_
             }
             return false;
         };
-        loops_shared = any_shared(end_state->gen_slack) || any_shared(end_state->storage_slack);
+        loops_shared = any_shared(end_state->gen_slack) || any_shared(end_state->storage_slack) ||
+                       any_shared(end_state->load_slack) || any_shared(end_state->sgen_slack);
         // NaN without a DistributedSlack loop in the solve: the comparison is false
         if(end_state->slack_bus_p_max_mismatch_mw > accepted) accepted = end_state->slack_bus_p_max_mismatch_mw;
     }
@@ -4541,7 +4552,8 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
         if(ac){
             OuterEndState end_state;
             algo.get_outer_end_state(end_state);
-            as_solved.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p);
+            as_solved.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p,
+                                         end_state.load_target_p, end_state.sgen_target_p);
             trafo_blocks = trafos_.moved_tap_blocks(trafos_.moved_taps(false, end_state.ratio_tap),
                                                     trafos_.moved_taps(true, end_state.phase_tap));
             if(!trafo_blocks.empty()) as_solved.moved_trafo_blocks = &trafo_blocks;

@@ -533,29 +533,38 @@ class TestOuterLoopToleranceOnTheReference(unittest.TestCase):
 
 
 class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
-    """PR #351 review: the ``DistributedSlack`` loop of the ``NROuter*_*`` algorithms shares on
-    generators and storage units only (step 3b of the slack refactor brings the loads and the
-    static generators in, see transient bug 6 in docs/dev_notes/slack_handling_refactor.md).
-    With loads alone able to join, both left the balancing on the reference. ``NROuter_*``
-    reported it (``ActivePowerUnbalanced``); ``NROuterDist_*`` read its balance off the buses
-    of the units that can join, which its Newton had not shared on, and reported a converged,
-    balanced solve whose published injections did not add up. Both read it on the reference
-    now, and report the same."""
+    """Step 3b of the slack refactor (transient bug 6 in docs/dev_notes/slack_handling_refactor.md):
+    the ``DistributedSlack`` loop of the ``NROuter*_*`` algorithms shares the balancing on every
+    unit that can join, loads and static generators included. It shared on generators and storage
+    units only: with loads (or static generators) alone able to join, both outer variants left the
+    balancing on the reference and reported ``ActivePowerUnbalanced``, where ``NR_*`` shared it on
+    those units. With no bound in the way, they now end where ``NR_*`` does: ``NROuterDist_*`` to
+    the solver's tolerance, ``NROuter_*`` up to what its loop accepts on the reference."""
+
+    # what the DistributedSlack loop accepts on the reference (slack_bus_p_max_mismatch_mw), MW
+    _ACCEPTED_MW = 1.
 
     @staticmethod
-    def _grid(algo):
-        """case14 under `algo`, the loads alone able to join, the angle reference without one"""
+    def _grid(algo, family):
+        """case14 under `algo`, the units of `family` alone able to join -- the loads weighted by
+        their consumption, so that none is pushed to 0 MW; three static generators added for
+        "sgen", with room to take their share -- and the angle reference on a bus without one"""
+        net = pn.case14()
+        if family == "sgen":
+            for bus in (4, 9, 13):
+                pp.create_sgen(net, bus=bus, p_mw=10., q_mvar=0., min_p_mw=0., max_p_mw=500.)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
-            grid = init_from_pandapower(pn.case14())
-        grid.change_algorithm(algo)
+            grid = init_from_pandapower(net)
+        grid.change_algorithm(algo if algo.startswith("NROuter") else getattr(AlgorithmType, algo))
         for el in grid.get_generators():
             grid.set_gen_can_join_slack(el.id, False)
-        for el in grid.get_loads():
-            grid.set_load_can_join_slack(el.id, True)
-            grid.set_load_slack_weight(el.id, 1.)
-        load_buses = {el.bus_id for el in grid.get_loads()}
-        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in load_buses))
+        units = list(getattr(grid, KINDS[family])())
+        for el in units:
+            getattr(grid, f"set_{family}_can_join_slack")(el.id, True)
+            getattr(grid, f"set_{family}_slack_weight")(el.id, abs(el.target_p_mw) if family == "load" else 1.)
+        unit_buses = {el.bus_id for el in units}
+        grid.set_angle_ref_bus(next(b for b in range(grid.total_bus()) if b not in unit_buses))
         return grid
 
     @staticmethod
@@ -564,43 +573,73 @@ class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
         return V, grid.get_algo().get_error(), grid.get_active_power_mismatch()
 
     @staticmethod
+    def _res_p(grid, family):
+        return np.array([el.res_p_mw for el in getattr(grid, KINDS[family])()])
+
+    @staticmethod
     def _unpublished_mw(grid):
         """what the published injections leave out: production - consumption - losses"""
         gen = sum(el.res_p_mw for el in grid.get_generators() if el.connected)
+        gen += sum(el.res_p_mw for el in grid.get_static_generators() if el.connected)
         load = sum(el.res_p_mw for el in grid.get_loads() if el.connected)
         losses = sum(el.res_p1_mw + el.res_p2_mw for el in list(grid.get_lines()) + list(grid.get_trafos()))
         return load + losses - gen
 
-    def test_outer_variants_report_the_reference(self):
-        res = {}
-        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
-            with self.subTest(algo=algo):
-                grid = self._grid(algo)
-                V, err, mismatch = self._solve(grid)
-                self.assertGreater(V.size, 0)
-                self.assertEqual(err, ErrorType.ActivePowerUnbalanced)
-                # what the reference took and no unit publishes: the mismatch
-                self.assertGreater(mismatch, 1.)
-                self.assertAlmostEqual(mismatch, self._unpublished_mw(grid), places=6)
-                res[algo] = mismatch
-        self.assertAlmostEqual(res["NROuter_SparseLU"], res["NROuterDist_SparseLU"], places=6)
-
-    def test_loads_take_no_share_yet(self):
-        # NR_* shares on the loads that can join
-        grid = self._grid("NR_SparseLU")
-        V, err, mismatch = self._solve(grid)
+    def _check_family(self, family):
+        # NR_* shares on the units that can join, whatever their kind
+        ref = self._grid("NR_SparseLU", family)
+        V, err, _ = self._solve(ref)
         self.assertGreater(V.size, 0)
         self.assertEqual(err, ErrorType.NoError)
-        self.assertTrue(all(el.res_p_mw < el.target_p_mw for el in grid.get_loads()))
-        # SLACK REFACTOR (step 3b): the DistributedSlack loop shares on them too, and both
-        # outer variants end as NR_* does; until then they keep their targets
-        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+        p_nr = self._res_p(ref, family)
+        targets = np.array([el.target_p_mw for el in getattr(ref, KINDS[family])()])
+        self.assertTrue(np.all(np.abs(p_nr - targets) > 0.1))
+        for algo, tol in (("NROuter_SparseLU", self._ACCEPTED_MW), ("NROuterDist_SparseLU", 1e-6)):
             with self.subTest(algo=algo):
-                grid = self._grid(algo)
+                grid = self._grid(algo, family)
                 V, err, mismatch = self._solve(grid)
                 self.assertGreater(V.size, 0)
-                for el in grid.get_loads():
-                    self.assertAlmostEqual(el.res_p_mw, el.target_p_mw, places=9)
+                self.assertEqual(err, ErrorType.NoError)
+                # the reference keeps what the loop accepts at most, and the injections add up
+                self.assertLessEqual(abs(mismatch), self._ACCEPTED_MW)
+                self.assertAlmostEqual(mismatch, self._unpublished_mw(grid), places=6)
+                np.testing.assert_allclose(self._res_p(grid, family), p_nr, rtol=0., atol=tol)
+                for el in getattr(grid, KINDS[family])():
+                    self.assertEqual(el.res_slack_status, SlackStatus.SHARING)
+
+    def test_outer_loops_share_on_loads(self):
+        self._check_family("load")
+
+    def test_outer_loops_share_on_static_generators(self):
+        self._check_family("sgen")
+
+    def test_batch_row_shares_on_loads(self):
+        """a ContingencyAnalysis row tripping a generator, under an outer variant: its
+        DistributedSlack loop shares what the row loses on the loads, as a one-off solve of the
+        tripped grid does"""
+        from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
+        for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
+            for redistribute in (False, True):
+                with self.subTest(algo=algo, redistribute_slack=redistribute):
+                    grid = self._grid(algo, "load")
+                    gen_id = next(el.id for el in grid.get_generators() if el.bus_id == 1)
+                    V0 = np.full(grid.total_bus(), 1.04 + 0j)
+                    ca = ContingencyAnalysisCPP(grid)
+                    ca.change_algorithm(algo)
+                    ca.add_contingency_gen(gen_id)
+                    ca.redistribute_slack = redistribute
+                    ca.compute(V0, 30, 1e-8)
+                    self.assertTrue(ca.converged_mask()[0])
+                    ref = grid.copy()
+                    ref.deactivate_gen(gen_id)
+                    V_ref, err, _ = self._solve(ref)
+                    self.assertEqual(err, ErrorType.NoError)
+                    V = ca.get_voltages()[0]
+                    # NROuter_*: each solve leaves up to what its loop accepts on the reference
+                    atol = 1e-6 if algo == "NROuterDist_SparseLU" else 1e-3
+                    np.testing.assert_allclose(np.abs(V), np.abs(V_ref), rtol=0., atol=atol)
+                    np.testing.assert_allclose(np.angle(V) - np.angle(V[0]), np.angle(V_ref) - np.angle(V_ref[0]),
+                                               rtol=0., atol=atol)
 
 
 class TestPseudoOff(unittest.TestCase):

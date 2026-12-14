@@ -742,6 +742,10 @@ void bind_batch(py::module_& m) {
                       "(generator id, MW): the target a loop (DistributedSlack) moved it to.")
         .def_readonly("storage_target_p", &OuterRowResult::storage_target_p,
                       "(storage id, MW, load convention): the same for the storage units.")
+        .def_readonly("load_target_p", &OuterRowResult::load_target_p,
+                      "(load id, MW, load convention): the same for the loads.")
+        .def_readonly("sgen_target_p", &OuterRowResult::sgen_target_p,
+                      "(static generator id, MW): the same for the static generators.")
         .def_readonly("hvdc_regime", &OuterRowResult::hvdc_regime,
                       "(hvdc line id, regime) where AcHvdcAcEmulationLimits left it in another regime than "
                       "the line's status_droop.")
@@ -767,6 +771,10 @@ void bind_batch(py::module_& m) {
                       "AT_LOWER_BOUND or AT_UPPER_BOUND.")
         .def_readonly("storage_slack_status", &OuterRowResult::storage_slack_status,
                       "The same for the storage units.")
+        .def_readonly("load_slack_status", &OuterRowResult::load_slack_status,
+                      "The same for the loads.")
+        .def_readonly("sgen_slack_status", &OuterRowResult::sgen_slack_status,
+                      "The same for the static generators.")
         .def_readonly("svc_standby_status", &OuterRowResult::svc_standby_status,
                       "(svc id, StandbyStatus) of the SVCs VoltageMonitoring switched on: ON_AT_LOW_SETPOINT or "
                       "ON_AT_HIGH_SETPOINT (svc_voltage_control_status says whether ReactiveLimits then held it).")
@@ -820,7 +828,13 @@ void bind_batch(py::module_& m) {
                "standby automaton, which the voltage of the bus it regulates would switch on "
                "(LimitViolationType.LOW_VOLTAGE_SVC_STANDBY / HIGH_VOLTAGE_SVC_STANDBY), or a "
                "fixed-Q SVC flagged as frozen at a reactive limit (LSGrid.set_svc_can_be_pv) "
-               "that would regulate again (LOW_VOLTAGE_AT_MIN_Q / HIGH_VOLTAGE_AT_MAX_Q).");
+               "that would regulate again (LOW_VOLTAGE_AT_MIN_Q / HIGH_VOLTAGE_AT_MAX_Q).")
+        .value("LOAD", ViolationElementType::LOAD,
+               "A load, by its own id: one that can join the slack, which the DistributedSlack "
+               "outer loop parked at a bound of its active range or released (an OuterDecision "
+               "PARK / UNPARK; `value` and `limit` in the GENERATOR convention).")
+        .value("SGEN", ViolationElementType::SGEN,
+               "A static generator, by its own id: see LOAD.");
 
     py::enum_<LimitViolationType>(m, "LimitViolationType", DocContingencyAnalysis::LimitViolationType.c_str())
         .value("LOW_VOLTAGE", LimitViolationType::LOW_VOLTAGE)

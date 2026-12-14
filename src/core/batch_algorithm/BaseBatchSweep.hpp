@@ -96,9 +96,12 @@ struct LS2G_API OuterRowResult
     int nb_outer_iterations = 0;
     /// Newton iterations over every inner solve of the row
     int nb_nr_iterations = 0;
-    /// (id, MW): generators and storage units (load convention) whose target a loop moved
+    /// (id, MW): generators, storage units and loads (both in the load convention) and static
+    /// generators whose target a loop moved
     std::vector<std::pair<int, real_type> > gen_target_p;
     std::vector<std::pair<int, real_type> > storage_target_p;
+    std::vector<std::pair<int, real_type> > load_target_p;
+    std::vector<std::pair<int, real_type> > sgen_target_p;
     /// (hvdc line id, regime, see HvdcRegimeControl) where it is not the line's status_droop
     std::vector<std::pair<int, int> > hvdc_regime;
     /// (transformer id, position), (shunt id, section count)
@@ -115,6 +118,8 @@ struct LS2G_API OuterRowResult
     /// (id, status): a unit DistributedSlack left at a bound -- AT_LOWER_BOUND, AT_UPPER_BOUND
     std::vector<std::pair<int, SlackStatus> > gen_slack_status;
     std::vector<std::pair<int, SlackStatus> > storage_slack_status;
+    std::vector<std::pair<int, SlackStatus> > load_slack_status;
+    std::vector<std::pair<int, SlackStatus> > sgen_slack_status;
     /// (svc id, status): an SVC VoltageMonitoring switched on -- ON_AT_LOW_SETPOINT,
     /// ON_AT_HIGH_SETPOINT. Its svc_voltage_control_status says whether it was then held.
     std::vector<std::pair<int, StandbyStatus> > svc_standby_status;
@@ -3006,6 +3011,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                            static_cast<int>(SlackStatus::SHARING)};
             list(end_state.gen_slack, sharing, r.gen_slack_status);
             list(end_state.storage_slack, sharing, r.storage_slack_status);
+            list(end_state.load_slack, sharing, r.load_slack_status);
+            list(end_state.sgen_slack, sharing, r.sgen_slack_status);
             const std::vector<int> idle{static_cast<int>(StandbyStatus::NO_STANDBY),
                                         static_cast<int>(StandbyStatus::IDLE)};
             list(end_state.svc_standby, idle, r.svc_standby_status);
@@ -3036,6 +3043,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             };
             moved(end_state.gen_target_p, r.gen_target_p);
             moved(end_state.storage_target_p, r.storage_target_p);
+            moved(end_state.load_target_p, r.load_target_p);
+            moved(end_state.sgen_target_p, r.sgen_target_p);
             // a regime the loops left as the line's input has it (released back to its linear
             // regime) is the grid's
             const std::vector<int> & regimes = end_state.hvdc_status;
@@ -3347,8 +3356,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             fill(_storage_slack_weights_, static_cast<size_t>(_grid_model.get_storages().nb()), v.storages.slack_weight);
         }
         // the generators a ContingencyAnalysis contingency trips (a ScenarioSweep's come
-        // with its injections above) and the loads a row's contingency trips, both
-        // classes: out of the row, as a topological action takes them out
+        // with its injections above) and the loads, static generators, hvdc lines and storage
+        // units a row's contingency trips, both classes: out of the row, as a topological
+        // action takes them out
         void _fill_outer_row_trips(size_t i, OuterRowView & v) const {
             const std::set<int> * gens = _row_tripped_gens_ca(i);
             if(gens != nullptr){
@@ -3361,6 +3371,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 const int nb_load = _grid_model.get_loads().nb();
                 if(v.loads.off.empty()) v.loads.off.assign(static_cast<std::size_t>(nb_load), 0);
                 for(int l : loads) if(l >= 0 && l < nb_load) v.loads.off[static_cast<std::size_t>(l)] = 1;
+            }
+            const std::vector<int> sgens = _row_tripped_sgens(i);
+            if(!sgens.empty()){
+                const int nb_sgen = _grid_model.get_static_generators().nb();
+                if(v.sgens.off.empty()) v.sgens.off.assign(static_cast<std::size_t>(nb_sgen), 0);
+                for(int s : sgens) if(s >= 0 && s < nb_sgen) v.sgens.off[static_cast<std::size_t>(s)] = 1;
             }
             const std::vector<int> hvdcs = _row_tripped(InjectionTrip::HVDC, i);
             if(!hvdcs.empty()){
@@ -3742,7 +3758,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             };
             fill(sbus_policy_.gen_p, v.gens.target_p);
             fill(sbus_policy_.gen_v, v.gens.target_vm);
+            // what a DistributedSlack loop shares on, where loads or static generators join
+            fill(sbus_policy_.load_p, v.loads.target_p);
             fill(sbus_policy_.load_q, v.loads.target_q);
+            fill(sbus_policy_.sgen_p, v.sgens.target_p);
             const int nb_gen = _grid_model.get_generators().nb();
             if(sbus_policy_.has_gen_off()){
                 v.gens.off.assign(static_cast<std::size_t>(nb_gen), 0);
@@ -4553,9 +4572,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     const real_type t = end_state.gen_target_p[k];
                     if(std::isfinite(t)) moved_mw += t - _row_prepass_target_p(i, ViolationElementType::GENERATOR, static_cast<int>(k));
                 }
-                for(std::size_t k = 0; k < end_state.storage_target_p.size(); ++k){
-                    const real_type t = end_state.storage_target_p[k];  // load convention
-                    if(std::isfinite(t)) moved_mw += -t - _row_prepass_target_p(i, ViolationElementType::STORAGE, static_cast<int>(k));
+                for(const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds){
+                    if(kind == slack_redistribution::UnitKind::GENERATOR) continue;  // above
+                    const std::vector<real_type> & targets = end_state.unit_target_p(kind);
+                    const real_type sign = slack_redistribution::injection_sign(kind);
+                    for(std::size_t k = 0; k < targets.size(); ++k){
+                        const real_type t = targets[k];  // the family's own convention
+                        if(std::isfinite(t)) moved_mw += sign * t - _row_prepass_injection_mw(i, kind, static_cast<int>(k));
+                    }
                 }
             }
             const real_type threshold = _grid_model.get_max_active_power_mismatch_mw();
@@ -4751,7 +4775,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(!algo.supports_outer_loops()) return;
             OuterEndState end_state;
             algo.get_outer_end_state(end_state);
-            row.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p);
+            row.take_moved_targets(end_state.gen_target_p, end_state.storage_target_p,
+                                   end_state.load_target_p, end_state.sgen_target_p);
         }
 
         // The grid's outer loops' own triggers (detection mode, see outer_detect), on the row

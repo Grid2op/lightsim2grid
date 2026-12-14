@@ -15,6 +15,7 @@
 
 #include "Utils.hpp"
 #include "element_container/ResultStatus.hpp"
+#include "element_container/SlackRedistribution.hpp"
 
 namespace ls2g {
 
@@ -41,9 +42,11 @@ struct LS2G_API OuterEndState
 
     // ---- held by the algorithm ----------------------------------------------------
     /// the active power target (MW) a loop set for each generator / storage unit (load
-    /// convention), NaN where the grid's is kept
+    /// convention) / load (load convention) / static generator, NaN where the grid's is kept
     std::vector<real_type> gen_target_p;
     std::vector<real_type> storage_target_p;
+    std::vector<real_type> load_target_p;
+    std::vector<real_type> sgen_target_p;
     /// the droop regime of each hvdc line (HvdcRegimeControl::KEEP: the grid's)
     std::vector<int> hvdc_status;
     /// the phase / ratio tap position of each transformer and the section count of each shunt
@@ -60,9 +63,11 @@ struct LS2G_API OuterEndState
     std::vector<int> svc_voltage_control;
     std::vector<int> station_1_voltage_control;
     std::vector<int> station_2_voltage_control;
-    /// a SlackStatus per generator and storage unit
+    /// a SlackStatus per generator, storage unit, load and static generator
     std::vector<int> gen_slack;
     std::vector<int> storage_slack;
+    std::vector<int> load_slack;
+    std::vector<int> sgen_slack;
     /// a StandbyStatus per SVC
     std::vector<int> svc_standby;
     /// what the DistributedSlack loop that took part accepts on the slack bus (MW, its
@@ -85,6 +90,8 @@ struct LS2G_API OuterEndState
     /// the element counts the setters size the vectors with (0: a setter writes nothing)
     int nb_gen = 0;
     int nb_storage = 0;
+    int nb_load = 0;
+    int nb_sgen = 0;
     int nb_svc = 0;
     int nb_hvdc = 0;
 
@@ -114,6 +121,47 @@ struct LS2G_API OuterEndState
     }
     void set_storage_slack(int storage_id, SlackStatus status) {
         _set(storage_slack, nb_storage, storage_id, static_cast<int>(status));
+    }
+    void set_load_slack(int load_id, SlackStatus status) {
+        _set(load_slack, nb_load, load_id, static_cast<int>(status));
+    }
+    void set_sgen_slack(int sgen_id, SlackStatus status) {
+        _set(sgen_slack, nb_sgen, sgen_id, static_cast<int>(status));
+    }
+    /// the slack status of a unit of any family that can join
+    void set_unit_slack(slack_redistribution::UnitKind kind, int el_id, SlackStatus status) {
+        _set(unit_slack(kind), nb_of(kind), el_id, static_cast<int>(status));
+    }
+    std::vector<int> & unit_slack(slack_redistribution::UnitKind kind) {
+        using slack_redistribution::UnitKind;
+        switch (kind) {
+            case UnitKind::GENERATOR: return gen_slack;
+            case UnitKind::STORAGE: return storage_slack;
+            case UnitKind::LOAD: return load_slack;
+            default: return sgen_slack;
+        }
+    }
+    const std::vector<int> & unit_slack(slack_redistribution::UnitKind kind) const {
+        return const_cast<OuterEndState *>(this)->unit_slack(kind);
+    }
+    /// the targets a loop set for a family (its own convention, see above)
+    const std::vector<real_type> & unit_target_p(slack_redistribution::UnitKind kind) const {
+        using slack_redistribution::UnitKind;
+        switch (kind) {
+            case UnitKind::GENERATOR: return gen_target_p;
+            case UnitKind::STORAGE: return storage_target_p;
+            case UnitKind::LOAD: return load_target_p;
+            default: return sgen_target_p;
+        }
+    }
+    int nb_of(slack_redistribution::UnitKind kind) const {
+        using slack_redistribution::UnitKind;
+        switch (kind) {
+            case UnitKind::GENERATOR: return nb_gen;
+            case UnitKind::STORAGE: return nb_storage;
+            case UnitKind::LOAD: return nb_load;
+            default: return nb_sgen;
+        }
     }
     void set_svc_standby(int svc_id, StandbyStatus status) {
         _set(svc_standby, nb_svc, svc_id, static_cast<int>(status));
