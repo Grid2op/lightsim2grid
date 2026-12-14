@@ -121,9 +121,9 @@ def _default_battery_slack(net, df_batt, source="auto"):
     return {int(i): float(weight[i]) for i in np.flatnonzero(mask)}
 
 
-def _can_participate_slack_weights(net, df_gen, df_batt, can_participate_slack, source="auto"):
+def _held_at_limit_weights(net, df_gen, df_batt, slack_held_at_limit, source="auto"):
     """The raw weights (``max_p / droop``, the unit of :func:`_default_distributed_slack`)
-    of the units ``can_participate_slack`` flags -- what ``bake_outer_loops`` left out of
+    of the units ``slack_held_at_limit`` flags -- what ``bake_outer_loops`` left out of
     the slack only because OLF capped them at an active limit: the weight OLF's rule
     gives them as participants, their ``participate`` flag set aside. As a slack
     participant, a flagged unit must be connected, in the main synchronous component and
@@ -131,11 +131,11 @@ def _can_participate_slack_weights(net, df_gen, df_batt, can_participate_slack, 
 
     Returns ``(gen_weight, batt_weight)``, arrays aligned on ``df_gen`` / ``df_batt``, 0
     where not flagged. An id that is neither a generator nor a battery raises."""
-    ids = pd.Index([str(el) for el in can_participate_slack])
+    ids = pd.Index([str(el) for el in slack_held_at_limit])
     batt_index = df_batt.index if df_batt is not None else pd.Index([])
     unknown = ids.difference(df_gen.index).difference(batt_index)
     if len(unknown):
-        raise ValueError(f"`can_participate_slack`: unknown generator / battery id(s) {list(unknown)[:10]}.")
+        raise ValueError(f"`slack_held_at_limit`: unknown generator / battery id(s) {list(unknown)[:10]}.")
     df_bus = net.get_buses(attributes=["synchronous_component"])
     main_sync = df_bus["synchronous_component"].value_counts().idxmax()
 
@@ -233,8 +233,8 @@ def _slack_terminal_bus(model, net, df_gen, bus_df):
 
 
 def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
-                   df_batt=None, battery_active_power_control="auto", can_participate_slack=None,
-                   can_participate_slack_overshoot=None, bus_df=None):
+                   df_batt=None, battery_active_power_control="auto", slack_held_at_limit=None,
+                   slack_held_at_limit_overshoot=None, bus_df=None):
     """Say which units of ``model`` can join the active power balancing, with which raw
     ``slack_weight``, and which bus is the angle reference
     (``docs/dev_notes/slack_handling_refactor.md``, "Loaders"):
@@ -260,24 +260,24 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
     Returns ``gen_slack_ids_int``, the (0-based, ``df_gen``-indexed) list of generators that
     can join -- used by `initLSGrid.py` to mark ``gen_sub["desired_slack"]``.
 
-    ``can_participate_slack`` (ids of generators / batteries, see
-    :func:`_can_participate_slack_weights`) flags the units the bake left out of the slack
+    ``slack_held_at_limit`` (ids of generators / batteries, see
+    :func:`_held_at_limit_weights`) flags the units the bake left out of the slack
     only because they sat at an active limit: they can join too, with their OLF weight, and
     are held at the limit they sat at (``LSGrid.set_gen_slack_status``) -- on the side
-    ``can_participate_slack_overshoot`` gives (its sign: positive above the upper limit), or
+    ``slack_held_at_limit_overshoot`` gives (its sign: positive above the upper limit), or
     the one their target sits at when it is not given. Only with OpenLoadFlow's default
     distributed slack: an explicit slack has no such scale to share."""
     if battery_active_power_control not in BATTERY_APC_SOURCES:
         raise RuntimeError(f"Unknown `battery_active_power_control` {battery_active_power_control!r}, "
                            f"use one of {BATTERY_APC_SOURCES}.")
     default_slack = gen_slack_id is None and slack_bus_id is None
-    if can_participate_slack is not None and len(can_participate_slack) and not default_slack:
-        raise ValueError("`can_participate_slack` needs OpenLoadFlow's default distributed slack "
+    if slack_held_at_limit is not None and len(slack_held_at_limit) and not default_slack:
+        raise ValueError("`slack_held_at_limit` needs OpenLoadFlow's default distributed slack "
                          "(gen_slack_id=None and slack_bus_id=None): its weights are on that scale.")
-    if (can_participate_slack_overshoot is not None and len(can_participate_slack_overshoot)
-            and (can_participate_slack is None or not len(can_participate_slack))):
-        raise ValueError("`can_participate_slack_overshoot` is only read for the units of "
-                         "`can_participate_slack`, which is not given.")
+    if (slack_held_at_limit_overshoot is not None and len(slack_held_at_limit_overshoot)
+            and (slack_held_at_limit is None or not len(slack_held_at_limit))):
+        raise ValueError("`slack_held_at_limit_overshoot` is only read for the units of "
+                         "`slack_held_at_limit`, which is not given.")
     if gen_slack_id is not None and slack_bus_id is not None:
         raise RuntimeError("You provided both gen_slack_id and slack_bus_id "
                            "which is not possible.")
@@ -296,14 +296,14 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
             gen_slack_ids_int.append(gen_id)
         for storage_id, weight in battery_weights.items():
             _join(model.set_storage_slack_weight, model.set_storage_can_join_slack, storage_id, weight)
-        if not participants and not battery_weights and not (can_participate_slack is not None
-                                                             and len(can_participate_slack)):
+        if not participants and not battery_weights and not (slack_held_at_limit is not None
+                                                             and len(slack_held_at_limit)):
             warnings.warn("No unit can join OpenLoadFlow's distributed slack (none passes its "
                           "participation rule in the main component): nothing takes the active power "
                           "balancing, and the solves report ActivePowerUnbalanced.")
-        if can_participate_slack is not None and len(can_participate_slack):
-            _add_can_participate(model, net, df_gen, df_batt, can_participate_slack,
-                                 can_participate_slack_overshoot, battery_active_power_control)
+        if slack_held_at_limit is not None and len(slack_held_at_limit):
+            _add_held_at_limit(model, net, df_gen, df_batt, slack_held_at_limit,
+                                 slack_held_at_limit_overshoot, battery_active_power_control)
         return gen_slack_ids_int
 
     if gen_slack_id is not None:
@@ -336,10 +336,10 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
     return gen_slack_ids_int
 
 
-def _add_can_participate(model, net, df_gen, df_batt, can_participate_slack, overshoot, battery_source):
-    """The units of ``can_participate_slack`` join with their OLF weight, held at the limit
+def _add_held_at_limit(model, net, df_gen, df_batt, slack_held_at_limit, overshoot, battery_source):
+    """The units of ``slack_held_at_limit`` join with their OLF weight, held at the limit
     they sat at (see :func:`_aux_add_slack`)."""
-    gen_w, batt_w = _can_participate_slack_weights(net, df_gen, df_batt, can_participate_slack,
+    gen_w, batt_w = _held_at_limit_weights(net, df_gen, df_batt, slack_held_at_limit,
                                                    battery_source)
     over = pd.Series(dtype=float)
     if overshoot is not None and len(overshoot):

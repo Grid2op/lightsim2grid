@@ -43,9 +43,6 @@ class LS2G_API StorageInfo : public OneSideContainer_PQ::OneSidePQInfo
         SlackStatus slack_status; // AT_LOWER_BOUND / AT_UPPER_BOUND: held there; NO_SHARE otherwise
         // it takes a share of the active power balancing when connected (see GenInfo)
         bool is_slack;
-        // transitional (removed by step 4 of the slack refactor): see GenInfo
-        bool can_participate_slack;
-        real_type can_participate_slack_weight;
 
         // where the last solve left it (results, see ResultStatus.hpp)
         VoltageControlStatus res_voltage_control_status;
@@ -105,7 +102,6 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
            std::vector<real_type>,         // min_q_
            std::vector<real_type>,         // max_q_
            std::vector<int>,               // regulated_bus_id_ (== own bus)
-           std::vector<bool>,              // the slack tag (see SlackParticipation)
            std::vector<real_type>,         // slack_weight
            std::vector<real_type>,         // p_min_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,         // p_max_mw_ (appended, optional: empty if unset)
@@ -119,7 +115,6 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
             MIN_Q,
             MAX_Q,
             REGULATED_BUS_ID,
-            SLACK_TAG,
             SLACK_WEIGHT,
             P_MIN_MW,
             P_MAX_MW,
@@ -233,36 +228,6 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
         void set_voltage_control_q(int storage_id, real_type q_mvar) {res_q_(storage_id) = -q_mvar;}
 
         // ---- distributed slack (see SlackParticipation; LSGrid validates the ids) ----
-        void add_slackbus(int storage_id, real_type weight, DualAlgoControl & solver_control){
-            slack_.add(storage_id, weight, setpoint_change_tol_, solver_control, "StorageContainer::add_slackbus");
-        }
-        void remove_slackbus(int storage_id, DualAlgoControl & solver_control){
-            slack_.remove(storage_id, solver_control);
-        }
-        /// add, per bus, the active power (MW, generator convention: what they discharge) the
-        /// connected storage units produce -- see GeneratorContainer::slack_p_per_bus
-        void slack_p_per_bus(std::vector<real_type> & res) const {
-            for(int storage_id = 0; storage_id < nb(); ++storage_id){
-                if(status_[storage_id]) res[bus_id_(storage_id).cast_int()] -= target_p_mw_(storage_id);
-            }
-        }
-        /// put every connected storage unit of `bus` discharging in the slack, weighted by its
-        /// share of `p_per_bus` (see GeneratorContainer::assign_slack_bus); returns the id of the
-        /// connected one discharging the most (-1 if none is connected there)
-        int assign_slack_bus(int bus, const std::vector<real_type> & p_per_bus, DualAlgoControl & solver_control){
-            int res_id = -1;
-            real_type max_p = -1.;
-            for(int storage_id = 0; storage_id < nb(); ++storage_id){
-                if(!status_[storage_id] || bus_id_(storage_id).cast_int() != bus) continue;
-                const real_type p_mw = -target_p_mw_(storage_id);
-                if(p_mw > 0.) add_slackbus(storage_id, p_mw / p_per_bus[bus], solver_control);
-                if(p_mw > max_p || res_id == -1){
-                    res_id = storage_id;
-                    max_p = p_mw;
-                }
-            }
-            return res_id;
-        }
         /// hold it at the bound the redistribution saturated it at (see SlackParticipation::hold)
         void hold_slack(int storage_id, bool high, DualAlgoControl & solver_control){
             slack_.hold(storage_id, high, solver_control);
@@ -274,20 +239,14 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
             return slack_.release_if_inside(storage_id, connected, -target_p_mw_(storage_id),
                                             get_min_p(storage_id), get_max_p(storage_id), solver_control);
         }
-        void remove_all_slackbus(DualAlgoControl & solver_control){ slack_.remove_all(solver_control); }
         /// it shares the active power balancing when connected (SlackParticipation::shares)
         bool is_slack(int storage_id) const {return slack_.shares(storage_id);}
         /// the unit's raw slack weight (see SlackParticipation), kept when it cannot join
         real_type get_slack_weight(int storage_id) const {return slack_.weight(storage_id);}
         /// see GeneratorContainer::get_newton_slack_weight
         real_type get_newton_slack_weight(int storage_id) const {return slack_.newton_weight(storage_id);}
-        /// see SlackParticipation::set_can_participate (LSGrid::set_storage_can_participate_slack)
-        void set_can_participate_slack(const std::vector<bool> & flags, const Eigen::Ref<const RealVect> & weights,
-                                       DualAlgoControl & solver_control){
-            slack_.set_can_participate(flags, weights, solver_control, "StorageContainer::set_can_participate_slack");
-        }
-        bool get_can_participate_slack(int storage_id) const {return slack_.join_weight(storage_id) > 0.;}
-        real_type get_can_participate_slack_weight(int storage_id) const {return slack_.join_weight(storage_id);}
+        /// see GeneratorContainer::get_join_slack_weight
+        real_type get_join_slack_weight(int storage_id) const {return slack_.join_weight(storage_id);}
         bool get_can_join_slack(int storage_id) const {return slack_.can_join(storage_id);}
         SlackStatus get_slack_status(int storage_id) const {return slack_.status(storage_id);}
         bool is_slack_held(int storage_id) const {return slack_.is_held(storage_id);}
@@ -303,8 +262,6 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
             slack_.set_status(storage_id, status, solver_control, "LSGrid::set_storage_slack_status");
         }
         const SlackParticipation & get_slack_participation() const {return slack_;}
-        /// the old API's mark alone (GridDelta::apply; see SlackParticipation::set_tag)
-        void set_slack_tag(int storage_id, bool tag){ slack_.set_tag(storage_id, tag); }
         /// add every participating unit's raw weight to its solver bus (`storage_off`,
         /// when non-null, is a nb()-sized mask of units to leave out on top: a batch row
         /// whose slack pre-pass saturated them, see LSGrid::get_slack_weights_solver_without;
@@ -399,8 +356,6 @@ inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_
         slack_weight(0.),
         slack_status(SlackStatus::NO_SHARE),
         is_slack(false),
-        can_participate_slack(false),
-        can_participate_slack_weight(0.),
         res_voltage_control_status(VoltageControlStatus::NOT_REGULATING),
         res_slack_status(SlackStatus::NO_SHARE)
 {
@@ -417,8 +372,6 @@ inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_
         slack_weight = r_data_storage.slack_.weight(my_id);
         slack_status = r_data_storage.slack_.status(my_id);
         is_slack = r_data_storage.slack_.shares(my_id);
-        can_participate_slack = r_data_storage.get_can_participate_slack(my_id);
-        can_participate_slack_weight = r_data_storage.get_can_participate_slack_weight(my_id);
         res_voltage_control_status = r_data_storage._res_voltage_control_status_of(my_id);
         if(my_id < r_data_storage.res_slack_status_.size())
             res_slack_status = static_cast<SlackStatus>(r_data_storage.res_slack_status_(my_id));

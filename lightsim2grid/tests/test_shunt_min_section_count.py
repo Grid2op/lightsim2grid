@@ -16,6 +16,7 @@ import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid
 from lightsim2grid.algorithm import ShuntVoltageControl
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 N_SECTIONS = 4
 
@@ -32,7 +33,7 @@ def _grid(min_section_count=None, target_vm_pu=0.80):
     grid.init_loads(np.array([60.]), np.array([40.]), np.array([2]))
     grid.init_shunt(np.zeros(1), np.zeros(1), np.array([2]))
     grid.init_generators(np.zeros(1), np.ones(1), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     p = [0.] * N_SECTIONS
     q = [-5. * k for k in range(1, N_SECTIONS + 1)]
     if min_section_count is None:

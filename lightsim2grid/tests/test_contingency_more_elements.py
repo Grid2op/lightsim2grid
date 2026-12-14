@@ -27,6 +27,7 @@ from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.lightEnv import TopoAction, ElementType
 from lightsim2grid import LightSimBackend, ContingencyAnalysis
 from lightsim2grid.scenarioSweep import ScenarioSweep
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage
 
 MAX_IT = 30
 TOL = 1e-10
@@ -187,12 +188,12 @@ class TestStaticGenerators(_ContingencyMoreElements):
 
     def test_scenario_sweep_redistribute_slack(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
-        sweep = self._sweep([([0], [])], redistribute_slack=True)
+            join_slack_gen(self.grid, gen.id, 1.)
+        sweep = self._sweep([([0], [])], prebalance_active_power=True)
         sweep.compute(1.0 * self.v0, MAX_IT, TOL)
         ref = copy.deepcopy(self.grid)
         ref.deactivate_sgen(0)
-        ref.redistribute_active_power(8.)
+        ref.prebalance_active_power(8.)
         ref.tell_solver_need_reset()
         np.testing.assert_allclose(np.asarray(sweep.get_voltages())[0], ref.ac_pf(1.0 * self.v0, MAX_IT, TOL),
                                    atol=1e-6, rtol=0.)
@@ -239,11 +240,11 @@ class TestStaticGenerators(_ContingencyMoreElements):
 
     def test_redistribute_slack_shares_what_it_loses(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
-        ca = self._analysis([([0], [])], redistribute_slack=True)
+            join_slack_gen(self.grid, gen.id, 1.)
+        ca = self._analysis([([0], [])], prebalance_active_power=True)
         ref = copy.deepcopy(self.grid)
         ref.deactivate_sgen(0)
-        ref.redistribute_active_power(8.)
+        ref.prebalance_active_power(8.)
         ref.tell_solver_need_reset()
         V_ref = ref.ac_pf(1.0 * self.v0, MAX_IT, TOL)
         np.testing.assert_allclose(np.asarray(ca.get_voltages())[0], V_ref, atol=1e-6, rtol=0.)
@@ -251,12 +252,12 @@ class TestStaticGenerators(_ContingencyMoreElements):
     def test_a_tripped_element_is_not_lost_twice_when_stranded(self):
         # sgen 1 stands on the leaf bus: stranded by the branch, tripped or not, it is lost once
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
         branch = _leaf_branch(self.grid)
-        ca = self._analysis([([1], [branch])], handle_disconnected_grid=True, redistribute_slack=True)
+        ca = self._analysis([([1], [branch])], handle_disconnected_grid=True, prebalance_active_power=True)
         ca_ref = ContingencyAnalysisCPP(self.grid)
         ca_ref.handle_disconnected_grid = True
-        ca_ref.redistribute_slack = True
+        ca_ref.prebalance_active_power = True
         ca_ref.add_n1(branch)
         ca_ref.compute(1.0 * self.v0, MAX_IT, TOL)
         np.testing.assert_allclose(np.asarray(ca.get_voltages())[0], np.asarray(ca_ref.get_voltages())[0],
@@ -315,20 +316,20 @@ class TestStorageUnits(_ContingencyMoreElements):
 
     def test_a_unit_of_the_slack_leaves_it(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
-        self.grid.add_storage_slackbus(self.PQ, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
+        join_slack_storage(self.grid, self.PQ, 1.)
         self.grid.tell_solver_need_reset()
         ca = self._analysis([([self.PQ], [])], compute_gen_results=True)
         np.testing.assert_allclose(np.asarray(ca.get_voltages())[0], self._reference([self.PQ]), atol=1e-8, rtol=0.)
 
     def test_redistribute_slack_shares_what_it_loses(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
         self.grid.tell_solver_need_reset()
-        ca = self._analysis([([self.PQ], [])], redistribute_slack=True)
+        ca = self._analysis([([self.PQ], [])], prebalance_active_power=True)
         ref = copy.deepcopy(self.grid)
         ref.deactivate_storage(self.PQ)
-        ref.redistribute_active_power(3.)  # it was producing 3 MW (-3 in the load convention)
+        ref.prebalance_active_power(3.)  # it was producing 3 MW (-3 in the load convention)
         ref.tell_solver_need_reset()
         V_ref = ref.ac_pf(1.0 * self.v0, MAX_IT, TOL)
         np.testing.assert_allclose(np.asarray(ca.get_voltages())[0], V_ref, atol=1e-6, rtol=0.)
@@ -367,8 +368,8 @@ class TestStorageUnits(_ContingencyMoreElements):
 
     def test_scenario_sweep_a_unit_of_the_slack_leaves_it(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
-        self.grid.add_storage_slackbus(self.PQ, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
+        join_slack_storage(self.grid, self.PQ, 1.)
         self.grid.tell_solver_need_reset()
         trips = [([self.PQ], [])]
         self._check_sweep(trips, self._sweep(trips))
@@ -654,14 +655,14 @@ class TestHvdcLines(_ContingencyMoreElements):
 
     def test_scenario_sweep_redistribute_slack(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
         self.grid.tell_solver_need_reset()
-        sweep = self._sweep([([self.FIXED], [])], redistribute_slack=True)
+        sweep = self._sweep([([self.FIXED], [])], prebalance_active_power=True)
         sweep.compute(1.0 * self.v0, MAX_IT, TOL)
         info = self.grid.get_dclines()[self.FIXED]
         ref = copy.deepcopy(self.grid)
         ref.deactivate_dcline(self.FIXED)
-        ref.redistribute_active_power(info.target_p1_mw + info.p2_mw)
+        ref.prebalance_active_power(info.target_p1_mw + info.p2_mw)
         ref.tell_solver_need_reset()
         np.testing.assert_allclose(np.asarray(sweep.get_voltages())[0], ref.ac_pf(1.0 * self.v0, MAX_IT, TOL),
                                    atol=1e-6, rtol=0.)
@@ -720,14 +721,14 @@ class TestHvdcLines(_ContingencyMoreElements):
 
     def test_redistribute_slack_shares_what_it_loses(self):
         for gen in self.grid.get_generators():
-            self.grid.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.grid, gen.id, 1.)
         self.grid.tell_solver_need_reset()
-        ca = self._analysis([([self.FIXED], [])], redistribute_slack=True)
+        ca = self._analysis([([self.FIXED], [])], prebalance_active_power=True)
         # the stations' injections (generator convention), which the slack makes up
         info = self.grid.get_dclines()[self.FIXED]
         ref = copy.deepcopy(self.grid)
         ref.deactivate_dcline(self.FIXED)
-        ref.redistribute_active_power(info.target_p1_mw + info.p2_mw)
+        ref.prebalance_active_power(info.target_p1_mw + info.p2_mw)
         ref.tell_solver_need_reset()
         V_ref = ref.ac_pf(1.0 * self.v0, MAX_IT, TOL)
         np.testing.assert_allclose(np.asarray(ca.get_voltages())[0], V_ref, atol=1e-6, rtol=0.)

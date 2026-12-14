@@ -32,6 +32,7 @@ from lightsim2grid import LightSimBackend
 from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.scenarioSweep import ScenarioSweep, ScenarioSweepCPP, LimitViolationType, ViolationElementType
 from lightsim2grid.lightEnv import TopoAction, ElementType, topo_action_from_grid2op
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage, set_gens_can_join, set_storages_can_join
 
 
 class _TopoSweepBase(unittest.TestCase):
@@ -518,7 +519,7 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
         self.assertTrue(slack)
         grid = copy.deepcopy(self.env.backend._grid)
         # the base grid keeps its slack: a second slack participant is added, then taken out
-        grid.add_gen_slackbus(self.gen_off, 0.5)
+        join_slack_gen(grid, self.gen_off, 0.5)
         grid.deactivate_gen(self.gen_off)
         # reactivated, it takes its share (refused until 1.3.3)
         actions = [self._reco(), self._act()]
@@ -966,7 +967,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
     from among every bus, the one the fewest rows strand, the grid's own angle reference
     first (SLACK REFACTOR, step 3). A one-off ac_pf takes the grid's angle reference: the two
     agree unless a row strands it, and then the rows agree with ac_pf up to a rotation, which
-    is fine; LSGrid.set_reference_slack_bus aligns the two. Pins what the docs say
+    is fine; LSGrid.set_angle_ref_bus aligns the two. Pins what the docs say
     (scenario_sweep.rst, "The angle reference"). Generator 1 shares the slack too, so that the
     slack is distributed."""
     def setUp(self):
@@ -974,7 +975,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
         self.grid = copy.deepcopy(self.grid)
         self.grid.change_algorithm(AlgorithmType.NR_KLU)
         self.grid_ref = self.grid.get_angle_ref_bus()
-        self.grid.add_gen_slackbus(1, 2.)
+        join_slack_gen(self.grid, 1, 2.)
         open_line = TopoAction()
         open_line.add_element(ElementType.line_or, 3, -1)
         open_line.add_element(ElementType.line_ex, 3, -1)
@@ -995,7 +996,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
         """no row strands the grid's reference: the sweep keeps it"""
         sweep = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
         self.assertEqual(sweep.get_status(), 1)
-        self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
                 self._assert_row_matches(sweep, row, action)
@@ -1003,7 +1004,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
     def test_row_stranding_it_without_handle_disconnected_grid(self):
         """that row is NOT_SIMULATED whatever the reference: it does not move it"""
         sweep = self._sweep(self.actions + [self.isolate], change_algorithm=AlgorithmType.NR_KLU)
-        self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
         self.assertFalse(sweep.converged_mask()[2])
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
@@ -1014,7 +1015,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
         actions = self.actions + [self.isolate]
         sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU, handle_disconnected_grid=True)
         self.assertEqual(sweep.get_status(), 1)
-        ref_bus = sweep.get_ref_slack_bus()
+        ref_bus = sweep.get_angle_ref_bus()
         # not vacuous: the sweep and ac_pf do measure their angles from different buses here
         self.assertNotEqual(ref_bus, self.grid_ref)
         for row, action in enumerate(self.actions):
@@ -1036,11 +1037,11 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
     def test_forced_reference_aligns_the_angles(self):
         """forced on the grid, the reference is kept: the row stranding it is NOT_SIMULATED"""
         grid = copy.deepcopy(self.grid)
-        grid.set_reference_slack_bus(self.grid_ref)
+        grid.set_angle_ref_bus(self.grid_ref)
         actions = self.actions + [self.isolate]
         sweep = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU,
                             handle_disconnected_grid=True)
-        self.assertEqual(sweep.get_ref_slack_bus(), self.grid_ref)
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
         self.assertFalse(sweep.converged_mask()[2])
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
@@ -1048,7 +1049,7 @@ class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
 
 
 class _RedistributeSlackBase(_TopoSweepBase):
-    """``redistribute_slack`` with topological actions: the slack pre-pass shares what the
+    """``prebalance_active_power`` with topological actions: the slack pre-pass shares what the
     row really loses, read off the row's own placement -- a generator moved still
     injects, a load the action disconnects (or leaves alone on a busbar, an island the
     handle_disconnected_grid mode masks) is gone, the
@@ -1064,7 +1065,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
     def _two_slack_units(self, grid, tight):
         """generator 5 (the slack of case14) and `tight`, which can only move 2 MW: every
         row losing power saturates it"""
-        grid.add_gen_slackbus(tight, 1.)
+        join_slack_gen(grid, tight, 1.)
         target = grid.get_generators()[tight].target_p_mw
         min_p = np.full(self.n_gen, -np.inf)
         max_p = np.full(self.n_gen, np.inf)
@@ -1076,7 +1077,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
         sweep = ScenarioSweepCPP(grid)
         sweep.change_algorithm(AlgorithmType.NR_KLU)
         sweep.set_topo_actions(self._topo(actions))
-        sweep.redistribute_slack = redistribute
+        sweep.prebalance_active_power = redistribute
         sweep.handle_disconnected_grid = handle_disconnected_grid
         sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
         return sweep
@@ -1087,7 +1088,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
         topo.check_validity(ref)
         topo.apply_to_gridmodel(ref)
         if lost_mw != 0.:
-            report = ref.redistribute_active_power(lost_mw)
+            report = ref.prebalance_active_power(lost_mw)
             self.assertGreater(report.nb_saturated, 0, "the tight unit should saturate")
         V = ref.ac_pf(1.0 * self.Vinit, self.max_it, self.tol)
         self.assertGreater(V.shape[0], 0, "the one-off reference diverged")
@@ -1154,7 +1155,7 @@ class TestScenarioSweepTopologyRedistributeSlack(_RedistributeSlackBase):
         self._assert_rows(grid, sweep, [(actions[0], -p_gen1), (actions[1], 0.)])
 
     def test_moved_participant_takes_its_share_where_it_lands(self):
-        # generator 0 only "can participate in the slack", with a tight range: moved with a
+        # generator 0 can join the slack too, with a tight range: moved with a
         # line in a row that loses a load, it takes its share on busbar 2
         grid = self.grid
         self._two_slack_units(grid, tight=1)
@@ -1164,8 +1165,8 @@ class TestScenarioSweepTopologyRedistributeSlack(_RedistributeSlackBase):
         min_p[0] = target[0] - 1.
         max_p[0] = target[0] + 1.
         grid.set_gen_p_limits(min_p, max_p)
-        grid.set_gen_can_participate_slack([g == 0 for g in range(self.n_gen)],
-                                           np.array([1. if g == 0 else 0. for g in range(self.n_gen)]))
+        set_gens_can_join(grid, [g == 0 for g in range(self.n_gen)],
+                          np.array([1. if g == 0 else 0. for g in range(self.n_gen)]), keep=[1])
         p_load2 = grid.get_loads()[2].target_p_mw
         actions = [self._act({"set_bus": {"generators_id": [(0, 2)], "lines_or_id": [(4, 2)],
                                           "loads_id": [(2, -1)]}})]
@@ -1242,7 +1243,7 @@ class TestScenarioSweepTopologyMovedSlackUnitOuter(_TopoSweepBase):
         grid.clear_outer_loops()
         grid.add_outer_loop(DistributedSlack())
         grid.set_gen_p_limits(np.zeros(self.n_gen), np.full(self.n_gen, 300.))
-        grid.add_gen_slackbus(1, 1.)
+        join_slack_gen(grid, 1, 1.)
         slack = [g for g in range(self.n_gen) if grid.get_generators()[g].is_slack]
         moved = [g for g in slack if g != 1][0]
         at_sub = self.env.action_space.get_obj_connect_to(substation_id=int(self.env.gen_to_subid[moved]))
@@ -1294,15 +1295,15 @@ class TestScenarioSweepTopologyRedistributeSlackStorage(_RedistributeSlackBase):
         self._assert_rows(grid, sweep, [(off, -10.), (off, -10.), (actions[2], 0.)])
 
     def test_moved_participant_takes_its_share_where_it_lands(self):
-        # storage 0 only "can participate in the slack", 1 MW of room each way, moved with a
+        # storage 0 can join the slack, 1 MW of room each way, moved with a
         # line in a row that loses a load
         grid = self.grid
         self._two_slack_units(grid, tight=1)
         n_storage = len(grid.get_storages())
         grid.set_storage_p_limits(np.array([-1.] + [np.nan] * (n_storage - 1)),
                                   np.array([1.] + [np.nan] * (n_storage - 1)))
-        grid.set_storage_can_participate_slack([s == 0 for s in range(n_storage)],
-                                               np.array([1. if s == 0 else 0. for s in range(n_storage)]))
+        set_storages_can_join(grid, [s == 0 for s in range(n_storage)],
+                              np.array([1. if s == 0 else 0. for s in range(n_storage)]))
         p_load2 = grid.get_loads()[2].target_p_mw
         actions = [self._topo_act((ElementType.storage, 0, 2), (ElementType.line_or, 7, 2),
                                   (ElementType.load, 2, -1))]
@@ -1411,7 +1412,7 @@ class TestScenarioSweepTopologyStorage(_TopoSweepBase):
     def _storage_in_the_slack(self):
         grid = copy.deepcopy(self.grid)
         grid.change_algorithm(AlgorithmType.NR_KLU)
-        grid.add_storage_slackbus(0, 1.)
+        join_slack_storage(grid, 0, 1.)
         grid.change_p_storage(0, 10.)
         return grid
 

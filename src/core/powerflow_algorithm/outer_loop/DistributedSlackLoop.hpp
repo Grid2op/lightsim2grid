@@ -34,19 +34,19 @@ class LSGrid;
  *
  * Trigger (detect): the mismatch above `Params::slack_bus_p_max_mismatch_mw` (SLACK_MISMATCH).
  *
- * Only on a grid with some unit OFF the slack bus flagged "can participate in the slack"
- * (is_needed, and the same rule in detection mode): a grid where no unit is flagged has no
- * distributed slack set up at all -- OpenLoadFlow with distributedSlack off, where the loop
- * does not exist -- and its single slack is kept on purpose. Units on the slack bus alone (a
- * slack unit keeps its flag, see SlackParticipation::set_can_participate) are the same case:
+ * Only on a grid with some unit OFF the slack bus that can join the slack (can_join_slack, a
+ * positive slack_weight; is_needed, and the same rule in detection mode): a grid where no unit
+ * can join has no distributed slack set up at all -- OpenLoadFlow with distributedSlack off,
+ * where the loop does not exist -- and its single slack is kept on purpose. Units on the slack
+ * bus alone are the same case:
  * they would only take what that bus already absorbs, the same solution, so the loop neither
  * runs nor fails on their limits -- such a unit past its active range is GenPCheck's LOW_P /
  * HIGH_P. `Params::run_without_participant` runs it on such a grid all the same, as OpenLoadFlow
- * does with distributedSlack on: the flagged units on the slack bus are then the participants, and
+ * does with distributedSlack on: the units on the slack bus that can join are then the participants, and
  * take the mismatch within their limits (#336). What they cannot take is residue: FAILED with
  * `fail_on_residue`.
  * A batch row whose contingency loses active power (OuterRowView::lost_p_mw, a batch's
- * `redistribute_slack`) has it shared on the participants before its first solve, the same
+ * `prebalance_active_power`) has it shared on the participants before its first solve, the same
  * way: OpenLoadFlow's security analysis (its Default ContingencyActivePowerLossDistribution)
  * before its post-contingency load flow. Without it, the first solve puts the whole loss on the
  * slack bus. The initial targets stay the row's own: the checks share the cumulative mismatch,

@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import (ContingencyAnalysisCPP, InjectionSweepCPP,
                                              ScenarioSweepCPP, TimeSeriesCPP)
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -48,7 +49,7 @@ def _grid(distributed=True):
     nb_gen = len(grid.get_generators())
     grid.set_gen_p_limits(np.zeros(nb_gen), np.full(nb_gen, 300.))
     if distributed:
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [True] * nb_gen, np.full(nb_gen, 300.))
     grid.change_algorithm(OUTER)
     return grid
 

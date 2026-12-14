@@ -33,6 +33,7 @@
 
 #include "LSGrid.hpp"
 #include "case_exotic_elements.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::CplxVect;
 using ls2g::LSGrid;
@@ -373,7 +374,7 @@ LSGrid make_two_busbar_grid()
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi load_sub(1); load_sub << 2;
     Eigen::VectorXi gen_sub(1);  gen_sub  << 0;

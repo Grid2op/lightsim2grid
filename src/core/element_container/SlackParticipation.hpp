@@ -24,12 +24,10 @@
 #include "TaggedIdVec.hpp"
 #include "Utils.hpp"
 
-// feature test for code built against this header (eg gpusim2grid): the per-element
-// "can participate in the slack" weight (SlackParticipation::set_can_participate)
-#define LS2G_HAS_CAN_PARTICIPATE_SLACK 1
-// ... every unit that can take a share of the active imbalance carries `can_join_slack`, a
-// `slack_weight` and a `slack_status` (see SlackParticipation); the overshoot
-// (LS2G_HAS_CAN_PARTICIPATE_SLACK_OVERSHOOT) is gone
+// feature test for code built against this header (eg gpusim2grid): every unit that can take
+// a share of the active imbalance carries `can_join_slack`, a `slack_weight` and a
+// `slack_status` (see SlackParticipation). The "can participate" weight
+// (LS2G_HAS_CAN_PARTICIPATE_SLACK) and its overshoot are gone.
 #define LS2G_HAS_CAN_JOIN_SLACK 1
 
 namespace ls2g {
@@ -84,11 +82,6 @@ struct SlackWeightOverride
  * A unit SHARES (`shares`) when it can join, is not held and has a positive weight: a connected
  * one then takes its part of the active power balancing, in every algorithm that distributes it.
  *
- * The OLD API's mark (`has_tag`, LSGrid::add_gen_slackbus), kept until step 4 of the refactor
- * removes that API: it records which units were made "the slack" through it, which the old
- * wrappers need to keep their meaning (set_can_participate leaves such a unit able to join,
- * LSGrid::remove_gen_slackbus frees the angle reference it held). No solve reads it.
- *
  * It holds data and rules only: the element status, bus and result vectors stay the
  * container's, and are passed in. The rule for who takes part lives here once, so that the
  * weights a solve used and the split of its result can never disagree, and neither can two
@@ -98,7 +91,6 @@ class SlackParticipation
 {
     public:
         void reset(std::size_t nb_el){
-            tag_.assign(nb_el, false);
             can_join_.assign(nb_el, false);
             weight_.assign(nb_el, 0.);
             status_.assign(nb_el, static_cast<int>(SlackStatus::NO_SHARE));
@@ -190,89 +182,13 @@ class SlackParticipation
             return true;
         }
 
-        // ------------------------------------------------------------------------------
-        // the old API's mark (removed with that API, see the class comment)
-        // ------------------------------------------------------------------------------
-        [[nodiscard]] bool has_tag(int el_id) const {return tag_[el_id];}
-        [[nodiscard]] const std::vector<bool> & tags() const {return tag_;}
-        /// the mark alone, as a saved state or a GridDelta has it: no solve reads it, no flag
-        void set_tag(int el_id, bool value){ tag_[el_id] = value; }
-
-        /**
-         * LSGrid::add_gen_slackbus: mark `el_id`, let it join with the given (> 0) weight, and
-         * release it if it was held.
-         */
-        void add(int el_id, real_type weight, real_type change_tol, DualAlgoControl & solver_control, const char * fun_name){
-            if(!(weight > 0.) || !std::isfinite(weight)){
-                std::ostringstream exc_;
-                exc_ << fun_name << " Cannot assign a non positive (<=0) or non finite weight to the slack bus.";
-                throw std::runtime_error(exc_.str());
-            }
-            tag_[el_id] = true;
-            set_can_join(el_id, true, solver_control);
-            set_status(el_id, SlackStatus::NO_SHARE, solver_control, fun_name);
-            set_weight(el_id, weight, change_tol, solver_control, fun_name);
-        }
-        /// LSGrid::remove_gen_slackbus: unmark `el_id`, it can no longer join, its weight is 0
-        void remove(int el_id, DualAlgoControl & solver_control){
-            tag_[el_id] = false;
-            set_can_join(el_id, false, solver_control);
-            if(has_weight(el_id)) solver_control.tell_slack_weight_changed();
-            weight_[el_id] = 0.;
-            status_[el_id] = static_cast<int>(SlackStatus::NO_SHARE);
-        }
-        void remove_all(DualAlgoControl & solver_control){
-            for(int el_id = 0; el_id < static_cast<int>(nb()); ++el_id) remove(el_id, solver_control);
-        }
-
-        /**
-         * LSGrid::set_gen_can_participate_slack, the API step 4 of the refactor removes: the
-         * flagged units can join with the given (finite, > 0) weights; the units made the slack
-         * through the old API (`has_tag`) and not flagged keep joining with their own weight;
-         * the others no longer join (their weight is kept).
-         */
-        void set_can_participate(const std::vector<bool> & flags,
-                                 const Eigen::Ref<const RealVect> & weights,
-                                 DualAlgoControl & solver_control,
-                                 const char * fun_name){
-            const std::size_t nb_el = nb();
-            if(flags.size() != nb_el || static_cast<std::size_t>(weights.size()) != nb_el){
-                std::ostringstream exc_;
-                exc_ << fun_name << ": expected " << nb_el << " flags and weights, got "
-                     << flags.size() << " and " << weights.size() << ".";
-                throw std::runtime_error(exc_.str());
-            }
-            for(std::size_t el_id = 0; el_id < nb_el; ++el_id){
-                if(!flags[el_id]) continue;
-                const real_type w = weights(static_cast<Eigen::Index>(el_id));
-                if(!std::isfinite(w) || w <= 0.){
-                    std::ostringstream exc_;
-                    exc_ << fun_name << ": the element with id " << el_id
-                         << " is flagged but its weight is not a finite, positive number (got " << w << ").";
-                    throw std::runtime_error(exc_.str());
-                }
-            }
-            for(std::size_t el_id = 0; el_id < nb_el; ++el_id){
-                const int id = static_cast<int>(el_id);
-                if(flags[el_id]){
-                    set_weight(id, weights(static_cast<Eigen::Index>(el_id)), BaseConstants::_tol_equal_float,
-                               solver_control, fun_name);
-                    set_can_join(id, true, solver_control);
-                }else{
-                    set_can_join(id, tag_[el_id], solver_control);
-                }
-            }
-        }
-
         /// restore a serialized state (sizes are checked by the caller); a status that is not a
         /// SlackStatus is refused, as the setters refuse it, before anything is written
-        void set(const std::vector<bool> & tags,
-                 const std::vector<bool> & can_join,
+        void set(const std::vector<bool> & can_join,
                  const std::vector<real_type> & weights,
                  const std::vector<int> & statuses,
                  const char * fun_name){
             for(int status : statuses) check_status(static_cast<SlackStatus>(status), fun_name);
-            tag_ = tags;
             can_join_ = can_join;
             weight_ = weights;
             status_ = statuses;
@@ -443,7 +359,6 @@ class SlackParticipation
             return id_grid_to_solver[bus_me].cast_int();
         }
 
-        std::vector<bool> tag_;          // the old API's mark (see the class comment)
         std::vector<bool> can_join_;     // can_join_slack: the caller's only
         std::vector<real_type> weight_;  // its raw weight (does not sum to 1), >= 0
         std::vector<int> status_;        // a SlackStatus: AT_LOWER_BOUND / AT_UPPER_BOUND when held

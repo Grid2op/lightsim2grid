@@ -77,7 +77,9 @@ def _case14(algo, distributed=True):
     nb_gen = len(grid.get_generators())
     grid.set_gen_p_limits(np.zeros(nb_gen), np.full(nb_gen, 300.))
     if distributed:
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        for gen_id in range(nb_gen):
+            grid.set_gen_can_join_slack(gen_id, True)
+            grid.set_gen_slack_weight(gen_id, 300.)
     return grid
 
 

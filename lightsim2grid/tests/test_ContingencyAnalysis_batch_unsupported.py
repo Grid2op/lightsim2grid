@@ -31,6 +31,7 @@ with warnings.catch_warnings():
     from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import (ContingencyAnalysisCPP, LimitViolationType,  # noqa: E402
                                              ViolationCategory, ViolationElementType)
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 MAX_IT = 30
 TOL = 1e-11
@@ -342,7 +343,7 @@ class TestBatchUnsupportedFallback(unittest.TestCase):
         gens = list(grid.get_generators())
         self.assertFalse(gens[flagged].is_slack)
         flags = [gen.id == flagged for gen in gens]
-        grid.set_gen_can_participate_slack(flags, np.where(flags, 1., 0.))
+        set_gens_can_join(grid, flags, np.where(flags, 1., 0.))
         ca = ContingencyAnalysisCPP(grid)
         ca.batch_unsupported_fallback = True
         ca.add_contingency(gen_ids=[flagged], svc_ids=[SVC])
@@ -410,12 +411,12 @@ class TestBatchUnsupportedFallback(unittest.TestCase):
     def test_redistribute_slack_without_outer_loops_is_refused(self):
         ca = ContingencyAnalysisCPP(self.grid)
         ca.compute_limit_violations = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.batch_unsupported_fallback = True
         ca.add_contingency(svc_ids=[SVC])
         ca.compute(1.0 * self.v0, MAX_IT, TOL)
         self.assertFalse(ca.converged()[0])
-        self.assertIn("redistribute_slack", ca.get_batch_unsupported_reasons()[0])
+        self.assertIn("prebalance_active_power", ca.get_batch_unsupported_reasons()[0])
         self.assertEqual([v.violation_type for v in ca.get_violations()[0]], [LimitViolationType.BATCH_UNSUPPORTED])
 
     def test_undoing_a_half_open_hvdc_line_keeps_its_open_end_open(self):

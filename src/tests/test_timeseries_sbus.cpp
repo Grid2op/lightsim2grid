@@ -33,6 +33,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -88,7 +89,7 @@ void add_gens(LSGrid & g, bool with_q_mode_gen)
     const std::vector<bool> vreg = with_q_mode_gen ? std::vector<bool>{true, false}
                                                    : std::vector<bool>{true};
     g.init_generators_full(p, v, q, vreg, qmin, qmax, b);
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
 }
 
 // a slack generator at bus 0 plus a genuine voltage-regulating (PV) generator at bus 2,
@@ -103,7 +104,7 @@ void add_slack_and_pv_gens(LSGrid & g, real_type pv_target_vm)
     p(1) = 20.; v(1) = pv_target_vm; q(1) = 0.; qmin(1) = -1000.; qmax(1) = 1000.; b(1) = 2;
     const std::vector<bool> vreg{true, true};
     g.init_generators_full(p, v, q, vreg, qmin, qmax, b);
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
 }
 
 // a triangular (2-connected) 3-bus mesh -- bus 0 (slack), bus 1 (load), bus 2 (PV

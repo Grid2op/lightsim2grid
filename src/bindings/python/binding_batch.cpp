@@ -282,7 +282,7 @@ void bind_batch_shared(py::class_<T, Opts...> & cls)
         .def("get_theta_col_of_bus", &T::get_theta_col_of_bus,
              "For each grid bus (same numbering as the columns of get_voltages()), the column "
              "of the Jacobian holding its voltage-ANGLE unknown, or -1 where it has none (a "
-             "reference slack, a bus outside the solver). Where the angle part of that bus's "
+             "the angle reference bus, a bus outside the solver). Where the angle part of that bus's "
              "cotangent goes in solve_JT's input.")
         .def("get_vm_col_of_bus", &T::get_vm_col_of_bus,
              "Same as get_theta_col_of_bus for the voltage-MAGNITUDE unknown: -1 at a bus whose "
@@ -587,8 +587,8 @@ void bind_batch_sweep_common(py::class_<T, Opts...> & cls)
                  return std::vector<bool>(c.begin(), c.end());
              },
              DocTimeSeries::converged_mask.c_str())
-        .def("get_ref_slack_bus", &T::get_ref_slack_bus, DocTimeSeries::get_ref_slack_bus.c_str())
-        .def("get_row_ref_slack_bus", &T::get_row_ref_slack_bus, DocTimeSeries::get_row_ref_slack_bus.c_str())
+        .def("get_angle_ref_bus", &T::get_angle_ref_bus, DocTimeSeries::get_angle_ref_bus.c_str())
+        .def("get_row_angle_ref_bus", &T::get_row_angle_ref_bus, DocTimeSeries::get_row_angle_ref_bus.c_str())
 
         // status
         // `<>`: see the comment above modify_gen_p -- Clang (used for the macOS/arm64
@@ -977,7 +977,7 @@ void bind_batch(py::module_& m) {
                "direction and `limit` the limit, both in MW (value below limit). Reported by "
                "compute_physical_violations, never enforced.")
         .value("SLACK_MISMATCH", LimitViolationType::SLACK_MISMATCH,
-               "The active power the single slack bus absorbed is above OpenLoadFlow's "
+               "The active power the angle reference bus absorbed is above OpenLoadFlow's "
                "slackBusPMaxMismatch (element_type is ViolationElementType.GRID): its "
                "DistributedSlack loop would share it on the units taking part in the slack. "
                "Category CONTROL. `value` the mismatch (MW, positive when the units must "
@@ -1144,11 +1144,11 @@ void bind_batch(py::module_& m) {
         .def("get_status", &ContinuationSweep::get_status,
              "1 if the curve reached its requested end (the nose, or stop_at_lam), 0 otherwise.")
         .def("get_msg", &ContinuationSweep::get_msg, "Why the run stopped, in words.")
-        .def("get_ref_slack_bus", &ContinuationSweep::get_ref_slack_bus,
-             "The slack bus (gridmodel id) every traced point's angles are measured from: the one "
-             "forced on the grid (LSGrid.set_reference_slack_bus), or else the grid's first slack "
-             "bus, as for a one-off ac_pf. -1 when no point was traced (before a compute(), or a "
-             "diverged base case).")
+        .def("get_angle_ref_bus", &ContinuationSweep::get_angle_ref_bus,
+             "The angle reference bus (gridmodel id) every traced point's angles are measured "
+             "from: the one the user set on the grid (LSGrid.set_angle_ref_bus), or else the one "
+             "the rule chooses, as for a one-off ac_pf. -1 when no point was traced (before a "
+             "compute(), or a diverged base case).")
         .def("nb_points", &ContinuationSweep::nb_points,
              "Number of traced points, the base case included.")
         .def("get_lam", &ContinuationSweep::get_lam, py::return_value_policy::reference_internal,
@@ -1249,19 +1249,21 @@ void bind_batch(py::module_& m) {
              py::arg("gen_ids"), py::arg("weights"),
              "The distributed-slack weight of the generators `gen_ids` in each simulation: "
              "`weights` has shape (n_simul, len(gen_ids)), raw weights as "
-             "LSGrid.add_gen_slackbus takes them, 0 taking the generator out of that row's "
-             "slack, NaN keeping the grid's weight. The row solves, and reports its "
+             "LSGrid.set_gen_slack_weight takes them, 0 taking the generator out of that row's "
+             "balancing, NaN keeping the grid's weight. The row solves, and reports its "
              "generators' active power and limit violations, as the grid would with those "
              "weights; the Jacobian keeps its pattern (the weights are values of its slack "
              "column).\n\n"
              "The buses sharing the slack are the grid's: compute() raises ValueError for a "
-             "positive weight to a unit on a bus with no participant of the grid's slack (make "
-             "it one with add_gen_slackbus and give it 0 in the rows where it takes no share), "
-             "or to one the row's topological action places. redistribute_slack shares with the "
+             "positive weight to a unit on a bus where no unit can join the grid's slack (let it "
+             "join on the grid, set_gen_can_join_slack, and give it 0 in the rows where it takes "
+             "no share), "
+             "or to one the row's topological action places. prebalance_active_power shares with the "
              "row's weights too. A "
-             "row leaving no participant puts the whole slack on the reference bus. Under outer "
+             "row leaving no participant puts the whole balancing on the reference bus, reported as "
+             "ACTIVE_POWER_UNBALANCED beyond LSGrid.get_max_active_power_mismatch_mw. Under outer "
              "loops the DistributedSlack loop shares with the row's weights: only a unit that can "
-             "take part in the grid's slack may get a positive weight, and with "
+             "join the grid's slack (can_join_slack) may get a positive weight, and with "
              "init_from_n_powerflow such a row starts from the grid's targets, not from where the "
              "\"n\" solve's loops left them. "
              "Locks / checks the number of simulations; replaces an earlier call; an empty "
@@ -1269,7 +1271,7 @@ void bind_batch(py::module_& m) {
         .def("set_storage_slack_weights", &ScenarioSweep::set_storage_slack_weights<>,
              py::arg("storage_ids"), py::arg("weights"),
              "The same as set_gen_slack_weights for the storage units `storage_ids` "
-             "(LSGrid.add_storage_slackbus).")
+             "(LSGrid.set_storage_slack_weight).")
         .def("set_row_seeds", &ScenarioSweep::set_row_seeds<>, py::arg("seeds"), py::arg("row_seed"),
              "Where each row starts from instead of the batch's own seed: `row_seed[i]` is the "
              "index in `seeds` (BatchRowSeed) of row i's, -1 for none; several rows may share "
@@ -1302,8 +1304,8 @@ void bind_batch(py::module_& m) {
              "reactivation, and the DC algorithm. compute_physical_violations "
              "follows the row (a generator the row places is checked on that bus).\n\n"
              "With actions, the batch picks its angle reference as handle_disconnected_grid "
-             "does (get_ref_slack_bus): with a distributed slack and no reference forced on the "
-             "grid (LSGrid.set_reference_slack_bus), the voltages may agree with a one-off ac_pf "
+             "does (get_angle_ref_bus): with a distributed slack and no reference set on the "
+             "grid (LSGrid.set_angle_ref_bus), the voltages may agree with a one-off ac_pf "
              "only up to a rotation of the angles. Force the reference to align them.")
         .def("get_topo_actions", &ScenarioSweep::get_topo_actions<>,
              "The (checked) actions registered with set_topo_actions.")
@@ -1372,7 +1374,7 @@ void bind_batch(py::module_& m) {
              "Per-step load contingency mask, shape (n_simul, n_load), dtype bool. "
              "True means 'disconnect this load for this simulation': the step's own load "
              "(modify_load_p / modify_load_q, or the grid's) leaves its injection, and "
-             "the distributed slack makes up the balance (redistribute_slack shares it "
+             "the distributed slack makes up the balance (prebalance_active_power shares it "
              "OLF-like before the solve). A step naming a load in both this mask and its "
              "topological action keeps it out: the contingency wins (see set_topo_actions).")
 
@@ -1421,9 +1423,9 @@ void bind_batch(py::module_& m) {
              [](const ScenarioSweep & self){ return violation_increase_thresholds_dict(self.get_violation_increase_thresholds()); },
              "The thresholds set by set_violation_increase_thresholds, as a dict with the names of "
              "its arguments.")
-        .def_property("redistribute_slack",
-                      [](const ScenarioSweep & self){ return self.get_redistribute_slack(); },
-                      [](ScenarioSweep & self, bool val){ self.set_redistribute_slack(val); },
+        .def_property("prebalance_active_power",
+                      [](const ScenarioSweep & self){ return self.get_prebalance_active_power(); },
+                      [](ScenarioSweep & self, bool val){ self.set_prebalance_active_power(val); },
                       "Whether the active power a row loses -- the generators its generator "
                       "contingency disconnects, the elements of an island cut off with "
                       "handle_disconnected_grid, and the imbalance its own modify_gen_p / "
@@ -1448,7 +1450,7 @@ void bind_batch(py::module_& m) {
                       "voltages are left at 0), reproducing the legacy behaviour. When True, the "
                       "largest connected component is solved while the buses of the other "
                       "component(s) are masked (their voltage is reported as 0). Every row is "
-                      "then solved with one reference slack, chosen once (get_ref_slack_bus): the "
+                      "then solved with one reference slack, chosen once (get_angle_ref_bus): the "
                       "one forced on the grid (LSGrid.set_angle_ref_bus), or else, among every "
                       "bus, one the fewest rows strand, the grid's angle reference first -- not "
                       "the one a one-off ac_pf takes only when a row strands that one, and the "
@@ -1688,9 +1690,9 @@ void bind_batch(py::module_& m) {
                       "contingency's outer loops also start from where the n-powerflow's "
                       "ended (frozen buses, taps, sections, the targets DistributedSlack "
                       "moved), not from the grid.")
-        .def_property("redistribute_slack",
-                      [](const ContingencyAnalysis & self){ return self.get_redistribute_slack(); },
-                      [](ContingencyAnalysis & self, bool val){ self.set_redistribute_slack(val); },
+        .def_property("prebalance_active_power",
+                      [](const ContingencyAnalysis & self){ return self.get_prebalance_active_power(); },
+                      [](ContingencyAnalysis & self, bool val){ self.set_prebalance_active_power(val); },
                       "Whether the active power a contingency loses -- the elements of the island "
                       "it cuts off, simulated with handle_disconnected_grid -- is first shared on "
                       "the remaining units of the distributed slack as OpenLoadFlow's "
@@ -1706,7 +1708,7 @@ void bind_batch(py::module_& m) {
                       "analysis does. Needs "
                       "LSGrid.set_gen_p_limits / set_storage_p_limits to clamp anything: without "
                       "limits the converged state is unchanged. Same as "
-                      "LSGrid.consider_only_main_component(redistribute_slack=True), contingency "
+                      "LSGrid.consider_only_main_component(prebalance_active_power=True), contingency "
                       "by contingency.")
         .def_property("batch_unsupported_fallback",
                       [](const ContingencyAnalysis & self){ return self.get_batch_unsupported_fallback(); },
@@ -1725,8 +1727,8 @@ void bind_batch(py::module_& m) {
                       "slack, which handle_disconnected_grid would otherwise skip (NOT_SIMULATED), the "
                       "reference forced on the grid or not: its reason says so, and its main component "
                       "gets another reference -- another slack bus, or the bus consider_only_main_component "
-                      "gives the slack. get_row_ref_slack_bus() says which; its angles are measured from "
-                      "that bus. With redistribute_slack and no outer loops the fallback "
+                      "gives the slack. get_row_angle_ref_bus() says which; its angles are measured from "
+                      "that bus. With prebalance_active_power and no outer loops the fallback "
                       "does not run: those contingencies stay BATCH_UNSUPPORTED and their reason says why. "
                       "Sequential, and as slow as one ac_pf per contingency (two with outer loops and "
                       "init_from_n_powerflow). Off by default.")
@@ -1739,13 +1741,13 @@ void bind_batch(py::module_& m) {
                       "behaviour. When True, the largest connected component is solved while "
                       "the buses of the other component(s) are masked (their voltage is "
                       "reported as 0). Every contingency is solved with one reference slack, "
-                      "chosen once (get_ref_slack_bus): the one forced on the grid "
+                      "chosen once (get_angle_ref_bus): the one forced on the grid "
                       "(LSGrid.set_angle_ref_bus), or else, among every bus, one the fewest "
                       "contingencies strand, the grid's angle reference first -- not the one a "
                       "one-off ac_pf takes only when a contingency strands that one, and the "
                       "angles then agree with it up to a rotation. A contingency that strands it is skipped "
                       "(NOT_SIMULATED), unless batch_unsupported_fallback (AC) solves it one at "
-                      "a time with another reference (see get_row_ref_slack_bus). Supported by "
+                      "a time with another reference (see get_row_angle_ref_bus). Supported by "
                       "the Newton-Raphson family (AC) and the DC solver; a non Newton-Raphson AC "
                       "algorithm is rejected.")
         .def_property("nb_thread",
@@ -1835,14 +1837,14 @@ void bind_batch(py::module_& m) {
         .def("my_defaults", &ContingencyAnalysis::my_defaults_vect<>, DocContingencyAnalysis::my_defaults_vect.c_str())
         .def("my_contingencies", &ContingencyAnalysis::my_contingencies<>, DocContingencyAnalysis::my_contingencies.c_str())
         .def("is_grid_connected_after_contingency", &ContingencyAnalysis::is_grid_connected_after_contingency<>, DocLSGrid::_internal_do_not_use.c_str())
-        .def("pick_reference_slack", &ContingencyAnalysis::pick_reference_slack<>,
+        .def("pick_angle_ref_bus", &ContingencyAnalysis::pick_angle_ref_bus<>,
              "Over the registered contingencies, return a bus (gridmodel id) stranded by "
              "the fewest of them, the grid's angle reference first — feed it to LSGrid.set_angle_ref_bus "
              "(before building this object: it works on a copy of the grid) so "
              "handle_disconnected_grid skips as few contingencies as possible. A suggestion "
              "only: it ignores a reference already forced on the grid, and does not change "
              "the reference the next compute() uses (a forced one, always kept, or else "
-             "this same automatic choice; get_ref_slack_bus() reads it after the compute). "
+             "this same automatic choice; get_angle_ref_bus() reads it after the compute). "
              "With batch_unsupported_fallback, the contingencies that strand it are solved "
              "one at a time with another reference instead of being skipped.")
 
@@ -1882,8 +1884,8 @@ void bind_batch(py::module_& m) {
              "get_batch_unsupported_reasons) or LimitViolationType.DIVERGENCE (the solver ran but did not "
              "converge).",
              py::return_value_policy::reference_internal)
-        .def("get_ref_slack_bus", &ContingencyAnalysis::get_ref_slack_bus, DocTimeSeries::get_ref_slack_bus.c_str())
-        .def("get_row_ref_slack_bus", &ContingencyAnalysis::get_row_ref_slack_bus, DocTimeSeries::get_row_ref_slack_bus.c_str())
+        .def("get_angle_ref_bus", &ContingencyAnalysis::get_angle_ref_bus, DocTimeSeries::get_angle_ref_bus.c_str())
+        .def("get_row_angle_ref_bus", &ContingencyAnalysis::get_row_angle_ref_bus, DocTimeSeries::get_row_angle_ref_bus.c_str())
         .def("converged_n", &ContingencyAnalysis::converged_n<>,
              "Whether the pre-contingency ('n') powerflow converged.")
         .def("get_violations_n", &ContingencyAnalysis::get_violations_n<>,

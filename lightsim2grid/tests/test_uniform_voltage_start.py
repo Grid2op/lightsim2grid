@@ -29,6 +29,7 @@ import numpy as np
 from lightsim2grid.network import LSGrid
 from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, TimeSeriesCPP
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 MAX_IT = 20
 TOL = 1e-8
@@ -61,7 +62,7 @@ def _grid(lines, algo=AlgorithmType.NR_KLU, uniform=False):
                          np.array([idx[g[0]] for g in GENS], dtype=np.int32))
     grid.init_shunt(np.zeros(len(SHUNTS)), np.array([s[1] for s in SHUNTS]),
                     np.array([idx[s[0]] for s in SHUNTS], dtype=np.int32))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     grid.change_algorithm(algo)
     grid.set_uniform_voltage_start(uniform)
     return grid, buses

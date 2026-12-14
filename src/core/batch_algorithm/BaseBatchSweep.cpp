@@ -547,13 +547,13 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // saturates out of them: a single-slack algorithm ignores both, and the physical
     // checks would read targets the solve never used. With outer loops, the
     // DistributedSlack loop shares what a row loses instead (see _prepare_slack_redistribution)
-    if(_redistribute_slack_ && !_algo.distributes_slack() && !_algo.supports_outer_loops()){
+    if(_prebalance_active_power_ && !_algo.distributes_slack() && !_algo.supports_outer_loops()){
         std::ostringstream exc_;
-        exc_ << algo_name() << "::compute: `redistribute_slack` needs an algorithm with a distributed "
+        exc_ << algo_name() << "::compute: `prebalance_active_power` needs an algorithm with a distributed "
                 "slack (a Newton-Raphson NR_*, the DC or the fast-decoupled one) or outer loops (NROuter_*): "
                 "the active one, "
              << _algo.get_name() << ", puts the whole imbalance on the reference bus. Use "
-                "`change_algorithm`, or turn `redistribute_slack` off.";
+                "`change_algorithm`, or turn `prebalance_active_power` off.";
         throw std::runtime_error(exc_.str());
     }
 
@@ -581,8 +581,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // next to it. Rows never reached this compute() (eg a TimeSeries chain that
     // aborts, or the diverging-"n"-case early return below) stay 0.
     _converged_mask_.assign(nb_steps, 0);
-    _ref_slack_bus_ = -1;
-    _row_ref_slack_bus_.assign(nb_steps, -1);
+    _angle_ref_bus_ = -1;
+    _row_angle_ref_bus_.assign(nb_steps, -1);
     _row_solve_time_.assign(nb_steps, 0.);
     _row_nb_iter_.assign(nb_steps, 0);
     _row_errors_.assign(nb_steps, ErrorType::NoError);
@@ -832,13 +832,13 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
 
     // the reference every row the batch solves measures its angles from; the rows a previous
     // compute() handed to the fallback for stranding it are plain skipped rows again
-    _ref_slack_bus_ = _batch_ref_slack_bus();
+    _angle_ref_bus_ = _batch_angle_ref_bus();
     _reset_ref_row_reasons();
     // compute the powerflows, possibly split across several threads
     // the contingency rows the strategies resume from keep their loops' state (ContingencyAnalysis)
     _prepare_strategies(nb_steps);
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
-    _record_rows_ref_slack_bus();
+    _record_rows_angle_ref_bus();
     // ... and, where asked, the rows the batch does not support -- and the ones that strand its
     // reference slack -- one at a time (ContingencyAnalysis)
     _maybe_solve_batch_unsupported_rows(Vinit, Vinit_solver, max_iter, tol);

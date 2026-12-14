@@ -77,9 +77,6 @@ ATTR_SLACK_SETPOINTS = [
 
 
 ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
-    # whether it takes a share of the balancing: it can join, with a positive weight, and is
-    # not held at a bound
-    "is_slack",
     "voltage_regulator_on",
     "target_vm_pu",
     "target_p_mw",
@@ -98,11 +95,7 @@ ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     # its reactive sharing key (NaN: none, see LSGrid.set_gen_reactive_key)
     "reactive_key",
 ]
-ATTR_GENS_DERIVED = [
-    # slack_weight where can_join_slack, 0 elsewhere; and that weight > 0
-    "can_participate_slack_weight",
-    "can_participate_slack",
-]
+ATTR_GENS_DERIVED = []
 ATTR_GENS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_GENS_SETPOINTS + ATTR_GENS_DERIVED
 
 
@@ -127,7 +120,6 @@ ATTR_LOADS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_LOADS_SETPOINTS
 ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "target_p_mw",
     "target_q_mvar",
-    "is_slack",
     # optional (NaN when the grid was never given any, see LSGrid.set_storage_p_limits),
     # and in the generator convention unlike `target_p_mw`: two NaN compare equal here,
     # so a grid without them is not reported as differing
@@ -140,8 +132,6 @@ ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "max_q_mvar",
 ]
 ATTR_STORAGES_DERIVED = [
-    "can_participate_slack_weight",
-    "can_participate_slack",
     # a storage unit regulates its own bus, the only kind supported
     "regulated_bus_id",
 ]

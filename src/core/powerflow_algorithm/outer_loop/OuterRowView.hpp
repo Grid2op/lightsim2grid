@@ -106,7 +106,7 @@ struct OuterRowView
     /// the active power the row's contingency takes out of the balance (MW, generator
     /// convention: lost generation minus lost load), at the units' row or grid targets: the
     /// DistributedSlack loop shares it on its participants before the first solve, as
-    /// OpenLoadFlow's security analysis does (a batch's `redistribute_slack`). NaN: nothing to
+    /// OpenLoadFlow's security analysis does (a batch's `prebalance_active_power`). NaN: nothing to
     /// share.
     real_type lost_p_mw = std::numeric_limits<real_type>::quiet_NaN();
     /// detection only: the pi blocks (y11, y12, y21, y22, pu) of the transformers the solve's

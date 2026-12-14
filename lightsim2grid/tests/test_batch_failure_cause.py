@@ -28,6 +28,7 @@ from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.algorithm import ErrorType
 from lightsim2grid.lightsim2grid_cpp import (ContingencyAnalysisCPP, ScenarioSweepCPP, DistributedSlack,
                                              LimitViolationType, ViolationElementType, ViolationCategory)
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -201,7 +202,7 @@ class TestOuterLoopFailed(unittest.TestCase):
         slack = [i for i, gen in enumerate(grid.get_generators()) if gen.is_slack][0]
         grid.change_p_gen(slack, grid.get_generators()[slack].res_p_mw)
         nb_gen = len(grid.get_generators())
-        grid.set_gen_can_participate_slack([False] * nb_gen, np.ones(nb_gen))
+        set_gens_can_join(grid, [False] * nb_gen, np.ones(nb_gen))
         # the slack unit keeps its flag and takes part (#336): at its max_p, it takes no more
         gens = grid.get_generators()
         max_p = np.array([gen.max_p_mw for gen in gens])

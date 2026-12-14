@@ -47,6 +47,7 @@
 #include "AlgorithmRegistry.hpp"
 #include "powerflow_algorithm/BaseAlgo.hpp"
 #include "case_exotic_elements.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -152,14 +153,15 @@ std::vector<NamedMutation> all_mutations()
         {"update_powerlines_parameters", [](LSGrid & g){ update_all_powerlines(g); }},
         {"update_trafos_parameters",     [](LSGrid & g){ update_all_trafos(g); }},
         // --- slack ----------------------------------------------------------
-        {"add_gen_slackbus",       [](LSGrid & g){ g.add_gen_slackbus(1, 1.); }},
-        {"add then remove a slack gen",
-            [](LSGrid & g){ g.add_gen_slackbus(1, 1.); g.remove_gen_slackbus(1); }},
+        {"set_gen_can_join_slack",     [](LSGrid & g){ g.set_gen_can_join_slack(1, true); g.set_gen_slack_weight(1, 1.); }},
+        {"a gen joining then leaving the slack",
+            [](LSGrid & g){ ls2g_test::join_slack_gen(g, 1, 1.); ls2g_test::leave_slack_gen(g, 1); }},
+        {"set_gen_slack_weight",       [](LSGrid & g){ g.set_gen_slack_weight(0, 2.); }},
         {"update_slack_weights_by_id", [](LSGrid & g){
             ls2g::IntVect ids(2); ids << 0, 1; g.update_slack_weights_by_id(ids); }},
         // --- global settings -------------------------------------------------
         {"turnedoff_no_pv",        [](LSGrid & g){ g.turnedoff_no_pv(); }},
-        {"set_reference_slack_bus",    [](LSGrid & g){ g.add_gen_slackbus(1, 1.); g.set_reference_slack_bus(6); }},
+        {"set_angle_ref_bus",          [](LSGrid & g){ ls2g_test::join_slack_gen(g, 1, 1.); g.set_angle_ref_bus(6); }},
         {"consider_only_main_component",   [](LSGrid & g){ g.deactivate_powerline(4); g.consider_only_main_component(); }},
         {"set_gen_regulated_bus",      [](LSGrid & g){ g.set_gen_regulated_bus(3, 9); }},
         // deactivate_bus is a deprecated no-op since the per-bus element counts became the
@@ -1493,7 +1495,7 @@ TEST_CASE("slack_participate_changed, on its own, DOES move the split",
         LSGrid grid = make_grid();
         REQUIRE(solve_ac(grid).size() == 14);
 
-        grid.add_gen_slackbus(1, 1.0);
+        ls2g_test::join_slack_gen(grid, 1, 1.0);
         const PvPqTerms terms = ac_pv_pq_terms(grid);
         CHECK(terms.slack_participate);
         CHECK_FALSE(terms.reset);

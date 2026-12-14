@@ -28,6 +28,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _aux_make_hvdc import make_case14_hvdc  # noqa: E402
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 # bus 7 of case14 is a leaf (degree 1, no load): isolating it leaves the rest of the
 # grid connected and well-posed, so it is the perfect "other synchronous component".
@@ -67,7 +68,7 @@ class TestHvdcMainComponent(unittest.TestCase):
 
     def _slack_on_every_gen(self, model):
         for gen in model.get_generators():
-            model.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(model, gen.id, 1.)
         return np.array([gen.target_p_mw for gen in model.get_generators()])
 
     def test_stranded_rectifier_is_lost_consumption(self):

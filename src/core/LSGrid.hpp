@@ -132,9 +132,9 @@ class LS2G_API LSGrid final
                 std::vector<double>,  // driver: min / max realistic voltage, min nominal voltage checked
                 // the grid-level settings copy() keeps (appended), without which a grid read
                 // back solves differently: keep_vinit_at_group_controlled_buses,
-                // hold_frozen_regulators, dc_distribute_slack_on_can_participate,
-                // reactive_dispatch_olf (0 / 1), the reference slack bus (-1: none),
-                // then uniform_voltage_start (0 / 1; absent before 1.3.1, read as 0)
+                // hold_frozen_regulators, reactive_dispatch_olf (0 / 1), the angle reference
+                // bus (-1: none), uniform_voltage_start, whether the angle reference is the
+                // user's choice, fixed_phasor_slack (0 / 1)
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -313,26 +313,11 @@ class LS2G_API LSGrid final
         [[nodiscard]] int angle_ref_rule_among(const std::vector<bool> & candidates) const;
         /**
          * Take `bus_id` as the angle reference, as the rule's choice (not the user's: it is
-         * re-chosen when its bus leaves the grid, and get_reference_slack_bus() stays -1). What a
+         * re-chosen when its bus leaves the grid, and get_angle_ref_bus_by_user() is false). What a
          * batch does on its own copy of the grid when it picks a reference no row strands, and
          * what the loaders do with the reference bus of their source file.
          */
         void adopt_angle_ref_bus(int bus_id);
-
-        /**
-         * The old API (removed by step 4 of the slack refactor), over the angle reference:
-         * `set_reference_slack_bus(bus)` is set_angle_ref_bus(bus); -1 forgets the user's
-         * choice (the bus stays, as the rule's, until it leaves the grid).
-         * `get_reference_slack_bus()` is the user's choice, -1 when the bus is the rule's.
-         */
-        void set_reference_slack_bus(int bus_id){
-            if(bus_id == -1){
-                angle_ref_by_user_ = false;
-                return;
-            }
-            set_angle_ref_bus(bus_id);
-        }
-        [[nodiscard]] int get_reference_slack_bus() const {return angle_ref_by_user_ ? angle_ref_bus_ : -1;}
 
         /**
          * Every bus of the slack units a fixed phasor in NRSing_* (opt-in, off by default): the
@@ -389,17 +374,16 @@ class LS2G_API LSGrid final
         [[nodiscard]] Eigen::Ref<const RealVect> get_bus_vmin_kv() const {return substations_.get_bus_vmin_kv();}
         [[nodiscard]] Eigen::Ref<const RealVect> get_bus_vmax_kv() const {return substations_.get_bus_vmax_kv();}
 
-        std::tuple<int, int> assign_slack_to_most_connected();
         /**
-         * Keep only the main synchronous component (see the python doc). With
-         * `redistribute_slack`, the active power the islanding takes out (setpoints of
+         * Keep only the main synchronous component (see the python doc). With `prebalance`
+         * (the Python keyword `prebalance_active_power`), the active power the islanding takes out (setpoints of
          * the stranded generators / static generators, minus the stranded loads /
          * storage units / shunts) is shared on the remaining units that can join OLF-style,
          * with their [min_p, max_p] bounds: see prebalance_active_power. The report
          * says what was lost and what was done with it, and which bus holds the angle
-         * reference afterwards (ref_slack_bus, ref_slack_moved).
+         * reference afterwards (angle_ref_bus, angle_ref_moved).
          */
-        slack_redistribution::Report consider_only_main_component(bool redistribute_slack = true);
+        slack_redistribution::Report consider_only_main_component(bool prebalance = true);
         /**
          * Share `mismatch_mw` (> 0: the units must inject more) on every unit that can join
          * the slack with a positive weight -- generators, storage units, loads and static
@@ -415,10 +399,6 @@ class LS2G_API LSGrid final
          * Newton saturates, none is held (see the report).
          */
         slack_redistribution::Report prebalance_active_power(real_type mismatch_mw);
-        /// The name of prebalance_active_power before step 3b of the slack refactor. Deprecated.
-        slack_redistribution::Report redistribute_active_power(real_type mismatch_mw) {
-            return prebalance_active_power(mismatch_mw);
-        }
         /**
          * Not relevant for dc lines, which always have the default to 
          * synch both sides !
@@ -791,7 +771,7 @@ class LS2G_API LSGrid final
 
         /**
          * The smallest change a set-point setter acts on (`change_p_load`, `change_v_gen`,
-         * `change_ratio_trafo`, `add_gen_slackbus`'s weight, ...): a new value closer than
+         * `change_ratio_trafo`, `set_gen_slack_weight`, ...): a new value closer than
          * this to the stored one is not written, and raises no AlgoControl flag. The default,
          * BaseConstants::_tol_equal_float, keeps a caller that sends every set-point at every
          * step (grid2op) from rebuilding the solver input on float noise; 0 makes every
@@ -1298,22 +1278,6 @@ class LS2G_API LSGrid final
         [[nodiscard]] const std::vector<std::string> & get_substation_names()const {
             return substations_.get_sub_names();
         }
-
-        /**
-         * The old API (removed by step 4 of the slack refactor), over the model of
-         * set_gen_can_join_slack: `add_gen_slackbus` lets the unit join with `weight` (> 0),
-         * releases it if it was held, and marks it (the old API's mark, which
-         * set_gen_can_participate_slack reads); a grid with no angle reference yet takes the
-         * unit's bus as one (the rule's choice). `remove_gen_slackbus` unmarks the unit, which
-         * can no longer join, with a weight of 0; an angle reference of the rule's on its bus is
-         * released when no other connected unit that can join is left there (the next solve
-         * chooses another by the rule).
-         */
-        void add_gen_slackbus(int gen_id, real_type weight);
-        void remove_gen_slackbus(int gen_id);
-        // the same for a storage unit
-        void add_storage_slackbus(int storage_id, real_type weight);
-        void remove_storage_slackbus(int storage_id);
 
         /**
          * The normalised per-solver-bus distributed-slack weights, in the labelling of
@@ -1898,39 +1862,8 @@ class LS2G_API LSGrid final
         void set_sgen_slack_status(int sgen_id, SlackStatus status);
 
         /**
-         * The API step 4 of the slack refactor removes, kept as a wrapper over the setters
-         * above (see SlackParticipation::set_can_participate): the flagged generators can join,
-         * with the given weights (finite, > 0; ignored where not flagged); a slack unit not
-         * flagged keeps joining with its own weight; the others no longer join (their weight is
-         * kept). Every unit that can join takes its share, in the Newton as in the
-         * redistribution pre-pass. Hold the ones OpenLoadFlow capped at a limit with
-         * set_gen_slack_status.
-         */
-        void set_gen_can_participate_slack(const std::vector<bool> & flags,
-                                           const Eigen::Ref<const RealVect> & weights){
-            generators_.set_can_participate_slack(flags, weights, algo_controler_);
-        }
-        /// the same, for the storage units
-        void set_storage_can_participate_slack(const std::vector<bool> & flags,
-                                               const Eigen::Ref<const RealVect> & weights){
-            storages_.set_can_participate_slack(flags, weights, algo_controler_);
-        }
-
-        /**
-         * Deprecated, without effect (removed by step 4 of the slack refactor): a DC powerflow
-         * always distributes the active power imbalance on the units that can join the slack,
-         * by their weights, which is what this switch used to opt into. The value is only
-         * stored (and saved), so that a caller reading it back gets what it wrote.
-         */
-        void set_dc_distribute_slack_on_can_participate(bool value){
-            dc_slack_on_can_participate_ = value;
-        }
-        [[nodiscard]] bool get_dc_distribute_slack_on_can_participate() const {
-            return dc_slack_on_can_participate_;
-        }
-        /**
          * Same, for the storage units -- which take part in the distributed slack under
-         * the same rule as the generators (`add_storage_slackbus`), so their converged
+         * the same rule as the generators (`set_storage_can_join_slack`), so their converged
          * active power can leave what they can deliver in exactly the same way.
          *
          * /!\ The limits are in the **generator convention** (`min_p <= max_p`, what the
@@ -3597,16 +3530,6 @@ class LS2G_API LSGrid final
         // the active power (MW, generator convention) the elements on the buses NOT in
         // `bus_in_main_cc` inject, from their setpoints (see consider_only_main_component)
         [[nodiscard]] real_type _lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) const;
-        // whether a connected unit that can join stands on `bus` (grid id), the generator
-        // `except_gen` / storage unit `except_storage` left out (-1: none)
-        [[nodiscard]] bool _unit_can_join_on(int bus, int except_gen, int except_storage) const;
-        // after the old API took a unit out of the slack (remove_gen_slackbus): an angle reference
-        // of the rule's on its bus `bus` is released when no other connected unit that can join
-        // is left there
-        void _release_angle_ref_of(int bus, int except_gen, int except_storage);
-        // the old API put a unit on `bus` in the slack (add_gen_slackbus): a grid with no angle
-        // reference takes that bus (the rule's choice)
-        void _angle_ref_if_none(int bus);
         // load_p_indirect_grad (load) / sgen_p_indirect_grad
         RealVect _p_terms_indirect_grad(const Eigen::Ref<const RealVect> & lambda, bool load, const char * fun_name);
         // the held generators / storage units / loads whose status went from off (in the
@@ -4292,8 +4215,6 @@ class LS2G_API LSGrid final
         AlgorithmSelector _algo;
         AdjointPrep adjoint_prep_;  // see _prepare_adjoint; a copy starts without one
         AlgorithmSelector _dc_algo;
-        // see set_dc_distribute_slack_on_can_participate (deprecated, stored only)
-        bool dc_slack_on_can_participate_ = false;
         // whether the voltage-control plan holds the idle standby SVCs: the AC algorithm
         // that solves it runs outer loops (`runs_outer_loops`: ours, or a batch's own) and
         // one of them asks for it (BaseOuterLoop::holds_svc_monitors)

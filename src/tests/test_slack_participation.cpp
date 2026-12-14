@@ -42,6 +42,12 @@ bool weight_changed(const DualAlgoControl & ctrl){
     return ctrl.ac_algo_controler().has_slack_weight_changed() && ctrl.dc_algo_controler().has_slack_weight_changed();
 }
 
+// `el_id` can join with `weight`
+void join(SlackParticipation & slack, int el_id, real_type weight, DualAlgoControl & ctrl){
+    slack.set_can_join(el_id, true, ctrl);
+    slack.set_weight(el_id, weight, 0., ctrl, "test");
+}
+
 }  // namespace
 
 TEST_CASE("a unit's three fields are independent", "[slack_participation]"){
@@ -62,7 +68,6 @@ TEST_CASE("a unit's three fields are independent", "[slack_participation]"){
     CHECK(participate_changed(ctrl));
     CHECK(slack.join_weight(0) == 2.);
     CHECK(slack.shares(0));                      // can join with a positive weight: it shares
-    CHECK_FALSE(slack.has_tag(0));               // the old API's mark has no say in it
     slack.set_can_join(0, false, ctrl);
     CHECK_FALSE(slack.shares(0));
     CHECK(slack.weight(0) == 2.);                // kept
@@ -83,10 +88,9 @@ TEST_CASE("who shares in the Newton: can join, not held, a positive weight", "[s
     SlackParticipation slack;
     slack.reset(2);
     DualAlgoControl ctrl;
-    slack.add(0, 1.5, 0., ctrl, "test");
+    join(slack, 0, 1.5, ctrl);
     REQUIRE(slack.shares(0));
-    CHECK(slack.has_tag(0));
-    CHECK(slack.can_join(0));                    // the old API makes it join
+    CHECK(slack.can_join(0));
     const std::vector<bool> connected = {true, true};
     CHECK(slack.participates(0, connected));
     CHECK(slack.newton_weight(0) == 1.5);
@@ -117,11 +121,11 @@ TEST_CASE("who shares in the Newton: can join, not held, a positive weight", "[s
         CHECK_FALSE(participate_changed(ctrl));
         CHECK(weight_changed(ctrl));
     }
-    SECTION("removed: it neither shares nor can join"){
-        slack.remove(0, ctrl);
+    SECTION("it can no longer join: it neither shares nor keeps a slot, and stays held"){
+        slack.set_can_join(0, false, ctrl);
         CHECK_FALSE(slack.can_join(0));
-        CHECK_FALSE(slack.has_tag(0));
-        CHECK(slack.status(0) == SlackStatus::NO_SHARE);
+        CHECK_FALSE(slack.shares(0));
+        CHECK(slack.status(0) == SlackStatus::AT_UPPER_BOUND);
     }
 }
 
@@ -129,7 +133,7 @@ TEST_CASE("release_if_inside: strictly inside the range, connected", "[slack_par
     SlackParticipation slack;
     slack.reset(1);
     DualAlgoControl ctrl;
-    slack.add(0, 1., 0., ctrl, "test");
+    join(slack, 0, 1., ctrl);
     slack.hold(0, true, ctrl);
     CHECK_FALSE(slack.release_if_inside(0, true, 40., 0., 40., ctrl));      // on its bound
     CHECK_FALSE(slack.release_if_inside(0, false, 30., 0., 40., ctrl));     // disconnected
@@ -147,58 +151,12 @@ TEST_CASE("release_if_inside: strictly inside the range, connected", "[slack_par
     }
 }
 
-TEST_CASE("set_can_participate, the API step 4 removes", "[slack_participation]"){
-    SlackParticipation slack;
-    slack.reset(3);
-    DualAlgoControl ctrl;
-    slack.add(0, 2., 0., ctrl, "test");
-    RealVect w(3);
-    w << 1., 0.5, 1.;
-    slack.set_can_participate({false, true, false}, w, ctrl, "test");
-    CHECK(slack.can_join(0));                    // a tagged unit keeps joining, with its weight
-    CHECK(slack.weight(0) == 2.);
-    CHECK(slack.can_join(1));
-    CHECK(slack.weight(1) == 0.5);
-    CHECK(slack.shares(1));                      // it can join with a positive weight
-    CHECK_FALSE(slack.has_tag(1));
-    CHECK_FALSE(slack.can_join(2));
-    slack.set_can_participate({false, false, false}, w, ctrl, "test");
-    CHECK_FALSE(slack.can_join(1));
-    CHECK(slack.weight(1) == 0.5);               // kept
-    w(1) = 0.;
-    CHECK_THROWS_AS(slack.set_can_participate({false, true, false}, w, ctrl, "test"), std::runtime_error);
-}
-
-TEST_CASE("set_can_participate overwrites a slack unit's Newton weight (transient until step 4)", "[slack_participation]"){
-    // SLACK REFACTOR: a known transient bug (docs/dev_notes/slack_handling_refactor.md, "Known
-    // transient bugs"), pinned so that the step fixing it edits this case on purpose. A tagged
-    // unit the old API flags takes the flagged weight, and the Newton shares by it: two slack
-    // units added with the same weight, one flagged with twice that, no longer split the
-    // imbalance evenly. Before step 2a the can-participate weight was a field of its own, which
-    // the Newton never read. Step 4 removes this API, and the loaders write one weight per unit:
-    // this case goes with it.
-    SlackParticipation slack;
-    slack.reset(2);
-    DualAlgoControl ctrl;
-    slack.add(0, 1., 0., ctrl, "test");
-    slack.add(1, 1., 0., ctrl, "test");
-    clear(ctrl);
-    RealVect w(2);
-    w << 2., 0.;
-    slack.set_can_participate({true, false}, w, ctrl, "test");
-    CHECK(slack.shares(0));
-    CHECK(slack.shares(1));
-    CHECK(slack.weight(0) == 2.);   // the weight the Newton shares by (participates / accumulate_raw)
-    CHECK(slack.weight(1) == 1.);
-    CHECK(weight_changed(ctrl));
-}
-
 TEST_CASE("check_weights accepts a unit that can join with no weight", "[slack_participation]"){
     // since step 2b a weight of 0 is a valid input whatever the unit's part: it takes no share
     SlackParticipation slack;
     slack.reset(2);
     DualAlgoControl ctrl;
-    slack.add(0, 1., 0., ctrl, "test");
+    join(slack, 0, 1., ctrl);
     slack.set_can_join(1, true, ctrl);
     CHECK_NOTHROW(slack.check_weights("generator"));
     slack.set_weight(0, 0., 0., ctrl, "test");

@@ -38,6 +38,7 @@
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "powerflow_algorithm/NRSystem.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -116,7 +117,7 @@ LSGrid make_radial_grid(int n_bus = 3)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0}, {1.02}, {2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -577,7 +578,7 @@ TEST_CASE("the masked rows stay the identity in a J rebuilt with another pattern
     // set before it still holds: the identity goes to the rows of the new pattern
     LSGrid grid = make_radial_skeleton(5);
     add_generators(grid, {0, 2}, {1.02, 1.01}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
     REQUIRE(in.pv.size() == 1);
@@ -695,8 +696,8 @@ TEST_CASE("MultiSlack borders the system with one column and one row per slack",
 {
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.7);
-    grid.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid, 0, 0.7);
+    ls2g_test::join_slack_gen(grid, 1, 0.3);
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
     REQUIRE(in.slack_ids.size() == 2);
 
@@ -750,8 +751,8 @@ LSGrid make_dist_slack_grid(int n_bus = 4)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.7);
-    grid.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid, 0, 0.7);
+    ls2g_test::join_slack_gen(grid, 1, 0.3);
     return grid;
 }
 
@@ -795,7 +796,7 @@ LSGrid make_single_slack_twin(int n_bus = 4)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -948,8 +949,8 @@ TEST_CASE("a PQ distributed-slack participant keeps a free Vm unknown", "[NRSyst
     // NOT pin bus 1, which is nonetheless a slack participant.
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1}, {1.02, 1.03}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.5);
-    grid.add_gen_slackbus(1, 0.5);
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.set_gen_regulated_bus(1, 2);
     grid.tell_solver_need_reset();
 
@@ -982,7 +983,7 @@ TEST_CASE("VoltageControl borders the system squarely, group by group", "[NRSyst
     // columns against 1 voltage row + 1 sharing row.
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();
@@ -1304,8 +1305,8 @@ TEST_CASE("a grid exercising every NR extension at once stays consistent", "[NRS
     // VoltageControl and Hvdc all register into the same ledger, in that order.
     LSGrid grid = make_radial_skeleton(5);
     add_generators(grid, {0, 1, 2}, {1.02, 1.02, 1.03}, {2000., 2000., 800.});
-    grid.add_gen_slackbus(0, 0.6);
-    grid.add_gen_slackbus(1, 0.4);
+    ls2g_test::join_slack_gen(grid, 0, 0.6);
+    ls2g_test::join_slack_gen(grid, 1, 0.4);
     grid.set_gen_regulated_bus(2, 4);
     add_droop_hvdc(grid, /*bus_1=*/3, /*bus_2=*/4, /*p0=*/5., /*k=*/1.5);
     grid.tell_solver_need_reset();
@@ -1372,7 +1373,7 @@ TEST_CASE("the controllers' reactive outputs handed back survive a new setup", "
     // two generators remotely regulating bus 3: one group, two reactive-output unknowns
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();

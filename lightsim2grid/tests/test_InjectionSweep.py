@@ -296,7 +296,7 @@ class TestInjectionSweepGrid2op(unittest.TestCase):
 
 class TestWrappersRefSlackBus(unittest.TestCase):
     """issue #326: the grid2op-level wrappers give the angle reference of their results,
-    as ContingencyAnalysis does: get_ref_slack_bus / get_row_ref_slack_bus forward the C++
+    as ContingencyAnalysis does: get_angle_ref_bus / get_row_angle_ref_bus forward the C++
     class's, -1 before a computation."""
     def setUp(self):
         with warnings.catch_warnings():
@@ -313,16 +313,16 @@ class TestWrappersRefSlackBus(unittest.TestCase):
         for cls in (TimeSerie, InjectionSweep):
             with self.subTest(cls=cls.__name__):
                 wrapper = cls(self.env)
-                self.assertEqual(wrapper.get_ref_slack_bus(), -1)
+                self.assertEqual(wrapper.get_angle_ref_bus(), -1)
                 wrapper.modify_gen_p(np.tile(self.obs.gen_p, (nb_steps, 1)))
                 wrapper.modify_load_p(np.tile(self.obs.load_p, (nb_steps, 1)))
                 wrapper.modify_load_q(np.tile(self.obs.load_q, (nb_steps, 1)))
                 Vs = wrapper.compute()
-                ref = wrapper.get_ref_slack_bus()
-                self.assertEqual(ref, wrapper.computer.get_ref_slack_bus())
+                ref = wrapper.get_angle_ref_bus()
+                self.assertEqual(ref, wrapper.computer.get_angle_ref_bus())
                 self.assertIn(ref, slack_buses)
                 np.testing.assert_allclose(np.angle(Vs[:, ref]), 0., atol=1e-12)
-                self.assertEqual(list(wrapper.get_row_ref_slack_bus()), [ref] * nb_steps)
+                self.assertEqual(list(wrapper.get_row_angle_ref_bus()), [ref] * nb_steps)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ import pandapower.networks as pn
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import LSGrid, RegulationMode, NR_SparseLU
 from lightsim2grid.algorithm import PhaseControl
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 try:
     from lightsim2grid.lightsim2grid_cpp import TimeSeriesCPP
@@ -346,7 +347,7 @@ class TestOuterTapsOfReplacedTransformers(unittest.TestCase):
                         [False], np.array([0]), np.array([2]), False)
         grid.init_loads(np.array([60., 90.]), np.array([20., 30.]), np.array([1, 2]))
         grid.init_generators(np.zeros(1), np.full(1, 1.02), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
-        grid.add_gen_slackbus(0, 1.)
+        join_slack_gen(grid, 0, 1.)
         alpha = [-10. + k for k in range(21)]
         zero = [0.] * 21
         grid.set_trafo_phase_tap_changer(0, 0, 10, [1.] * 21, alpha, zero, zero, zero, zero)

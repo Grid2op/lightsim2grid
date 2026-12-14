@@ -25,6 +25,7 @@
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/DistributedSlackLoop.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -41,7 +42,7 @@ using ls2g::real_type;
 namespace {
 
 // buses 0-1-2-3 in a line, a 200 MW load at bus 3; generators at buses 0 (the slack, 50 MW),
-// 1 (40 MW) and 2 (60 MW), every one flagged "can participate in the slack" with the given
+// 1 (40 MW) and 2 (60 MW), every one able to join the slack with the given
 // weights, between 0 and its `max_p` MW
 LSGrid make_grid(const std::vector<real_type> & weights,
                  const std::vector<real_type> & max_p = {1000., 1000., 1000.},
@@ -71,10 +72,7 @@ LSGrid make_grid(const std::vector<real_type> & weights,
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
-    RealVect w(3);
-    for (int i = 0; i < 3; ++i) w(i) = weights[i];
-    grid.set_gen_can_participate_slack({true, true, true}, w);
+    for (int i = 0; i < 3; ++i) ls2g_test::join_slack_gen(grid, i, weights[i]);
     RealVect p_min(3), p_max(3);
     for (int i = 0; i < 3; ++i) {
         p_min(i) = min_p[i];
@@ -110,16 +108,15 @@ void use_loop_in_newton(LSGrid & grid, bool fail_on_residue = true)
 }
 
 // lightsim2grid's own distributed slack on `grid`, the units `in_slack` sharing it with their
-// "can participate" weights, the others at their target: what the loop in the Newton must give
-// once it has capped the others. The slack set is set from scratch: a unit flagged "can
-// participate" whose target was changed (change_p_gen) joined it.
+// slack weights, the others at their target: what the loop in the Newton must give once it has
+// capped the others. Who can join is set from scratch.
 CplxVect solve_with_slack_units(LSGrid & grid, const std::vector<int> & in_slack)
 {
     const ls2g::GeneratorContainer & gens = grid.get_generators();
     std::vector<real_type> w;
-    for (int gen_id : in_slack) w.push_back(gens.get_can_participate_slack_weight(gen_id));
-    for (int gen_id = 0; gen_id < gens.nb(); ++gen_id) grid.remove_gen_slackbus(gen_id);
-    for (std::size_t k = 0; k < in_slack.size(); ++k) grid.add_gen_slackbus(in_slack[k], w[k]);
+    for (int gen_id : in_slack) w.push_back(gens.get_join_slack_weight(gen_id));
+    for (int gen_id = 0; gen_id < gens.nb(); ++gen_id) ls2g_test::leave_slack_gen(grid, gen_id);
+    for (std::size_t k = 0; k < in_slack.size(); ++k) ls2g_test::join_slack_gen(grid, in_slack[k], w[k]);
     grid.change_algorithm("NR_SparseLU");
     return solve(grid);
 }
@@ -132,6 +129,13 @@ RealVect gen_p(const LSGrid & grid)
     return res;
 }
 
+// only gen 0, the slack unit of make_grid, can join (the others keep their weight)
+void only_the_slack_unit_joins(LSGrid & grid)
+{
+    grid.set_gen_can_join_slack(1, false);
+    grid.set_gen_can_join_slack(2, false);
+}
+
 }  // namespace
 
 TEST_CASE("the loop shares the slack as the in-Newton distributed slack does", "[outer_loop][distributed_slack]")
@@ -139,8 +143,8 @@ TEST_CASE("the loop shares the slack as the in-Newton distributed slack does", "
     const std::vector<real_type> weights{1., 2., 3.};
     // the reference: lightsim2grid's in-Newton distributed slack, with the same weights
     LSGrid ref = make_grid(weights);
-    ref.add_gen_slackbus(1, 2.);
-    ref.add_gen_slackbus(2, 3.);
+    ls2g_test::join_slack_gen(ref, 1, 2.);
+    ls2g_test::join_slack_gen(ref, 2, 3.);
     ref.change_algorithm("NR_SparseLU");
     const CplxVect V_ref = solve(ref);
     REQUIRE(V_ref.size() == 4);
@@ -243,7 +247,7 @@ TEST_CASE("without any unit flagged, the loop has nothing to do", "[outer_loop][
 {
     // no distributed slack set up: OpenLoadFlow with distributedSlack off, the single slack kept
     LSGrid grid = make_grid({1., 2., 3.});
-    grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
+    only_the_slack_unit_joins(grid);
     grid.change_algorithm("NROuter_SparseLU");
     grid.reset_outer_loops();  // the default list, DistributedSlack in it
     REQUIRE(solve(grid).size() == 4);
@@ -261,7 +265,7 @@ TEST_CASE("run without a participant: the whole mismatch is residue (#269)", "[o
     // unit (#336): it is at its max_p here, nothing can take the mismatch.
     const auto run = [](bool in_newton, bool fail_on_residue, real_type threshold_mw){
         LSGrid grid = make_grid({1., 2., 3.}, {50., 1000., 1000.});
-        grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
+        only_the_slack_unit_joins(grid);
         grid.change_algorithm(in_newton ? "NROuterDist_SparseLU" : "NROuter_SparseLU");
         grid.clear_outer_loops();
         DistributedSlackLoop::Params params;
@@ -299,12 +303,12 @@ TEST_CASE("run without a participant: the whole mismatch is residue (#269)", "[o
 TEST_CASE("run without a participant off the slack bus: the flagged units on it take the mismatch (#336)",
           "[outer_loop][distributed_slack]")
 {
-    // every unit flagged "can participate" sits on the slack bus: the slack unit's share is the
+    // every unit able to join the slack sits on the slack bus: the slack unit's share is the
     // whole mismatch, within its limits. It used to be left out, and the mismatch failed as residue.
     for (bool in_newton : {false, true}) {
         DYNAMIC_SECTION("in the Newton: " << (in_newton ? "yes" : "no")) {
             LSGrid grid = make_grid({1., 2., 3.});
-            grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
+            only_the_slack_unit_joins(grid);
             grid.change_algorithm(in_newton ? "NROuterDist_SparseLU" : "NROuter_SparseLU");
             grid.clear_outer_loops();
             DistributedSlackLoop::Params params;
@@ -343,8 +347,8 @@ TEST_CASE("only the slack unit flagged: the loop leaves it past its limit, no fa
     // the slack generator keeps its flag (it is in the slack) but has nothing to share with:
     // OpenLoadFlow with distributedSlack off, which converges with it beyond its max_p
     LSGrid grid = make_grid({1., 2., 3.}, {80., 1000., 1000.});
-    grid.set_gen_can_participate_slack({false, false, false}, RealVect::Zero(3));
-    REQUIRE(grid.get_generators().get_can_participate_slack(0));
+    only_the_slack_unit_joins(grid);
+    REQUIRE(grid.get_generators().get_can_join_slack(0));
     use_loop(grid, 1e-6, true);
     REQUIRE(solve(grid).size() == 4);
     const ls2g::OuterLoopStats stats = grid.get_algo().get_outer_loop_stats();
@@ -358,7 +362,7 @@ TEST_CASE("only the slack unit flagged: the loop leaves it past its limit, no fa
 
 // ---------------------------------------------------------------------------------------------
 // the loop around the distributed-slack Newton (NROuterDist_*): the Newton shares the slack on the
-// units flagged "can participate", the loop only caps the units it pushes past a limit
+// units able to join the slack, the loop only caps the units it pushes past a limit
 // ---------------------------------------------------------------------------------------------
 
 TEST_CASE("in the Newton: no unit at a limit, the first solve is the answer", "[outer_loop][distributed_slack]")
@@ -503,8 +507,7 @@ LSGrid make_curve_grid()
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p0, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
-    grid.set_gen_can_participate_slack({true, true, true}, RealVect::Ones(3));
+    for (int i = 0; i < 3; ++i) ls2g_test::join_slack_gen(grid, i, 1.);
     grid.set_gen_p_limits(RealVect::Zero(3), RealVect::Constant(3, 1000.));
     Eigen::VectorXi curve_gen(2);
     curve_gen << 1, 1;

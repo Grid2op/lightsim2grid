@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
 #include "powerflow_algorithm/outer_loop/VoltageMonitoringLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -62,7 +63,7 @@ LSGrid make_grid(real_type v2, real_type min_q0, real_type max_q0, real_type min
     Eigen::VectorXi gen_bus(2);
     gen_bus << 0, 2;
     grid.init_generators_full(gen_p, gen_v, q, {true, regulating2}, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -194,7 +195,7 @@ LSGrid make_group_grid(real_type max_q1, real_type max_q3, bool regulating1 = tr
     grid.init_generators_full(gen_p, gen_v, q, {true, regulating1, with_gen3}, gen_min_q, gen_max_q, gen_bus);
     grid.set_gen_regulated_bus(1, 2);
     grid.set_gen_regulated_bus(2, 2);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -322,7 +323,7 @@ LSGrid make_two_station_grid(real_type range_a, real_type range_b)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi bus1(2), bus2(2);
     bus1 << 1, 1;
@@ -397,7 +398,7 @@ TEST_CASE("a resumed solve freezes the same buses again after a topology change"
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 2, 3;
     grid.init_generators_full(gen_p, gen_v, q, {true, true, true}, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.change_algorithm("NROuter_SparseLU");
     grid.clear_outer_loops();
@@ -460,7 +461,7 @@ TEST_CASE("a resumed solve reads the previous voltages at the buses they belong 
         Eigen::VectorXi gen_bus(1);
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         RealVect target_vm(1), q_set(1), slope(1), b_min(1), b_max(1);
         target_vm << 1.06;
         q_set << 0.;

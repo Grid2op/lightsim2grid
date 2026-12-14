@@ -27,6 +27,7 @@ import pandapower.networks as pn
 from lightsim2grid.algorithm import AlgorithmType, DistributedSlack, ErrorType
 from lightsim2grid.lightsim2grid_cpp import LSGrid, SlackStatus
 from lightsim2grid.network import init_from_pandapower
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_weight, leave_slack_gen, set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuterDist_KLU  # noqa: F401
@@ -117,9 +118,9 @@ class TestState(unittest.TestCase):
         gen = grid.get_generators()[gen.id]
         self.assertEqual(gen.slack_weight, 2.)
         self.assertFalse(gen.can_join_slack)
-        self.assertEqual(gen.can_participate_slack_weight, 0.)   # what it shares with: nothing
+        self.assertEqual(join_weight(gen), 0.)   # what it shares with: nothing
         grid.set_gen_can_join_slack(gen.id, True)
-        self.assertEqual(grid.get_generators()[gen.id].can_participate_slack_weight, 2.)
+        self.assertEqual(join_weight(grid.get_generators()[gen.id]), 2.)
         grid.set_gen_can_join_slack(gen.id, False)
         self.assertEqual(grid.get_generators()[gen.id].slack_weight, 2.)
 
@@ -244,7 +245,7 @@ class TestLoadsAndSgensJoin(unittest.TestCase):
         grid = _grid()
         grid.change_algorithm(AlgorithmType.NR_SparseLU)
         ext = next(el for el in grid.get_generators() if el.is_slack)
-        grid.remove_gen_slackbus(ext.id)
+        leave_slack_gen(grid, ext.id)
         grid.set_load_can_join_slack(self.LOAD, True)
         grid.set_load_slack_weight(self.LOAD, 1.)
         V = grid.ac_pf(_V0(grid), 30, 1e-10)
@@ -254,11 +255,11 @@ class TestLoadsAndSgensJoin(unittest.TestCase):
         load = grid.get_loads()[self.LOAD]
         self.assertAlmostEqual(load.target_p_mw - load.res_p_mw, grid.get_active_power_balancing(), places=6)
         self.assertEqual(grid.get_generators()[ext.id].res_p_mw, ext.target_p_mw)
-        # the ext_grid's bus lost the reference with its last unit that could join: the rule
-        # chose another one, which needs no unit
+        # the angle reference is not tied to the balancing: it stays on the ext_grid's bus,
+        # which no unit balances any more
         ref = grid.get_angle_ref_bus()
         self.assertFalse(grid.get_angle_ref_bus_by_user())
-        self.assertEqual(ref, grid.copy().choose_angle_ref_bus())
+        self.assertEqual(ref, ext.bus_id)
         self.assertEqual(np.angle(V[ref]), 0.)
 
     def test_nrsing_shares_on_the_reference_only(self):
@@ -392,7 +393,7 @@ class TestHeld(unittest.TestCase):
         grid = _grid()
         grid.change_algorithm(AlgorithmType.NR_SparseLU)
         others = [el.id for el in grid.get_generators() if not el.is_slack and el.target_p_mw > 1.]
-        grid.add_gen_slackbus(others[0], 1.)
+        join_slack_gen(grid, others[0], 1.)
         return grid, others[0]
 
     def test_held_slack_unit_takes_no_share(self):
@@ -480,7 +481,7 @@ class TestOuterLoopReservedBuses(unittest.TestCase):
             grid = init_from_pandapower(pn.case14())
         nb_gen = len(grid.get_generators())
         grid.set_gen_p_limits(np.zeros(nb_gen), np.full(nb_gen, 300.))
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [True] * nb_gen, np.full(nb_gen, 300.))
         gen_id = next(el.id for el in grid.get_generators() if el.bus_id == self.GEN_BUS)
         grid.set_gen_slack_weight(gen_id, weight)
         grid.clear_outer_loops()
@@ -666,14 +667,14 @@ class TestOuterLoopsAndLoadsThatJoin(unittest.TestCase):
         from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
         for algo in ("NROuter_SparseLU", "NROuterDist_SparseLU"):
             for redistribute in (False, True):
-                with self.subTest(algo=algo, redistribute_slack=redistribute):
+                with self.subTest(algo=algo, prebalance_active_power=redistribute):
                     grid = self._grid(algo, "load")
                     gen_id = next(el.id for el in grid.get_generators() if el.bus_id == 1)
                     V0 = np.full(grid.total_bus(), 1.04 + 0j)
                     ca = ContingencyAnalysisCPP(grid)
                     ca.change_algorithm(algo)
                     ca.add_contingency_gen(gen_id)
-                    ca.redistribute_slack = redistribute
+                    ca.prebalance_active_power = redistribute
                     ca.compute(V0, 30, 1e-8)
                     self.assertTrue(ca.converged_mask()[0])
                     ref = grid.copy()
@@ -703,7 +704,7 @@ class TestPseudoOff(unittest.TestCase):
             grid.turnedoff_no_pv()
             grid.change_p_gen(gen.id, 0.)
             if in_slack:
-                grid.add_gen_slackbus(gen.id, 1.)
+                join_slack_gen(grid, gen.id, 1.)
             V = grid.ac_pf(_V0(grid), 30, 1e-10)
             self.assertGreater(V.shape[0], 0)
             res[in_slack] = (abs(V[gen.bus_id]), grid.get_generators()[gen.id].target_vm_pu)

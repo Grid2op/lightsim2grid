@@ -183,7 +183,7 @@ class LS2G_API ContinuationSweep final : public BaseBatchSolverSynch
         // The bus (gridmodel id) every traced point's angles are measured from: the grid's
         // angle reference (LSGrid::get_angle_ref_bus) -- the one a one-off ac_pf takes. -1
         // when no point was traced (before a compute(), or a diverged base case).
-        int get_ref_slack_bus() const {
+        int get_angle_ref_bus() const {
             if(_nb_points == 0) return -1;
             const SolverBusLayout & layout = active_layout();
             return layout.slack_bus_id_me.size() == 0 ? -1 : layout.slack_bus_id_me[0].cast_int();

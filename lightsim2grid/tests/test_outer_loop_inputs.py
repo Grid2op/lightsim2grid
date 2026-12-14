@@ -23,6 +23,7 @@ import numpy as np
 from lightsim2grid.lightsim2grid_cpp import LSGrid, ScenarioSweepCPP, RegulationMode
 from lightsim2grid.algorithm import ShuntVoltageControl, TransformerVoltageControl, DistributedSlack
 from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 INT_MAX = 2 ** 31 - 1
 INT_MIN = -2 ** 31
@@ -82,7 +83,7 @@ def _trafo_grid(n_steps=2001):
                     [False], np.array([0]), np.array([1]), False)
     grid.init_loads(np.array([40.]), np.array([20.]), np.array([2]))
     grid.init_generators(np.zeros(1), np.ones(1), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     rho = [0.9 + 0.2 * k / (n_steps - 1) for k in range(n_steps)]
     zero = [0.] * n_steps
     grid.set_trafo_ratio_tap_changer(0, 0, (n_steps - 1) // 2, rho, zero, zero, zero, zero)
@@ -105,7 +106,7 @@ def _shunt_grid(n_sections=40):
     grid.init_loads(np.array([60.]), np.array([40.]), np.array([2]))
     grid.init_shunt(np.zeros(1), np.zeros(1), np.array([2]))
     grid.init_generators(np.zeros(1), np.ones(1), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     grid.set_shunt_sections(0, 0, [0.] * n_sections, [-5. * k for k in range(1, n_sections + 1)])
     grid.set_shunt_section_regulation(0, True, 0.99, 0., 2)
     grid.change_algorithm("NROuter_SparseLU")

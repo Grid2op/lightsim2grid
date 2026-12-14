@@ -133,7 +133,7 @@ struct LS2G_API YbusPolicy
         decorative: this nested struct's methods are defined out-of-line in
         YbusPolicy.cpp (part of lightsim2grid_core) and called directly from
         BaseBatchSweep's inline (header-defined) is_grid_connected_after_contingency()
-        / pick_reference_slack(), which get compiled into lightsim2grid_cpp.pyd -- a
+        / pick_angle_ref_bus(), which get compiled into lightsim2grid_cpp.pyd -- a
         *different* DLL on Windows. MSVC's dllexport does NOT propagate from an
         enclosing class to a nested one, so without this the symbols are simply
         missing from lightsim2grid_core.dll's export table (LNK2001 "unresolved

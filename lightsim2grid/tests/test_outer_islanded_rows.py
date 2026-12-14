@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
 from lightsim2grid.algorithm import DistributedSlack, OuterLoopStatus, ReactiveLimits
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -49,7 +50,7 @@ def _grid(leaf_weight=300.):
     p_max = np.full(len(gen_bus), 300.)
     p_max[gen_bus.index(LEAF_BUS)] = leaf_weight
     grid.set_gen_p_limits(np.zeros(len(gen_bus)), p_max)
-    grid.set_gen_can_participate_slack([True] * len(gen_bus), p_max)
+    set_gens_can_join(grid, [True] * len(gen_bus), p_max)
     grid.clear_outer_loops()
     grid.add_outer_loop(DistributedSlack())
     grid.change_algorithm(OUTER)

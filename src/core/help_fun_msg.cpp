@@ -856,7 +856,7 @@ const std::string DocSolver::NROuterDist = R"mydelimiter(
     The ``NROuter_*`` algorithms around a distributed-slack Newton (the ``NROuterDist_*``
     family: ``NROuterDist_SparseLU``, ``NROuterDist_KLU``, ...): the same outer loops and the
     same driver, but the Newton shares the active power imbalance itself, inside its Jacobian,
-    on the units flagged "can participate in the slack" (by weight, without bounds).
+    on the units able to join the slack (by weight, without bounds).
 
     The ``DistributedSlack`` loop then only steps in for the units this sharing pushes past a
     limit -- above ``max_p``, below ``min_p`` or across 0 MW --: it sets them at that limit and
@@ -2182,7 +2182,7 @@ const std::string DocIterator::slack_weight = R"mydelimiter(
         Weights do not scale to one for this variable thus this number has no meaning by itself and should be compared with the others.
 
     Read-only here: see :func:`lightsim2grid.network.LSGrid.set_gen_slack_weight` (and the
-    equivalent setter of each family), or :func:`lightsim2grid.network.LSGrid.add_gen_slackbus`.
+    equivalent setter of each family).
 
 )mydelimiter";
 
@@ -2467,18 +2467,6 @@ const std::string DocIterator::svc_standby = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocIterator::can_participate_slack = R"mydelimiter(
-    :attr:`can_join_slack` with a positive :attr:`slack_weight`. Kept while the slack handling
-    moves to those two.
-
-)mydelimiter";
-
-const std::string DocIterator::can_participate_slack_weight = R"mydelimiter(
-    Its :attr:`slack_weight` when it :attr:`can_join_slack`, ``0`` otherwise. Kept while the
-    slack handling moves to those two.
-
-)mydelimiter";
-
 const std::string DocIterator::can_join_slack = R"mydelimiter(
     Whether this unit's :attr:`slack_weight` may be non-zero: whether it can take a share of the
     active power balancing. A property of the problem: written by the caller only (a loader, or
@@ -2498,7 +2486,7 @@ const std::string DocIterator::slack_status = R"mydelimiter(
     the redistribution pre-pass saturated there
     (:func:`lightsim2grid.network.LSGrid.prebalance_active_power`), one
     :func:`lightsim2grid.network.LSGrid.cap_slack_at_active_limits` capped, or one OpenLoadFlow
-    capped (``init_from_pypowsybl(can_participate_slack=...)``); ``NO_SHARE`` otherwise.
+    capped (``init_from_pypowsybl(slack_held_at_limit=...)``); ``NO_SHARE`` otherwise.
 
     A held unit takes no share in the Newton-Raphson solve; the redistribution pre-pass still
     counts it, within its limits, so it only moves away from that bound. It is released when its
@@ -4393,20 +4381,6 @@ const std::string DocLSGrid::turnedoff_pv = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
-    The former name of :func:`set_angle_ref_bus`, kept while the slack handling moves to it:
-    ``set_reference_slack_bus(bus)`` is ``set_angle_ref_bus(bus)``. ``-1`` forgets the user's
-    choice: the bus stays the angle reference, as the rule's, until it leaves the grid.
-
-)mydelimiter";
-
-const std::string DocLSGrid::get_reference_slack_bus = R"mydelimiter(
-    The former name of :func:`get_angle_ref_bus`, kept while the slack handling moves to it: the
-    bus the user chose (:func:`set_angle_ref_bus`), ``-1`` when the angle reference is the rule's
-    (see :func:`get_angle_ref_bus_by_user`).
-
-)mydelimiter";
-
 const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
     Make a bus (gridmodel id) the angle reference: the one bus whose voltage angle is fixed
     (``slack_ids[0]`` for the algorithms). It is a pure gauge -- flows depend on angle
@@ -4422,9 +4396,9 @@ const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
     Kept by :func:`copy`, a pickle and :func:`save_binary`, hence by the batch algorithms built
     from this grid, which use it as the reference of the whole batch. Without a user's choice, a
     batch with ``handle_disconnected_grid`` or topological actions picks its own reference (see
-    their ``get_ref_slack_bus``), so its angles can differ from those of an ``ac_pf`` by a
+    their ``get_angle_ref_bus``), so its angles can differ from those of an ``ac_pf`` by a
     rotation: setting it aligns the two. Set it before building the batch object (it works on a
-    copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
+    copy of the grid); ``ContingencyAnalysis.pick_angle_ref_bus`` suggests one.
 
 )mydelimiter";
 
@@ -4977,21 +4951,6 @@ const std::string DocLSGrid::update_slack_weights_by_id = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocLSGrid::assign_slack_to_most_connected = R"mydelimiter(
-    Pick a new slack bus automatically: among the buses where the units able to hold the slack
-    (generators, and storage units discharging) produce some active power, the one with the most
-    powerline / transformer ends connected to it. Every such unit of that bus producing power
-    takes part in the slack, weighted by its share of the bus' production.
-
-    Clears every existing slack assignment of the generators and storage units first, so that
-    they share only on that one bus, and makes that bus the angle reference
-    (:func:`get_angle_ref_bus`), forgetting any bus given with :func:`set_angle_ref_bus`.
-
-    Returns ``(bus_id, gen_id)`` (gridmodel ids): the bus picked, and its generator producing the
-    most (``-1`` when only storage units are on it).
-
-)mydelimiter";
-
 const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     Restrict the grid to its main synchronous component: the connected component of the branch
     graph (powerlines, transformers, and any other connecting element) with the most buses, as
@@ -5013,7 +4972,7 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     the main component is replaced by the rule's choice in it (:func:`choose_angle_ref_bus`), the
     user's choice forgotten.
 
-    With ``redistribute_slack`` (default ``True``), the active power the islanding takes out --
+    With ``prebalance_active_power`` (default ``True``), the active power the islanding takes out --
     the set-points of the stranded generators and static generators, minus the stranded loads,
     storage units and shunts, plus the stranded HVDC converter stations (a rectifier leaving with
     its island takes its consumption out of the balance; the line keeps its in-main-component
@@ -5025,9 +4984,9 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     set-points untouched (the grid2op backend and ``init_from_pypowsybl`` do).
 
     Returns a :class:`SlackRedistributionReport`: ``mismatch_mw`` is the power lost (even when
-    ``redistribute_slack`` is ``False``), the other fields say what was done with it.
-    ``ref_slack_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
-    and ``ref_slack_moved`` is ``True`` when that is no longer the bus it took before the call:
+    ``prebalance_active_power`` is ``False``), the other fields say what was done with it.
+    ``angle_ref_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
+    and ``angle_ref_moved`` is ``True`` when that is no longer the bus it took before the call:
     the island cut the reference off, and the rule chose another bus of the main component. The
     angles of the next solve are then measured from that bus.
 
@@ -5052,7 +5011,7 @@ const std::string DocLSGrid::cap_slack_at_active_limits = R"mydelimiter(
     A capped unit gets its set-point at the limit (generator convention) and is held there (its
     ``slack_status`` reads ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND``, see :func:`set_gen_slack_status`):
     out of the Newton solve's slack, still counted by the bounded redistribution pre-pass (the
-    batch algorithms' ``redistribute_slack``) within its range, so a contingency that needs less
+    batch algorithms' ``prebalance_active_power``) within its range, so a contingency that needs less
     generation moves it away from its limit, as OpenLoadFlow would.
     When no unit would be left in the slack, nothing is capped (OpenLoadFlow then keeps them all).
     A capped unit may hold the angle reference: the reference then moves to another participant,
@@ -5165,7 +5124,7 @@ const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
     (:func:`set_gen_p_limits` / :func:`set_storage_p_limits` / :func:`set_sgen_limits`, unbounded
     when unset; a load has none), a clamped unit leaving the pool and what it could not take being
     shared again on the others, until everything is placed. The batch algorithms' option
-    ``redistribute_slack`` and the ``DistributedSlack`` outer loop share the same way.
+    ``prebalance_active_power`` and the ``DistributedSlack`` outer loop share the same way.
 
     As OpenLoadFlow, a unit never changes the sign of its injection: whatever its limits, a unit
     injecting (``target_p > 0`` in generator convention, a discharging storage unit included)
@@ -5192,12 +5151,6 @@ const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
-
-)mydelimiter";
-
-const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
-    .. deprecated:: 1.3.3
-        The name :func:`prebalance_active_power` had before. It does the same.
 
 )mydelimiter";
 
@@ -7124,7 +7077,7 @@ const std::string DocLSGrid::get_uniform_voltage_start = R"mydelimiter(
 
 const std::string DocLSGrid::set_setpoint_change_tol = R"mydelimiter(
     The smallest change the set-point setters act on (``change_p_load``, ``change_v_gen``,
-    ``change_ratio_trafo``, the weight of ``add_gen_slackbus``, ...). A new value closer than
+    ``change_ratio_trafo``, ``set_gen_slack_weight``, ...). A new value closer than
     this to the stored one is ignored: it is not written, and nothing is recomputed for it.
 
     The default (``1e-7``) keeps a caller that sends every set-point at every step, as grid2op
@@ -7390,39 +7343,6 @@ const std::string DocLSGrid::tell_solver_need_reset = R"mydelimiter(
 // ---------------------------------------------------------------------------
 // slack designation
 // ---------------------------------------------------------------------------
-
-const std::string DocLSGrid::add_gen_slackbus = R"mydelimiter(
-    Make generator ``gen_id`` participate in the distributed slack, with the given (strictly
-    positive) weight -- see :attr:`~lightsim2grid.elements.GenInfo.is_slack` /
-    :attr:`~lightsim2grid.elements.GenInfo.slack_weight`. Calling it again on the same generator
-    updates its weight. Raises for an invalid ``gen_id`` or a non-positive weight.
-
-)mydelimiter";
-
-const std::string DocLSGrid::remove_gen_slackbus = R"mydelimiter(
-    Remove generator ``gen_id`` from the distributed slack (the opposite of
-    :func:`add_gen_slackbus`) -- see :attr:`~lightsim2grid.elements.GenInfo.is_slack`.
-
-)mydelimiter";
-
-const std::string DocLSGrid::add_storage_slackbus = R"mydelimiter(
-    Make storage unit ``storage_id`` participate in the distributed slack, with the given
-    (strictly positive) weight -- see :attr:`~lightsim2grid.elements.StorageInfo.is_slack` /
-    :attr:`~lightsim2grid.elements.StorageInfo.slack_weight`. Calling it again on the same unit
-    updates its weight. Raises for an invalid ``storage_id`` or a non-positive weight.
-
-    Storage units and generators share one distributed slack: a bus' weight is the sum of the
-    weights of every participant on it, whatever its kind, and the share it absorbs is split
-    back onto them in proportion to their weight (OpenLoadFlow distributes the slack on
-    batteries with the same rule as on generators).
-
-)mydelimiter";
-
-const std::string DocLSGrid::remove_storage_slackbus = R"mydelimiter(
-    Remove storage unit ``storage_id`` from the distributed slack (the opposite of
-    :func:`add_storage_slackbus`) -- see :attr:`~lightsim2grid.elements.StorageInfo.is_slack`.
-
-)mydelimiter";
 
 const std::string DocIterator::storage_is_slack = R"mydelimiter(
     Whether this storage unit takes a share of the active power balancing, as for a generator
@@ -8514,44 +8434,42 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
-    The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
-    reference of their voltages: the one forced on the grid
-    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
-    ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
-    with the largest slack weight (``pick_reference_slack``), or else the grid's angle
-    reference. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
-    another one.
+const std::string DocTimeSeries::get_angle_ref_bus = R"mydelimiter(
+    The angle reference (gridmodel bus id) the last `compute()` solved its rows with: the one
+    the user set on the grid (``LSGrid.set_angle_ref_bus``), or else, with
+    ``handle_disconnected_grid`` or (on a ``ScenarioSweep``) topological actions, the bus the
+    fewest rows strand, the grid's own angle reference among them if it is one, else the grid's
+    selection rule among them (``pick_angle_ref_bus``), or else the grid's angle reference.
+    ``-1`` before a `compute()`. See `get_row_angle_ref_bus()` for the rows solved with another
+    one.
 
-    A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With a
-    distributed slack and nothing forced, the batch may therefore measure its angles from
-    another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
-    by the same amount); moduli, angle differences and flows are the same. To compare the
-    angles directly, force the reference with ``LSGrid.set_reference_slack_bus`` before
-    building the batch object (it works on a copy of the grid).
+    A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). When
+    some row strands it and the user did not set it, the batch measures its angles from another
+    bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by the
+    same amount); moduli, angle differences and flows are the same. To compare the angles
+    directly, set the reference with ``LSGrid.set_angle_ref_bus`` before building the batch
+    object (it works on a copy of the grid).
 
 )mydelimiter";
 
-const std::string DocTimeSeries::get_row_ref_slack_bus = R"mydelimiter(
+const std::string DocTimeSeries::get_row_angle_ref_bus = R"mydelimiter(
     Per row of the last `compute()`, as a list[int] in the row order of `converged_mask()`:
     the bus (gridmodel id) that row's angles are measured from, ``-1`` for a row with no
     converged solution.
 
-    Every row the batch solves reads `get_ref_slack_bus()`. Only a contingency the
+    Every row the batch solves reads `get_angle_ref_bus()`. Only a contingency the
     ``ContingencyAnalysis`` fallback solves (``batch_unsupported_fallback``) can read
-    another bus: one that strands the batch's reference slack is solved on its main
-    component, where ``LSGrid.consider_only_main_component`` gives the reference to another
-    slack bus, or, when no slack bus is left there, to the bus it gives the slack. So the rows
-    where ``get_row_ref_slack_bus()[i] not in (-1, get_ref_slack_bus())`` are the ones solved
+    another bus: one that strands the batch's angle reference is solved on its main
+    component, where ``LSGrid.consider_only_main_component`` moves the angle reference by the
+    grid's selection rule (``LSGrid.choose_angle_ref_bus``). So the rows
+    where ``get_row_angle_ref_bus()[i] not in (-1, get_angle_ref_bus())`` are the ones solved
     with another reference.
 
     On such a row the angles are measured from another bus: shift them by the angle of a bus
-    live in both rows to compare them with the other rows. With a single slack bus (no
-    distributed slack in the Newton solve, no ``DistributedSlack`` outer loop), the new
-    reference also takes the whole active power imbalance, the losses included, so the flows
+    live in both rows to compare them with the other rows. Under ``NRSing_*`` the angle
+    reference also takes the whole active power balancing, the losses included, so the flows
     near it depend on that choice. When that matters, solve those contingencies again with a
-    reference of your choice: on a copy of the grid, set it with
-    ``LSGrid.set_reference_slack_bus`` (the bus must be a slack bus: ``add_gen_slackbus``),
+    reference of your choice: on a copy of the grid, set it with ``LSGrid.set_angle_ref_bus``,
     then run a new contingency analysis on these contingencies only, or ``ac_pf`` with the
     contingency applied and ``consider_only_main_component``.
 
@@ -9052,7 +8970,7 @@ const std::string DocContingencyAnalysis::add_contingency = R"mydelimiter(
       (``LimitViolationType.BATCH_UNSUPPORTED``). The bus a regulating station was the last to hold turns PQ for the
       contingency, as for a generator.
 
-    What the contingency loses is made up by the distributed slack (``redistribute_slack`` shares it OLF-like before
+    What the contingency loses is made up by the distributed slack (``prebalance_active_power`` shares it OLF-like before
     the solve), and a bus it strands is handled as a branch contingency strands one (``handle_disconnected_grid``).
 
     Parameters

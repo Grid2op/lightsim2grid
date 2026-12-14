@@ -124,7 +124,7 @@ class LS2G_API LoadContainer final: public OneSideContainer_PQ, public IteratorA
         /// see GeneratorContainer::get_newton_slack_weight
         real_type get_newton_slack_weight(int load_id) const {return slack_.newton_weight(load_id);}
         /// the weight the pre-pass and the DistributedSlack loop share by (SlackParticipation::join_weight)
-        real_type get_can_participate_slack_weight(int load_id) const {return slack_.join_weight(load_id);}
+        real_type get_join_slack_weight(int load_id) const {return slack_.join_weight(load_id);}
         /// A load has no active range: NaN, no bound. As an injection (generator convention)
         /// its only bound is 0 MW, the sign rule of the pre-pass and of the DistributedSlack loop
         /// (slack_redistribution::prebalance_active_power): a load sheds down to 0 and no further.

@@ -15,6 +15,7 @@ import numpy as np
 from lightsim2grid.network import GridDelta
 from lightsim2grid.scenarioSweep import ScenarioSweepCPP
 from _grid_delta_fixture import build_case14_full
+from lightsim2grid.tests._slack_helpers import leave_slack_gen
 
 
 def _topology(grid):
@@ -103,7 +104,7 @@ class TestToTopoAction(unittest.TestCase):
         g1 = build_case14_full()
         # one slack participant: with a distributed slack, a topological row of a sweep
         # currently changes the result of the other rows (a ScenarioSweep matter, not this one)
-        g1.remove_gen_slackbus(1)
+        leave_slack_gen(g1, 1)
         n_sub = g1.get_n_sub()
         g2s = []
         g = g1.copy()

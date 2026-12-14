@@ -29,6 +29,7 @@ from grid2op.Action import CompleteAction
 from lightsim2grid import LightSimBackend
 from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.algorithm import ErrorType
+from lightsim2grid.tests._slack_helpers import join_slack_gen, leave_slack_gen
 
 # TODO when line connected alone at one end, starts a Security Analysis
 # to see if it works
@@ -503,14 +504,17 @@ class TestSolverControl(unittest.TestCase):
     def _change_unique_slack_id(self, gridmodel, el_id, el_val):
         # el_id : new slack
         # el_val : old slack
-        gridmodel.remove_gen_slackbus(el_val)  # remove old slack
-        gridmodel.add_gen_slackbus(el_id, 1.0)  # add new slack
+        leave_slack_gen(gridmodel, el_val)  # remove old slack
+        join_slack_gen(gridmodel, el_id, 1.0)  # add new slack
+        # a single-slack algorithm puts the balancing on the angle reference: move it too
+        gridmodel.adopt_angle_ref_bus(int(gridmodel.get_generators()[el_id].bus_id))
 
     def _unchange_unique_slack_id(self, gridmodel, el_id, el_val):
         # el_id : new slack
         # el_val : old slack
-        gridmodel.remove_gen_slackbus(el_id)  # remove new slack
-        gridmodel.add_gen_slackbus(el_val, 1.0)  # add back old slack
+        leave_slack_gen(gridmodel, el_id)  # remove new slack
+        join_slack_gen(gridmodel, el_val, 1.0)  # add back old slack
+        gridmodel.adopt_angle_ref_bus(int(gridmodel.get_generators()[el_val].bus_id))
 
     def test_change_gen_slack_unique_ac(self, runpf_fun="_run_ac_pf"):   
         """test I have the same results if I change the (for this test) unique slack bus
@@ -543,14 +547,14 @@ class TestSolverControl(unittest.TestCase):
     def _change_dist_slack_id(self, gridmodel, el_id, el_val):
         # el_id : new slack
         # el_val : old slack
-        gridmodel.add_gen_slackbus(el_val, 0.5)  # set all slack a weight of 0.5
-        gridmodel.add_gen_slackbus(el_id, 0.5)  # add new slack with a weight of 0.5
+        join_slack_gen(gridmodel, el_val, 0.5)  # set all slack a weight of 0.5
+        join_slack_gen(gridmodel, el_id, 0.5)  # add new slack with a weight of 0.5
 
     def _unchange_dist_slack_id(self, gridmodel, el_id, el_val):
         # el_id : new slack
         # el_val : old slack
-        gridmodel.remove_gen_slackbus(el_id)  # remove new slack
-        gridmodel.add_gen_slackbus(el_val, 1.0)  # add back old slack with a weight of 1. (as originally)
+        leave_slack_gen(gridmodel, el_id)  # remove new slack
+        join_slack_gen(gridmodel, el_val, 1.0)  # add back old slack with a weight of 1. (as originally)
     
     def test_distslack_weight_ac(self):
         """test I have the same results if the slack weights (dist mode) are changed

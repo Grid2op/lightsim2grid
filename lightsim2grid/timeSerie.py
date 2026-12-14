@@ -395,18 +395,17 @@ class TimeSerie:
     def max_active_power_mismatch_mw(self, value):
         self.computer.max_active_power_mismatch_mw = float(value)
 
-    def get_ref_slack_bus(self):
-        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
-        reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else the grid's angle reference -- the one a
-        one-off ``ac_pf`` takes. ``-1`` before a computation."""
-        return self.computer.get_ref_slack_bus()
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its rows with: the
+        one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else the grid's angle
+        reference -- the one a one-off ``ac_pf`` takes. ``-1`` before a computation."""
+        return self.computer.get_angle_ref_bus()
 
-    def get_row_ref_slack_bus(self):
+    def get_row_angle_ref_bus(self):
         """Per row of the last computation, the bus (gridmodel id) its angles are measured
-        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        from: :func:`get_angle_ref_bus` for a row with a converged solution, ``-1`` for the
         others."""
-        return self.computer.get_row_ref_slack_bus()
+        return self.computer.get_row_angle_ref_bus()
 
     def get_injections(self, scenario_id=None, seed=None):
         """

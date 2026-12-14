@@ -63,8 +63,8 @@ class PreContingencyResult:
     #: case).
     physical_violations: List[LimitViolation] = field(default_factory=list)
     #: the slack bus (gridmodel id) the contingencies were solved with, the angle reference of
-    #: their voltages (see `ContingencyAnalysis.get_ref_slack_bus`)
-    ref_slack_bus: int = -1
+    #: their voltages (see `ContingencyAnalysis.get_angle_ref_bus`)
+    angle_ref_bus: int = -1
 
 
 @dataclass
@@ -105,10 +105,10 @@ class ContingencyResult:
     #: `ContingencyAnalysis.get_batch_unsupported_reasons`
     batch_unsupported_reason: str = ""
     #: the bus (gridmodel id) the angles of this contingency are measured from, -1 if it has no
-    #: converged solution. Another bus than `PreContingencyResult.ref_slack_bus` for a
+    #: converged solution. Another bus than `PreContingencyResult.angle_ref_bus` for a
     #: contingency that strands that reference and that `batch_unsupported_fallback` solved on
-    #: its main component (see `ContingencyAnalysis.get_row_ref_slack_bus`)
-    ref_slack_bus: int = -1
+    #: its main component (see `ContingencyAnalysis.get_row_angle_ref_bus`)
+    angle_ref_bus: int = -1
 
 
 @dataclass
@@ -335,14 +335,13 @@ class ContingencyAnalysis(object):
         family (AC) and by the DC solver; a non Newton-Raphson AC algorithm (*eg* Gauss-Seidel
         or Fast-Decoupled) is rejected.
 
-        Every contingency is then solved with one reference slack, chosen once (see
-        :func:`get_ref_slack_bus`): the one forced on the grid (``LSGrid.set_reference_slack_bus``),
-        or else the slack bus the fewest contingencies strand, then the largest slack weight. A
+        Every contingency is then solved with one angle reference, chosen once (see
+        :func:`get_angle_ref_bus`): the one the user set on the grid (``LSGrid.set_angle_ref_bus``),
+        or else the bus the fewest contingencies strand, the grid's own angle reference first. A
         contingency that strands it is not simulated (``NOT_SIMULATED``), unless
         :attr:`batch_unsupported_fallback` solves it one at a time, with another reference (see
-        :func:`get_row_ref_slack_bus`). With a distributed slack this need not be the bus a
-        one-off ``ac_pf`` takes: the angles then agree with it up to a rotation (see
-        :func:`get_ref_slack_bus`).
+        :func:`get_row_angle_ref_bus`). This need not be the bus a one-off ``ac_pf`` takes: the
+        angles then agree with it up to a rotation (see :func:`get_angle_ref_bus`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -366,7 +365,7 @@ class ContingencyAnalysis(object):
         batch's reference slack, the reference forced on the grid or not: each is solved on its
         main component, which ``LSGrid.consider_only_main_component`` gives another reference
         (another slack bus, or the bus it gives the slack). Its angles are measured from that
-        bus, which :func:`get_row_ref_slack_bus` (and each result's ``ref_slack_bus``) gives.
+        bus, which :func:`get_row_angle_ref_bus` (and each result's ``angle_ref_bus``) gives.
         Sequential and as slow as one powerflow per such contingency. Default: ``False``. See
         ``ContingencyAnalysisCPP.batch_unsupported_fallback``.
         """
@@ -383,7 +382,7 @@ class ContingencyAnalysis(object):
         self.computer.batch_unsupported_fallback = val
 
     @property
-    def redistribute_slack(self):
+    def prebalance_active_power(self):
         """Whether the active power a contingency loses (the elements of the island it cuts
         off, simulated with :attr:`handle_disconnected_grid`) is first shared on the remaining
         units of the distributed slack as OpenLoadFlow's ``DistributedSlack`` outer loop does:
@@ -392,7 +391,7 @@ class ContingencyAnalysis(object):
         slack), the powerflow then
         only sharing what is left (the change in the losses) on the units that can still move.
         Default: ``False``. Needs ``LSGrid.set_gen_p_limits`` / ``set_storage_p_limits`` to
-        clamp anything. Same as ``LSGrid.consider_only_main_component(redistribute_slack=True)``,
+        clamp anything. Same as ``LSGrid.consider_only_main_component(prebalance_active_power=True)``,
         contingency by contingency. Needs an algorithm with a distributed slack: ``compute``
         refuses it with a single-slack one (``NRSing_*``, Gauss-Seidel). With outer loops
         (``NROuter_*``), the ``DistributedSlack`` loop shares the loss itself before the
@@ -400,17 +399,17 @@ class ContingencyAnalysis(object):
         :attr:`init_from_n_powerflow`), and what is left afterwards from those same targets (the
         result is the whole imbalance shared at once), as OpenLoadFlow's security analysis does.
         """
-        return self.computer.redistribute_slack
+        return self.computer.prebalance_active_power
 
-    @redistribute_slack.setter
-    def redistribute_slack(self, val: bool):
+    @prebalance_active_power.setter
+    def prebalance_active_power(self, val: bool):
         if bool(val) != val:
-            raise ValueError("The `redistribute_slack` attribute must be a boolean.")
+            raise ValueError("The `prebalance_active_power` attribute must be a boolean.")
         val = bool(val)
-        if val != self.computer.redistribute_slack:
+        if val != self.computer.prebalance_active_power:
             # the results kept by get_flows / run were computed with the other value
             self.clear(with_contlist=False)
-        self.computer.redistribute_slack = val
+        self.computer.prebalance_active_power = val
 
     @property
     def compute_limit_violations(self):
@@ -750,29 +749,29 @@ class ContingencyAnalysis(object):
         Prefer :func:`run`, whose results carry it as ``batch_unsupported_reason``."""
         return self.computer.get_batch_unsupported_reasons()
 
-    def get_ref_slack_bus(self):
-        """The slack bus (gridmodel id) the last computation solved its contingencies with, the
-        angle reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
-        slack bus the fewest contingencies strand, then the one with the largest slack weight, or
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its contingencies
+        with: the one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else, with
+        :attr:`handle_disconnected_grid`, the bus the fewest contingencies strand, the grid's own
+        angle reference among them if it is one, else the grid's selection rule among them, or
         else the grid's angle reference. ``-1`` before a computation. :func:`run` gives it as
-        ``pre_contingency_result.ref_slack_bus``.
+        ``pre_contingency_result.angle_ref_bus``.
 
-        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With a
-        distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
-        differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
-        the same amount), with the same moduli, angle differences and flows. Force the
-        reference on the grid with ``LSGrid.set_reference_slack_bus``, before building this
+        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With
+        :attr:`handle_disconnected_grid`, when some contingency strands it and the user did not
+        set it, the two differ: the voltages then agree with ``ac_pf`` up to a rotation (every
+        angle shifted by the same amount), with the same moduli, angle differences and flows. Set
+        the reference on the grid with ``LSGrid.set_angle_ref_bus``, before building this
         object, to compare the angles directly."""
-        return self.computer.get_ref_slack_bus()
+        return self.computer.get_angle_ref_bus()
 
-    def get_row_ref_slack_bus(self):
+    def get_row_angle_ref_bus(self):
         """Per contingency, in the C++-side order (`my_defaults()`): the bus (gridmodel id) its
         angles are measured from, ``-1`` for one with no converged solution. It is
-        :func:`get_ref_slack_bus` for every contingency the batch solves. A contingency that
+        :func:`get_angle_ref_bus` for every contingency the batch solves. A contingency that
         strands that reference and that :attr:`batch_unsupported_fallback` solved on its main
         component reads the bus ``LSGrid.consider_only_main_component`` gave the reference to
-        there. :func:`run` gives it as each result's ``ref_slack_bus``.
+        there. :func:`run` gives it as each result's ``angle_ref_bus``.
 
         To find them, and redo them if the choice of the reference matters (see the "reference
         slack" section of the security analysis documentation):
@@ -780,11 +779,11 @@ class ContingencyAnalysis(object):
         .. code-block:: python
 
             res = contingency_analysis.run()
-            ref = res.pre_contingency_result.ref_slack_bus
+            ref = res.pre_contingency_result.angle_ref_bus
             moved = [cont for cont in res.post_contingency_results
-                     if cont.converged and cont.ref_slack_bus != ref]
+                     if cont.converged and cont.angle_ref_bus != ref]
         """
-        return self.computer.get_row_ref_slack_bus()
+        return self.computer.get_row_angle_ref_bus()
 
     def get_physical_violations(self):
         """Per contingency, in the C++-side order (`my_defaults()`): the list of
@@ -1510,7 +1509,7 @@ class ContingencyAnalysis(object):
                 cont.converged
                 cont.limit_violations
                 cont.physical_violations  # only if compute_physical_violations is on too
-                cont.ref_slack_bus     # the bus its angles are measured from (see get_row_ref_slack_bus)
+                cont.angle_ref_bus     # the bus its angles are measured from (see get_row_angle_ref_bus)
 
         .. note::
             `limit_violations` and `physical_violations` are kept apart because they are
@@ -1555,13 +1554,13 @@ class ContingencyAnalysis(object):
         with_phys = self.computer.compute_physical_violations
         phys = self.computer.get_physical_violations() if with_phys else None
         unsupported = self.computer.get_batch_unsupported_reasons()
-        row_ref = self.computer.get_row_ref_slack_bus()
+        row_ref = self.computer.get_row_angle_ref_bus()
 
         pre_contingency_result = PreContingencyResult(
             converged=self.computer.converged_n(),
             limit_violations=list(self.computer.get_violations_n()),
             physical_violations=list(self.computer.get_physical_violations_n()) if with_phys else [],
-            ref_slack_bus=int(self.computer.get_ref_slack_bus()),
+            angle_ref_bus=int(self.computer.get_angle_ref_bus()),
         )
         post_contingency_results = [
             ContingencyResult(
@@ -1579,7 +1578,7 @@ class ContingencyAnalysis(object):
                 svc_ids=list(all_conts[id_cpp][8]),
                 hvdc_ids=list(all_conts[id_cpp][9]),
                 batch_unsupported_reason=str(unsupported[id_cpp]) if id_cpp < len(unsupported) else "",
-                ref_slack_bus=int(row_ref[id_cpp]) if id_cpp < len(row_ref) else -1,
+                angle_ref_bus=int(row_ref[id_cpp]) if id_cpp < len(row_ref) else -1,
             )
             for id_me, id_cpp in enumerate(orders_)
         ]

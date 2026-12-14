@@ -17,6 +17,7 @@ import unittest
 import warnings
 
 import numpy as np
+from lightsim2grid.tests._slack_helpers import join_weight, set_gens_can_join
 
 try:
     import torch
@@ -260,7 +261,7 @@ class TestGridPowerFlowParkedAtTheLastCheck(unittest.TestCase):
 class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
     """PR #298 (review of the 1.3.1 release): a forward wrote every input back on its grid with
     the grid's own setters, the ones left at None included, and `LSGrid.change_p_gen` puts a
-    generator flagged "can participate in the slack" back into the slack. A grid whose
+    generator able to join the slack back into the slack. A grid whose
     generators are flagged without being slack participants (what `init_from_pypowsybl`
     builds, and `init_from_pandapower(slack_weight_can_participate=True)`) was then solved
     with other slack participants than its own `ac_pf`.
@@ -279,7 +280,7 @@ class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
             grid = init_from_pandapower(pn.case14())
         # every generator out of the slack can share it, none of them does
         flags = [not gen.is_slack for gen in grid.get_generators()]
-        grid.set_gen_can_participate_slack(flags, np.where(flags, 1., 0.))
+        set_gens_can_join(grid, flags, np.where(flags, 1., 0.))
         grid.change_algorithm(algo)
         return grid
 
@@ -288,7 +289,7 @@ class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
         warnings.filterwarnings("ignore")
         grid = self._grid(algo)
         slack = [gen.is_slack for gen in grid.get_generators()]
-        self.assertTrue(any(gen.can_participate_slack_weight > 0. and not gen.is_slack
+        self.assertTrue(any(join_weight(gen) > 0. and not gen.is_slack
                             for gen in grid.get_generators()), "the grid does not show the case")
         v_init = np.ones(grid.total_bus(), dtype=complex)
         ref = np.asarray(grid.copy().ac_pf(v_init, 30, self.TOL))

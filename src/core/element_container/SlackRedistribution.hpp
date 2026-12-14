@@ -48,7 +48,7 @@ namespace ls2g {
  * storage units, loads and static generators (docs/dev_notes/slack_handling_refactor.md).
  * One function for every caller: `LSGrid::consider_only_main_component` /
  * `LSGrid::prebalance_active_power`, the batch sweeps (`BaseBatchSweep`, option
- * `redistribute_slack`) and the `DistributedSlack` outer loop, which calls it after
+ * `prebalance_active_power`) and the `DistributedSlack` outer loop, which calls it after
  * each solve on the mismatch the reference bus took.
  *
  * Everything is in MW and in GENERATOR convention (a storage unit's and a load's target
@@ -96,8 +96,8 @@ struct Report {
     // (gridmodel id) the next AC solve takes as the angle reference, and whether it is no
     // longer the one it took before the call -- the island cut the reference off, and
     // another slack bus, or the bus _assign_slack_most_connected picked, holds it now
-    int ref_slack_bus = -1;
-    bool ref_slack_moved = false;
+    int angle_ref_bus = -1;
+    bool angle_ref_moved = false;
 };
 
 constexpr real_type default_eps_mw = 1e-6;
@@ -224,7 +224,7 @@ inline void append_participant(const Container & container,
     // it takes a share in the Newton (SlackParticipation::shares: it can join, is not held and
     // has a weight); a held unit still moves here, within its limits
     const bool in_slack = container.is_slack(el_id);
-    const real_type weight = container.get_can_participate_slack_weight(el_id);
+    const real_type weight = container.get_join_slack_weight(el_id);
     if(weight <= BaseConstants::_tol_equal_float) return;
     Participant part;
     part.kind = kind;

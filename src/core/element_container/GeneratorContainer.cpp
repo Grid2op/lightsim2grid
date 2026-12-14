@@ -98,7 +98,6 @@ GeneratorContainer::StateRes GeneratorContainer::get_state() const  // osc : one
                                       vm_pu,
                                       min_q,
                                       max_q,
-                                      slack_.tags(),
                                       slack_.weights(),
                                       regulated_bus,
                                       p_min,
@@ -120,7 +119,6 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     std::vector<real_type> & vm_pu = std::get<StateResIdx::TARGET_VM_PU>(my_state);
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
-    std::vector<bool> & slack_tag = std::get<StateResIdx::SLACK_TAG>(my_state);
     std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
     std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
@@ -136,7 +134,6 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     check_size(vm_pu, size, "vm_pu");
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
-    check_size(slack_tag, size, "slack_tag");
     check_size(slack_weight, size, "slack_weight");
     check_size(regulated_bus, size, "regulated_bus");
     // the active power limits are OPTIONAL: a grid that was never given any carries two
@@ -156,7 +153,7 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     target_vm_pu_ = RealVect::Map(vm_pu.data(), vm_pu.size());
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
-    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status, "GeneratorContainer::set_state");
+    slack_.set(can_join_slack, slack_weight, slack_status, "GeneratorContainer::set_state");
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());

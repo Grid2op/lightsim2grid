@@ -63,7 +63,7 @@ void StorageContainer::init_full(const Eigen::Ref<const RealVect> & storage_p_mw
     voltage_regulator_on_ = voltage_regulator_on;
     // local control only: the regulated bus is the unit's own bus (see _check_valid)
     regulated_bus_id_ = storage_bus_id;
-    // no unit takes part in the distributed slack until told so (LSGrid::add_storage_slackbus)
+    // no unit takes part in the distributed slack until told so (LSGrid::set_storage_can_join_slack)
     slack_.reset(static_cast<std::size_t>(size));
     // the active power limits are optional and belong to the units this call replaces:
     // a fresh container has none (see set_p_limits)
@@ -87,7 +87,6 @@ StorageContainer::StateRes StorageContainer::get_state() const
                                    min_q,
                                    max_q,
                                    regulated_bus,
-                                   slack_.tags(),
                                    slack_.weights(),
                                    p_min,
                                    p_max,
@@ -105,7 +104,6 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
     std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
-    std::vector<bool> & slack_tag = std::get<StateResIdx::SLACK_TAG>(my_state);
     std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX_MW>(my_state);
@@ -118,7 +116,6 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
     check_size(regulated_bus, size, "regulated_bus");
-    check_size(slack_tag, size, "slack_tag");
     check_size(slack_weight, size, "slack_weight");
     check_size(can_join_slack, size, "can_join_slack");
     check_size(slack_status, size, "slack_status");
@@ -133,7 +130,7 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
     regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
-    slack_.set(slack_tag, can_join_slack, slack_weight, slack_status, "StorageContainer::set_state");
+    slack_.set(can_join_slack, slack_weight, slack_status, "StorageContainer::set_state");
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
     reset_results();
