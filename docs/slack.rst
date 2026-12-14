@@ -134,18 +134,28 @@ may give it a weight of its own without changing the structure of the problem (s
 What the loaders set
 ++++++++++++++++++++
 
-=====================  =========================================================  =========================================
-source                 units that can join                                        angle reference
-=====================  =========================================================  =========================================
-pandapower             the ``gen`` with ``slack=True``, else the ``ext_grid``      the bus of the first ``ext_grid``, else
-                       units (every ``gen`` with a positive ``slack_weight``      the one of the first slack generator
-                       too, with ``slack_weight_can_participate=True``)
-MATPOWER               the generators of the reference bus                        the reference bus
-PowerModels            the generators of the reference bus                        the reference bus
-pypowsybl / iidm       OpenLoadFlow's participants of its distributed slack,      OpenLoadFlow's slack bus (the network's
-                       with its weights (``max_p / droop``), or the units of      ``slackTerminal`` extension, else the
-                       ``gen_slack_id`` / ``slack_bus_id``                         rule below)
-=====================  =========================================================  =========================================
+.. list-table::
+   :header-rows: 1
+   :widths: 15 50 35
+
+   * - source
+     - units that can join
+     - angle reference
+   * - pandapower
+     - the ``gen`` with ``slack=True``, else the ``ext_grid`` units (every ``gen`` with a
+       positive ``slack_weight`` too, with ``slack_weight_can_participate=True``)
+     - the bus of the first ``ext_grid``, else the one of the first slack generator
+   * - MATPOWER
+     - the generators of the reference bus
+     - the reference bus
+   * - PowerModels
+     - the generators of the reference bus
+     - the reference bus
+   * - pypowsybl / iidm
+     - OpenLoadFlow's participants of its distributed slack, with its weights
+       (``max_p / droop``), or the units of ``gen_slack_id`` / ``slack_bus_id``
+     - OpenLoadFlow's slack bus (the network's ``slackTerminal`` extension, else the rule
+       below)
 
 The angle reference
 -------------------
