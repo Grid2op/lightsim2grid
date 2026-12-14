@@ -562,6 +562,7 @@ void bind_gridmodel(py::module_& m) {
         .def("change_bus_load", &LSGrid::change_bus_load_python, DocLSGrid::change_bus_load.c_str())
         .def("get_bus_load", &LSGrid::get_bus_load, DocLSGrid::get_bus_load.c_str())
         .def("change_p_load", &LSGrid::change_p_load, DocLSGrid::change_p_load.c_str())
+        .def("change_p_load_keep_slack", &LSGrid::change_p_load_keep_slack, DocLSGrid::change_p_load_keep_slack.c_str())
         .def("change_q_load", &LSGrid::change_q_load, DocLSGrid::change_q_load.c_str())
 
         .def("deactivate_gen", &LSGrid::deactivate_gen, DocLSGrid::deactivate_gen.c_str())
@@ -698,6 +699,7 @@ void bind_gridmodel(py::module_& m) {
              "The active and reactive limits (MW, MVar) of a static generator, what init_sgens took. "
              "Nothing a powerflow reads.")
         .def("change_p_sgen", &LSGrid::change_p_sgen, DocLSGrid::change_p_sgen.c_str())
+        .def("change_p_sgen_keep_slack", &LSGrid::change_p_sgen_keep_slack, DocLSGrid::change_p_sgen_keep_slack.c_str())
         .def("change_q_sgen", &LSGrid::change_q_sgen, DocLSGrid::change_q_sgen.c_str())
 
         .def("deactivate_storage", &LSGrid::deactivate_storage, DocLSGrid::deactivate_storage.c_str())

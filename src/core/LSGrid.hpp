@@ -2215,6 +2215,10 @@ class LS2G_API LSGrid final
             loads_.change_p_nothrow(load_id, new_p, algo_controler_);
             loads_.release_slack_if_inside(load_id, algo_controler_);
         }
+        // change_p_load without its second half (see change_p_gen_keep_slack)
+        void change_p_load_keep_slack(int load_id, real_type new_p) {
+            loads_.change_p_nothrow(load_id, new_p, algo_controler_);
+        }
         void change_q_load(int load_id, real_type new_q) {loads_.change_q_nothrow(load_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_load(int load_id) const {return loads_.get_bus(load_id).cast_int();}
 
@@ -2352,6 +2356,10 @@ class LS2G_API LSGrid final
         void change_p_sgen(int sgen_id, real_type new_p) {
             sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_);
             sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+        }
+        // change_p_sgen without its second half (see change_p_gen_keep_slack)
+        void change_p_sgen_keep_slack(int sgen_id, real_type new_p) {
+            sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_);
         }
         void change_q_sgen(int sgen_id, real_type new_q) {sgens_.change_q_nothrow(sgen_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_sgen(int sgen_id) const {return sgens_.get_bus(sgen_id).cast_int();}

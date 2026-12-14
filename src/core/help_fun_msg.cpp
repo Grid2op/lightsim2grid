@@ -7723,6 +7723,18 @@ const std::string DocLSGrid::change_p_load = R"mydelimiter(
     :attr:`~lightsim2grid.elements.LoadInfo.target_p_mw`). Never throws, even on a disconnected
     load (the grid2op action pipeline may apply changes to disconnected elements).
 
+    A load held at a bound (0 MW, where :func:`prebalance_active_power` sheds it, see
+    :func:`set_load_slack_status`) is released when its setpoint is no longer 0 MW.
+    :func:`change_p_load_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_load_keep_slack = R"mydelimiter(
+    Change load ``load_id``'s active power setpoint as :func:`change_p_load` does, and leave it
+    held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.3.3
+
 )mydelimiter";
 
 const std::string DocLSGrid::change_q_load = R"mydelimiter(
@@ -7781,6 +7793,18 @@ const std::string DocLSGrid::change_p_sgen = R"mydelimiter(
     Change static generator ``sgen_id``'s active power setpoint (sets
     :attr:`~lightsim2grid.elements.SGenInfo.target_p_mw`), see :func:`change_p_load` for the
     "never throws" note.
+
+    A static generator held at a bound of its active range (see :func:`set_sgen_slack_status`)
+    is released when its setpoint stands strictly within its active limits, off 0 MW.
+    :func:`change_p_sgen_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_sgen_keep_slack = R"mydelimiter(
+    Change static generator ``sgen_id``'s active power setpoint as :func:`change_p_sgen` does,
+    and leave it held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.3.3
 
 )mydelimiter";
 
