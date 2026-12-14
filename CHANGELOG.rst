@@ -346,6 +346,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   on loads and static generators too. A load stops at 0 MW. ``redistribute_active_power`` is deprecated.
 - [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
   and static generators' moved targets and slack statuses.
+- [FIXED] ``init_from_pandapower``: a static generator's NaN ``min_p_mw`` / ``max_p_mw`` is no bound, not 0 MW,
+  which held it at 0 MW in the slack pre-pass and the ``DistributedSlack`` loop.
 
 
 [1.3.2] 2026-12-03

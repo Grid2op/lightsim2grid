@@ -546,6 +546,29 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         # 0 MW is its upper bound in the generator convention the pre-pass works in
         self.assertEqual(load.slack_status, SlackStatus.AT_UPPER_BOUND)
 
+    def test_sgen_without_active_limits_is_unbounded(self):
+        """PR #353 review: a pandapower static generator whose ``min_p_mw`` / ``max_p_mw`` is NaN
+        (the columns exist because another static generator sets them) was loaded with a range
+        of [0, 0] MW. Nothing read it before; the pre-pass now does, and held such a unit as
+        beyond its 0 MW max, leaving the imbalance undistributed. A NaN limit is no bound."""
+        net = pn.case14()
+        pp.create_sgen(net, bus=4, p_mw=10., q_mvar=0., min_p_mw=0., max_p_mw=12.)
+        pp.create_sgen(net, bus=9, p_mw=10., q_mvar=0.)   # no limits: NaN in both columns
+        self.assertTrue(np.isnan(net.sgen.loc[1, "max_p_mw"]))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        grid.set_sgen_can_join_slack(1, True)
+        grid.set_sgen_slack_weight(1, 1.)
+        mismatch = 5.
+        report = grid.prebalance_active_power(mismatch)
+        self.assertAlmostEqual(report.not_distributed_mw, 0., places=9)
+        sgen = grid.get_static_generators()[1]
+        self.assertAlmostEqual(sgen.target_p_mw, 10. + mismatch, places=9)
+        self.assertNotIn(sgen.slack_status, (SlackStatus.AT_UPPER_BOUND, SlackStatus.AT_LOWER_BOUND))
+
     def test_scenario_sweep_matches_one_off(self):
         """a row tripping a generator: its pre-pass shares the loss on the loads and the static
         generator, holds the static generator at its max_p, and the row lands where the one-off
