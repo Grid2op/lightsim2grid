@@ -412,6 +412,52 @@ class TestHeld(unittest.TestCase):
         grid.set_gen_slack_status(gen_id, SlackStatus.NO_SHARE)
         self.assertTrue(grid.get_generators()[gen_id].is_slack)
 
+    def test_held_status_reported_without_a_distributed_slack_loop(self):
+        """PR #353 review: an ``NROuterDist_*`` solve with no ``DistributedSlack`` loop shares on
+        the reference bus alone, and reported every unit elsewhere as NO_SHARE -- the units the
+        pre-pass holds at a bound included, which ``NR_*`` reports at that bound. A load or a
+        static generator the pre-pass holds (step 3b), or a held generator, keeps its bound in
+        ``res_slack_status``; the units that would have shared still read NO_SHARE."""
+        statuses = {}
+        for algo in ("NR_SparseLU", OUTER_DIST):
+            grid = _grid()
+            for el in grid.get_generators():
+                grid.set_gen_can_join_slack(el.id, False)
+            for el in grid.get_loads():
+                grid.set_load_can_join_slack(el.id, True)
+                grid.set_load_slack_weight(el.id, 1.)
+            grid.set_sgen_can_join_slack(0, True)
+            grid.set_sgen_slack_weight(0, 1.)
+            grid.set_sgen_limits(0, 0., grid.get_static_generators()[0].target_p_mw + 1., -1e5, 1e5)
+            small = min(grid.get_loads(), key=lambda el: el.target_p_mw)
+            # more than the smallest load consumes per unit: it stops at 0 MW, the sgen at max_p
+            grid.prebalance_active_power(len(grid.get_loads()) * (small.target_p_mw + 1.))
+            # and a generator held at a bound by hand
+            gen_id = next(el.id for el in grid.get_generators() if not el.is_slack)
+            grid.set_gen_can_join_slack(gen_id, True)
+            grid.set_gen_slack_weight(gen_id, 1.)
+            grid.set_gen_slack_status(gen_id, SlackStatus.AT_LOWER_BOUND)
+            held = {"load": (small.id, SlackStatus.AT_UPPER_BOUND), "sgen": (0, SlackStatus.AT_UPPER_BOUND),
+                    "gen": (gen_id, SlackStatus.AT_LOWER_BOUND)}
+            for kind, (el_id, status) in held.items():
+                self.assertEqual(getattr(grid, KINDS[kind])()[el_id].slack_status, status)
+            if algo.startswith("NROuter"):
+                grid.change_algorithm(algo)
+                grid.clear_outer_loops()
+            else:
+                grid.change_algorithm(getattr(AlgorithmType, algo))
+            V = grid.ac_pf(_V0(grid), 30, 1e-8)
+            self.assertGreater(V.shape[0], 0)
+            statuses[algo] = {kind: getattr(grid, KINDS[kind])()[el_id].res_slack_status
+                              for kind, (el_id, _) in held.items()}
+            with self.subTest(algo=algo):
+                for kind, (el_id, status) in held.items():
+                    self.assertEqual(statuses[algo][kind], status, f"{kind} {el_id}")
+                # a load that is not held took no share: the reference bus took it all
+                if algo.startswith("NROuter"):
+                    other = next(el for el in grid.get_loads() if el.id != small.id)
+                    self.assertEqual(other.res_slack_status, SlackStatus.NO_SHARE)
+
 
 class TestOuterLoopReservedBuses(unittest.TestCase):
     """PR #350 review: the DistributedSlack loop of an ``NROuterDist_*`` algorithm reserves, once

@@ -374,7 +374,9 @@ void OuterLoopAlgo<Inner>::_record_newton_unshared()
     // A distributed-slack Newton (NROuterDist_*) shares on the units a loop handed it
     // (SlackShareControl), on the reference bus alone when none did (no DistributedSlack loop in
     // the solve, see NROuterInner::_reserve): the units elsewhere took no share, whatever
-    // weight they carry. Read here, while the row this solve ran on is the caller's.
+    // weight they carry. Read here, while the row this solve ran on is the caller's. A unit
+    // held at a bound is left out: it takes no share whatever the Newton does, and its
+    // status is that bound (SlackParticipation::fill_status), not NO_SHARE.
     for (auto & ids : newton_unshared_) ids.clear();
     if (!DISTRIBUTES_SLACK || lsgrid_ptr_ == nullptr) return;
     const SlackShareControl * share = inner_.controls().slack_share();
@@ -384,7 +386,8 @@ void OuterLoopAlgo<Inner>::_record_newton_unshared()
     for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
         const int nb = view.nb_units(kind);
         for (int el_id = 0; el_id < nb; ++el_id) {
-            if (view.unit_bus_solver(kind, el_id) != ref) newton_unshared_[static_cast<int>(kind)].push_back(el_id);
+            if (view.unit_bus_solver(kind, el_id) == ref || view.unit_held(kind, el_id)) continue;
+            newton_unshared_[static_cast<int>(kind)].push_back(el_id);
         }
     }
 }

@@ -268,6 +268,8 @@ class LS2G_API OuterGridView
         real_type unit_max_p(slack_redistribution::UnitKind kind, int el_id) const;
         /// whether it can join (structural: its bus has a slot whatever its weight)
         bool unit_can_join(slack_redistribution::UnitKind kind, int el_id) const;
+        /// whether the grid holds it at a bound of its active range (SlackParticipation::is_held)
+        bool unit_held(slack_redistribution::UnitKind kind, int el_id) const;
         /// its bus in the grid (it may be off)
         int unit_bus_grid_base(slack_redistribution::UnitKind kind, int el_id) const;
 

@@ -348,6 +348,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   and static generators' moved targets and slack statuses.
 - [FIXED] ``init_from_pandapower``: a static generator's NaN ``min_p_mw`` / ``max_p_mw`` is no bound, not 0 MW,
   which held it at 0 MW in the slack pre-pass and the ``DistributedSlack`` loop.
+- [FIXED] ``NROuterDist_*`` without a ``DistributedSlack`` loop reported a unit held at a bound (a generator, and
+  now a load or a static generator) as ``NO_SHARE``, not at that bound as ``NR_*`` does.
 
 
 [1.3.2] 2026-12-03

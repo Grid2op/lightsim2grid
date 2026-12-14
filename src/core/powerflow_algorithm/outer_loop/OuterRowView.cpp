@@ -388,6 +388,11 @@ bool OuterGridView::unit_can_join(slack_redistribution::UnitKind kind, int el_id
     return on_container(grid_, kind, [el_id](const auto & c){ return c.get_slack_participation().can_join(el_id); });
 }
 
+bool OuterGridView::unit_held(slack_redistribution::UnitKind kind, int el_id) const
+{
+    return on_container(grid_, kind, [el_id](const auto & c){ return c.get_slack_participation().is_held(el_id); });
+}
+
 int OuterGridView::unit_bus_grid_base(slack_redistribution::UnitKind kind, int el_id) const
 {
     return on_container(grid_, kind, [el_id](const auto & c){ return c.get_bus_id()(el_id).cast_int(); });
