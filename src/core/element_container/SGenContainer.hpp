@@ -143,6 +143,29 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
         bool is_slack_held(int sgen_id) const {return slack_.is_held(sgen_id);}
         /// see GeneratorContainer::get_newton_slack_weight
         real_type get_newton_slack_weight(int sgen_id) const {return slack_.newton_weight(sgen_id);}
+        /// the weight the pre-pass and the DistributedSlack loop share by (SlackParticipation::join_weight)
+        real_type get_can_participate_slack_weight(int sgen_id) const {return slack_.join_weight(sgen_id);}
+        /// its active range (MW), the bounds the pre-pass and the DistributedSlack loop share
+        /// within: NaN where it is not finite (no bound on that side)
+        real_type get_min_p(int sgen_id) const {
+            const real_type res = p_min_mw_.coeff(sgen_id);
+            return std::isfinite(res) ? res : std::numeric_limits<real_type>::quiet_NaN();
+        }
+        real_type get_max_p(int sgen_id) const {
+            const real_type res = p_max_mw_.coeff(sgen_id);
+            return std::isfinite(res) ? res : std::numeric_limits<real_type>::quiet_NaN();
+        }
+        /// hold it at the bound the pre-pass saturated it at (see SlackParticipation::hold)
+        void hold_slack(int sgen_id, bool high, DualAlgoControl & solver_control){
+            slack_.hold(sgen_id, high, solver_control);
+        }
+        /// release it if it is held and connected strictly inside its active range (see
+        /// SlackParticipation::release_if_inside)
+        bool release_slack_if_inside(int sgen_id, DualAlgoControl & solver_control){
+            const bool connected = status_[sgen_id] && bus_id_(sgen_id).cast_int() != _deactivated_bus_id;
+            return slack_.release_if_inside(sgen_id, connected, target_p_mw_(sgen_id),
+                                            get_min_p(sgen_id), get_max_p(sgen_id), solver_control);
+        }
         /// see GeneratorContainer::accumulate_slack_weights_solver
         void accumulate_slack_weights_solver(Eigen::Ref<RealVect> res, const SolverBusIdVect & id_grid_to_solver,
                                              const std::vector<bool> * sgen_off = nullptr,

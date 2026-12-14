@@ -20,8 +20,9 @@
 namespace ls2g {
 
 /**
- * OpenLoadFlow-style bounded redistribution of a KNOWN active-power imbalance
- * (OLF's `DistributedSlack` outer loop, `GenerationActivePowerDistributionStep`).
+ * `prebalance_active_power`: OpenLoadFlow-style bounded redistribution of a KNOWN
+ * active-power imbalance (OLF's `DistributedSlack` outer loop,
+ * `GenerationActivePowerDistributionStep`).
  *
  * The distributed slack of the Newton solve shares whatever imbalance is left by the
  * solution proportionally to fixed per-bus weights, with no limit. When a contingency
@@ -38,19 +39,36 @@ namespace ls2g {
  *
  * As OLF ("we don't want to change the generation sign"), a unit never crosses 0 MW: one
  * that injects stops at 0 when the mismatch pushes it down, one that draws (a charging
- * storage unit, a pumping machine, any unit with `min_p < 0` running below 0) stops at 0
- * when pushed up, whatever its `[min_p, max_p]` says. A storage unit whose whole range
- * straddles 0 is the common case: it is only ever moved on the side of 0 it started on.
+ * storage unit, a pumping machine, any unit with `min_p < 0` running below 0, a load) stops
+ * at 0 when pushed up, whatever its `[min_p, max_p]` says. A storage unit whose whole range
+ * straddles 0 is the common case: it is only ever moved on the side of 0 it started on. A
+ * load has no active range: 0 MW is its only bound, it sheds down to it and no further.
  *
- * Shared by `LSGrid::consider_only_main_component` / `LSGrid::redistribute_active_power`
- * and the batch sweeps (`BaseBatchSweep`, option `redistribute_slack`).
+ * The units are every one that can join the slack with a positive weight: generators,
+ * storage units, loads and static generators (docs/dev_notes/slack_handling_refactor.md).
+ * One function for every caller: `LSGrid::consider_only_main_component` /
+ * `LSGrid::prebalance_active_power`, the batch sweeps (`BaseBatchSweep`, option
+ * `prebalance_active_power`) and the `DistributedSlack` outer loop, which calls it after
+ * each solve on the mismatch the reference bus took.
  *
- * Everything is in MW and in GENERATOR convention (a storage unit's target is in load
- * convention: the caller negates it on the way in and on the way out).
+ * Everything is in MW and in GENERATOR convention (a storage unit's and a load's target
+ * are in load convention: the caller negates them on the way in and on the way out, see
+ * injection_sign).
  */
 namespace slack_redistribution {
 
-enum class UnitKind : char { GENERATOR = 0, STORAGE = 1 };
+enum class UnitKind : char { GENERATOR = 0, STORAGE = 1, LOAD = 2, SGEN = 3 };
+
+/// every family of unit that can join, in the order the callers list them
+constexpr UnitKind all_unit_kinds[] = {UnitKind::GENERATOR, UnitKind::STORAGE, UnitKind::LOAD, UnitKind::SGEN};
+
+/// +1 for a family whose target is in the generator convention (generators, static
+/// generators), -1 for one in the load convention (storage units, loads): its injection is
+/// `injection_sign(kind) * target`
+inline real_type injection_sign(UnitKind kind)
+{
+    return (kind == UnitKind::STORAGE || kind == UnitKind::LOAD) ? -1. : 1.;
+}
 
 struct Participant {
     UnitKind kind;
@@ -86,8 +104,8 @@ constexpr real_type default_eps_mw = 1e-6;
 
 /**
  * Share `mismatch_mw` (> 0: the units must inject more) on `units`, in their order
- * (the caller lists the generators by id then the storage units by id, so the result
- * is deterministic). Writes each unit's new injection in `new_injection_mw` and whether
+ * (the callers list the generators by id, then the storage units, the loads and the static
+ * generators, so the result is deterministic). Writes each unit's new injection in `new_injection_mw` and whether
  * it reached a bound in `saturated` (both resized to `units.size()`).
  *
  * When every unit of the Newton solve's distributed slack (`in_slack`) hits its bound,
@@ -100,11 +118,11 @@ constexpr real_type default_eps_mw = 1e-6;
  * A unit sitting at a bound leaves it at once when the mismatch pushes it away from it, as a
  * unit OpenLoadFlow's distribution step capped does.
  */
-inline Report distribute(const std::vector<Participant> & units,
-                         real_type mismatch_mw,
-                         real_type eps_mw,
-                         std::vector<real_type> & new_injection_mw,
-                         std::vector<char> & saturated)
+inline Report prebalance_active_power(const std::vector<Participant> & units,
+                                      real_type mismatch_mw,
+                                      real_type eps_mw,
+                                      std::vector<real_type> & new_injection_mw,
+                                      std::vector<char> & saturated)
 {
     const std::size_t nb = units.size();
     Report report;
@@ -179,6 +197,16 @@ inline Report distribute(const std::vector<Participant> & units,
     return report;
 }
 
+/// The name prebalance_active_power had before step 3b of the slack refactor. Deprecated.
+inline Report distribute(const std::vector<Participant> & units,
+                         real_type mismatch_mw,
+                         real_type eps_mw,
+                         std::vector<real_type> & new_injection_mw,
+                         std::vector<char> & saturated)
+{
+    return prebalance_active_power(units, mismatch_mw, eps_mw, new_injection_mw, saturated);
+}
+
 /**
  * Append unit `el_id` of `container` to `out` as standing on bus `bus_me` with
  * `injection_mw` (generator convention), if it takes part in the redistribution: it can
@@ -211,12 +239,12 @@ inline void append_participant(const Container & container,
 }
 
 /**
- * Append the participating units of one family (a GeneratorContainer or a
- * StorageContainer) to `out`: connected, able to join with a positive weight (`in_slack`
+ * Append the participating units of one family (a GeneratorContainer, a StorageContainer,
+ * a LoadContainer or an SGenContainer) to `out`: connected, able to join with a positive weight (`in_slack`
  * false for a held one, which the Newton gives no share, see SlackParticipation) -- whose bus
  * `keep_bus(bus_me)` accepts and that `is_off(el_id)`
  * does not exclude. Their injection is `target_sign * injection_of(el_id)`
- * (`target_sign` is -1 for the load-convention storage units), their limits the
+ * (`target_sign` is injection_sign(kind): -1 for the load-convention storage units and loads), their limits the
  * container's (NaN when unset): a unit sitting at a limit only ever moves away from it.
  */
 template<class Container, class KeepBus, class IsOff, class InjectionOf>

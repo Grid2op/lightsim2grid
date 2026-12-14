@@ -4243,6 +4243,22 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         template<class InIsland, class S = SbusPolicy, typename std::enable_if<!S::supports_vary, int>::type = 0>
         void _append_topo_storage_participants(size_t, const InIsland &, std::vector<slack_redistribution::Participant> &) const {}
+        template<class InIsland, class S = SbusPolicy, typename std::enable_if<S::supports_vary, int>::type = 0>
+        void _append_topo_load_participants(size_t i, const InIsland & in_island,
+                                            std::vector<slack_redistribution::Participant> & units) const {
+            if(i >= sbus_policy_.topo_loads_on.size() || sbus_policy_.topo_loads_on[i].empty()) return;
+            const auto solver_to_me = active_layout().id_solver_to_me.as_eigen();
+            const size_t before = units.size();
+            for(const auto & load_bus : sbus_policy_.topo_loads_on[i]){
+                if(in_island(load_bus.second)) continue;
+                slack_redistribution::append_participant(
+                    _grid_model.get_loads(), slack_redistribution::UnitKind::LOAD, load_bus.first,
+                    solver_to_me[load_bus.second], -_load_target_p_in_row(i, load_bus.first), units);
+            }
+            if(units.size() != before) _sort_participants(units);
+        }
+        template<class InIsland, class S = SbusPolicy, typename std::enable_if<!S::supports_vary, int>::type = 0>
+        void _append_topo_load_participants(size_t, const InIsland &, std::vector<slack_redistribution::Participant> &) const {}
         // The pre-pass's participants of row i with the weights the row gives some units
         // (ScenarioSweep set_gen_slack_weights / set_storage_slack_weights), as the grid
         // would list them holding those weights: a positive weight makes the unit a slack
@@ -4267,6 +4283,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             std::vector<slack_redistribution::Participant> kept;
             kept.reserve(units.size());
             for(slack_redistribution::Participant & unit : units){
+                // a row gives weights of its own to generators and storage units only
+                if(unit.kind != UnitKind::GENERATOR && unit.kind != UnitKind::STORAGE){
+                    kept.push_back(unit);
+                    continue;
+                }
                 (unit.kind == UnitKind::GENERATOR ? listed_gen : listed_storage)[static_cast<size_t>(unit.el_id)] = 1;
                 const SlackWeightOverride & over = over_of(unit.kind);
                 if(over.has(unit.el_id)){
@@ -5730,13 +5751,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(!it->side2){ if(is_line) grid.deactivate_powerline_side2_alone(el); else grid.deactivate_trafo_side2_alone(el); }
                     else if(is_line) grid.reactivate_powerline_side2_alone(el); else grid.reactivate_trafo_side2_alone(el);
                 }
-                // (_keep_slack: reactivate_gen would also put a unit that can participate in
-                // the slack into it, and the rows after this one would not be solved on the
+                // (_keep_slack: reactivating a unit would also release one held at a bound of
+                // its active range, and the rows after this one would not be solved on the
                 // base grid)
                 for(int g : gens) grid.reactivate_gen_keep_slack(g);
-                for(int l : loads) grid.reactivate_load(l);
+                for(int l : loads) grid.reactivate_load_keep_slack(l);
                 for(int s : shunts) grid.reactivate_shunt(s);
-                for(int s : sgens) grid.reactivate_sgen(s);
+                for(int s : sgens) grid.reactivate_sgen_keep_slack(s);
                 for(int s : storages) grid.reactivate_storage_keep_slack(s);
                 for(int s : svcs) grid.reactivate_svc(s);
                 for(const Hvdc & h : hvdcs){
@@ -6722,6 +6743,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             return any_row(_row_slack_gens_off_) || any_row(_row_slack_storages_off_) ||
                    any_row(_row_slack_loads_off_) || any_row(_row_slack_sgens_off_) ||
                    any_row(_row_sat_gens_) || any_row(_row_sat_storages_) ||
+                   any_row(_row_sat_loads_) || any_row(_row_sat_sgens_) ||
                    !_gen_slack_weights_.empty() || !_storage_slack_weights_.empty() ||
                    _any_row_slack_placed();
         }
@@ -6784,6 +6806,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(i < sbus_policy_.topo_loads_on.size() && !sbus_policy_.topo_loads_on[i].empty()){
                 const auto & loads = _grid_model.get_loads();
                 for(const auto & load_bus : sbus_policy_.topo_loads_on[i]){
+                    if(sat(_row_sat_loads_, i, load_bus.first)) continue;
                     add(load_bus.second, loads.get_newton_slack_weight(load_bus.first));
                 }
             }
@@ -6827,8 +6850,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const SlackWeightOverride storage_w = _storage_slack_weights_.row(i);
             const bool has_gen_w = gen_w.row != nullptr, has_storage_w = storage_w.row != nullptr;
             // ... and the loads and static generators of the slack it takes out
-            const bool has_loads_off = (i < _row_slack_loads_off_.size()) && !_row_slack_loads_off_[i].empty();
-            const bool has_sgens_off = (i < _row_slack_sgens_off_.size()) && !_row_slack_sgens_off_[i].empty();
+            const bool has_loads_off = ((i < _row_slack_loads_off_.size()) && !_row_slack_loads_off_[i].empty()) ||
+                                       ((i < _row_sat_loads_.size()) && !_row_sat_loads_[i].empty());
+            const bool has_sgens_off = ((i < _row_slack_sgens_off_.size()) && !_row_slack_sgens_off_[i].empty()) ||
+                                       ((i < _row_sat_sgens_.size()) && !_row_sat_sgens_[i].empty());
             // ... and the units it places elsewhere, which share there
             std::vector<std::pair<int, real_type> > placed;
             if(!this->_slack_slots_me_.empty()) _row_slack_placed(i, placed);
@@ -6857,13 +6882,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
             }
             std::vector<bool> load_off, sgen_off;
+            const auto mark = [i](const std::vector<std::vector<int> > & rows, std::vector<bool> & off){
+                if(i < rows.size()) for(int el_id : rows[i]) off[static_cast<size_t>(el_id)] = true;
+            };
             if(has_loads_off){
                 load_off.assign(static_cast<size_t>(_grid_model.get_loads().nb()), false);
-                for(int load_id : _row_slack_loads_off_[i]) load_off[static_cast<size_t>(load_id)] = true;
+                mark(_row_slack_loads_off_, load_off);
+                mark(_row_sat_loads_, load_off);
             }
             if(has_sgens_off){
                 sgen_off.assign(static_cast<size_t>(_grid_model.get_static_generators().nb()), false);
-                for(int sgen_id : _row_slack_sgens_off_[i]) sgen_off[static_cast<size_t>(sgen_id)] = true;
+                mark(_row_slack_sgens_off_, sgen_off);
+                mark(_row_sat_sgens_, sgen_off);
             }
             scratch = _grid_model.get_slack_weights_solver_without(
                 static_cast<size_t>(base_w.size()), active_layout().id_me_to_solver, gen_off, storage_off,
@@ -6883,15 +6913,19 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // DistributedSlack outer loop stops each one at its bound and re-shares the
         // excess. The part of that imbalance known BEFORE the solve -- the set-points of
         // what the row takes out -- is shared here the way OLF does it
-        // (slack_redistribution::distribute), once per compute() for every row:
+        // (slack_redistribution::prebalance_active_power), once per compute() for every row:
         //   _row_slack_dp_pu_  : per row, the correction to add to the row's injection
         //                        (solver bus, dP in pu), one entry per participant bus
         //   _row_gen_new_p_ /
-        //   _row_sto_new_p_    : per row, the units whose set-point moved (id, new
+        //   _row_sto_new_p_ /
+        //   _row_load_new_p_ /
+        //   _row_sgen_new_p_   : per row, the units whose set-point moved (id, new
         //                        injection in MW, generator convention), sorted by id --
         //                        what the p-limit check reads as the row's target
         //   _row_sat_gens_ /
-        //   _row_sat_storages_ : per row, the units that reached a bound (sorted): out
+        //   _row_sat_storages_ /
+        //   _row_sat_loads_ /
+        //   _row_sat_sgens_    : per row, the units that reached a bound (sorted): out
         //                        of that row's distributed slack (_row_slack_weights),
         //                        so the solve only shares what is left (the change in
         //                        the losses) on the units that can still move
@@ -6907,6 +6941,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_sto_new_p_.clear();
             _row_sat_gens_.clear();
             _row_sat_storages_.clear();
+            _row_load_new_p_.clear();
+            _row_sgen_new_p_.clear();
+            _row_sat_loads_.clear();
+            _row_sat_sgens_.clear();
             _row_lost_p_mw_.clear();
         }
 
@@ -7037,6 +7075,42 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         const std::vector<std::pair<int, cplx_type> > * _row_sbus_dp(size_t) const { return nullptr; }
 
+        // the per-row lists of the pre-pass for a family (see _clear_slack_redistribution)
+        std::vector<std::vector<std::pair<int, real_type> > > & _row_new_p_of(slack_redistribution::UnitKind kind){
+            using slack_redistribution::UnitKind;
+            switch(kind){
+                case UnitKind::GENERATOR: return _row_gen_new_p_;
+                case UnitKind::STORAGE: return _row_sto_new_p_;
+                case UnitKind::LOAD: return _row_load_new_p_;
+                default: return _row_sgen_new_p_;
+            }
+        }
+        const std::vector<std::vector<std::pair<int, real_type> > > & _row_new_p_of(slack_redistribution::UnitKind kind) const {
+            return const_cast<BaseBatchSweep *>(this)->_row_new_p_of(kind);
+        }
+        std::vector<std::vector<int> > & _row_sat_of(slack_redistribution::UnitKind kind){
+            using slack_redistribution::UnitKind;
+            switch(kind){
+                case UnitKind::GENERATOR: return _row_sat_gens_;
+                case UnitKind::STORAGE: return _row_sat_storages_;
+                case UnitKind::LOAD: return _row_sat_loads_;
+                default: return _row_sat_sgens_;
+            }
+        }
+        // row i's injection of a unit that can join (MW, generator convention) before any
+        // outer loop moves it: the pre-pass's, or the row's own target
+        real_type _row_prepass_injection_mw(size_t i, slack_redistribution::UnitKind kind, int el_id) const {
+            using slack_redistribution::UnitKind;
+            const real_type * moved = _find_row_new_p(_row_new_p_of(kind), i, el_id);
+            if(moved != nullptr) return *moved;
+            switch(kind){
+                case UnitKind::GENERATOR: return _gen_target_p_in_row(i, el_id);
+                case UnitKind::STORAGE: return _grid_target_p_of(ViolationElementType::STORAGE, el_id);
+                case UnitKind::LOAD: return -_load_target_p_in_row(i, el_id);
+                default: return _sgen_target_p_in_row(i, el_id);
+            }
+        }
+
         // The pre-pass itself, once per compute() and after the per-row injections are
         // known (_prepare_sbus_varying) and the masks / generator contingencies settled.
         // For each row: what it loses, in MW and generator convention, is
@@ -7067,10 +7141,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         //       stands elsewhere.
         // A line or transformer that leaves the grid connected loses no injection:
         // the change in the losses it causes stays with the solve's distributed slack.
-        // The participants are the slack units left in the main component and not
-        // disconnected by the row, and the units flagged "can participate in the slack"
-        // (see SlackParticipation::set_can_participate), each on the bus the row gives
-        // it; slack_redistribution::distribute does the rest.
+        // The participants are the units that can join (generators, storage units, loads and
+        // static generators) left in the main component and not disconnected by the row,
+        // each on the bus the row gives it; slack_redistribution::prebalance_active_power does
+        // the rest.
         void _prepare_slack_redistribution(size_t nb_steps){
             _clear_slack_redistribution();
             if(!_redistribute_slack_) return;
@@ -7082,6 +7156,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_sto_new_p_.assign(nb_steps, std::vector<std::pair<int, real_type> >());
             _row_sat_gens_.assign(nb_steps, std::vector<int>());
             _row_sat_storages_.assign(nb_steps, std::vector<int>());
+            _row_load_new_p_.assign(nb_steps, std::vector<std::pair<int, real_type> >());
+            _row_sgen_new_p_.assign(nb_steps, std::vector<std::pair<int, real_type> >());
+            _row_sat_loads_.assign(nb_steps, std::vector<int>());
+            _row_sat_sgens_.assign(nb_steps, std::vector<int>());
             const bool outer = _algo.supports_outer_loops();
             if(outer) _row_lost_p_mw_.assign(nb_steps, std::numeric_limits<real_type>::quiet_NaN());
 
@@ -7172,32 +7250,37 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     [this, i](int storage_id){ return this->_storage_leaves_base_bus(i, storage_id); },
                     [&storages](int storage_id){ return storages.get_target_p()(storage_id); }, units);
                 _append_topo_storage_participants(i, in_island_solver, units);
+                slack_redistribution::append_participants(
+                    loads, UnitKind::LOAD, slack_redistribution::injection_sign(UnitKind::LOAD), keep_bus,
+                    [this, i](int load_id){ return this->_load_leaves_base_bus(i, load_id); },
+                    [this, i](int load_id){ return this->_load_target_p_in_row(i, load_id); }, units);
+                _append_topo_load_participants(i, in_island_solver, units);
+                slack_redistribution::append_participants(
+                    sgens, UnitKind::SGEN, slack_redistribution::injection_sign(UnitKind::SGEN), keep_bus,
+                    [this, i](int sgen_id){ return this->_sgen_off_in_row(i, sgen_id); },
+                    [this, i](int sgen_id){ return this->_sgen_target_p_in_row(i, sgen_id); }, units);
                 // the weights the row gives some units (set_gen_slack_weights) stand for theirs
                 _apply_row_slack_weights(i, keep_bus, units);
                 if(units.empty()) continue;  // the row's own fallback stays (see _row_slack_weights)
 
-                const slack_redistribution::Report report = slack_redistribution::distribute(
+                const slack_redistribution::Report report = slack_redistribution::prebalance_active_power(
                     units, lost_mw, eps_mw, new_inj, saturated);
 
                 std::vector<std::pair<int, real_type> > & dp_row = _row_slack_dp_pu_[i];
                 for(size_t k = 0; k < units.size(); ++k){
                     const real_type dp_mw = new_inj[k] - units[k].injection_mw;
                     if(std::abs(dp_mw) > BaseConstants::_tol_equal_float){
-                        // the participants are listed by id (generators, then storage
-                        // units), so each per-family list comes out sorted
-                        if(units[k].kind == UnitKind::GENERATOR) _row_gen_new_p_[i].push_back(std::make_pair(units[k].el_id, new_inj[k]));
-                        else _row_sto_new_p_[i].push_back(std::make_pair(units[k].el_id, new_inj[k]));
+                        // the participants are listed by family then by id, so each
+                        // per-family list comes out sorted
+                        _row_new_p_of(units[k].kind)[i].push_back(std::make_pair(units[k].el_id, new_inj[k]));
                         const int bus_solver = id2s[units[k].bus].cast_int();
                         if(bus_solver >= 0) dp_row.push_back(std::make_pair(bus_solver, dp_mw / sn_mva));
                     }
                     // a unit that only can join (or a held one) was never in the Newton's share
-                    if(saturated[k] && units[k].in_slack){
-                        if(units[k].kind == UnitKind::GENERATOR) _row_sat_gens_[i].push_back(units[k].el_id);
-                        else _row_sat_storages_[i].push_back(units[k].el_id);
-                    }
+                    if(saturated[k] && units[k].in_slack) _row_sat_of(units[k].kind)[i].push_back(units[k].el_id);
                 }
                 // every unit of the slack saturated: `saturated` is all zero, they all stay in
-                // this row's slack (see slack_redistribution::distribute)
+                // this row's slack (see slack_redistribution::prebalance_active_power)
                 (void) report;
                 // one entry per bus: merge the units sharing one
                 if(dp_row.size() > 1){
@@ -7658,6 +7741,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<std::vector<std::pair<int, real_type> > > _row_sto_new_p_;
         std::vector<std::vector<int> > _row_sat_gens_;
         std::vector<std::vector<int> > _row_sat_storages_;
+        std::vector<std::vector<std::pair<int, real_type> > > _row_load_new_p_;
+        std::vector<std::vector<std::pair<int, real_type> > > _row_sgen_new_p_;
+        std::vector<std::vector<int> > _row_sat_loads_;
+        std::vector<std::vector<int> > _row_sat_sgens_;
         std::vector<real_type> _row_lost_p_mw_;  // outer loops: see _clear_slack_redistribution
         // per contingency, the solver buses it strands (sorted, empty if none) and
         // whether the grid stays connected -- both settled by _prepare_connectivity

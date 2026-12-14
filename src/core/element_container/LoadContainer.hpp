@@ -123,6 +123,25 @@ class LS2G_API LoadContainer final: public OneSideContainer_PQ, public IteratorA
         bool is_slack_held(int load_id) const {return slack_.is_held(load_id);}
         /// see GeneratorContainer::get_newton_slack_weight
         real_type get_newton_slack_weight(int load_id) const {return slack_.newton_weight(load_id);}
+        /// the weight the pre-pass and the DistributedSlack loop share by (SlackParticipation::join_weight)
+        real_type get_can_participate_slack_weight(int load_id) const {return slack_.join_weight(load_id);}
+        /// A load has no active range: NaN, no bound. As an injection (generator convention)
+        /// its only bound is 0 MW, the sign rule of the pre-pass and of the DistributedSlack loop
+        /// (slack_redistribution::prebalance_active_power): a load sheds down to 0 and no further.
+        real_type get_min_p(int /*load_id*/) const {return std::numeric_limits<real_type>::quiet_NaN();}
+        real_type get_max_p(int /*load_id*/) const {return std::numeric_limits<real_type>::quiet_NaN();}
+        /// hold it at the bound the pre-pass saturated it at (see SlackParticipation::hold), the
+        /// bound in generator convention as the pre-pass works in: a load shed to 0 MW is held at
+        /// its upper one
+        void hold_slack(int load_id, bool high, DualAlgoControl & solver_control){
+            slack_.hold(load_id, high, solver_control);
+        }
+        /// release it if it is held and connected off 0 MW (see SlackParticipation::release_if_inside)
+        bool release_slack_if_inside(int load_id, DualAlgoControl & solver_control){
+            const bool connected = status_[load_id] && bus_id_(load_id).cast_int() != _deactivated_bus_id;
+            return slack_.release_if_inside(load_id, connected, -target_p_mw_(load_id),
+                                            get_min_p(load_id), get_max_p(load_id), solver_control);
+        }
         /// see GeneratorContainer::accumulate_slack_weights_solver
         void accumulate_slack_weights_solver(Eigen::Ref<RealVect> res, const SolverBusIdVect & id_grid_to_solver,
                                              const std::vector<bool> * load_off = nullptr,

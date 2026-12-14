@@ -4237,6 +4237,7 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     // the held units this action reconnects may be released (see _release_slack_if_reconnected)
     const std::vector<bool> gen_status_before = generators_.get_status();
     const std::vector<bool> storage_status_before = storages_.get_status();
+    const std::vector<bool> load_status_before = loads_.get_status();
     loads_.update_topo(has_changed, new_values, algo_controler_, substations_);
     generators_.update_topo(has_changed, new_values, algo_controler_, substations_);
     storages_.update_topo(has_changed, new_values, algo_controler_, substations_);
@@ -4244,11 +4245,12 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     // and same for trafo, obviously
     powerlines_.update_topo(has_changed, new_values, algo_controler_, substations_);
     trafos_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    _release_slack_if_reconnected(gen_status_before, storage_status_before);
+    _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
 }
 
 void LSGrid::_release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
-                                           const std::vector<bool> & storage_status_before){
+                                           const std::vector<bool> & storage_status_before,
+                                           const std::vector<bool> & load_status_before){
     const std::vector<bool> & gen_status = generators_.get_status();
     for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
         if(gen_status[gen_id] && !gen_status_before[gen_id]) generators_.release_slack_if_inside(gen_id, algo_controler_);
@@ -4256,6 +4258,10 @@ void LSGrid::_release_slack_if_reconnected(const std::vector<bool> & gen_status_
     const std::vector<bool> & storage_status = storages_.get_status();
     for(int storage_id = 0; storage_id < storages_.nb(); ++storage_id){
         if(storage_status[storage_id] && !storage_status_before[storage_id]) storages_.release_slack_if_inside(storage_id, algo_controler_);
+    }
+    const std::vector<bool> & load_status = loads_.get_status();
+    for(int load_id = 0; load_id < loads_.nb(); ++load_id){
+        if(load_status[load_id] && !load_status_before[load_id]) loads_.release_slack_if_inside(load_id, algo_controler_);
     }
 }
 
@@ -4410,45 +4416,58 @@ real_type LSGrid::_lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) c
     return lost;
 }
 
-slack_redistribution::Report LSGrid::redistribute_active_power(real_type mismatch_mw){
+slack_redistribution::Report LSGrid::prebalance_active_power(real_type mismatch_mw){
     using slack_redistribution::Participant;
     using slack_redistribution::UnitKind;
+    using slack_redistribution::injection_sign;
     const auto keep_all = [](int){ return true; };
     const auto none_off = [](int){ return false; };
+    // every unit that can join, family by family in a fixed order (the result is deterministic)
     std::vector<Participant> units;
     slack_redistribution::append_participants(
-        generators_, UnitKind::GENERATOR, 1., keep_all, none_off,
-        [this](int gen_id){ return generators_.get_target_p()(gen_id); }, units);
+        generators_, UnitKind::GENERATOR, injection_sign(UnitKind::GENERATOR), keep_all, none_off,
+        [this](int el_id){ return generators_.get_target_p()(el_id); }, units);
     slack_redistribution::append_participants(
-        storages_, UnitKind::STORAGE, -1., keep_all, none_off,
-        [this](int storage_id){ return storages_.get_target_p()(storage_id); }, units);
+        storages_, UnitKind::STORAGE, injection_sign(UnitKind::STORAGE), keep_all, none_off,
+        [this](int el_id){ return storages_.get_target_p()(el_id); }, units);
+    slack_redistribution::append_participants(
+        loads_, UnitKind::LOAD, injection_sign(UnitKind::LOAD), keep_all, none_off,
+        [this](int el_id){ return loads_.get_target_p()(el_id); }, units);
+    slack_redistribution::append_participants(
+        sgens_, UnitKind::SGEN, injection_sign(UnitKind::SGEN), keep_all, none_off,
+        [this](int el_id){ return sgens_.get_target_p()(el_id); }, units);
 
     std::vector<real_type> new_inj;
     std::vector<char> saturated;
-    const slack_redistribution::Report report = slack_redistribution::distribute(
+    const slack_redistribution::Report report = slack_redistribution::prebalance_active_power(
         units, mismatch_mw, slack_redistribution::default_eps_mw, new_inj, saturated);
 
     for(std::size_t k = 0; k < units.size(); ++k){
         if(std::abs(new_inj[k] - units[k].injection_mw) <= BaseConstants::_tol_equal_float) continue;
-        if(units[k].kind == UnitKind::GENERATOR){
-            generators_.change_p_nothrow(units[k].el_id, new_inj[k], algo_controler_);
-        }else{
-            storages_.change_p_nothrow(units[k].el_id, -new_inj[k], algo_controler_);
+        const int el_id = units[k].el_id;
+        const real_type target = injection_sign(units[k].kind) * new_inj[k];
+        switch(units[k].kind){
+            case UnitKind::GENERATOR: generators_.change_p_nothrow(el_id, target, algo_controler_); break;
+            case UnitKind::STORAGE: storages_.change_p_nothrow(el_id, target, algo_controler_); break;
+            case UnitKind::LOAD: loads_.change_p_nothrow(el_id, target, algo_controler_); break;
+            case UnitKind::SGEN: sgens_.change_p_nothrow(el_id, target, algo_controler_); break;
         }
     }
     // a saturated unit is held at the bound it reached -- the upper one when the units had to
     // inject more -- until it is moved off it (SlackParticipation::hold / release_if_inside):
     // the set-points written above go straight to the containers, so they do not count as that
-    // move. A held slack unit takes no share in the next Newton; the batch algorithms, which
-    // cannot change a row's slack set, land on the same slack as this.
+    // move. A held unit takes no share in the next Newton; the batch algorithms, which cannot
+    // change a row's slack set, land on the same slack as this. The bounds are in generator
+    // convention whatever the family, as `high` is.
     const bool high = mismatch_mw > 0.;
     for(std::size_t k = 0; k < units.size(); ++k){
         if(!saturated[k]) continue;
-        if(units[k].kind == UnitKind::GENERATOR){
-            generators_.hold_slack(units[k].el_id, high, algo_controler_);
-        }else{
-            // a storage unit's bounds are in generator convention, as `high` is
-            storages_.hold_slack(units[k].el_id, high, algo_controler_);
+        const int el_id = units[k].el_id;
+        switch(units[k].kind){
+            case UnitKind::GENERATOR: generators_.hold_slack(el_id, high, algo_controler_); break;
+            case UnitKind::STORAGE: storages_.hold_slack(el_id, high, algo_controler_); break;
+            case UnitKind::LOAD: loads_.hold_slack(el_id, high, algo_controler_); break;
+            case UnitKind::SGEN: sgens_.hold_slack(el_id, high, algo_controler_); break;
         }
     }
     return report;
@@ -4735,7 +4754,7 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
     // stranded ones are off by now), with their bounds
     slack_redistribution::Report report;
     if(redistribute_slack && std::abs(lost_mw) > slack_redistribution::default_eps_mw){
-        report = redistribute_active_power(lost_mw);
+        report = prebalance_active_power(lost_mw);
     }
     report.mismatch_mw = lost_mw;
     report.ref_slack_bus = angle_ref_bus_;

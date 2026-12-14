@@ -5120,39 +5120,48 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
-    Share ``mismatch_mw`` (positive: the units must inject more) on the generators and storage
-    units of the distributed slack as OpenLoadFlow's ``DistributedSlack`` outer loop does
-    (``GenerationActivePowerDistributionStep``): proportionally to their slack weight, each unit's
-    injection clamped to its ``[min_p, max_p]`` (:func:`set_gen_p_limits` /
-    :func:`set_storage_p_limits`, unbounded when unset), a clamped unit leaving the pool and what
-    it could not take being shared again on the others, until everything is placed.
+const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
+    Share ``mismatch_mw`` (positive: the units must inject more) on every unit that can join the
+    slack (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`) with a positive weight --
+    generators, storage units, loads and static generators -- as OpenLoadFlow's
+    ``DistributedSlack`` outer loop does (``GenerationActivePowerDistributionStep``):
+    proportionally to their slack weight, each unit's injection clamped to its ``[min_p, max_p]``
+    (:func:`set_gen_p_limits` / :func:`set_storage_p_limits` / :func:`set_sgen_limits`, unbounded
+    when unset; a load has none), a clamped unit leaving the pool and what it could not take being
+    shared again on the others, until everything is placed. The batch algorithms' option of the
+    same name and the ``DistributedSlack`` outer loop share the same way.
 
     As OpenLoadFlow, a unit never changes the sign of its injection: whatever its limits, a unit
     injecting (``target_p > 0`` in generator convention, a discharging storage unit included)
     stops at 0 MW when the mismatch is negative, a unit drawing (a charging storage unit, a
-    pumping machine) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no share of
-    a negative mismatch.
+    pumping machine, a load) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no
+    share of a negative mismatch. A load thus sheds its consumption down to 0 MW and no further.
 
-    The units that :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` without being slack
-    units, and the ones held at a bound, take part too, within their limits: a held unit only moves
-    away from the bound it is held at.
+    The units held at a bound take part too, within their limits: a held unit only moves away
+    from the bound it is held at.
 
     The new set-points are written in the grid, and the units that reached a bound are held there
     (their ``slack_status`` reads ``AT_UPPER_BOUND`` for a positive mismatch, ``AT_LOWER_BOUND``
-    for a negative one; see :func:`set_gen_slack_status`), so that the next powerflow only shares
-    what is left (the change in the losses) on the units that can still move. If every slack unit
-    reaches a bound, none is held (a powerflow needs one), even when a unit that can only join
-    still has room (it takes the rest of the mismatch, but the powerflow does not distribute on
-    it), and the report says how much could not be placed.
+    for a negative one, in generator convention whatever the unit: a load shed to 0 MW is held at
+    its upper bound; see :func:`set_gen_slack_status`), so that the next powerflow only shares
+    what is left (the change in the losses) on the units that can still move. If every unit
+    sharing in the powerflow reaches a bound, none is held, and the report says how much could
+    not be placed.
 
     A held unit is released when its set-point is moved strictly inside its active range and off
-    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen` /
-    :func:`change_p_storage`), or when it is reconnected there. A held unit does not move the
-    angle reference (:func:`get_angle_ref_bus`), which needs no unit on its bus.
+    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen`,
+    :func:`change_p_storage`, :func:`change_p_load`, :func:`change_p_sgen`), or when it is
+    reconnected there. A held unit does not move the angle reference (:func:`get_angle_ref_bus`),
+    which needs no unit on its bus.
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
+
+)mydelimiter";
+
+const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
+    .. deprecated:: 1.3.3
+        The name :func:`prebalance_active_power` had before. It does the same.
 
 )mydelimiter";
 

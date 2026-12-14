@@ -17,13 +17,13 @@ using namespace ls2g;
 
 void bind_gridmodel(py::module_& m) {
     py::class_<slack_redistribution::Report>(m, "SlackRedistributionReport",
-        "What LSGrid.redistribute_active_power / consider_only_main_component(redistribute_slack=True) did: "
+        "What LSGrid.prebalance_active_power / consider_only_main_component(redistribute_slack=True) did: "
         "the imbalance shared (MW, > 0: the units inject more), how many units took part, how many reached "
         "a bound (and left the distributed slack), how many rounds it took, what could not be placed, and "
         "whether every unit of the distributed slack saturated (in which case none left it). "
         "consider_only_main_component also says which bus (gridmodel id) holds the angle reference "
         "afterwards (ref_slack_bus) and whether that is another bus than before the call "
-        "(ref_slack_moved: the island cut the reference off); redistribute_active_power leaves them "
+        "(ref_slack_moved: the island cut the reference off); prebalance_active_power leaves them "
         "at -1 / False.")
         .def_readonly("mismatch_mw", &slack_redistribution::Report::mismatch_mw)
         .def_readonly("nb_participants", &slack_redistribution::Report::nb_participants)
@@ -271,6 +271,8 @@ void bind_gridmodel(py::module_& m) {
              "See set_max_active_power_mismatch_mw.")
         .def("consider_only_main_component", &LSGrid::consider_only_main_component,
              py::arg("redistribute_slack") = true, DocLSGrid::consider_only_main_component.c_str())
+        .def("prebalance_active_power", &LSGrid::prebalance_active_power,
+             py::arg("mismatch_mw"), DocLSGrid::prebalance_active_power.c_str())
         .def("redistribute_active_power", &LSGrid::redistribute_active_power,
              py::arg("mismatch_mw"), DocLSGrid::redistribute_active_power.c_str())
         .def("set_ignore_status_global", &LSGrid::set_ignore_status_global, DocLSGrid::set_ignore_status_global.c_str())
