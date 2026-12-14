@@ -4428,6 +4428,20 @@ const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::adopt_angle_ref_bus = R"mydelimiter(
+    Make a bus (gridmodel id) the angle reference as the rule's choice, not the user's
+    (:func:`get_angle_ref_bus_by_user` is then ``False``): it is kept while its bus is
+    connected, and when it leaves the grid it is re-chosen by the rule
+    (:func:`choose_angle_ref_bus`), exactly as with :func:`set_angle_ref_bus`. What differs is
+    what reads the user's choice: a batch built from the grid picks its own reference when the
+    grid has none of the user's.
+
+    This is what the grid loaders use: the reference bus of the source file (pandapower's
+    ``ext_grid``, the MATPOWER / PowerModels reference bus) is where the angle is measured
+    from, not a choice the user made.
+
+)mydelimiter";
+
 const std::string DocLSGrid::get_angle_ref_bus = R"mydelimiter(
     The bus (gridmodel id) holding the angle reference (see :func:`set_angle_ref_bus`), the
     user's choice or the rule's (:func:`get_angle_ref_bus_by_user`). ``-1`` while none was
@@ -4946,8 +4960,10 @@ const std::string DocLSGrid::update_slack_weights = R"mydelimiter(
     Recompute the distributed-slack weight of every generator, restricted to the ones for which
     ``could_be_slack`` is ``True`` (a boolean array, one entry per generator): each such
     generator's weight becomes proportional to its ``abs(target_p_mw)`` (or, if every candidate's
-    ``target_p_mw`` is ``0.``, an equal split among them). Every other generator stops
-    participating in the slack.
+    ``target_p_mw`` is ``0.``, an equal split among them), and it can join the slack
+    (:func:`set_gen_can_join_slack`), released if it was held at a bound. Every other generator
+    can no longer join, its ``slack_weight`` kept. Only what changes raises a flag: called again
+    with the same generators and set-points, it rebuilds nothing.
 
     .. seealso::
         :func:`update_slack_weights_by_id`, the same but taking a list of generator ids instead

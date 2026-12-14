@@ -314,7 +314,8 @@ class LS2G_API LSGrid final
         /**
          * Take `bus_id` as the angle reference, as the rule's choice (not the user's: it is
          * re-chosen when its bus leaves the grid, and get_reference_slack_bus() stays -1). What a
-         * batch does on its own copy of the grid when it picks a reference no row strands.
+         * batch does on its own copy of the grid when it picks a reference no row strands, and
+         * what the loaders do with the reference bus of their source file.
          */
         void adopt_angle_ref_bus(int bus_id);
 
