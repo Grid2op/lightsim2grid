@@ -140,12 +140,18 @@ void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
     }
 }
 
-void gen_p_indirect(const AdjointSolveInfo & info, const real_type * lambda, real_type * out, Eigen::Index nb_gen)
+void p_terms_indirect(const std::vector<AdjointSolveInfo::GenPTerm> & terms, const real_type * lambda,
+                      real_type * out, Eigen::Index nb_el)
 {
-    for(const AdjointSolveInfo::GenPTerm & term : info.gen_p_terms){
-        if(term.gen_id < 0 || term.gen_id >= nb_gen) continue;
+    for(const AdjointSolveInfo::GenPTerm & term : terms){
+        if(term.gen_id < 0 || term.gen_id >= nb_el) continue;
         out[term.gen_id] += lambda[term.row] * term.coeff;
     }
+}
+
+void gen_p_indirect(const AdjointSolveInfo & info, const real_type * lambda, real_type * out, Eigen::Index nb_gen)
+{
+    p_terms_indirect(info.gen_p_terms, lambda, out, nb_gen);
 }
 
 IntVect bus_map_to_grid(const SolverBusLayout & layout, const IntVect & solver_keyed)

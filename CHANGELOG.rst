@@ -340,6 +340,24 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   one-off solve does, instead of being ``NOT_SIMULATED``.
 - [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
   a storage unit). It takes its share on the bus the row gives it.
+- [FIXED] the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``) shares on the loads and static
+  generators that can join, as ``NR_*`` does (slack refactor, step 3b).
+- [ADDED] ``LSGrid.prebalance_active_power``: the batches' ``redistribute_slack`` pre-pass as one function, now
+  on loads and static generators too. A load stops at 0 MW. ``redistribute_active_power`` is deprecated.
+- [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
+  and static generators' moved targets and slack statuses.
+- [FIXED] ``init_from_pandapower``: a static generator's NaN ``min_p_mw`` / ``max_p_mw`` is no bound, not 0 MW,
+  which held it at 0 MW in the slack pre-pass and the ``DistributedSlack`` loop.
+- [FIXED] ``NROuterDist_*`` without a ``DistributedSlack`` loop reported a unit held at a bound (a generator, and
+  now a load or a static generator) as ``NO_SHARE``, not at that bound as ``NR_*`` does.
+- [FIXED] batch ``get_gen_results``: a generator sharing its bus with a load or static generator the row takes out
+  of the slack (tripped, or saturated by the pre-pass) published only part of the slack it absorbed.
+- [FIXED] ``GridPowerFlow``: a forward wrote ``load_p`` / ``sgen_p`` with setters that now release a held unit,
+  so a forward depended on the previous one. Added ``LSGrid.change_p_load_keep_slack`` / ``change_p_sgen_keep_slack``.
+- [FIXED] ``NROuterDist_*`` adjoint: a load or static generator the ``DistributedSlack`` loop parks at a bound kept
+  a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
+- [IMPROVED] docs: ``prebalance_active_power`` names the batch option ``redistribute_slack``; the docs point to
+  ``prebalance_active_power``, not its deprecated name.
 
 
 [1.3.2] 2026-12-03

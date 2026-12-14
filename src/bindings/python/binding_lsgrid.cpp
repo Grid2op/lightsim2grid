@@ -17,13 +17,13 @@ using namespace ls2g;
 
 void bind_gridmodel(py::module_& m) {
     py::class_<slack_redistribution::Report>(m, "SlackRedistributionReport",
-        "What LSGrid.redistribute_active_power / consider_only_main_component(redistribute_slack=True) did: "
+        "What LSGrid.prebalance_active_power / consider_only_main_component(redistribute_slack=True) did: "
         "the imbalance shared (MW, > 0: the units inject more), how many units took part, how many reached "
         "a bound (and left the distributed slack), how many rounds it took, what could not be placed, and "
         "whether every unit of the distributed slack saturated (in which case none left it). "
         "consider_only_main_component also says which bus (gridmodel id) holds the angle reference "
         "afterwards (ref_slack_bus) and whether that is another bus than before the call "
-        "(ref_slack_moved: the island cut the reference off); redistribute_active_power leaves them "
+        "(ref_slack_moved: the island cut the reference off); prebalance_active_power leaves them "
         "at -1 / False.")
         .def_readonly("mismatch_mw", &slack_redistribution::Report::mismatch_mw)
         .def_readonly("nb_participants", &slack_redistribution::Report::nb_participants)
@@ -271,6 +271,8 @@ void bind_gridmodel(py::module_& m) {
              "See set_max_active_power_mismatch_mw.")
         .def("consider_only_main_component", &LSGrid::consider_only_main_component,
              py::arg("redistribute_slack") = true, DocLSGrid::consider_only_main_component.c_str())
+        .def("prebalance_active_power", &LSGrid::prebalance_active_power,
+             py::arg("mismatch_mw"), DocLSGrid::prebalance_active_power.c_str())
         .def("redistribute_active_power", &LSGrid::redistribute_active_power,
              py::arg("mismatch_mw"), DocLSGrid::redistribute_active_power.c_str())
         .def("set_ignore_status_global", &LSGrid::set_ignore_status_global, DocLSGrid::set_ignore_status_global.c_str())
@@ -560,6 +562,7 @@ void bind_gridmodel(py::module_& m) {
         .def("change_bus_load", &LSGrid::change_bus_load_python, DocLSGrid::change_bus_load.c_str())
         .def("get_bus_load", &LSGrid::get_bus_load, DocLSGrid::get_bus_load.c_str())
         .def("change_p_load", &LSGrid::change_p_load, DocLSGrid::change_p_load.c_str())
+        .def("change_p_load_keep_slack", &LSGrid::change_p_load_keep_slack, DocLSGrid::change_p_load_keep_slack.c_str())
         .def("change_q_load", &LSGrid::change_q_load, DocLSGrid::change_q_load.c_str())
 
         .def("deactivate_gen", &LSGrid::deactivate_gen, DocLSGrid::deactivate_gen.c_str())
@@ -696,6 +699,7 @@ void bind_gridmodel(py::module_& m) {
              "The active and reactive limits (MW, MVar) of a static generator, what init_sgens took. "
              "Nothing a powerflow reads.")
         .def("change_p_sgen", &LSGrid::change_p_sgen, DocLSGrid::change_p_sgen.c_str())
+        .def("change_p_sgen_keep_slack", &LSGrid::change_p_sgen_keep_slack, DocLSGrid::change_p_sgen_keep_slack.c_str())
         .def("change_q_sgen", &LSGrid::change_q_sgen, DocLSGrid::change_q_sgen.c_str())
 
         .def("deactivate_storage", &LSGrid::deactivate_storage, DocLSGrid::deactivate_storage.c_str())
@@ -818,6 +822,8 @@ void bind_gridmodel(py::module_& m) {
         .def("solve_JT", &LSGrid::solve_JT, py::arg("xbar"), DocLSGrid::solve_JT.c_str())
         .def("gen_v_indirect_grad", &LSGrid::gen_v_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_v_indirect_grad.c_str())
         .def("gen_p_indirect_grad", &LSGrid::gen_p_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_p_indirect_grad.c_str())
+        .def("load_p_indirect_grad", &LSGrid::load_p_indirect_grad, py::arg("lambda_"), DocLSGrid::load_p_indirect_grad.c_str())
+        .def("sgen_p_indirect_grad", &LSGrid::sgen_p_indirect_grad, py::arg("lambda_"), DocLSGrid::sgen_p_indirect_grad.c_str())
         .def("get_gen_v_target_bus", &LSGrid::get_gen_v_target_bus, DocLSGrid::get_gen_v_target_bus.c_str())
         .def("get_gen_v_share", &LSGrid::get_gen_v_share, DocLSGrid::get_gen_v_share.c_str())
         .def("get_outer_trafo_admittances", &LSGrid::get_outer_trafo_admittances, DocLSGrid::get_outer_trafo_admittances.c_str())

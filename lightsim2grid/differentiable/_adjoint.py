@@ -89,7 +89,8 @@ def input_grads(torch, solver, V, grad_V, needs, sn_mva, load_bus, gen_bus, sgen
 
     ``solver`` knows the solve(s): ``dim_J``, the four bus maps ``theta_col``,
     ``vm_col``, ``p_row``, ``q_row`` (numpy, grid buses), ``solve_JT(xbar)``,
-    ``gen_v_indirect_grad(lam)``, ``gen_p_indirect_grad(lam)``, ``gen_v_target_bus``
+    ``gen_v_indirect_grad(lam)``, ``gen_p_indirect_grad(lam)``, ``load_p_indirect_grad(lam)``,
+    ``sgen_p_indirect_grad(lam)``, ``gen_v_target_bus``
     (numpy) and ``gen_v_share()`` (``(n_rows, n_gen)``), all on ``(n_rows, ...)``
     numpy arrays.
     """
@@ -98,7 +99,12 @@ def input_grads(torch, solver, V, grad_V, needs, sn_mva, load_bus, gen_bus, sgen
     lam = torch.as_tensor(lam_np)
 
     wants_lp, wants_lq, wants_gp, wants_sp, wants_gv = needs
-    grad_load_p = element_grad(torch, lam, load_bus, solver.p_row, -1., sn_mva) if wants_lp else None
+    grad_load_p = None
+    if wants_lp:
+        # plus what the distributed slack changes: a load it holds at a bound is not moved by
+        # its own set-point (and so for a static generator, below)
+        grad_load_p = (element_grad(torch, lam, load_bus, solver.p_row, -1., sn_mva)
+                       + torch.as_tensor(solver.load_p_indirect_grad(lam_np)))
     grad_load_q = element_grad(torch, lam, load_bus, solver.q_row, -1., sn_mva) if wants_lq else None
     grad_gen_p = None
     if wants_gp:
@@ -106,7 +112,10 @@ def input_grads(torch, solver, V, grad_V, needs, sn_mva, load_bus, gen_bus, sgen
         # unit frozen on its capability curve, one the distributed slack holds at a bound)
         grad_gen_p = (element_grad(torch, lam, gen_bus, solver.p_row, +1., sn_mva)
                       + torch.as_tensor(solver.gen_p_indirect_grad(lam_np)))
-    grad_sgen_p = element_grad(torch, lam, sgen_bus, solver.p_row, +1., sn_mva) if wants_sp else None
+    grad_sgen_p = None
+    if wants_sp:
+        grad_sgen_p = (element_grad(torch, lam, sgen_bus, solver.p_row, +1., sn_mva)
+                       + torch.as_tensor(solver.sgen_p_indirect_grad(lam_np)))
     grad_gen_v = None
     if wants_gv:
         grad_gen_v = gen_v_grad(torch, torch.as_tensor(solver.gen_v_indirect_grad(lam_np)),

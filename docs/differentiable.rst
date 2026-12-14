@@ -107,8 +107,8 @@ Nothing is stored by the forward: the backward reads the system the grid's algor
 still holds. A graph whose forward is not the last one any more has its powerflow run
 again first. The same is available without pytorch, on the grid itself:
 ``LSGrid.solve_JT``, ``get_theta_col_of_bus`` and the other maps,
-``gen_v_indirect_grad`` and ``gen_p_indirect_grad``, read after an ``ac_pf`` that
-converged, the grid unchanged since.
+``gen_v_indirect_grad``, ``gen_p_indirect_grad``, ``load_p_indirect_grad`` and
+``sgen_p_indirect_grad``, read after an ``ac_pf`` that converged, the grid unchanged since.
 
 With outer loops
 ----------------
@@ -139,8 +139,9 @@ What the loops leave is taken into account:
   is zero;
 * ``NROuterDist_*`` shares the slack inside the Newton: its Jacobian carries the
   distributed slack, and the gradient with it. A unit the distributed slack holds at a
-  bound gets no ``gen_p`` gradient (its set-point moves nothing); a unit already beyond
-  its bound stays at its own set-point, and keeps its gradient.
+  bound -- a generator, a load or a static generator -- gets no ``gen_p`` / ``load_p`` /
+  ``sgen_p`` gradient (its set-point moves nothing); a unit already beyond its bound stays
+  at its own set-point, and keeps its gradient.
 
 What it does not cover:
 

@@ -336,7 +336,7 @@ Each step test first. Sizes are diff lines (added + removed), see "Cost estimate
 | 2a | containers: `can_join_slack` / `slack_weight` / `slack_status` on the four containers, pseudo-off decoupling, bake-only state removed -- **done** | ~3450-5050 |
 | 2b | `LSGrid`: `angle_ref_bus` and its rules, the Newton sharing on `can_join_slack`, the mismatch outcome, cache flags -- **done** | (with 2a) |
 | 3a | batch: reference among all buses, row outcomes, a row moving a unit that can join -- **done** | ~1100-1750 |
-| 3b | `prebalance_active_power`, the `DistributedSlack` loop sharing on loads and sgens | (with 3a) |
+| 3b | `prebalance_active_power`, the `DistributedSlack` loop sharing on loads and sgens -- **done** | (with 3a) |
 | 4 | loaders, `LightSimBackend`, bindings, plugin examples, the user page, docs, changelog | ~2000-3450 |
 
 Step 2 is too large for one pull request: the containers (`SlackParticipation`, loads and
@@ -574,15 +574,17 @@ purpose.
    `test_ScenarioSweep_topology.TestScenarioSweepTopologyLoadInSlack.test_moved_load_is_refused`
    (now `test_moved_load_shares_where_it_lands`).
    Fixed by step 3a (a row moving a unit within the reserved slots).
-6. **The outer loops share on generators and storage units only** (since 2b). The
+6. ~~**The outer loops share on generators and storage units only**~~ (since 2b), fixed by 3b. The
    `DistributedSlack` loop of `NROuter_*` and `NROuterDist_*` (and the redistribution before a
    solve: `redistribute_active_power`, a batch's `redistribute_slack`) moves the targets of
    generators and storage units; a load or a static generator that can join keeps its target
    there, where `NR_*` shares on it. With no other unit able to join, both outer variants
    leave the balancing on the reference and report it (`ActivePowerUnbalanced`).
-   Test: `test_slack_participation.TestOuterLoopsAndLoadsThatJoin.test_loads_take_no_share_yet`,
-   on its `SLACK REFACTOR (step 3)` line.
-   Fixed by step 3b (`prebalance_active_power`, read by the loop, with loads and sgens).
+   Tests: `test_slack_participation.TestOuterLoopsAndLoadsThatJoin` (both outer variants, loads
+   and sgens, a batch row) and `test_batch_redistribute_slack.TestPrebalanceOnLoadsAndStaticGenerators`.
+   Fixed by step 3b: one `prebalance_active_power` over the four families, read by the loop and
+   by the batch pre-pass. A load is bounded by 0 MW only; an sgen by its own limits. The
+   loop's adjoint (`fixed_p`) still lists the parked generators only, as before for storage.
 
 ## Blast radius
 

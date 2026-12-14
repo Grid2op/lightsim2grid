@@ -47,8 +47,7 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     unrealistic_ = false;
     solve_cache_.reset();  // a new solve: a new view (the row, its grid)
     in_last_solve_.assign(loops_.size(), 0);
-    newton_unshared_gen_.clear();
-    newton_unshared_storage_.clear();
+    for (auto & ids : newton_unshared_) ids.clear();
 
     // the loops edit these, never the grid's
     Sbus_init_ = Sbus;
@@ -107,6 +106,8 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     injections_.Sbus_target = &Sbus_target_;
     injections_.gen_target_p.clear();
     injections_.storage_target_p.clear();
+    injections_.load_target_p.clear();
+    injections_.sgen_target_p.clear();
     injections_.unsolved_q_mvar = 0.;
     inner_.controls().reset_states();
     // a resumed solve (a time series' next step, a batch row from its "n" solve) starts from
@@ -258,8 +259,7 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     has_carry_ = res;
     if (res) {
         last_bus_grid_.clear();
-        last_gen_input_p_.clear();
-        last_storage_input_p_.clear();
+        for (auto & inputs : last_input_p_) inputs.clear();
         if (lsgrid_ptr_ != nullptr) {
             const OuterGridView view(*lsgrid_ptr_, row_);
             const GlobalBusIdVect & to_me = view.id_solver_to_me();
@@ -267,13 +267,13 @@ bool OuterLoopAlgo<Inner>::compute_pf(
             for (std::size_t b = 0; b < to_me.size(); ++b) last_bus_grid_.push_back(to_me[b].cast_int());
             // the input of each unit a loop moved
             const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
-            last_gen_input_p_.assign(injections_.gen_target_p.size(), nan);
-            for (std::size_t g = 0; g < injections_.gen_target_p.size(); ++g) {
-                if (!std::isnan(injections_.gen_target_p[g])) last_gen_input_p_[g] = view.gen_target_p(static_cast<int>(g));
-            }
-            last_storage_input_p_.assign(injections_.storage_target_p.size(), nan);
-            for (std::size_t s = 0; s < injections_.storage_target_p.size(); ++s) {
-                if (!std::isnan(injections_.storage_target_p[s])) last_storage_input_p_[s] = view.storage_target_p(static_cast<int>(s));
+            for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+                const std::vector<real_type> & moved = injections_.unit_target_p(kind);
+                std::vector<real_type> & inputs = last_input_p_[static_cast<int>(kind)];
+                inputs.assign(moved.size(), nan);
+                for (std::size_t k = 0; k < moved.size(); ++k) {
+                    if (!std::isnan(moved[k])) inputs[k] = view.unit_target_p(kind, static_cast<int>(k));
+                }
             }
         }
     }
@@ -357,14 +357,8 @@ void OuterLoopAlgo<Inner>::_fold_slack_share()
             const real_type q_before = std::imag(Sbus_(unit.bus_solver));
             // generation convention; slack_absorbed < 0 when the units produce more
             const real_type mw = -sa * sn_mva * unit.weight / total;
-            if (unit.kind == slack_redistribution::UnitKind::GENERATOR) {
-                injections_.move_gen_target_p(view, unit.el_id, unit.bus_solver,
-                                              injections_.gen_target_p_in_force(view, unit.el_id) + mw);
-            } else {
-                // load convention
-                injections_.move_storage_target_p(view, unit.el_id, unit.bus_solver,
-                                                  injections_.storage_target_p_in_force(view, unit.el_id) - mw);
-            }
+            injections_.move_unit_injection(view, unit.kind, unit.el_id, unit.bus_solver,
+                                            injections_.unit_injection_in_force(view, unit.kind, unit.el_id) + mw);
             injections_.unsolved_q_mvar += std::abs(std::imag(Sbus_(unit.bus_solver)) - q_before) * sn_mva;
         }
     } else {
@@ -380,21 +374,21 @@ void OuterLoopAlgo<Inner>::_record_newton_unshared()
     // A distributed-slack Newton (NROuterDist_*) shares on the units a loop handed it
     // (SlackShareControl), on the reference bus alone when none did (no DistributedSlack loop in
     // the solve, see NROuterInner::_reserve): the units elsewhere took no share, whatever
-    // weight they carry. Read here, while the row this solve ran on is the caller's.
-    newton_unshared_gen_.clear();
-    newton_unshared_storage_.clear();
+    // weight they carry. Read here, while the row this solve ran on is the caller's. A unit
+    // held at a bound is left out: it takes no share whatever the Newton does, and its
+    // status is that bound (SlackParticipation::fill_status), not NO_SHARE.
+    for (auto & ids : newton_unshared_) ids.clear();
     if (!DISTRIBUTES_SLACK || lsgrid_ptr_ == nullptr) return;
     const SlackShareControl * share = inner_.controls().slack_share();
     if (share != nullptr && share->total_weight() > 0.) return;
     const OuterGridView view(*lsgrid_ptr_, row_);
     const int ref = inner_.reference_bus();
-    OuterEndState sizes;  // the grid's counts (LSGrid is incomplete here)
-    sizes.size_for(*lsgrid_ptr_);
-    for (int gen_id = 0; gen_id < sizes.nb_gen; ++gen_id) {
-        if (view.gen_bus_solver(gen_id) != ref) newton_unshared_gen_.push_back(gen_id);
-    }
-    for (int storage_id = 0; storage_id < sizes.nb_storage; ++storage_id) {
-        if (view.storage_bus_solver(storage_id) != ref) newton_unshared_storage_.push_back(storage_id);
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        const int nb = view.nb_units(kind);
+        for (int el_id = 0; el_id < nb; ++el_id) {
+            if (view.unit_bus_solver(kind, el_id) == ref || view.unit_held(kind, el_id)) continue;
+            newton_unshared_[static_cast<int>(kind)].push_back(el_id);
+        }
     }
 }
 
@@ -490,6 +484,8 @@ void OuterLoopAlgo<Inner>::get_outer_end_state(OuterEndState & out) const
     // what the algorithm holds: the injections the loops edited, the controls they acted through
     out.gen_target_p = injections_.gen_target_p;
     out.storage_target_p = injections_.storage_target_p;
+    out.load_target_p = injections_.load_target_p;
+    out.sgen_target_p = injections_.sgen_target_p;
     out.hvdc_status = inner_.controls().hvdc_regimes();
     inner_.phase_tap(out.phase_tap);
     inner_.ratio_tap(out.ratio_tap);
@@ -499,8 +495,9 @@ void OuterLoopAlgo<Inner>::get_outer_end_state(OuterEndState & out) const
     if (lsgrid_ptr_ == nullptr) return;
     out.size_for(*lsgrid_ptr_);
     // the Newton's own sharing, where it is not the weights' (see _record_newton_unshared)
-    for (int gen_id : newton_unshared_gen_) out.set_gen_slack(gen_id, SlackStatus::NO_SHARE);
-    for (int storage_id : newton_unshared_storage_) out.set_storage_slack(storage_id, SlackStatus::NO_SHARE);
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        for (int el_id : newton_unshared_[static_cast<int>(kind)]) out.set_unit_slack(kind, el_id, SlackStatus::NO_SHARE);
+    }
     for (std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k) {
         if (in_last_solve_[k]) loops_[k]->end_state(out);
     }
@@ -514,8 +511,10 @@ std::shared_ptr<const OuterResumePoint> OuterLoopAlgo<Inner>::get_outer_resume_p
     point->loop_names.reserve(loops_.size());
     for (const auto & loop : loops_) point->loop_names.push_back(loop->name());
     get_outer_end_state(point->state);
-    point->gen_input_p = last_gen_input_p_;
-    point->storage_input_p = last_storage_input_p_;
+    point->gen_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::GENERATOR)];
+    point->storage_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::STORAGE)];
+    point->load_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::LOAD)];
+    point->sgen_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::SGEN)];
     point->V = V_;
     point->Va = Va_;
     point->Vm = Vm_;
@@ -546,21 +545,17 @@ void OuterLoopAlgo<Inner>::_take_targets(const OuterResumePoint & from)
     const auto same_input = [](const std::vector<real_type> & inputs, std::size_t id, real_type now) {
         return id < inputs.size() && inputs[id] == now;  // NaN: none recorded, never the same
     };
-    const std::vector<real_type> & gen_target_p = from.state.gen_target_p;
-    const std::vector<real_type> & storage_target_p = from.state.storage_target_p;
-    for (std::size_t g = 0; g < gen_target_p.size(); ++g) {
-        const int gen_id = static_cast<int>(g);
-        if (std::isnan(gen_target_p[g]) || view.row_sets_gen_target_p(gen_id)) continue;
-        if (!same_input(from.gen_input_p, g, view.gen_target_p(gen_id))) continue;
-        const int bus = view.gen_bus_solver(gen_id);
-        if (bus >= 0) injections_.move_gen_target_p(view, gen_id, bus, gen_target_p[g]);
-    }
-    for (std::size_t s = 0; s < storage_target_p.size(); ++s) {
-        const int storage_id = static_cast<int>(s);
-        if (std::isnan(storage_target_p[s]) || view.row_sets_storage_target_p(storage_id)) continue;
-        if (!same_input(from.storage_input_p, s, view.storage_target_p(storage_id))) continue;
-        const int bus = view.storage_bus_solver(storage_id);
-        if (bus >= 0) injections_.move_storage_target_p(view, storage_id, bus, storage_target_p[s]);
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        const std::vector<real_type> & target_p = from.state.unit_target_p(kind);
+        const std::vector<real_type> & inputs = from.unit_input_p(kind);
+        const real_type sign = slack_redistribution::injection_sign(kind);
+        for (std::size_t k = 0; k < target_p.size(); ++k) {
+            const int el_id = static_cast<int>(k);
+            if (std::isnan(target_p[k]) || view.row_sets_unit_target_p(kind, el_id)) continue;
+            if (!same_input(inputs, k, view.unit_target_p(kind, el_id))) continue;
+            const int bus = view.unit_bus_solver(kind, el_id);
+            if (bus >= 0) injections_.move_unit_injection(view, kind, el_id, bus, sign * target_p[k]);
+        }
     }
 }
 
@@ -592,7 +587,7 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
     for(std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k){
         if(in_last_solve_[k]) loops_[k]->adjoint_terms(terms);
     }
-    if(terms.q_slopes.empty() && terms.fixed_p.empty()) return;
+    if(terms.empty()) return;
     const IntVect p_row = inner_.algo().get_p_to_J_row_python();
     const IntVect q_row = inner_.algo().get_q_to_J_row_python();
     const auto row_of = [](const IntVect & map, int bus) { return bus >= 0 && bus < map.size() ? map(bus) : -1; };
@@ -601,6 +596,16 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
         fixed.push_back(unit.first);
         const int row = row_of(p_row, unit.second);
         if(row >= 0) out.gen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
+    }
+    // a parked load or static generator: its P row back off its own gradient, with the sign it
+    // enters its bus with (a load draws its P)
+    for(const auto & unit : terms.fixed_p_load){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.load_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, terms.inv_sn});
+    }
+    for(const auto & unit : terms.fixed_p_sgen){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.sgen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
     }
     for(const OuterQSlope & slope : terms.q_slopes){
         // a unit whose P is held does not move its limit either

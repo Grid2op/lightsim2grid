@@ -23,12 +23,13 @@ class LSGrid;
  * type PROPORTIONAL_TO_GENERATION_P_MAX), around a single-slack Newton.
  *
  * After a solve, the active power the slack bus absorbed (its mismatch) is shared on the
- * units taking part in the slack: every generator and storage unit with a "can participate
- * in the slack" weight (LSGrid::set_gen_can_participate_slack, the key OpenLoadFlow uses,
- * see _olf_rules.participation_weight), each bounded by its P limits (LSGrid::
- * set_gen_p_limits, OpenLoadFlow's target range) and never pushed across 0 MW. The sharing
+ * units taking part in the slack: every generator, storage unit, load and static generator
+ * that can join it with a positive weight (LSGrid::set_gen_can_join_slack and its siblings;
+ * OpenLoadFlow's participation key, see _olf_rules.participation_weight), each bounded by
+ * its P limits (LSGrid::set_gen_p_limits, OpenLoadFlow's target range; a load has none) and
+ * never pushed across 0 MW. The sharing
  * is OpenLoadFlow's: not incremental, every pass starts again from the units' initial
- * targets with the cumulative mismatch (slack_redistribution::distribute). The new targets
+ * targets with the cumulative mismatch (slack_redistribution::prebalance_active_power). The new targets
  * go into the algorithm's injection (OuterInjections::Sbus) and are published as the units' P.
  *
  * Trigger (detect): the mismatch above `Params::slack_bus_p_max_mismatch_mw` (SLACK_MISMATCH).
@@ -102,10 +103,16 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         /// What a row's DistributedSlack shares before its first solve (MW, generator
         /// convention), NaN when nothing is to be shared: the row's OuterRowView::lost_p_mw,
         /// counted at the units' row or grid targets, moved to the targets in force OpenLoadFlow
-        /// counts the lost units at -- the ones `resumed_gen_p` / `resumed_sto_p` (a resumed
-        /// solve's moved targets, MW, NaN untouched, storage units in the load convention; empty:
-        /// none) give the generators and storage units the row disconnects or strands, unless
-        /// the row sets their target itself.
+        /// counts the lost units at -- the ones `resumed_gen_p` / `resumed_sto_p` /
+        /// `resumed_load_p` / `resumed_sgen_p` (a resumed solve's moved targets, MW, NaN
+        /// untouched, storage units and loads in the load convention; empty: none) give the
+        /// units the row disconnects or strands, unless the row sets their target itself.
+        static real_type lost_p_to_share_mw(const OuterGridView & view,
+                                            const std::vector<real_type> & resumed_gen_p,
+                                            const std::vector<real_type> & resumed_sto_p,
+                                            const std::vector<real_type> & resumed_load_p,
+                                            const std::vector<real_type> & resumed_sgen_p);
+        /// the same, with no resumed load or static generator target
         static real_type lost_p_to_share_mw(const OuterGridView & view,
                                             const std::vector<real_type> & resumed_gen_p,
                                             const std::vector<real_type> & resumed_sto_p);
@@ -125,7 +132,7 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         /// Deprecated: kept for an external batch solver resuming rows from this loop's state
         /// (gpusim2grid's outer loops). Read the units' `res_slack_status` instead
         /// (AT_LOWER_BOUND / AT_UPPER_BOUND), or the algorithm's end state
-        /// (BaseAlgo::get_outer_end_state, `gen_slack` / `storage_slack`).
+        /// (BaseAlgo::get_outer_end_state, `gen_slack`, `storage_slack`, `load_slack`, `sgen_slack`).
         std::vector<ParkedUnit> parked_units() const {
             std::vector<ParkedUnit> res;
             for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k)
@@ -181,7 +188,7 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // side `remaining_mw` pushed them to
         void _bounds_from_distribution(const std::vector<char> & saturated, bool all_saturated,
                                        real_type remaining_mw);
-        /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::distribute has it
+        /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::prebalance_active_power has it
         /// (0 MW on the side of 0 its initial target is not on); NaN without one
         real_type _bound(std::size_t k, bool high) const;
         /// the units `from` says a DistributedSlack loop left at a bound (its slack statuses)

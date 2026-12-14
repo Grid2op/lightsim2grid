@@ -87,6 +87,11 @@ gen_p_terms): the units whose reactive output follows their target P, the ones w
 reaches nothing. Added to `out`, one entry per generator. */
 void gen_p_indirect(const AdjointSolveInfo & info, const real_type * lambda, real_type * out, Eigen::Index nb_gen);
 
+/** The same for the load_p / sgen_p gradients (AdjointSolveInfo::load_p_terms /
+sgen_p_terms): `out` has one entry per element of the family. */
+void p_terms_indirect(const std::vector<AdjointSolveInfo::GenPTerm> & terms, const real_type * lambda,
+                      real_type * out, Eigen::Index nb_el);
+
 /** A solver-bus-keyed map re-keyed on grid buses, -1 where the bus is not solved. */
 IntVect bus_map_to_grid(const SolverBusLayout & layout, const IntVect & solver_keyed);
 

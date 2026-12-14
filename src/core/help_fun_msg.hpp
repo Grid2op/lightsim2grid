@@ -553,6 +553,8 @@ struct LS2G_API DocLSGrid
     static const std::string solve_JT;
     static const std::string gen_v_indirect_grad;
     static const std::string gen_p_indirect_grad;
+    static const std::string load_p_indirect_grad;
+    static const std::string sgen_p_indirect_grad;
     static const std::string get_gen_v_target_bus;
     static const std::string get_gen_v_share;
     static const std::string get_outer_trafo_admittances;
@@ -581,6 +583,7 @@ struct LS2G_API DocLSGrid
     static const std::string update_slack_weights_by_id;
     static const std::string assign_slack_to_most_connected;
     static const std::string consider_only_main_component;
+    static const std::string prebalance_active_power;
     static const std::string redistribute_active_power;
     static const std::string get_physical_violations;
     static const std::string cap_slack_at_active_limits;
@@ -786,6 +789,8 @@ struct LS2G_API DocLSGrid
     static const std::string change_q_load;
     static const std::string change_p_gen;
     static const std::string change_p_gen_keep_slack;
+    static const std::string change_p_load_keep_slack;
+    static const std::string change_p_sgen_keep_slack;
     static const std::string change_v_gen;
     static const std::string change_p_shunt;
     static const std::string change_q_shunt;

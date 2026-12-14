@@ -263,7 +263,7 @@ Returns the last Jacobian matrix.  The base implementation throws
 What the gradient of the last solve needs besides ``get_J()`` (``AdjointSolveInfo.hpp``):
 the buses whose Q row the solve pinned to the identity, the voltage-control groups whose
 voltage row lost its set-point, ``dF/d|V|`` of each bus of ``vm_buses`` by Jacobian row,
-and the corrections to the ``gen_p`` gradient. Read after ``refresh_J_at_solution()``,
+and the corrections to the ``gen_p``, ``load_p`` and ``sgen_p`` gradients. Read after ``refresh_J_at_solution()``,
 only when ``supports_jacobian()`` is true. The base implementation leaves it empty. An
 algorithm built on ``NRAlgo`` inherits a complete one; a plugin wrapping one (as
 ``examples/dist_slack_algorithm`` does) forwards it with ``get_J``.

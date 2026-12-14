@@ -73,7 +73,7 @@ struct SlackWeightOverride
  *     switching it back loses nothing. A value: `tell_slack_weight_changed`.
  *   - `slack_status`: AT_LOWER_BOUND / AT_UPPER_BOUND for a unit HELD at that bound of its
  *     active range -- one the bake found OpenLoadFlow capped there, or one the redistribution
- *     pre-pass saturated (LSGrid::redistribute_active_power). A held unit takes no share in
+ *     pre-pass saturated (LSGrid::prebalance_active_power). A held unit takes no share in
  *     the Newton (its weight counts as 0 there: a value, not a change of who can join); the
  *     pre-pass still counts it, within its limits, so it can move away from that bound and
  *     never across it, nor across 0 MW. It is released when its target is moved strictly inside

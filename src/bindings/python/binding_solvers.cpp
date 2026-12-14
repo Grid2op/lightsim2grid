@@ -351,6 +351,10 @@ void bind_solvers(py::module_& m) {
                       "The active target (MW) a loop moved each generator to, NaN where none moved it (empty: none at all).")
         .def_property_readonly("storage_target_p", [](const OuterResumePoint & self){ return self.state.storage_target_p; },
                       "The same for the storage units (MW, load convention).")
+        .def_property_readonly("load_target_p", [](const OuterResumePoint & self){ return self.state.load_target_p; },
+                      "The same for the loads (MW, load convention).")
+        .def_property_readonly("sgen_target_p", [](const OuterResumePoint & self){ return self.state.sgen_target_p; },
+                      "The same for the static generators (MW).")
         .def_property_readonly("hvdc_status", [](const OuterResumePoint & self){ return self.state.hvdc_status; },
                       "The regime the loops left each hvdc line in, by line id (0 linear, +1 / -1 saturated, 2 where "
                       "none set one; empty: none at all).")
@@ -369,8 +373,12 @@ void bind_solvers(py::module_& m) {
         .def_property_readonly("gen_slack_status", [](const OuterResumePoint & self){ return self.state.gen_slack; },
                       "The SlackStatus (as an int) each generator was left in, -1 where none was set (empty: none at "
                       "all): by the loops, or NO_SHARE by a distributed-slack Newton (NROuterDist_*) for a unit it gave "
-                      "no share. Likewise storage_slack_status.")
+                      "no share. Likewise storage_slack_status, load_slack_status and sgen_slack_status.")
         .def_property_readonly("storage_slack_status", [](const OuterResumePoint & self){ return self.state.storage_slack; },
+                      "See gen_slack_status.")
+        .def_property_readonly("load_slack_status", [](const OuterResumePoint & self){ return self.state.load_slack; },
+                      "See gen_slack_status.")
+        .def_property_readonly("sgen_slack_status", [](const OuterResumePoint & self){ return self.state.sgen_slack; },
                       "See gen_slack_status.")
         .def_property_readonly("svc_standby_status", [](const OuterResumePoint & self){ return self.state.svc_standby; },
                       "The StandbyStatus (as an int) the loops left each SVC in, -1 where none set one (empty: none at all).")
@@ -378,6 +386,10 @@ void bind_solvers(py::module_& m) {
                       "The input target (MW) each generator of `gen_target_p` had in that solve, NaN elsewhere.")
         .def_readonly("storage_input_p", &OuterResumePoint::storage_input_p,
                       "The same for the storage units.")
+        .def_readonly("load_input_p", &OuterResumePoint::load_input_p,
+                      "The same for the loads.")
+        .def_readonly("sgen_input_p", &OuterResumePoint::sgen_input_p,
+                      "The same for the static generators.")
         .def_readonly("V", &OuterResumePoint::V, "The solve's complex voltages (pu), solver bus numbering.")
         .def_readonly("bus_grid", &OuterResumePoint::bus_grid, "The grid bus of each solver bus of that solve.")
         .def("__copy__", [](const std::shared_ptr<OuterResumePoint> & self){ return self; })

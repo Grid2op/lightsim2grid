@@ -78,11 +78,12 @@ class GridPowerFlow:
             "sgen_p": np.array([el.target_p_mw for el in sgens], dtype=np.float64),
             "gen_v": np.array([el.target_vm_pu for el in gens], dtype=np.float64),
         }
-        # gen_p: the set-point alone. LSGrid.change_p_gen also puts a generator that can
-        # participate in the slack into it, and every input is written at every forward
-        # (see _write_inputs): the grid solved would not be the one given
-        self._setters = {"load_p": g.change_p_load, "load_q": g.change_q_load,
-                         "gen_p": g.change_p_gen_keep_slack, "sgen_p": g.change_p_sgen,
+        # load_p, gen_p, sgen_p: the set-point alone. LSGrid.change_p_gen (change_p_load,
+        # change_p_sgen) also releases a unit held at a bound of its active range, and every
+        # input is written at every forward (see _write_inputs): the grid solved would not be
+        # the one given, and would depend on the previous forward's inputs
+        self._setters = {"load_p": g.change_p_load_keep_slack, "load_q": g.change_q_load,
+                         "gen_p": g.change_p_gen_keep_slack, "sgen_p": g.change_p_sgen_keep_slack,
                          "gen_v": g.change_v_gen}
 
         lines, trafos = g.get_lines(), g.get_trafos()
@@ -286,6 +287,12 @@ class _GridSolver:
 
     def gen_p_indirect_grad(self, lam):
         return np.asarray(self._grid.gen_p_indirect_grad(lam[0]))[None, :]
+
+    def load_p_indirect_grad(self, lam):
+        return np.asarray(self._grid.load_p_indirect_grad(lam[0]))[None, :]
+
+    def sgen_p_indirect_grad(self, lam):
+        return np.asarray(self._grid.sgen_p_indirect_grad(lam[0]))[None, :]
 
     def gen_v_share(self):
         return np.asarray(self._grid.get_gen_v_share())[None, :]

@@ -13,18 +13,19 @@ With it, the active power a row loses (a generator contingency, an island cut of
 OpenLoadFlow-style, with their ``[min_p, max_p]`` bounds, the saturated units leaving
 that row's distributed slack. The batch must then land exactly where the one-off path
 does: a copy of the grid, the elements really removed,
-``consider_only_main_component(True)`` / ``redistribute_active_power``, ``ac_pf``.
+``consider_only_main_component(True)`` / ``prebalance_active_power``, ``ac_pf``.
 """
 
 import unittest
 import warnings
 import numpy as np
+import pandapower as pp
 import pandapower.networks as pn
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
     from lightsim2grid.gridmodel import init_from_pandapower
-    from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, ScenarioSweepCPP
+    from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, ScenarioSweepCPP, SlackStatus
     from lightsim2grid.algorithm import AlgorithmType
 
 # bus 7 of case14 is a leaf (degree 1) with a generator (synchronous condenser) on it
@@ -483,6 +484,169 @@ class TestScenarioSweepInjectionChange(_Base):
         load_p[0, 1] += 12.
         sweep = self._sweep(gen_p=gen_p, load_p=load_p, gen_off=self.non_slack, island=True)
         self._check_rows(sweep, gen_p, load_p, self.solved, gen_off=self.non_slack, island=True)
+
+
+class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
+    """Step 3b of the slack refactor: the pre-pass (``LSGrid.prebalance_active_power`` and the
+    batches' ``redistribute_slack``) shares on every unit that can join, loads and static
+    generators included, as the Newton-Raphson does since step 2b. It moved generators and
+    storage units only. A load shares within the sign rule (it never crosses 0 MW), a static
+    generator within its ``[min_p, max_p]``; a unit that saturates is held at its bound and
+    takes no share in the solve that follows, the batch row's as the one-off's."""
+
+    _SGEN_ROOM_MW = 2.
+
+    def _grid(self):
+        """case14, its generators unable to join; the loads can (weight 1), and so can a static
+        generator with little room above its target"""
+        net = pn.case14()
+        pp.create_sgen(net, bus=4, p_mw=10., q_mvar=0., min_p_mw=0., max_p_mw=10. + self._SGEN_ROOM_MW)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        for el in grid.get_loads():
+            grid.set_load_can_join_slack(el.id, True)
+            grid.set_load_slack_weight(el.id, 1.)
+        grid.set_sgen_can_join_slack(0, True)
+        grid.set_sgen_slack_weight(0, 1.)
+        return grid
+
+    def test_lsgrid_shares_on_loads_and_sgens(self):
+        grid = self._grid()
+        load_p = np.array([el.target_p_mw for el in grid.get_loads()])
+        sgen_p = grid.get_static_generators()[0].target_p_mw
+        n_load = load_p.shape[0]
+        mismatch = 30.
+        report = grid.prebalance_active_power(mismatch)
+        self.assertEqual(report.nb_participants, n_load + 1)
+        self.assertEqual(report.nb_saturated, 1)
+        self.assertAlmostEqual(report.not_distributed_mw, 0., places=9)
+        # the static generator stops at its max_p, and is held there
+        sgen = grid.get_static_generators()[0]
+        self.assertAlmostEqual(sgen.target_p_mw, sgen_p + self._SGEN_ROOM_MW, places=9)
+        self.assertEqual(sgen.slack_status, SlackStatus.AT_UPPER_BOUND)
+        # the loads take the rest alike: they consume less (load convention)
+        new_load_p = np.array([el.target_p_mw for el in grid.get_loads()])
+        np.testing.assert_allclose(load_p - new_load_p, (mismatch - self._SGEN_ROOM_MW) / n_load,
+                                   rtol=0., atol=1e-9)
+        for el in grid.get_loads():
+            self.assertNotIn(el.slack_status, (SlackStatus.AT_UPPER_BOUND, SlackStatus.AT_LOWER_BOUND))
+
+    def test_load_stops_at_0_mw(self):
+        grid = self._grid()
+        small = min(grid.get_loads(), key=lambda el: el.target_p_mw)
+        # more than the smallest load consumes per load: it stops at 0 MW, held there
+        n_load = len(grid.get_loads())
+        report = grid.prebalance_active_power(n_load * (small.target_p_mw + 1.))
+        self.assertEqual(report.nb_saturated, 2)
+        load = grid.get_loads()[small.id]
+        self.assertEqual(load.target_p_mw, 0.)
+        # 0 MW is its upper bound in the generator convention the pre-pass works in
+        self.assertEqual(load.slack_status, SlackStatus.AT_UPPER_BOUND)
+
+    def test_sgen_without_active_limits_is_unbounded(self):
+        """PR #353 review: a pandapower static generator whose ``min_p_mw`` / ``max_p_mw`` is NaN
+        (the columns exist because another static generator sets them) was loaded with a range
+        of [0, 0] MW. Nothing read it before; the pre-pass now does, and held such a unit as
+        beyond its 0 MW max, leaving the imbalance undistributed. A NaN limit is no bound."""
+        net = pn.case14()
+        pp.create_sgen(net, bus=4, p_mw=10., q_mvar=0., min_p_mw=0., max_p_mw=12.)
+        pp.create_sgen(net, bus=9, p_mw=10., q_mvar=0.)   # no limits: NaN in both columns
+        self.assertTrue(np.isnan(net.sgen.loc[1, "max_p_mw"]))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        grid.set_sgen_can_join_slack(1, True)
+        grid.set_sgen_slack_weight(1, 1.)
+        mismatch = 5.
+        report = grid.prebalance_active_power(mismatch)
+        self.assertAlmostEqual(report.not_distributed_mw, 0., places=9)
+        sgen = grid.get_static_generators()[1]
+        self.assertAlmostEqual(sgen.target_p_mw, 10. + mismatch, places=9)
+        self.assertNotIn(sgen.slack_status, (SlackStatus.AT_UPPER_BOUND, SlackStatus.AT_LOWER_BOUND))
+
+    def test_gen_results_with_a_saturated_load_on_its_bus(self):
+        """PR #353 review: a batch row's ``get_gen_results`` split a bus' share of the slack
+        between the units there by their weights, the loads and static generators the row's
+        pre-pass saturated (out of the row's Newton share) still counted. A generator sharing
+        its bus with such a load published only part of what it absorbed. The row must publish
+        what the one-off solve publishes (the generator removed, prebalance_active_power,
+        ac_pf), for a ScenarioSweep and a ContingencyAnalysis row alike."""
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        gens = grid.get_generators()
+        # case14's bus 1 holds a generator and a load: the only two units sharing, weight 1 each
+        share_gen = next(el.id for el in gens if el.bus_id == 1)
+        share_load = next(el.id for el in grid.get_loads() if el.bus_id == 1)
+        trip_gen = next(el.id for el in gens if el.bus_id == 2)
+        for el in gens:
+            grid.set_gen_can_join_slack(el.id, el.id == share_gen)
+        grid.set_gen_slack_weight(share_gen, 1.)
+        grid.set_load_can_join_slack(share_load, True)
+        grid.set_load_slack_weight(share_load, 1.)
+        # what the trip loses is more than twice the load: the pre-pass sheds it to 0 MW
+        lost = 3. * grid.get_loads()[share_load].target_p_mw
+        grid.change_p_gen(trip_gen, lost)
+        V0 = np.ones(grid.total_bus(), dtype=complex)
+
+        ref = grid.copy()
+        ref.deactivate_gen(trip_gen)
+        report = ref.prebalance_active_power(lost)
+        self.assertEqual(report.nb_saturated, 1)
+        self.assertEqual(ref.get_loads()[share_load].slack_status, SlackStatus.AT_UPPER_BOUND)
+        V_ref = ref.ac_pf(1. * V0, _MAX_IT, _TOL)
+        self.assertGreater(V_ref.shape[0], 0)
+        p_ref = np.array([el.res_p_mw for el in ref.get_generators()])
+        # the generator absorbs the losses alone
+        self.assertGreater(abs(p_ref[share_gen] - ref.get_generators()[share_gen].target_p_mw), 1.)
+
+        mask = np.zeros((1, len(gens)), dtype=bool)
+        mask[0, trip_gen] = True
+        sweep = ScenarioSweepCPP(grid)
+        sweep.set_contingency_gens(mask)
+        ca = ContingencyAnalysisCPP(grid)
+        ca.add_contingency_gen([trip_gen])
+        for name, batch in (("ScenarioSweep", sweep), ("ContingencyAnalysis", ca)):
+            with self.subTest(batch=name):
+                batch.change_algorithm(AlgorithmType.NR_SparseLU)
+                batch.redistribute_slack = True
+                batch.compute_gen_results = True
+                batch.compute(1. * V0, _MAX_IT, _TOL)
+                self.assertTrue(batch.converged_mask()[0])
+                np.testing.assert_allclose(batch.get_voltages()[0], V_ref, rtol=0., atol=1e-8)
+                np.testing.assert_allclose(batch.get_gen_results()[0, :, 0], p_ref, rtol=0., atol=1e-6)
+
+    def test_scenario_sweep_matches_one_off(self):
+        """a row tripping a generator: its pre-pass shares the loss on the loads and the static
+        generator, holds the static generator at its max_p, and the row lands where the one-off
+        path does (the generator removed, prebalance_active_power, ac_pf)"""
+        grid = self._grid()
+        gen_id = next(el.id for el in grid.get_generators() if el.bus_id == 1)
+        lost = grid.get_generators()[gen_id].target_p_mw
+        V0 = np.ones(grid.total_bus(), dtype=complex)
+        n_gen = len(grid.get_generators())
+        mask = np.zeros((1, n_gen), dtype=bool)
+        mask[0, gen_id] = True
+        sweep = ScenarioSweepCPP(grid)
+        sweep.change_algorithm(AlgorithmType.NR_SparseLU)
+        sweep.set_contingency_gens(mask)
+        sweep.redistribute_slack = True
+        sweep.compute(1. * V0, _MAX_IT, _TOL)
+        self.assertTrue(sweep.converged_mask()[0])
+        ref = grid.copy()
+        ref.deactivate_gen(gen_id)
+        report = ref.prebalance_active_power(lost)
+        self.assertEqual(report.nb_saturated, 1)
+        V_ref = ref.ac_pf(1. * V0, _MAX_IT, _TOL)
+        self.assertGreater(V_ref.shape[0], 0)
+        V = sweep.get_voltages()[0]
+        np.testing.assert_allclose(np.abs(V), np.abs(V_ref), rtol=0., atol=1e-6)
+        np.testing.assert_allclose(_angles_rel(V), _angles_rel(V_ref), rtol=0., atol=1e-6)
 
 
 class TestRedistributeSlackNeedsADistributedSlack(_Base):

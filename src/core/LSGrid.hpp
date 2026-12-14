@@ -393,26 +393,31 @@ class LS2G_API LSGrid final
          * Keep only the main synchronous component (see the python doc). With
          * `redistribute_slack`, the active power the islanding takes out (setpoints of
          * the stranded generators / static generators, minus the stranded loads /
-         * storage units / shunts) is shared on the remaining slack units OLF-style,
-         * with their [min_p, max_p] bounds: see redistribute_active_power. The report
+         * storage units / shunts) is shared on the remaining units that can join OLF-style,
+         * with their [min_p, max_p] bounds: see prebalance_active_power. The report
          * says what was lost and what was done with it, and which bus holds the angle
          * reference afterwards (ref_slack_bus, ref_slack_moved).
          */
         slack_redistribution::Report consider_only_main_component(bool redistribute_slack = true);
         /**
-         * Share `mismatch_mw` (> 0: the units must inject more) on the generators and
-         * storage units of the distributed slack as OpenLoadFlow's DistributedSlack
-         * outer loop does: proportionally to their slack weight, each one clamped to its
-         * [min_p, max_p] (set_gen_p_limits / set_storage_p_limits, unbounded when
-         * unset), a clamped unit leaving the pool and what it could not take being
-         * shared again on the others. Writes the new setpoints and holds the saturated
-         * units at their bound (slack_status AT_LOWER_BOUND / AT_UPPER_BOUND), so the next
-         * solve only shares what is left (the change in the losses) on the units that can
-         * still move. If EVERY slack unit saturates, none is held (see the report). The
-         * units that can join without being slack units, and the held ones, take part too,
-         * within their bounds (see slack_redistribution::append_participants).
+         * Share `mismatch_mw` (> 0: the units must inject more) on every unit that can join
+         * the slack with a positive weight -- generators, storage units, loads and static
+         * generators, held or not -- as OpenLoadFlow's DistributedSlack outer loop does:
+         * proportionally to their slack weight, each one clamped to its [min_p, max_p]
+         * (set_gen_p_limits / set_storage_p_limits / set_sgen_limits, unbounded when unset; a
+         * load has none) and never across 0 MW, a clamped unit leaving the pool and what it
+         * could not take being shared again on the others
+         * (slack_redistribution::prebalance_active_power). Writes the new setpoints and holds
+         * the saturated units at their bound (slack_status AT_LOWER_BOUND / AT_UPPER_BOUND,
+         * in generator convention), so the next solve only shares what is left (the change
+         * in the losses) on the units that can still move. If EVERY unit sharing in the
+         * Newton saturates, none is held (see the report).
          */
-        slack_redistribution::Report redistribute_active_power(real_type mismatch_mw);
+        slack_redistribution::Report prebalance_active_power(real_type mismatch_mw);
+        /// The name of prebalance_active_power before step 3b of the slack refactor. Deprecated.
+        slack_redistribution::Report redistribute_active_power(real_type mismatch_mw) {
+            return prebalance_active_power(mismatch_mw);
+        }
         /**
          * Not relevant for dc lines, which always have the default to 
          * synch both sides !
@@ -1373,6 +1378,11 @@ class LS2G_API LSGrid final
          * `gen_weights` / `storage_weights` (nullable): the raw slack weights that state
          * gives some units instead of their own (see get_slack_weights_solver_without):
          * a bus' share is split with them.
+         *
+         * `load_off` / `sgen_off` (nullable, one entry per element): the loads and static
+         * generators that state takes out of the distributed slack (disconnected, or
+         * saturated by the batch's pre-pass). Their weights are not in a bus' total: the
+         * generators there take the whole of that bus' share.
          */
         /**
          * Each generator's share of the distributed slack (one per generator, summing to 1
@@ -1402,7 +1412,9 @@ class LS2G_API LSGrid final
                                const std::vector<std::pair<int, int> > & gen_placed = std::vector<std::pair<int, int> >(),
                                const std::vector<real_type> & outer_gen_target_p = std::vector<real_type>(),
                                const SlackWeightOverride * gen_weights = nullptr,
-                               const SlackWeightOverride * storage_weights = nullptr) const;
+                               const SlackWeightOverride * storage_weights = nullptr,
+                               const std::vector<bool> * load_off = nullptr,
+                               const std::vector<bool> * sgen_off = nullptr) const;
 
         //pickle
         LSGrid::StateRes get_state() const ;
@@ -2179,7 +2191,14 @@ class LS2G_API LSGrid final
 
         //load
         void deactivate_load(int load_id) {loads_.deactivate(load_id, algo_controler_, substations_); }
-        void reactivate_load(int load_id) {loads_.reactivate(load_id, algo_controler_, substations_); }
+        // a load held at a bound (0 MW, where the pre-pass sheds it) is released as a generator
+        // is (see reactivate_gen / change_p_gen)
+        void reactivate_load(int load_id) {
+            loads_.reactivate(load_id, algo_controler_, substations_);
+            loads_.release_slack_if_inside(load_id, algo_controler_);
+        }
+        // reactivate_load without its second half (see reactivate_gen_keep_slack)
+        void reactivate_load_keep_slack(int load_id) {loads_.reactivate(load_id, algo_controler_, substations_); }
 
         /**
          * Change the bus on the load load_id.
@@ -2192,7 +2211,14 @@ class LS2G_API LSGrid final
         void change_bus_load_python(int load_id, int new_gridmodel_bus_id) {
             change_bus_load(load_id, GridModelBusId(new_gridmodel_bus_id));
         }
-        void change_p_load(int load_id, real_type new_p) {loads_.change_p_nothrow(load_id, new_p, algo_controler_); }
+        void change_p_load(int load_id, real_type new_p) {
+            loads_.change_p_nothrow(load_id, new_p, algo_controler_);
+            loads_.release_slack_if_inside(load_id, algo_controler_);
+        }
+        // change_p_load without its second half (see change_p_gen_keep_slack)
+        void change_p_load_keep_slack(int load_id, real_type new_p) {
+            loads_.change_p_nothrow(load_id, new_p, algo_controler_);
+        }
         void change_q_load(int load_id, real_type new_q) {loads_.change_q_nothrow(load_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_load(int load_id) const {return loads_.get_bus(load_id).cast_int();}
 
@@ -2302,7 +2328,14 @@ class LS2G_API LSGrid final
 
         //static gen
         void deactivate_sgen(int sgen_id) {sgens_.deactivate(sgen_id, algo_controler_, substations_); }
-        void reactivate_sgen(int sgen_id) {sgens_.reactivate(sgen_id, algo_controler_, substations_); }
+        // a static generator held at a bound of its active range is released as a generator is
+        // (see reactivate_gen / change_p_gen)
+        void reactivate_sgen(int sgen_id) {
+            sgens_.reactivate(sgen_id, algo_controler_, substations_);
+            sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+        }
+        // reactivate_sgen without its second half (see reactivate_gen_keep_slack)
+        void reactivate_sgen_keep_slack(int sgen_id) {sgens_.reactivate(sgen_id, algo_controler_, substations_); }
         /**
          * Change the bus on the static generator sgen_id.
          * 
@@ -2314,11 +2347,20 @@ class LS2G_API LSGrid final
         void change_bus_sgen_python(int sgen_id, int new_gridmodel_bus_id) {
             change_bus_sgen(sgen_id, GridModelBusId(new_gridmodel_bus_id));
         }
-        /// its active and reactive limits (MW, MVar), what init_sgens took; nothing a powerflow reads
+        /// its active and reactive limits (MW, MVar), what init_sgens took. A powerflow reads none
+        /// of them; the active range bounds what the pre-pass (prebalance_active_power) and the
+        /// DistributedSlack loop move it by when it can join the slack
         void set_sgen_limits(int sgen_id, real_type min_p_mw, real_type max_p_mw, real_type min_q_mvar, real_type max_q_mvar) {
             sgens_.set_limits(sgen_id, min_p_mw, max_p_mw, min_q_mvar, max_q_mvar);
         }
-        void change_p_sgen(int sgen_id, real_type new_p) {sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_); }
+        void change_p_sgen(int sgen_id, real_type new_p) {
+            sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_);
+            sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+        }
+        // change_p_sgen without its second half (see change_p_gen_keep_slack)
+        void change_p_sgen_keep_slack(int sgen_id, real_type new_p) {
+            sgens_.change_p_nothrow(sgen_id, new_p, algo_controler_);
+        }
         void change_q_sgen(int sgen_id, real_type new_q) {sgens_.change_q_nothrow(sgen_id, new_q, algo_controler_); }
         [[nodiscard]] int get_bus_sgen(int sgen_id) const {return sgens_.get_bus(sgen_id).cast_int();}
 
@@ -3181,6 +3223,15 @@ class LS2G_API LSGrid final
         /// froze at a limit of its capability curve, one the distributed slack holds at a
         /// bound), one entry per generator (see BaseBatchSweep::gen_p_indirect_grad)
         RealVect gen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda);
+        /// the same for the loads' / static generators' target P: a unit the distributed slack
+        /// holds at a bound, whose target reaches nothing, takes its P row back off; one entry
+        /// per load / static generator (see BaseBatchSweep::load_p_indirect_grad)
+        RealVect load_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda) {
+            return _p_terms_indirect_grad(lambda, true, "load_p_indirect_grad");
+        }
+        RealVect sgen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda) {
+            return _p_terms_indirect_grad(lambda, false, "sgen_p_indirect_grad");
+        }
         /// the GRID bus whose magnitude each generator's set-point fixes, -1 where it fixes
         /// none (see BaseBatchSweep::get_gen_v_target_bus)
         [[nodiscard]] IntVect get_gen_v_target_bus();
@@ -3555,10 +3606,14 @@ class LS2G_API LSGrid final
         // the old API put a unit on `bus` in the slack (add_gen_slackbus): a grid with no angle
         // reference takes that bus (the rule's choice)
         void _angle_ref_if_none(int bus);
-        // the held generators / storage units whose status went from off (in the `*_before`
-        // snapshots) to on are released if inside their range (SlackParticipation::release_if_inside)
+        // load_p_indirect_grad (load) / sgen_p_indirect_grad
+        RealVect _p_terms_indirect_grad(const Eigen::Ref<const RealVect> & lambda, bool load, const char * fun_name);
+        // the held generators / storage units / loads whose status went from off (in the
+        // `*_before` snapshots) to on are released if inside their range
+        // (SlackParticipation::release_if_inside)
         void _release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
-                                          const std::vector<bool> & storage_status_before);
+                                          const std::vector<bool> & storage_status_before,
+                                          const std::vector<bool> & load_status_before);
         void init_slack_bus(const SolverBusIdVect & id_me_to_solver,
                             const GlobalBusIdVect& id_solver_to_me,
                             const GlobalBusIdVect & slack_bus_id_me,

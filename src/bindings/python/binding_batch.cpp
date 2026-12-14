@@ -367,6 +367,16 @@ void bind_batch_shared(py::class_<T, Opts...> & cls)
              "unit the distributed slack of NROuterDist_* holds at a bound is not moved by "
              "its set-point at all (this takes its P row back off). ``lambda_`` is what "
              "solve_JT() returned.")
+        .def("load_p_indirect_grad", &T::load_p_indirect_grad, py::arg("lambda_"),
+             "What the ``load_p`` gradient owes beyond ``-lambda[get_p_row_of_bus()[bus]] / "
+             "sn_mva``, ``(n_scenarios, n_load)``: zero but for a load the distributed slack of "
+             "NROuterDist_* holds at a bound, whose set-point moves nothing (this takes its P "
+             "row back off). ``lambda_`` is what solve_JT() returned.")
+        .def("sgen_p_indirect_grad", &T::sgen_p_indirect_grad, py::arg("lambda_"),
+             "What the ``sgen_p`` gradient owes beyond ``lambda[get_p_row_of_bus()[bus]] / "
+             "sn_mva``, ``(n_scenarios, n_sgen)``: zero but for a static generator the "
+             "distributed slack of NROuterDist_* holds at a bound, whose set-point moves "
+             "nothing (this takes its P row back off). ``lambda_`` is what solve_JT() returned.")
         .def("solve_JT", &T::solve_JT, py::arg("xbar"),
              "Solve the adjoint system ``J_i^T lambda_i = xbar_i`` of every row, and return "
              "lambda. Requires `keep_jacobian` to have been True during compute().\n\n"
@@ -742,6 +752,10 @@ void bind_batch(py::module_& m) {
                       "(generator id, MW): the target a loop (DistributedSlack) moved it to.")
         .def_readonly("storage_target_p", &OuterRowResult::storage_target_p,
                       "(storage id, MW, load convention): the same for the storage units.")
+        .def_readonly("load_target_p", &OuterRowResult::load_target_p,
+                      "(load id, MW, load convention): the same for the loads.")
+        .def_readonly("sgen_target_p", &OuterRowResult::sgen_target_p,
+                      "(static generator id, MW): the same for the static generators.")
         .def_readonly("hvdc_regime", &OuterRowResult::hvdc_regime,
                       "(hvdc line id, regime) where AcHvdcAcEmulationLimits left it in another regime than "
                       "the line's status_droop.")
@@ -767,6 +781,10 @@ void bind_batch(py::module_& m) {
                       "AT_LOWER_BOUND or AT_UPPER_BOUND.")
         .def_readonly("storage_slack_status", &OuterRowResult::storage_slack_status,
                       "The same for the storage units.")
+        .def_readonly("load_slack_status", &OuterRowResult::load_slack_status,
+                      "The same for the loads.")
+        .def_readonly("sgen_slack_status", &OuterRowResult::sgen_slack_status,
+                      "The same for the static generators.")
         .def_readonly("svc_standby_status", &OuterRowResult::svc_standby_status,
                       "(svc id, StandbyStatus) of the SVCs VoltageMonitoring switched on: ON_AT_LOW_SETPOINT or "
                       "ON_AT_HIGH_SETPOINT (svc_voltage_control_status says whether ReactiveLimits then held it).")
@@ -820,7 +838,13 @@ void bind_batch(py::module_& m) {
                "standby automaton, which the voltage of the bus it regulates would switch on "
                "(LimitViolationType.LOW_VOLTAGE_SVC_STANDBY / HIGH_VOLTAGE_SVC_STANDBY), or a "
                "fixed-Q SVC flagged as frozen at a reactive limit (LSGrid.set_svc_can_be_pv) "
-               "that would regulate again (LOW_VOLTAGE_AT_MIN_Q / HIGH_VOLTAGE_AT_MAX_Q).");
+               "that would regulate again (LOW_VOLTAGE_AT_MIN_Q / HIGH_VOLTAGE_AT_MAX_Q).")
+        .value("LOAD", ViolationElementType::LOAD,
+               "A load, by its own id: one that can join the slack, which the DistributedSlack "
+               "outer loop parked at a bound of its active range or released (an OuterDecision "
+               "PARK / UNPARK; `value` and `limit` in the GENERATOR convention).")
+        .value("SGEN", ViolationElementType::SGEN,
+               "A static generator, by its own id: see LOAD.");
 
     py::enum_<LimitViolationType>(m, "LimitViolationType", DocContingencyAnalysis::LimitViolationType.c_str())
         .value("LOW_VOLTAGE", LimitViolationType::LOW_VOLTAGE)
@@ -1415,7 +1439,7 @@ void bind_batch(py::module_& m) {
                       "force, and what is left afterwards from those same targets: the result is the "
                       "whole imbalance shared at once. Needs LSGrid.set_gen_p_limits / set_storage_p_limits to "
                       "clamp anything: without limits the converged state is unchanged. Same as "
-                      "LSGrid.redistribute_active_power, row by row.")
+                      "LSGrid.prebalance_active_power, row by row.")
         .def_property("handle_disconnected_grid",
                       [](const ScenarioSweep & self){ return self.get_handle_disconnected_grid(); },
                       [](ScenarioSweep & self, bool val){ self.set_handle_disconnected_grid(val); },

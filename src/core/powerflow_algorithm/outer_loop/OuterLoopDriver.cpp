@@ -36,6 +36,8 @@ void OuterEndState::clear()
 {
     gen_target_p.clear();
     storage_target_p.clear();
+    load_target_p.clear();
+    sgen_target_p.clear();
     hvdc_status.clear();
     phase_tap.clear();
     ratio_tap.clear();
@@ -47,11 +49,15 @@ void OuterEndState::clear()
     station_2_voltage_control.clear();
     gen_slack.clear();
     storage_slack.clear();
+    load_slack.clear();
+    sgen_slack.clear();
     svc_standby.clear();
     slack_bus_p_max_mismatch_mw = std::numeric_limits<real_type>::quiet_NaN();
     robust_holds.clear();
     nb_gen = 0;
     nb_storage = 0;
+    nb_load = 0;
+    nb_sgen = 0;
     nb_svc = 0;
     nb_hvdc = 0;
 }
@@ -60,6 +66,8 @@ void OuterEndState::size_for(const LSGrid & grid)
 {
     nb_gen = grid.get_generators().nb();
     nb_storage = grid.get_storages().nb();
+    nb_load = grid.get_loads().nb();
+    nb_sgen = grid.get_static_generators().nb();
     nb_svc = grid.get_svcs().nb();
     nb_hvdc = grid.get_dclines().nb();
 }

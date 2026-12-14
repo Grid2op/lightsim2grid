@@ -58,7 +58,7 @@ OpenLoadFlow's ``DistributedSlack`` outer loop would (see :ref:`outer_loops`):
   If every unit reaches a bound, none is held, so that the next powerflow still shares what is left on them, and the
   report says how much could not be placed.
 
-The same sharing is available alone, for any imbalance, by :meth:`LSGrid.redistribute_active_power`, and the batch
+The same sharing is available alone, for any imbalance, by :meth:`LSGrid.prebalance_active_power`, and the batch
 classes use it for their ``redistribute_slack`` option (also with the ``NROuter_*`` algorithms).
 
 Pass ``redistribute_slack=False`` to leave the set-points untouched: the grid2op backend and ``init_from_pypowsybl``

@@ -2496,7 +2496,7 @@ const std::string DocIterator::slack_status = R"mydelimiter(
     Whether this unit is held at a bound of its active range, a
     :class:`lightsim2grid.elements.SlackStatus`: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for a unit
     the redistribution pre-pass saturated there
-    (:func:`lightsim2grid.network.LSGrid.redistribute_active_power`), one
+    (:func:`lightsim2grid.network.LSGrid.prebalance_active_power`), one
     :func:`lightsim2grid.network.LSGrid.cap_slack_at_active_limits` capped, or one OpenLoadFlow
     capped (``init_from_pypowsybl(can_participate_slack=...)``); ``NO_SHARE`` otherwise.
 
@@ -4779,6 +4779,26 @@ const std::string DocLSGrid::gen_p_indirect_grad = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::load_p_indirect_grad = R"mydelimiter(
+    What the ``load_p`` gradient of the last AC powerflow owes beyond
+    ``-lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per load: zero but for a load the
+    distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves nothing).
+    ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.3.3
+
+)mydelimiter";
+
+const std::string DocLSGrid::sgen_p_indirect_grad = R"mydelimiter(
+    What the ``sgen_p`` gradient of the last AC powerflow owes beyond
+    ``lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per static generator: zero but for
+    one the distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves
+    nothing). ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.3.3
+
+)mydelimiter";
+
 const std::string DocLSGrid::get_gen_v_target_bus = R"mydelimiter(
     Per generator, the grid bus whose voltage magnitude its set-point fixes in the last AC
     powerflow, -1 where it fixes none (disconnected, not regulating, regulating a bus a
@@ -4983,7 +5003,7 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     its island takes its consumption out of the balance; the line keeps its in-main-component
     converter injecting) -- is then shared on the remaining units of the distributed slack as
     OpenLoadFlow's ``DistributedSlack`` outer loop would, with their ``[min_p, max_p]`` bounds
-    and without crossing 0 MW: see :func:`redistribute_active_power`. Without limits (:func:`set_gen_p_limits` /
+    and without crossing 0 MW: see :func:`prebalance_active_power`. Without limits (:func:`set_gen_p_limits` /
     :func:`set_storage_p_limits` never called) nothing saturates and the converged state is the
     same as without the redistribution, only the set-points move. Pass ``False`` to keep the
     set-points untouched (the grid2op backend and ``init_from_pypowsybl`` do).
@@ -5120,39 +5140,48 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
-    Share ``mismatch_mw`` (positive: the units must inject more) on the generators and storage
-    units of the distributed slack as OpenLoadFlow's ``DistributedSlack`` outer loop does
-    (``GenerationActivePowerDistributionStep``): proportionally to their slack weight, each unit's
-    injection clamped to its ``[min_p, max_p]`` (:func:`set_gen_p_limits` /
-    :func:`set_storage_p_limits`, unbounded when unset), a clamped unit leaving the pool and what
-    it could not take being shared again on the others, until everything is placed.
+const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
+    Share ``mismatch_mw`` (positive: the units must inject more) on every unit that can join the
+    slack (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`) with a positive weight --
+    generators, storage units, loads and static generators -- as OpenLoadFlow's
+    ``DistributedSlack`` outer loop does (``GenerationActivePowerDistributionStep``):
+    proportionally to their slack weight, each unit's injection clamped to its ``[min_p, max_p]``
+    (:func:`set_gen_p_limits` / :func:`set_storage_p_limits` / :func:`set_sgen_limits`, unbounded
+    when unset; a load has none), a clamped unit leaving the pool and what it could not take being
+    shared again on the others, until everything is placed. The batch algorithms' option
+    ``redistribute_slack`` and the ``DistributedSlack`` outer loop share the same way.
 
     As OpenLoadFlow, a unit never changes the sign of its injection: whatever its limits, a unit
     injecting (``target_p > 0`` in generator convention, a discharging storage unit included)
     stops at 0 MW when the mismatch is negative, a unit drawing (a charging storage unit, a
-    pumping machine) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no share of
-    a negative mismatch.
+    pumping machine, a load) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no
+    share of a negative mismatch. A load thus sheds its consumption down to 0 MW and no further.
 
-    The units that :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` without being slack
-    units, and the ones held at a bound, take part too, within their limits: a held unit only moves
-    away from the bound it is held at.
+    The units held at a bound take part too, within their limits: a held unit only moves away
+    from the bound it is held at.
 
     The new set-points are written in the grid, and the units that reached a bound are held there
     (their ``slack_status`` reads ``AT_UPPER_BOUND`` for a positive mismatch, ``AT_LOWER_BOUND``
-    for a negative one; see :func:`set_gen_slack_status`), so that the next powerflow only shares
-    what is left (the change in the losses) on the units that can still move. If every slack unit
-    reaches a bound, none is held (a powerflow needs one), even when a unit that can only join
-    still has room (it takes the rest of the mismatch, but the powerflow does not distribute on
-    it), and the report says how much could not be placed.
+    for a negative one, in generator convention whatever the unit: a load shed to 0 MW is held at
+    its upper bound; see :func:`set_gen_slack_status`), so that the next powerflow only shares
+    what is left (the change in the losses) on the units that can still move. If every unit
+    sharing in the powerflow reaches a bound, none is held, and the report says how much could
+    not be placed.
 
     A held unit is released when its set-point is moved strictly inside its active range and off
-    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen` /
-    :func:`change_p_storage`), or when it is reconnected there. A held unit does not move the
-    angle reference (:func:`get_angle_ref_bus`), which needs no unit on its bus.
+    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen`,
+    :func:`change_p_storage`, :func:`change_p_load`, :func:`change_p_sgen`), or when it is
+    reconnected there. A held unit does not move the angle reference (:func:`get_angle_ref_bus`),
+    which needs no unit on its bus.
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
+
+)mydelimiter";
+
+const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
+    .. deprecated:: 1.3.3
+        The name :func:`prebalance_active_power` had before. It does the same.
 
 )mydelimiter";
 
@@ -7714,6 +7743,18 @@ const std::string DocLSGrid::change_p_load = R"mydelimiter(
     :attr:`~lightsim2grid.elements.LoadInfo.target_p_mw`). Never throws, even on a disconnected
     load (the grid2op action pipeline may apply changes to disconnected elements).
 
+    A load held at a bound (0 MW, where :func:`prebalance_active_power` sheds it, see
+    :func:`set_load_slack_status`) is released when its setpoint is no longer 0 MW.
+    :func:`change_p_load_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_load_keep_slack = R"mydelimiter(
+    Change load ``load_id``'s active power setpoint as :func:`change_p_load` does, and leave it
+    held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.3.3
+
 )mydelimiter";
 
 const std::string DocLSGrid::change_q_load = R"mydelimiter(
@@ -7772,6 +7813,18 @@ const std::string DocLSGrid::change_p_sgen = R"mydelimiter(
     Change static generator ``sgen_id``'s active power setpoint (sets
     :attr:`~lightsim2grid.elements.SGenInfo.target_p_mw`), see :func:`change_p_load` for the
     "never throws" note.
+
+    A static generator held at a bound of its active range (see :func:`set_sgen_slack_status`)
+    is released when its setpoint stands strictly within its active limits, off 0 MW.
+    :func:`change_p_sgen_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_sgen_keep_slack = R"mydelimiter(
+    Change static generator ``sgen_id``'s active power setpoint as :func:`change_p_sgen` does,
+    and leave it held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.3.3
 
 )mydelimiter";
 
