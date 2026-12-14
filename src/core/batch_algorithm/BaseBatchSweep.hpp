@@ -4474,12 +4474,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // split with them
             const SlackWeightOverride gen_w = _gen_slack_weights_.row(i);
             const SlackWeightOverride storage_w = _storage_slack_weights_.row(i);
+            // the loads and static generators the row takes out of its slack: not in the per-bus
+            // totals a generator's share is split with, as they are not in the row's weights
+            std::vector<bool> load_off, sgen_off;
+            _row_slack_loads_sgens_off(i, load_off, sgen_off);
             RealVect p_mw, q_mvar;
             _grid_model.generator_results(ac, target_p, gen_off, no_share, storage_no_share, me_to_solver,
                                           active_mismatch, reactive_mismatch, ctrl_q, ctrl_kind, ctrl_elem,
                                           p_mw, q_mvar, gen_placed_me, outer_gen_target_p,
                                           gen_w.row != nullptr ? &gen_w : nullptr,
-                                          storage_w.row != nullptr ? &storage_w : nullptr);
+                                          storage_w.row != nullptr ? &storage_w : nullptr,
+                                          load_off.empty() ? nullptr : &load_off,
+                                          sgen_off.empty() ? nullptr : &sgen_off);
             for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id) = p_mw(gen_id);
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id + 1) = q_mvar(gen_id);
@@ -6850,6 +6856,27 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             return false;
         }
 
+        // The loads and static generators row i takes out of its distributed slack, one entry
+        // per element (left empty when it takes none out): the ones of the slack it
+        // disconnects, and the ones its pre-pass saturated (see _prepare_slack_redistribution).
+        // What _row_slack_weights leaves out of the weights, and _record_row_gen_results out
+        // of the per-bus totals a generator's share is split with.
+        void _row_slack_loads_sgens_off(size_t i, std::vector<bool> & load_off, std::vector<bool> & sgen_off) const {
+            load_off.clear();
+            sgen_off.clear();
+            const auto mark = [i](const std::vector<std::vector<int> > & rows, std::vector<bool> & off, int nb){
+                if(i >= rows.size() || rows[i].empty()) return;
+                if(off.empty()) off.assign(static_cast<size_t>(nb), false);
+                for(int el_id : rows[i]) off[static_cast<size_t>(el_id)] = true;
+            };
+            const int nb_load = static_cast<int>(_grid_model.get_loads().nb());
+            const int nb_sgen = static_cast<int>(_grid_model.get_static_generators().nb());
+            mark(_row_slack_loads_off_, load_off, nb_load);
+            mark(_row_sat_loads_, load_off, nb_load);
+            mark(_row_slack_sgens_off_, sgen_off, nb_sgen);
+            mark(_row_sat_sgens_, sgen_off, nb_sgen);
+        }
+
         // row i's distributed-slack weights: the layout's own unless the row takes a
         // participating generator, storage unit, load or static generator out, in which case they are
         // re-derived without it and renormalised (LSGrid::get_slack_weights_solver_without).
@@ -6875,10 +6902,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const SlackWeightOverride storage_w = _storage_slack_weights_.row(i);
             const bool has_gen_w = gen_w.row != nullptr, has_storage_w = storage_w.row != nullptr;
             // ... and the loads and static generators of the slack it takes out
-            const bool has_loads_off = ((i < _row_slack_loads_off_.size()) && !_row_slack_loads_off_[i].empty()) ||
-                                       ((i < _row_sat_loads_.size()) && !_row_sat_loads_[i].empty());
-            const bool has_sgens_off = ((i < _row_slack_sgens_off_.size()) && !_row_slack_sgens_off_[i].empty()) ||
-                                       ((i < _row_sat_sgens_.size()) && !_row_sat_sgens_[i].empty());
+            std::vector<bool> load_off, sgen_off;
+            _row_slack_loads_sgens_off(i, load_off, sgen_off);
+            const bool has_loads_off = !load_off.empty();
+            const bool has_sgens_off = !sgen_off.empty();
             // ... and the units it places elsewhere, which share there
             std::vector<std::pair<int, real_type> > placed;
             if(!this->_slack_slots_me_.empty()) _row_slack_placed(i, placed);
@@ -6905,20 +6932,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         if(storage_w.has(storage_id) && _storage_leaves_base_bus(i, storage_id)) storage_off[storage_id] = true;
                     }
                 }
-            }
-            std::vector<bool> load_off, sgen_off;
-            const auto mark = [i](const std::vector<std::vector<int> > & rows, std::vector<bool> & off){
-                if(i < rows.size()) for(int el_id : rows[i]) off[static_cast<size_t>(el_id)] = true;
-            };
-            if(has_loads_off){
-                load_off.assign(static_cast<size_t>(_grid_model.get_loads().nb()), false);
-                mark(_row_slack_loads_off_, load_off);
-                mark(_row_sat_loads_, load_off);
-            }
-            if(has_sgens_off){
-                sgen_off.assign(static_cast<size_t>(_grid_model.get_static_generators().nb()), false);
-                mark(_row_slack_sgens_off_, sgen_off);
-                mark(_row_sat_sgens_, sgen_off);
             }
             scratch = _grid_model.get_slack_weights_solver_without(
                 static_cast<size_t>(base_w.size()), active_layout().id_me_to_solver, gen_off, storage_off,

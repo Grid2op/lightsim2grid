@@ -2921,7 +2921,9 @@ void LSGrid::generator_results(bool ac,
                                const std::vector<std::pair<int, int> > & gen_placed,
                                const std::vector<real_type> & outer_gen_target_p,
                                const SlackWeightOverride * gen_weights,
-                               const SlackWeightOverride * storage_weights) const
+                               const SlackWeightOverride * storage_weights,
+                               const std::vector<bool> * load_off,
+                               const std::vector<bool> * sgen_off) const
 {
     const int nb_gen = static_cast<int>(generators_.nb());
     const auto check_size = [nb_gen](std::size_t size, const char * what){
@@ -2967,7 +2969,7 @@ void LSGrid::generator_results(bool ac,
     const RealVect raw_weights = _raw_slack_weights_solver(static_cast<size_t>(active_mismatch_mw.size()),
                                                            id_me_to_solver, &slack_off,
                                                            storage_no_slack_share.empty() ? nullptr : &storage_no_slack_share,
-                                                           gen_weights, storage_weights);
+                                                           gen_weights, storage_weights, load_off, sgen_off);
     generators_.add_p_slack(p_mw, active_mismatch_mw, id_me_to_solver, raw_weights, slack_off, gen_weights);
 
     // ---- Q: what needs no powerflow, the residual shares, the write-back -------------

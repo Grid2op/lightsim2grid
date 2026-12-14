@@ -350,6 +350,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   which held it at 0 MW in the slack pre-pass and the ``DistributedSlack`` loop.
 - [FIXED] ``NROuterDist_*`` without a ``DistributedSlack`` loop reported a unit held at a bound (a generator, and
   now a load or a static generator) as ``NO_SHARE``, not at that bound as ``NR_*`` does.
+- [FIXED] batch ``get_gen_results``: a generator sharing its bus with a load or static generator the row takes out
+  of the slack (tripped, or saturated by the pre-pass) published only part of the slack it absorbed.
 
 
 [1.3.2] 2026-12-03

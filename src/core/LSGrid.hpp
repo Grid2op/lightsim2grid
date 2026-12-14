@@ -1378,6 +1378,11 @@ class LS2G_API LSGrid final
          * `gen_weights` / `storage_weights` (nullable): the raw slack weights that state
          * gives some units instead of their own (see get_slack_weights_solver_without):
          * a bus' share is split with them.
+         *
+         * `load_off` / `sgen_off` (nullable, one entry per element): the loads and static
+         * generators that state takes out of the distributed slack (disconnected, or
+         * saturated by the batch's pre-pass). Their weights are not in a bus' total: the
+         * generators there take the whole of that bus' share.
          */
         /**
          * Each generator's share of the distributed slack (one per generator, summing to 1
@@ -1407,7 +1412,9 @@ class LS2G_API LSGrid final
                                const std::vector<std::pair<int, int> > & gen_placed = std::vector<std::pair<int, int> >(),
                                const std::vector<real_type> & outer_gen_target_p = std::vector<real_type>(),
                                const SlackWeightOverride * gen_weights = nullptr,
-                               const SlackWeightOverride * storage_weights = nullptr) const;
+                               const SlackWeightOverride * storage_weights = nullptr,
+                               const std::vector<bool> * load_off = nullptr,
+                               const std::vector<bool> * sgen_off = nullptr) const;
 
         //pickle
         LSGrid::StateRes get_state() const ;
