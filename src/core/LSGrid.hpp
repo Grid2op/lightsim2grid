@@ -2348,7 +2348,7 @@ class LS2G_API LSGrid final
             change_bus_sgen(sgen_id, GridModelBusId(new_gridmodel_bus_id));
         }
         /// its active and reactive limits (MW, MVar), what init_sgens took. A powerflow reads none
-        /// of them; the active range bounds what the pre-pass (redistribute_active_power) and the
+        /// of them; the active range bounds what the pre-pass (prebalance_active_power) and the
         /// DistributedSlack loop move it by when it can join the slack
         void set_sgen_limits(int sgen_id, real_type min_p_mw, real_type max_p_mw, real_type min_q_mvar, real_type max_q_mvar) {
             sgens_.set_limits(sgen_id, min_p_mw, max_p_mw, min_q_mvar, max_q_mvar);

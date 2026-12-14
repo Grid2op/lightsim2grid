@@ -13,7 +13,7 @@ With it, the active power a row loses (a generator contingency, an island cut of
 OpenLoadFlow-style, with their ``[min_p, max_p]`` bounds, the saturated units leaving
 that row's distributed slack. The batch must then land exactly where the one-off path
 does: a copy of the grid, the elements really removed,
-``consider_only_main_component(True)`` / ``redistribute_active_power``, ``ac_pf``.
+``consider_only_main_component(True)`` / ``prebalance_active_power``, ``ac_pf``.
 """
 
 import unittest
@@ -487,7 +487,7 @@ class TestScenarioSweepInjectionChange(_Base):
 
 
 class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
-    """Step 3b of the slack refactor: the pre-pass (``LSGrid.redistribute_active_power`` and the
+    """Step 3b of the slack refactor: the pre-pass (``LSGrid.prebalance_active_power`` and the
     batches' ``redistribute_slack``) shares on every unit that can join, loads and static
     generators included, as the Newton-Raphson does since step 2b. It moved generators and
     storage units only. A load shares within the sign rule (it never crosses 0 MW), a static
@@ -519,7 +519,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         sgen_p = grid.get_static_generators()[0].target_p_mw
         n_load = load_p.shape[0]
         mismatch = 30.
-        report = grid.redistribute_active_power(mismatch)
+        report = grid.prebalance_active_power(mismatch)
         self.assertEqual(report.nb_participants, n_load + 1)
         self.assertEqual(report.nb_saturated, 1)
         self.assertAlmostEqual(report.not_distributed_mw, 0., places=9)
@@ -539,7 +539,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         small = min(grid.get_loads(), key=lambda el: el.target_p_mw)
         # more than the smallest load consumes per load: it stops at 0 MW, held there
         n_load = len(grid.get_loads())
-        report = grid.redistribute_active_power(n_load * (small.target_p_mw + 1.))
+        report = grid.prebalance_active_power(n_load * (small.target_p_mw + 1.))
         self.assertEqual(report.nb_saturated, 2)
         load = grid.get_loads()[small.id]
         self.assertEqual(load.target_p_mw, 0.)
@@ -624,7 +624,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
     def test_scenario_sweep_matches_one_off(self):
         """a row tripping a generator: its pre-pass shares the loss on the loads and the static
         generator, holds the static generator at its max_p, and the row lands where the one-off
-        path does (the generator removed, redistribute_active_power, ac_pf)"""
+        path does (the generator removed, prebalance_active_power, ac_pf)"""
         grid = self._grid()
         gen_id = next(el.id for el in grid.get_generators() if el.bus_id == 1)
         lost = grid.get_generators()[gen_id].target_p_mw
@@ -640,7 +640,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         self.assertTrue(sweep.converged_mask()[0])
         ref = grid.copy()
         ref.deactivate_gen(gen_id)
-        report = ref.redistribute_active_power(lost)
+        report = ref.prebalance_active_power(lost)
         self.assertEqual(report.nb_saturated, 1)
         V_ref = ref.ac_pf(1. * V0, _MAX_IT, _TOL)
         self.assertGreater(V_ref.shape[0], 0)

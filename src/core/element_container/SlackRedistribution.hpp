@@ -48,7 +48,7 @@ namespace ls2g {
  * storage units, loads and static generators (docs/dev_notes/slack_handling_refactor.md).
  * One function for every caller: `LSGrid::consider_only_main_component` /
  * `LSGrid::prebalance_active_power`, the batch sweeps (`BaseBatchSweep`, option
- * `prebalance_active_power`) and the `DistributedSlack` outer loop, which calls it after
+ * `redistribute_slack`) and the `DistributedSlack` outer loop, which calls it after
  * each solve on the mismatch the reference bus took.
  *
  * Everything is in MW and in GENERATOR convention (a storage unit's and a load's target

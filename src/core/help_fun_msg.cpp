@@ -2496,7 +2496,7 @@ const std::string DocIterator::slack_status = R"mydelimiter(
     Whether this unit is held at a bound of its active range, a
     :class:`lightsim2grid.elements.SlackStatus`: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for a unit
     the redistribution pre-pass saturated there
-    (:func:`lightsim2grid.network.LSGrid.redistribute_active_power`), one
+    (:func:`lightsim2grid.network.LSGrid.prebalance_active_power`), one
     :func:`lightsim2grid.network.LSGrid.cap_slack_at_active_limits` capped, or one OpenLoadFlow
     capped (``init_from_pypowsybl(can_participate_slack=...)``); ``NO_SHARE`` otherwise.
 
@@ -5003,7 +5003,7 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     its island takes its consumption out of the balance; the line keeps its in-main-component
     converter injecting) -- is then shared on the remaining units of the distributed slack as
     OpenLoadFlow's ``DistributedSlack`` outer loop would, with their ``[min_p, max_p]`` bounds
-    and without crossing 0 MW: see :func:`redistribute_active_power`. Without limits (:func:`set_gen_p_limits` /
+    and without crossing 0 MW: see :func:`prebalance_active_power`. Without limits (:func:`set_gen_p_limits` /
     :func:`set_storage_p_limits` never called) nothing saturates and the converged state is the
     same as without the redistribution, only the set-points move. Pass ``False`` to keep the
     set-points untouched (the grid2op backend and ``init_from_pypowsybl`` do).
@@ -5148,8 +5148,8 @@ const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
     proportionally to their slack weight, each unit's injection clamped to its ``[min_p, max_p]``
     (:func:`set_gen_p_limits` / :func:`set_storage_p_limits` / :func:`set_sgen_limits`, unbounded
     when unset; a load has none), a clamped unit leaving the pool and what it could not take being
-    shared again on the others, until everything is placed. The batch algorithms' option of the
-    same name and the ``DistributedSlack`` outer loop share the same way.
+    shared again on the others, until everything is placed. The batch algorithms' option
+    ``redistribute_slack`` and the ``DistributedSlack`` outer loop share the same way.
 
     As OpenLoadFlow, a unit never changes the sign of its injection: whatever its limits, a unit
     injecting (``target_p > 0`` in generator convention, a discharging storage unit included)

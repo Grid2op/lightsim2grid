@@ -356,6 +356,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   so a forward depended on the previous one. Added ``LSGrid.change_p_load_keep_slack`` / ``change_p_sgen_keep_slack``.
 - [FIXED] ``NROuterDist_*`` adjoint: a load or static generator the ``DistributedSlack`` loop parks at a bound kept
   a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
+- [IMPROVED] docs: ``prebalance_active_power`` names the batch option ``redistribute_slack``; the docs point to
+  ``prebalance_active_power``, not its deprecated name.
 
 
 [1.3.2] 2026-12-03

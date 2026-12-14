@@ -1439,7 +1439,7 @@ void bind_batch(py::module_& m) {
                       "force, and what is left afterwards from those same targets: the result is the "
                       "whole imbalance shared at once. Needs LSGrid.set_gen_p_limits / set_storage_p_limits to "
                       "clamp anything: without limits the converged state is unchanged. Same as "
-                      "LSGrid.redistribute_active_power, row by row.")
+                      "LSGrid.prebalance_active_power, row by row.")
         .def_property("handle_disconnected_grid",
                       [](const ScenarioSweep & self){ return self.get_handle_disconnected_grid(); },
                       [](ScenarioSweep & self, bool val){ self.set_handle_disconnected_grid(val); },
