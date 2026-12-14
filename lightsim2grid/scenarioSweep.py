@@ -925,10 +925,10 @@ class ScenarioSweep:
     def get_voltages(self):
         """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
 
-        The angles are measured from one slack bus for the whole batch,
-        :func:`get_angle_ref_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
-        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
-        up to a rotation (see :func:`get_angle_ref_bus`).
+        The angles are measured from one bus for the whole batch, :func:`get_angle_ref_bus`,
+        which need not be the one a one-off ``ac_pf`` takes: when some row strands the grid's
+        angle reference and the user did not set one (``LSGrid.set_angle_ref_bus``), a row may
+        agree with ``ac_pf`` only up to a rotation (see :func:`get_angle_ref_bus`).
         """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")

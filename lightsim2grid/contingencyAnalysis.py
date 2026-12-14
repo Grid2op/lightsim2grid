@@ -364,7 +364,7 @@ class ContingencyAnalysis(object):
         With :attr:`handle_disconnected_grid` (AC), so are the contingencies that strand the
         batch's reference slack, the reference forced on the grid or not: each is solved on its
         main component, which ``LSGrid.consider_only_main_component`` gives another reference
-        (another slack bus, or the bus it gives the slack). Its angles are measured from that
+        (the bus the grid's selection rule picks there). Its angles are measured from that
         bus, which :func:`get_row_angle_ref_bus` (and each result's ``angle_ref_bus``) gives.
         Sequential and as slow as one powerflow per such contingency. Default: ``False``. See
         ``ContingencyAnalysisCPP.batch_unsupported_fallback``.

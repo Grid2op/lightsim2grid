@@ -3677,8 +3677,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // layout from its substation's first busbar, as _maybe_seed_extra_buses does it.
         // Turned so that the batch's reference bus starts at the angle the batch's seed gives
         // it: the solve holds that angle where the row starts, so a seed measured from another
-        // reference (a contingency analysis may pick another slack bus than its strategies'
-        // sweep) would come out turned by a constant angle -- the same flows, other voltages.
+        // reference (a contingency analysis may pick another angle reference than its
+        // strategies' sweep) would come out turned by a constant angle -- the same flows,
+        // other voltages.
         void _prepare_row_seeds(const CplxVect & Vinit_solver){
             _row_seed_solver_.clear();
             if(_row_seed_of_.empty()) return;
@@ -5581,8 +5582,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // does not support like the others. The grid copy keeps the batch's reference
         // (LSGrid::set_angle_ref_bus), so that a row solved there measures its angles
         // from the same bus as the batch's rows -- unless it strands it: on its main component,
-        // consider_only_main_component gives the reference to another slack bus, or to the bus
-        // it gives the slack (get_row_angle_ref_bus, and the row's reason, say which). Each row is
+        // consider_only_main_component gives the reference to the bus the grid's selection rule
+        // picks there (get_row_angle_ref_bus, and the row's reason, say which). Each row is
         // solved on a private copy of the grid, made once per compute(), as a one-off solve
         // of the contingency would be: its elements deactivated, ac_pf with the batch's own
         // algorithm, configuration, outer loops, max_iter and tol, then its elements put back.

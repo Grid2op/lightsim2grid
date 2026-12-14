@@ -12,8 +12,8 @@ distributed-slack weights of their own.
 
 The oracle is the grid itself: a row must give what the grid gives once it holds the row's
 weights (LSGrid.set_gen_can_join_slack / set_gen_slack_weight). The voltages are compared up to a
-common rotation: the batch keeps the angle reference it picked for the whole sweep, while a
-grid taking its first slack bus out of the slack moves its reference elsewhere.
+common rotation, so that the check does not depend on the angle reference: the batch keeps the
+one it picked for the whole sweep.
 """
 
 import itertools

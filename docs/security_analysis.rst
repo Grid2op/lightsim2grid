@@ -248,8 +248,9 @@ batch's:
 
 To impose your own reference on these contingencies, solve them again: on a copy of the grid,
 set it with ``LSGrid.set_angle_ref_bus`` (and, with ``NRSing_*``, let a unit on that bus join
-the slack: ``LSGrid.set_gen_can_join_slack``); then run a new contingency analysis on these
-contingencies only. A reference none of them strands keeps every one of them in the
+the slack with a positive weight: ``LSGrid.set_gen_can_join_slack`` and
+``LSGrid.set_gen_slack_weight``, a unit joining with a weight of 0 taking no share); then run a
+new contingency analysis on these contingencies only. A reference none of them strands keeps every one of them in the
 batch.
 
 In DC, and on a ``ScenarioSweep`` (which has no fallback), a row that strands the reference is

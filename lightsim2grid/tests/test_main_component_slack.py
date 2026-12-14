@@ -156,7 +156,7 @@ class TestMainComponentSlack(unittest.TestCase):
         self._isolate_leaf()
         report = self.model.consider_only_main_component()
         self.assertEqual(user_angle_ref_bus(self.model), -1)
-        # another slack bus of the main component holds the reference: the report says which
+        # the grid's rule picks the reference in the main component: the report says which
         self.assertTrue(report.angle_ref_moved)
         self.assertNotEqual(report.angle_ref_bus, _LEAF_BUS)
         V = self._ac_pf()

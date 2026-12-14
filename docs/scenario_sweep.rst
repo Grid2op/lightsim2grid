@@ -263,11 +263,13 @@ disconnects a unit ignores the weight it gives that unit.
 
 .. warning::
 
-    The units that may share the slack are the grid's, fixed for the whole batch: the
-    Jacobian has a slack entry on their buses only. `compute()` raises for a positive weight
-    to a unit that cannot join the grid's slack. To vary the share of such a unit, let it
-    join first (`LSGrid.set_gen_can_join_slack`; a weight of `0` on the grid is enough to
-    reserve its place) and give it `0` in the rows where it should take no share.
+    The buses that share the slack are the grid's, fixed for the whole batch: the Jacobian
+    has a slack entry only on the angle reference bus and on the buses of the units that can
+    join the grid's slack. `compute()` raises for a positive weight to a unit on any other
+    bus (a unit that cannot join, but stands on one of those buses, is accepted; under outer
+    loops the rule is per unit, see below). To vary the share of such a unit, let it join
+    first (`LSGrid.set_gen_can_join_slack`; a weight of `0` on the grid is enough to reserve
+    its place) and give it `0` in the rows where it should take no share.
 
     The grid's algorithm must distribute the slack (`NR_KLU`, `NR_SparseLU`, ..., or a DC
     one): a single-slack algorithm (`NRSing_*`) puts the whole imbalance on one bus, and the

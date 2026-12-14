@@ -94,8 +94,8 @@ struct Report {
     bool all_saturated = false;        // every unit of the slack hit its bound: none left it
     // LSGrid::consider_only_main_component only (left at their defaults otherwise): the bus
     // (gridmodel id) the next AC solve takes as the angle reference, and whether it is no
-    // longer the one it took before the call -- the island cut the reference off, and
-    // another slack bus, or the bus _assign_slack_most_connected picked, holds it now
+    // longer the one it took before the call -- the island cut the reference off, and the
+    // grid's rule picked another one in the main component (LSGrid::_angle_ref_rule)
     int angle_ref_bus = -1;
     bool angle_ref_moved = false;
 };

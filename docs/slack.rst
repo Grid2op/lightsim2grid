@@ -106,6 +106,11 @@ The grid loaders set both roles from the source file (see the table below). To c
     grid = init_from_pandapower(pn.case14())
     V0 = np.full(grid.total_bus(), 1.04 + 0j)
 
+    # start from no unit joining: the loader let case14's external grid join, which the
+    # pandapower loader turns into its last generator
+    for gen_id in range(len(grid.get_generators())):
+        grid.set_gen_can_join_slack(gen_id, False)
+
     # generators 0 and 2 share the balancing, 2 taking twice the share of 0
     grid.set_gen_can_join_slack(0, True)
     grid.set_gen_slack_weight(0, 1.)

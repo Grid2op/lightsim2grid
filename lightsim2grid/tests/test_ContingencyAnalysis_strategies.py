@@ -202,7 +202,7 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         """PR #334: a distributed slack holds the angle of one bus, the reference, at where the
         row starts. A warm strategy started from its contingency's solution, whose angles are
         measured from the contingency analysis' reference, while the strategies' batch may
-        pick another slack bus as its own: there the warm row kept its contingency's angle,
+        pick another angle reference as its own: there the warm row kept its contingency's angle,
         the cold one the batch seed's, and the whole solution came out turned by a constant
         angle. Same flows, other voltages: not "the same solution" the docs promise."""
         from lightsim2grid.algorithm import AlgorithmType

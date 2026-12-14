@@ -656,7 +656,7 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
         self.assertEqual(list(grid.get_slack_ids()), [_EXT_GRID_BUS, bus])
         # the rule's (the loader's) reference
         self._check_saved(grid, _EXT_GRID_BUS, False)
-        # the user's, through the former name
+        # the user's (set_angle_ref_bus)
         grid.set_angle_ref_bus(bus)
         grid.set_fixed_phasor_slack(True)
         grid.set_max_active_power_mismatch_mw(0.25)

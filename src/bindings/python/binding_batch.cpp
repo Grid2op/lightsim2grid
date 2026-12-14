@@ -1726,9 +1726,9 @@ void bind_batch(py::module_& m) {
                       "on a copy of its own). So is a contingency that strands the batch's reference "
                       "slack, which handle_disconnected_grid would otherwise skip (NOT_SIMULATED), the "
                       "reference forced on the grid or not: its reason says so, and its main component "
-                      "gets another reference -- another slack bus, or the bus consider_only_main_component "
-                      "gives the slack. get_row_angle_ref_bus() says which; its angles are measured from "
-                      "that bus. With prebalance_active_power and no outer loops the fallback "
+                      "gets another reference -- the bus the grid's selection rule picks there "
+                      "(LSGrid.consider_only_main_component). get_row_angle_ref_bus() says which; its "
+                      "angles are measured from that bus. With prebalance_active_power and no outer loops the fallback "
                       "does not run: those contingencies stay BATCH_UNSUPPORTED and their reason says why. "
                       "Sequential, and as slow as one ac_pf per contingency (two with outer loops and "
                       "init_from_n_powerflow). Off by default.")

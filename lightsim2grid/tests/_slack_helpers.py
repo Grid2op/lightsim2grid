@@ -12,7 +12,8 @@ What most tests mean by "this generator is the slack": the unit joins the active
 balancing with a raw weight (released if it was held at a limit), and a grid with no angle
 reference yet takes the unit's bus as one, as the rule's choice
 (``LSGrid.adopt_angle_ref_bus``). The C++ tests have the same helpers
-(``src/tests/slack_helpers.hpp``)."""
+(``src/tests/slack_helpers.hpp``), except that theirs do not release a held unit: there a unit
+held at a limit stays held when it joins, or leaves."""
 
 import numpy as np
 
