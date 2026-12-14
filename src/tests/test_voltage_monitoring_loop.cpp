@@ -24,6 +24,7 @@
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
 #include "powerflow_algorithm/outer_loop/VoltageMonitoringLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -67,7 +68,7 @@ LSGrid make_grid(int mode = 0, real_type target_vm = 1., int reg_bus = 2, real_t
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     RealVect target(1), q(1), slope(1), b_min(1), b_max(1);
     target << target_vm;

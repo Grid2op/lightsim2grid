@@ -31,8 +31,9 @@ LightSim2Grid supports six families of powerflow algorithms:
   - :class:`lightsim2grid.algorithm.DC_NICSLU` — NICSLU (requires license + source build)
   - :class:`lightsim2grid.algorithm.DC_CKTSO` — CKTSO (requires license + source build)
 
-- **Newton-Raphson (single slack)**: solves the full AC equations with a single slack bus.
-  If multiple slack buses are present only the first is used; the others are treated as PV buses.
+- **Newton-Raphson (single slack)**: solves the full AC equations with the whole active power
+  balancing on the angle reference bus: only the units on that bus share it, and the other units
+  that can join the slack are ordinary PV / PQ injections (see :ref:`slack_doc`).
   Available with four linear-solver backends:
 
   - :class:`lightsim2grid.algorithm.NRSing_SparseLU`
@@ -40,8 +41,9 @@ LightSim2Grid supports six families of powerflow algorithms:
   - :class:`lightsim2grid.algorithm.NRSing_NICSLU`
   - :class:`lightsim2grid.algorithm.NRSing_CKTSO`
 
-- **Newton-Raphson (distributed / multi-slack)**: solves the full AC equations with multiple
-  slack buses.  Available with four linear-solver backends:
+- **Newton-Raphson (distributed slack)**: solves the full AC equations with the active power
+  balancing shared by weight between every unit that can join it, wherever it is (see
+  :ref:`slack_doc`). The default. Available with four linear-solver backends:
 
   - :class:`lightsim2grid.algorithm.NR_SparseLU`
   - :class:`lightsim2grid.algorithm.NR_KLU`
@@ -63,7 +65,7 @@ LightSim2Grid supports six families of powerflow algorithms:
   loop of the grid's list *declares* the rows, columns and switchable buses it may need in any of the states it can reach
   (a generator that may switch between PV and PQ gets both forms reserved, a regulating transformer gets its ratio
   column and every row its control may use, a regulating shunt its susceptance column, ...), reading the units that
-  can switch, participate in the slack or regulate from the grid. The pattern is the union of what the loops declared,
+  can switch, join the slack or regulate from the grid. The pattern is the union of what the loops declared,
   on top of the plain single-slack Newton-Raphson's; what no loop of the list reserved is not in the solve at all.
   As a consequence a solve, however many outer iterations it takes, needs a **single symbolic analysis** (``analyze``)
   and a single numeric factorization, then only ``refactorize`` calls (the refactorization fallback is always on,
@@ -114,7 +116,7 @@ Retrying a failed refactor: ``NRRefactorRetry_*``
 
 :class:`lightsim2grid.algorithm.NRRefactorRetry_KLU`,
 :class:`~lightsim2grid.algorithm.NRRefactorRetry_CKTSO` and
-:class:`~lightsim2grid.algorithm.NRRefactorRetry_NICSLU` are Newton-Raphson (multi-slack)
+:class:`~lightsim2grid.algorithm.NRRefactorRetry_NICSLU` are Newton-Raphson (distributed slack)
 variants of :class:`~lightsim2grid.algorithm.NR_KLU` / ``NR_CKTSO`` / ``NR_NICSLU``: if a
 Jacobian ``refactorize()`` call fails, they fall back to a full ``factorize()`` (reusing the
 existing symbolic factorization) before reporting an error, instead of failing immediately.
@@ -140,7 +142,7 @@ above) to inspect how often the fallback actually fires: ``nb_refactorize_failed
 KLU with a static-pivot refactorization: ``*_KLUStaticPivot``
 ---------------------------------------------------------------
 
-:class:`lightsim2grid.algorithm.NR_KLUStaticPivot` (multi-slack),
+:class:`lightsim2grid.algorithm.NR_KLUStaticPivot` (distributed slack),
 :class:`~lightsim2grid.algorithm.NRSing_KLUStaticPivot` (single-slack) and
 :class:`~lightsim2grid.algorithm.NROuter_KLUStaticPivot` (with OpenLoadFlow's outer loops) are
 the ``*_KLU`` algorithms with a different refactorization. A Newton solve factorizes its
@@ -311,14 +313,13 @@ Default algorithm selection
 
 By default, when KLU is available, lightsim2grid uses:
 
-- :class:`~lightsim2grid.algorithm.NR_KLU` (AC multi-slack)
-- :class:`~lightsim2grid.algorithm.NRSing_KLU` (AC single-slack, when only one slack bus is detected)
+- :class:`~lightsim2grid.algorithm.NR_KLU` (AC, the slack distributed), whatever the number of
+  units that can join the slack
 - :class:`~lightsim2grid.algorithm.DC_KLU` (DC approximation)
 
 When KLU is not available (e.g. installed from PyPI without a source build), it falls back to:
 
 - :class:`~lightsim2grid.algorithm.NR_SparseLU`
-- :class:`~lightsim2grid.algorithm.NRSing_SparseLU`
 - :class:`~lightsim2grid.algorithm.DC_SparseLU`
 
 Correspondence between class and ``AlgorithmType`` enum

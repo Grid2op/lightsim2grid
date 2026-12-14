@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::CplxVect;
 using ls2g::IntVect;
@@ -70,7 +71,7 @@ LSGrid make_grid(bool regulating)
     gen_bus << 0;
     grid.init_generators(RealVect::Zero(1), RealVect::Constant(1, 1.0), RealVect::Constant(1, -1000.),
                          RealVect::Constant(1, 1000.), gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_trafo_ratio_tap_changer(0, 0, 2, {0.9, 0.95, 1., 1.05, 1.1}, {-20., -10., 10., 20., 30.},
                                      {-10., -5., 10., 15., 20.}, {0., 0., 0., 0., 0.}, {0., 0., 0., 0., 0.});
     grid.set_trafo_ratio_tap_regulation(0, regulating, 1.0, 0.002, 1);

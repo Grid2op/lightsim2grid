@@ -126,9 +126,16 @@ def build_exotic_elements_case_grid() -> LSGrid:
         np.array([-1.0], dtype=np.float64),
         np.array([4], dtype=np.int64)
     )
-    model.add_gen_slackbus(
+    model.set_gen_slack_weight(
         0,
         1.0
+    )
+    model.set_gen_can_join_slack(
+        0,
+        True
+    )
+    model.adopt_angle_ref_bus(
+        0
     )
     model.consider_only_main_component()
 

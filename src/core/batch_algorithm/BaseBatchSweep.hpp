@@ -349,8 +349,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _adjoint_info_.clear();
             _converged.clear();
             _converged_mask_.clear();
-            _ref_slack_bus_ = -1;
-            _row_ref_slack_bus_.clear();
+            _angle_ref_bus_ = -1;
+            _row_angle_ref_bus_.clear();
             _row_solve_time_.clear();
             _row_nb_iter_.clear();
             _row_errors_.clear();
@@ -542,24 +542,24 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         /**
          * ScenarioSweep only: the distributed-slack weight of the generators `gen_ids` in
          * each row, one row per simulation and one column per id: the raw (un-normalised)
-         * weight add_gen_slackbus takes, 0 taking the generator out of that row's slack. A
+         * weight set_gen_slack_weight takes, 0 taking the generator out of that row's slack. A
          * NaN cell keeps the grid's weight. The row solves, and reports its generators'
          * active power and their limit violations, as the grid would with those weights:
          * they are values of the Jacobian's slack column, never its pattern.
          *
          * Which buses share the slack is the grid's, fixed for the batch: compute() refuses
          * a positive weight to a generator standing on a bus without a slack participant
-         * in the grid (make it one with add_gen_slackbus, and give it 0 in the rows where
+         * in the grid (let a unit there join with set_gen_can_join_slack, and give it 0 in the rows where
          * it takes no share), and one the row's topological action moves or reactivates. A
          * row leaving no participant puts the whole slack on the reference bus. A row
          * disconnecting a generator ignores its weight.
          *
          * Locks / checks the number of simulations. Replaces what an earlier call gave; an
          * empty `gen_ids` clears it. Refuses an id out of range or named twice, a matrix
-         * of another shape and a value that is negative or infinite. With redistribute_slack
+         * of another shape and a value that is negative or infinite. With prebalance_active_power
          * the bounded pre-pass shares with the row's weights too. Under outer loops the
          * DistributedSlack loop shares with them; only a unit able to take part in the grid's
-         * slack ("can participate") may get a positive weight there in a row keeping it
+         * slack (can_join_slack) may get a positive weight there in a row keeping it
          * connected, and such a row does not resume the "n" solve's loops
          * (init_from_n_powerflow): it starts from the grid's targets.
          */
@@ -570,7 +570,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _set_slack_weights(_gen_slack_weights_, static_cast<size_t>(_grid_model.get_generators_as_data().nb()),
                                "set_gen_slack_weights", gen_ids, weights);
         }
-        /** ScenarioSweep only: the same for the storage units `storage_ids` (add_storage_slackbus). */
+        /** ScenarioSweep only: the same for the storage units `storage_ids` (set_storage_slack_weight). */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
         void set_storage_slack_weights(const Eigen::Ref<const IntVect> & storage_ids,
@@ -637,7 +637,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          * An injection only: the row's load power (its own modify_load_p / modify_load_q
          * row, or the grid's) leaves its Sbus; what that changes in the balance is made up
          * by the distributed slack (shared OLF-like before the solve with
-         * redistribute_slack). A row naming a load in both this mask and its topological
+         * prebalance_active_power). A row naming a load in both this mask and its topological
          * action keeps it out: the contingency wins (see set_topo_actions).
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
@@ -913,7 +913,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          *  - an HVDC line stops transmitting: both converter stations leave the row's
          *    injection. The bus a regulating station was the last to hold turns PQ, or it leaves
          *    its control group. One in AC emulation stops too; compute() refuses that in DC.
-         * What it loses is made up by the distributed slack (redistribute_slack shares
+         * What it loses is made up by the distributed slack (prebalance_active_power shares
          * it OLF-like before the solve), and a bus it strands is handled as a branch
          * contingency strands one (handle_disconnected_grid).
          */
@@ -1293,9 +1293,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // Not L2: the pre-pass is rebuilt at every compute() (it depends on the
         // per-row injections, which a second compute() comes to change).
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        bool get_redistribute_slack() const {return _redistribute_slack_;}
+        bool get_prebalance_active_power() const {return _prebalance_active_power_;}
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void set_redistribute_slack(bool val) {_redistribute_slack_ = val;}
+        void set_prebalance_active_power(bool val) {_prebalance_active_power_ = val;}
 
         // limit violations (ContingencyAnalysis AND ScenarioSweep -- see
         // get_violations()/get_violations_n() below; deliberately NO
@@ -1385,22 +1385,22 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // which matches nb_solved()/nb_converged()'s own "never attempted" == "did
         // not converge" convention.
         const std::vector<char> & converged_mask() const { return _converged_mask_; }
-        // The angle reference of the results. get_ref_slack_bus(): the bus (gridmodel id) the
+        // The angle reference of the results. get_angle_ref_bus(): the bus (gridmodel id) the
         // last compute() solved its rows with -- the one the user set on the grid
         // (LSGrid::set_angle_ref_bus), or else, in the masked loop (handle_disconnected_grid,
         // or topological actions: _mask_mode), the bus the fewest rows strand, the grid's angle
         // reference among them if it is one, else the grid's selection rule among them
-        // (pick_reference_slack), or else the grid's angle reference. A one-off ac_pf takes the
+        // (pick_angle_ref_bus), or else the grid's angle reference. A one-off ac_pf takes the
         // grid's angle reference (LSGrid::get_angle_ref_bus): when some row strands it and the
         // user did not set it, the two differ by a rotation of the angles (issue #326);
-        // -1 before a compute(). get_row_ref_slack_bus(): per row, the bus that row's angles
+        // -1 before a compute(). get_row_angle_ref_bus(): per row, the bus that row's angles
         // are measured from, -1 for a row with no converged solution. It is the batch's
         // reference on every row the batch solves; a row the fallback solves
         // (ContingencyAnalysis, set_batch_unsupported_fallback) can read another bus: one that
         // strands the batch's reference is solved on its main component, where
         // LSGrid::consider_only_main_component gives the reference to another bus.
-        int get_ref_slack_bus() const { return _ref_slack_bus_; }
-        const std::vector<int> & get_row_ref_slack_bus() const { return _row_ref_slack_bus_; }
+        int get_angle_ref_bus() const { return _angle_ref_bus_; }
+        const std::vector<int> & get_row_angle_ref_bus() const { return _row_angle_ref_bus_; }
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         const std::vector<std::vector<LimitViolation> > & get_violations() const {
             _check_limit_violations_enabled("get_violations");
@@ -1612,7 +1612,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && !S::supports_vary, int>::type = 0>
-        int pick_reference_slack(){
+        int pick_angle_ref_bus(){
             // this reorders the slack, which every row of the next batch is solved
             // against: L2 state, changed here outside compute()
             clear_batch_inputs();
@@ -2450,7 +2450,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // base graph's DFS tree cannot settle on its own (an N-k that removes several
         // tree edges, a base graph that is not connected to begin with): its answer
         // is the reference the tree's answer must agree with, bus for bus. Reached
-        // from pick_reference_slack() (public) hence this plain (non-SFINAE, but
+        // from pick_angle_ref_bus() (public) hence this plain (non-SFINAE, but
         // member-template-on-T) helper must also be fully inline.
         template<typename T>
         std::vector<int> _disconnected_buses(const Eigen::SparseMatrix<T> & mat) const {
@@ -2503,7 +2503,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // made only if such a contingency exists. Keyed off ybus_policy_.li_coeffs,
         // representation-agnostic (li_defaults on ContingencyAnalysis, the masks on
         // ScenarioSweep). Reached from the public is_grid_connected_after_contingency()
-        // / pick_reference_slack(), hence fully inline.
+        // / pick_angle_ref_bus(), hence fully inline.
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _prepare_connectivity(){
             const size_t nb_cont = ybus_policy_.li_coeffs.size();
@@ -2611,7 +2611,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // handle_disconnected_grid.
         // Everything is compared in SOLVER numbering (_li_masked is solver-indexed).
         // Called from _maybe_prepare_masks() (compute()-only, both instantiations,
-        // respect_forced) and pick_reference_slack() (public, ContingencyAnalysis-only,
+        // respect_forced) and pick_angle_ref_bus() (public, ContingencyAnalysis-only,
         // a suggestion: not respect_forced; hence this too must be fully inline).
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _select_ref_slack_and_masks(bool respect_forced){
@@ -2650,7 +2650,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             };
 
             int ref_solver = -1;
-            const int forced = respect_forced ? _grid_model.get_reference_slack_bus() : -1;
+            const int forced = respect_forced && _grid_model.get_angle_ref_bus_by_user() ? _grid_model.get_angle_ref_bus() : -1;
             if(forced >= 0 && forced < nb_bus_me){
                 const int b = layout.id_me_to_solver[forced].cast_int();
                 if(candidate(b)) ref_solver = b;
@@ -3647,7 +3647,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             sweep.set_nb_thread(get_nb_thread());
             sweep.set_init_from_n_powerflow(get_init_from_n_powerflow());
             sweep.set_handle_disconnected_grid(_handle_disconnected_grid);
-            sweep.set_redistribute_slack(_redistribute_slack_);
+            sweep.set_prebalance_active_power(_prebalance_active_power_);
             sweep.set_compute_limit_violations(_compute_limit_violations_);
             sweep.set_violation_threshold(_violation_threshold_);
             sweep.set_violation_rel_tol(_violation_rel_tol_);
@@ -3677,8 +3677,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // layout from its substation's first busbar, as _maybe_seed_extra_buses does it.
         // Turned so that the batch's reference bus starts at the angle the batch's seed gives
         // it: the solve holds that angle where the row starts, so a seed measured from another
-        // reference (a contingency analysis may pick another slack bus than its strategies'
-        // sweep) would come out turned by a constant angle -- the same flows, other voltages.
+        // reference (a contingency analysis may pick another angle reference than its
+        // strategies' sweep) would come out turned by a constant angle -- the same flows,
+        // other voltages.
         void _prepare_row_seeds(const CplxVect & Vinit_solver){
             _row_seed_solver_.clear();
             if(_row_seed_of_.empty()) return;
@@ -4293,8 +4294,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // The pre-pass's participants of row i with the weights the row gives some units
         // (ScenarioSweep set_gen_slack_weights / set_storage_slack_weights), as the grid
         // would list them holding those weights: a positive weight makes the unit a slack
-        // unit with it (add_gen_slackbus: tagged, can join, that weight), 0 takes it out
-        // (remove_gen_slackbus). A unit only the row's
+        // unit with it (it can join, with that weight), 0 takes it out. A unit only the row's
         // weight brings in is added where the grid would list it: connected, on its bus, on
         // a bus `keep_bus` keeps, not disconnected by the row (one the row's action places
         // with a positive weight is refused, see _check_slack_weight_rows).
@@ -5545,16 +5545,16 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         // the reference slack bus (gridmodel id) every row the batch solves measures its
         // angles from: slack_ids[0] of the layout the rows are solved on
-        int _batch_ref_slack_bus() {
+        int _batch_angle_ref_bus() {
             const SolverBusLayout & layout = active_layout();
             return layout.slack_bus_id_me.size() == 0 ? -1 : layout.slack_bus_id_me[0].cast_int();
         }
-        // what get_row_ref_slack_bus() reads once the batch has run: the batch's reference
+        // what get_row_angle_ref_bus() reads once the batch has run: the batch's reference
         // on a converged row, -1 elsewhere (the fallback then fills the rows it solves)
-        void _record_rows_ref_slack_bus(){
-            _row_ref_slack_bus_.assign(_converged_mask_.size(), -1);
+        void _record_rows_angle_ref_bus(){
+            _row_angle_ref_bus_.assign(_converged_mask_.size(), -1);
             for(size_t i = 0; i < _converged_mask_.size(); ++i){
-                if(_converged_mask_[i]) _row_ref_slack_bus_[i] = _ref_slack_bus_;
+                if(_converged_mask_[i]) _row_angle_ref_bus_[i] = _angle_ref_bus_;
             }
         }
         // a row skipped for the reference, handed to the fallback by a previous compute(),
@@ -5580,10 +5580,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // rows skipped only because they strand the batch's reference slack (see
         // _row_skipped_for_ref): they get a reason saying so, and from then on are rows the batch
         // does not support like the others. The grid copy keeps the batch's reference
-        // (LSGrid::set_reference_slack_bus), so that a row solved there measures its angles
+        // (LSGrid::set_angle_ref_bus), so that a row solved there measures its angles
         // from the same bus as the batch's rows -- unless it strands it: on its main component,
-        // consider_only_main_component gives the reference to another slack bus, or to the bus
-        // it gives the slack (get_row_ref_slack_bus, and the row's reason, say which). Each row is
+        // consider_only_main_component gives the reference to the bus the grid's selection rule
+        // picks there (get_row_angle_ref_bus, and the row's reason, say which). Each row is
         // solved on a private copy of the grid, made once per compute(), as a one-off solve
         // of the contingency would be: its elements deactivated, ac_pf with the batch's own
         // algorithm, configuration, outer loops, max_iter and tol, then its elements put back.
@@ -5609,7 +5609,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(size_t i = 0; i < _row_batch_unsupported_reason_.size(); ++i){
                 if(!_row_skipped_for_ref(i) || _row_is_batch_unsupported(i)) continue;
                 std::ostringstream msg;
-                msg << algo_name() << ": row " << i << " strands the reference slack bus " << _ref_slack_bus_
+                msg << algo_name() << ": row " << i << " strands the angle reference bus " << _angle_ref_bus_
                     << ", with which handle_disconnected_grid solves every row of the batch.";
                 _row_batch_unsupported_reason_[i] = msg.str();
                 ref_row[i] = 1;
@@ -5623,7 +5623,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             grid.set_ac_algo_config(_algo.get_config());
             // the batch's reference, also where the batch picked it rather than the grid
             // forcing it: the rows solved here measure their angles from it too
-            if(_ref_slack_bus_ >= 0) grid.set_reference_slack_bus(_ref_slack_bus_);
+            if(_angle_ref_bus_ >= 0) grid.set_angle_ref_bus(_angle_ref_bus_);
             const bool outer = grid.get_algo().supports_outer_loops();
             const bool resume_from_n = outer && _init_from_n_powerflow;
             if(outer) grid.set_resume_outer_state(false);
@@ -5664,7 +5664,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 // the grid this row is solved on: the shared copy, or its own (see above)
                 const bool splits = _fallback_row_splits(i);
                 // the bus the row's angles are measured from: the batch's, unless its islands take it
-                int row_ref = _ref_slack_bus_;
+                int row_ref = _angle_ref_bus_;
                 std::unique_ptr<LSGrid> own_grid;
                 try {
                     if(splits) own_grid.reset(new LSGrid(grid));
@@ -5681,8 +5681,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         _apply_row_on_grid(i, row_grid, undo);
                         // the islands go, as the batch masks them. Their lost power is the
                         // distributed slack's, or the DistributedSlack loop's, as in the batch
-                        // (redistribute_slack without outer loops is refused above)
-                        if(splits) row_ref = row_grid.consider_only_main_component(false).ref_slack_bus;
+                        // (prebalance_active_power without outer loops is refused above)
+                        if(splits) row_ref = row_grid.consider_only_main_component(false).angle_ref_bus;
                         const LinearSolverStats lin_before = row_grid.get_algo().get_linear_solver_stats_before_solve();
                         res = row_grid.ac_pf(V_start, max_iter, tol);
                         ++_nb_solved;
@@ -5711,8 +5711,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         _row_active_power_balancing_[i] = solved.get_active_power_balancing();
                         _row_active_power_mismatch_[i] = solved.get_active_power_mismatch();
                     }
-                    if(i < _row_ref_slack_bus_.size()) _row_ref_slack_bus_[i] = row_ref;
-                    if(row_ref != _ref_slack_bus_){
+                    if(i < _row_angle_ref_bus_.size()) _row_angle_ref_bus_[i] = row_ref;
+                    if(row_ref != _angle_ref_bus_){
                         std::ostringstream msg;
                         msg << " Solved one at a time with the reference slack on bus " << row_ref
                             << ": its angles are measured from that bus, not from the batch's.";
@@ -5759,7 +5759,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // the pre-pass moves this row's set-points and takes units out of its slack: a
             // one-off solve knows nothing of it (with outer loops, DistributedSlack shares it)
             (void) i;
-            if(_redistribute_slack_ && !outer) return "`redistribute_slack` without outer loops is not applied by a one-off solve";
+            if(_prebalance_active_power_ && !outer) return "`prebalance_active_power` without outer loops is not applied by a one-off solve";
             return std::string();
         }
         // whether row i strands buses the "n" case does not: the batch solves it on its main
@@ -6428,14 +6428,15 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // redistribution pre-pass shares with the row's weights (_apply_row_slack_weights).
         // Under outer loops the DistributedSlack loop shares the slack, with the row's
         // weights (OuterRowView::Units::slack_weight), but the buses its Newton share uses
-        // are reserved once for the batch, from the units that can take part in the grid's
-        // slack (DistributedSlackLoop::_declare): a positive weight is refused to any other.
+        // are reserved once for the batch, from the units that can join the grid's slack
+        // (DistributedSlackLoop::_declare, on can_join alone: one joining with a weight of 0
+        // holds its place): a positive weight is refused to any other.
         void _check_slack_weight_rows(size_t nb_steps){
             if(_gen_slack_weights_.empty() && _storage_slack_weights_.empty()) return;
             if(_algo.supports_outer_loops()){
                 const auto check_outer = [&](const SlackWeightTable & table, const char * what, const char * setter,
                                              const std::vector<bool> & status,
-                                             const std::function<real_type(int)> & grid_weight,
+                                             const std::function<bool(int)> & can_join,
                                              const std::function<bool(size_t, int)> & placed,
                                              const std::function<bool(size_t, int)> & off){
                     for(size_t row = 0; row < nb_steps; ++row){
@@ -6453,12 +6454,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             }
                             // a unit the row disconnects takes no share, under the DistributedSlack loop too
                             if(!status[static_cast<size_t>(el_id)] || off(row, el_id)) continue;
-                            if(grid_weight(el_id) > 0.) continue;
+                            if(can_join(el_id)) continue;
                             exc_ << algo_name() << "::" << setter << ": row " << row << " gives " << what << " " << el_id
                                  << " a slack weight, but it takes no part in the grid's distributed slack, with an algorithm "
                                     "running outer loops (" << _algo.get_name() << "): the units sharing the slack are reserved "
-                                    "once for the batch. Make that unit a participant of the grid's slack (add_gen_slackbus / "
-                                    "add_storage_slackbus) and give it 0 in the rows where it should take no share.";
+                                    "once for the batch. Let that unit join the grid's slack (set_gen_can_join_slack / "
+                                    "set_storage_can_join_slack) and give it 0 in the rows where it should take no share.";
                             throw std::invalid_argument(exc_.str());
                         }
                     }
@@ -6466,11 +6467,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 const auto & gens = _grid_model.get_generators();
                 const auto & stos = _grid_model.get_storages();
                 check_outer(_gen_slack_weights_, "generator", "set_gen_slack_weights", gens.get_status(),
-                            [&gens](int gen_id){ return gens.get_can_participate_slack_weight(gen_id); },
+                            [&gens](int gen_id){ return gens.get_can_join_slack(gen_id); },
                             [this](size_t row, int gen_id){ return this->_gen_placed_in_row(row, gen_id); },
                             [this](size_t row, int gen_id){ return this->_gen_off_in_row(row, gen_id); });
                 check_outer(_storage_slack_weights_, "storage unit", "set_storage_slack_weights", stos.get_status(),
-                            [&stos](int storage_id){ return stos.get_can_participate_slack_weight(storage_id); },
+                            [&stos](int storage_id){ return stos.get_can_join_slack(storage_id); },
                             [this](size_t row, int storage_id){ return this->_storage_placed_in_row(row, storage_id); },
                             [this](size_t row, int storage_id){ return this->_storage_leaves_base_bus(row, storage_id); });
                 return;
@@ -6510,7 +6511,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         exc_ << algo_name() << "::" << setter << ": row " << row << " gives " << what << " " << el_id
                              << " a slack weight, but it stands on bus " << bus_me << ", where no unit takes part in "
                                 "the grid's distributed slack. The buses sharing the slack are fixed for the batch: make "
-                                "that unit a participant of the grid's slack (add_gen_slackbus / add_storage_slackbus) "
+                                "that unit join the grid's slack (set_gen_can_join_slack / set_storage_can_join_slack) "
                                 "and give it 0 in the rows where it should take no share.";
                         throw std::invalid_argument(exc_.str());
                     }
@@ -6958,7 +6959,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             return scratch;
         }
 
-        // ---- OLF-style bounded slack redistribution (option `redistribute_slack`) ----
+        // ---- OLF-style bounded slack redistribution (option `prebalance_active_power`) ----
         //
         // The distributed slack of the solve shares whatever imbalance the row leaves
         // by fixed per-bus weights, with no limit: a row that loses a big generator (a
@@ -7201,7 +7202,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // the rest.
         void _prepare_slack_redistribution(size_t nb_steps){
             _clear_slack_redistribution();
-            if(!_redistribute_slack_) return;
+            if(!_prebalance_active_power_) return;
             using slack_redistribution::Participant;
             using slack_redistribution::UnitKind;
 
@@ -7767,7 +7768,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<int> _base_masked_;
         // OLF-style bounded slack redistribution (see _prepare_slack_redistribution):
         // the option, and the per-row data it builds at each compute()
-        bool _redistribute_slack_ = false;
+        bool _prebalance_active_power_ = false;
         std::vector<std::vector<std::pair<int, real_type> > > _row_slack_dp_pu_;
         SlackWeightTable _gen_slack_weights_;
         SlackWeightTable _storage_slack_weights_;
@@ -7831,9 +7832,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         std::vector<char> _converged_mask_;
         // L3: the reference slack bus (gridmodel id) the rows were solved with, and per row
         // the bus its angles are measured from, -1 for a row with no converged solution (see
-        // get_row_ref_slack_bus)
-        int _ref_slack_bus_ = -1;
-        std::vector<int> _row_ref_slack_bus_;
+        // get_row_angle_ref_bus)
+        int _angle_ref_bus_ = -1;
+        std::vector<int> _row_angle_ref_bus_;
         std::vector<std::vector<LimitViolation> > _violations;
         bool _converged_n_ = false;
         std::vector<LimitViolation> _violations_n_;

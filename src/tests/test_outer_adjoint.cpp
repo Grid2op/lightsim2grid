@@ -28,6 +28,7 @@
 #include "powerflow_algorithm/outer_loop/DistributedSlackLoop.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::BatchAdjoint;
@@ -202,7 +203,7 @@ LSGrid rl_grid(const Inputs & in, const std::vector<real_type> & lim_q = {500., 
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators_full(gen_p, gen_v, q, {true, true, true}, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.change_algorithm("NROuter_SparseLU");
     grid.clear_outer_loops();
     grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
@@ -268,8 +269,7 @@ TEST_CASE("a unit the distributed slack holds at a bound has no gen_p gradient",
         Eigen::VectorXi gen_bus(3);
         gen_bus << 0, 1, 2;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
-        grid.set_gen_can_participate_slack({true, true, true}, RealVect::Ones(3));
+        for (int i = 0; i < 3; ++i) ls2g_test::join_slack_gen(grid, i, 1.);
         RealVect p_min = RealVect::Zero(3), p_max(3);
         p_max << 1000., 55., 1000.;
         grid.set_gen_p_limits(p_min, p_max);
@@ -327,9 +327,10 @@ TEST_CASE("NROuter_ differentiates its last single-slack Newton", "[outer][adjoi
         Eigen::VectorXi gen_bus(3);
         gen_bus << 0, 1, 2;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         if(with_loop) {
-            grid.set_gen_can_participate_slack({true, true, true}, RealVect::Ones(3));
+            ls2g_test::join_slack_gen(grid, 1, 1.);
+            ls2g_test::join_slack_gen(grid, 2, 1.);
             grid.change_algorithm("NROuter_SparseLU");
             grid.clear_outer_loops();
             grid.add_outer_loop(std::make_shared<DistributedSlackLoop>());
@@ -403,7 +404,7 @@ TEST_CASE("the slack's set-point is differentiated on the taps the loops settled
         Eigen::VectorXi gen_bus(1);
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         const int n_steps = 21;
         std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);
         for(int k = 0; k < n_steps; ++k) rho.push_back(0.9 + 0.2 * k / (n_steps - 1));

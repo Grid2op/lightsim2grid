@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""``redistribute_slack`` on ContingencyAnalysis / ScenarioSweep.
+"""``prebalance_active_power`` on ContingencyAnalysis / ScenarioSweep.
 
 With it, the active power a row loses (a generator contingency, an island cut off with
 ``handle_disconnected_grid``) is shared on the remaining slack units BEFORE the solve,
@@ -21,6 +21,7 @@ import warnings
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
+from lightsim2grid.tests._slack_helpers import join_slack_gen, leave_slack_gen
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -56,7 +57,7 @@ class _Base(unittest.TestCase):
         self.leaf_branch = branch[0]
         # distributed slack on every generator, the leaf one producing something
         for g in gens:
-            self.grid.add_gen_slackbus(g.id, 1.)
+            join_slack_gen(self.grid, g.id, 1.)
         self.grid.change_p_gen(self.leaf_gen, _LEAF_P_MW)
         self.targets = np.array([g.target_p_mw for g in self.grid.get_generators()])
         self.V0 = np.ones(self.grid.get_bus_vn_kv().shape[0], dtype=complex)
@@ -98,7 +99,7 @@ class TestContingencyAnalysisRedistributeSlack(_Base):
             ca.change_algorithm(AlgorithmType.DC_SparseLU)
         ca.add_n1(self.leaf_branch)
         ca.handle_disconnected_grid = True
-        ca.redistribute_slack = redistribute
+        ca.prebalance_active_power = redistribute
         if physical:
             ca.compute_physical_violations = True
         ca.compute(1. * self.V0, _MAX_IT, _TOL)
@@ -107,9 +108,9 @@ class TestContingencyAnalysisRedistributeSlack(_Base):
 
     def test_flag_default_off(self):
         ca = ContingencyAnalysisCPP(self.grid)
-        self.assertFalse(ca.redistribute_slack)
-        ca.redistribute_slack = True
-        self.assertTrue(ca.redistribute_slack)
+        self.assertFalse(ca.prebalance_active_power)
+        ca.prebalance_active_power = True
+        self.assertTrue(ca.prebalance_active_power)
 
     def test_matches_one_off_no_limits(self):
         ca = self._ca()
@@ -170,7 +171,7 @@ class TestContingencyAnalysisRedistributeSlack(_Base):
             ca = ContingencyAnalysisCPP(self.grid)
             ca.add_n1(other_branch)
             ca.handle_disconnected_grid = True
-            ca.redistribute_slack = redistribute
+            ca.prebalance_active_power = redistribute
             ca.compute(1. * self.V0, _MAX_IT, _TOL)
             res.append(ca.get_voltages())
         np.testing.assert_array_equal(res[0], res[1])
@@ -197,7 +198,7 @@ class TestContingencyAnalysisHvdcIsland(unittest.TestCase):
         self.leaf_branch = branch[0]
         self.n_line = n_line
         for g in gens:
-            self.grid.add_gen_slackbus(g.id, 1.)
+            join_slack_gen(self.grid, g.id, 1.)
         # a bound that the share of the lost consumption reaches on one unit
         targets = np.array([g.target_p_mw for g in gens])
         min_p = np.full(self.n_gen, -np.inf)
@@ -224,7 +225,7 @@ class TestContingencyAnalysisHvdcIsland(unittest.TestCase):
         ca = ContingencyAnalysisCPP(self.grid)
         ca.add_n1(self.leaf_branch)
         ca.handle_disconnected_grid = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.compute(1. * self.V0, _MAX_IT, _TOL)
         self.assertTrue(ca.converged_mask()[0], "the contingency did not converge")
         V_batch = ca.get_voltages()[0]
@@ -244,7 +245,7 @@ class TestScenarioSweepRedistributeSlack(_Base):
         # a non-slack generator with some power too (gen on bus 2), for the "lost power
         # of a machine that took no part in the slack" case
         self.non_slack = [g.id for g in self.grid.get_generators() if g.bus_id == 2][0]
-        self.grid.remove_gen_slackbus(self.non_slack)
+        leave_slack_gen(self.grid, self.non_slack)
         self.grid.change_p_gen(self.non_slack, 20.)
         self.targets = np.array([g.target_p_mw for g in self.grid.get_generators()])
         self.slack_gen = [g.id for g in self.grid.get_generators() if g.bus_id == 1][0]
@@ -262,7 +263,7 @@ class TestScenarioSweepRedistributeSlack(_Base):
             lost += float(np.sum(self.targets - row_p))
         lost += float(row_p[gen_off]) if row_p is not None else float(self.targets[gen_off])
         ref.deactivate_gen(gen_off)
-        report = ref.redistribute_active_power(lost)
+        report = ref.prebalance_active_power(lost)
         V = ref.ac_pf(1. * self.V0, _MAX_IT, _TOL)
         assert V.shape[0] > 0, "the one-off reference diverged"
         return V, report
@@ -272,7 +273,7 @@ class TestScenarioSweepRedistributeSlack(_Base):
         sweep.set_contingency_gens(gen_mask)
         if gen_p is not None:
             sweep.modify_gen_p(gen_p)
-        sweep.redistribute_slack = redistribute
+        sweep.prebalance_active_power = redistribute
         sweep.compute(1. * self.V0, _MAX_IT, _TOL)
         return sweep
 
@@ -338,14 +339,14 @@ class TestScenarioSweepRedistributeSlack(_Base):
 
 
 class TestScenarioSweepInjectionChange(_Base):
-    """``redistribute_slack`` on a ScenarioSweep also shares what the row's own injections
+    """``prebalance_active_power`` on a ScenarioSweep also shares what the row's own injections
     (``modify_gen_p`` / ``modify_load_p``) take out of the balance of the grid's targets:
     sum(target - row) on the generators, minus the same on the loads."""
 
     def setUp(self):
         super().setUp()
         self.non_slack = [g.id for g in self.grid.get_generators() if g.bus_id == 2][0]
-        self.grid.remove_gen_slackbus(self.non_slack)
+        leave_slack_gen(self.grid, self.non_slack)
         self.grid.change_p_gen(self.non_slack, 20.)
         self.targets = np.array([g.target_p_mw for g in self.grid.get_generators()])
         self.load_targets = np.array([l.target_p_mw for l in self.grid.get_loads()])
@@ -388,7 +389,7 @@ class TestScenarioSweepInjectionChange(_Base):
                 mask[:, self.leaf_branch - self.n_line] = True
                 sweep.set_contingency_trafos(mask)
             sweep.handle_disconnected_grid = True
-        sweep.redistribute_slack = redistribute
+        sweep.prebalance_active_power = redistribute
         sweep.compute(1. * self.V0, _MAX_IT, _TOL)
         return sweep
 
@@ -413,7 +414,7 @@ class TestScenarioSweepInjectionChange(_Base):
             # the leaf bus only holds the leaf generator
             if gen_off != self.leaf_gen:
                 lost += float(gen_p[self.leaf_gen])
-        report = ref.redistribute_active_power(lost)
+        report = ref.prebalance_active_power(lost)
         self.assertAlmostEqual(report.mismatch_mw, lost, places=9)
         V = ref.dc_pf(1. * self.V0, _MAX_IT, _TOL) if dc else ref.ac_pf(1. * self.V0, _MAX_IT, _TOL)
         self.assertGreater(V.shape[0], 0, "the one-off reference diverged")
@@ -488,7 +489,7 @@ class TestScenarioSweepInjectionChange(_Base):
 
 class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
     """Step 3b of the slack refactor: the pre-pass (``LSGrid.prebalance_active_power`` and the
-    batches' ``redistribute_slack``) shares on every unit that can join, loads and static
+    batches' ``prebalance_active_power``) shares on every unit that can join, loads and static
     generators included, as the Newton-Raphson does since step 2b. It moved generators and
     storage units only. A load shares within the sign rule (it never crosses 0 MW), a static
     generator within its ``[min_p, max_p]``; a unit that saturates is held at its bound and
@@ -614,7 +615,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         for name, batch in (("ScenarioSweep", sweep), ("ContingencyAnalysis", ca)):
             with self.subTest(batch=name):
                 batch.change_algorithm(AlgorithmType.NR_SparseLU)
-                batch.redistribute_slack = True
+                batch.prebalance_active_power = True
                 batch.compute_gen_results = True
                 batch.compute(1. * V0, _MAX_IT, _TOL)
                 self.assertTrue(batch.converged_mask()[0])
@@ -635,7 +636,7 @@ class TestPrebalanceOnLoadsAndStaticGenerators(unittest.TestCase):
         sweep = ScenarioSweepCPP(grid)
         sweep.change_algorithm(AlgorithmType.NR_SparseLU)
         sweep.set_contingency_gens(mask)
-        sweep.redistribute_slack = True
+        sweep.prebalance_active_power = True
         sweep.compute(1. * V0, _MAX_IT, _TOL)
         self.assertTrue(sweep.converged_mask()[0])
         ref = grid.copy()
@@ -664,13 +665,13 @@ class TestRedistributeSlackNeedsADistributedSlack(_Base):
     _SINGLE_SLACK = ((AlgorithmType.NRSing_SparseLU, _MAX_IT), (AlgorithmType.GaussSeidel, 10000))
 
     def _check_refused(self, computer, max_iter):
-        computer.redistribute_slack = True
+        computer.prebalance_active_power = True
         with self.assertRaises(RuntimeError) as cm:
             computer.compute(1. * self.V0, max_iter, _TOL)
-        self.assertIn("redistribute_slack", str(cm.exception))
+        self.assertIn("prebalance_active_power", str(cm.exception))
         self.assertIn("distributed slack", str(cm.exception))
         # without the option, the same algorithm runs as before
-        computer.redistribute_slack = False
+        computer.prebalance_active_power = False
         computer.compute(1. * self.V0, max_iter, _TOL)
 
     def _sweep(self, algo):
@@ -698,7 +699,7 @@ class TestRedistributeSlackNeedsADistributedSlack(_Base):
         for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.DC_SparseLU):
             with self.subTest(algo=algo):
                 sweep = self._sweep(algo)
-                sweep.redistribute_slack = True
+                sweep.prebalance_active_power = True
                 sweep.compute(1. * self.V0, _MAX_IT, _TOL)
 
 
@@ -727,7 +728,7 @@ class TestRedistributeSlackRefactorFallback(unittest.TestCase):
         self.V0 = 1. * self.env.backend.V
         grid = self.env.backend._grid.copy()
         grid.change_algorithm(AlgorithmType.NR_KLU)
-        grid.add_gen_slackbus(1, 1.)
+        join_slack_gen(grid, 1, 1.)
         gens = grid.get_generators()
         targets = np.array([g.target_p_mw for g in gens])
         min_p = np.full(len(gens), -np.inf)
@@ -754,7 +755,7 @@ class TestRedistributeSlackRefactorFallback(unittest.TestCase):
             ref.change_p_load(load_id, float(p))
         lost = -float(np.sum(self.load_targets - load_p))
         if lost != 0.:
-            self.assertEqual(ref.redistribute_active_power(lost).nb_saturated, 1)
+            self.assertEqual(ref.prebalance_active_power(lost).nb_saturated, 1)
         V = ref.ac_pf(1. * self.V0, _MAX_IT, 1e-8)
         self.assertGreater(V.shape[0], 0, "the one-off reference diverged")
         return V, np.asarray(ref.id_ac_solver_to_me(), dtype=int)
@@ -764,7 +765,7 @@ class TestRedistributeSlackRefactorFallback(unittest.TestCase):
         sweep = ScenarioSweepCPP(self.grid)
         sweep.change_algorithm(AlgorithmType.NR_KLU)
         sweep.modify_load_p(load_p)
-        sweep.redistribute_slack = True
+        sweep.prebalance_active_power = True
         sweep.nb_thread = nb_thread
         sweep.compute(1. * self.V0, _MAX_IT, 1e-8)
         for row in range(load_p.shape[0]):
@@ -808,7 +809,7 @@ class TestContingencyAnalysisPythonToggle(unittest.TestCase):
         slack = [g.id for g in gens if g.id != leaf_gen and targets[g.id] > 0.]
         for gen_id in slack:
             if not gens[gen_id].is_slack:
-                grid.add_gen_slackbus(gen_id, 1.)
+                join_slack_gen(grid, gen_id, 1.)
         max_p = np.full(len(gens), 1e4)
         max_p[slack[0]] = targets[slack[0]] + 2.
         grid.set_gen_p_limits(np.zeros(len(gens)), max_p)
@@ -816,21 +817,21 @@ class TestContingencyAnalysisPythonToggle(unittest.TestCase):
     def tearDown(self):
         self.env.close()
 
-    def _ca(self, handle_disconnected_grid=True, redistribute_slack=False):
+    def _ca(self, handle_disconnected_grid=True, prebalance_active_power=False):
         from lightsim2grid import ContingencyAnalysis
         ca = ContingencyAnalysis(self.backend)
         ca.handle_disconnected_grid = handle_disconnected_grid
-        ca.redistribute_slack = redistribute_slack
+        ca.prebalance_active_power = prebalance_active_power
         ca.add_single_contingency(self.leaf_line)
         return ca
 
     def test_redistribute_slack_changed_after_a_run(self):
-        _, _, v_off = self._ca(redistribute_slack=False).get_flows()
-        _, _, v_on = self._ca(redistribute_slack=True).get_flows()
+        _, _, v_off = self._ca(prebalance_active_power=False).get_flows()
+        _, _, v_on = self._ca(prebalance_active_power=True).get_flows()
         self.assertGreater(np.abs(v_on - v_off).max(), 1e-6, "the option changes this contingency")
-        ca = self._ca(redistribute_slack=False)
+        ca = self._ca(prebalance_active_power=False)
         ca.get_flows()
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         _, _, v_toggled = ca.get_flows()
         np.testing.assert_allclose(v_toggled, v_on, rtol=0., atol=1e-10)
 

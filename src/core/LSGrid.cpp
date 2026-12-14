@@ -50,7 +50,7 @@ LSGrid::LSGrid(const LSGrid & other)
     init_kwargs_ = other.init_kwargs_;
     _bus_fusion_rep = other._bus_fusion_rep;
     // a batch (ContingencyAnalysis...) works on its own copy of the grid and has to
-    // see the reference chosen for it, see set_reference_slack_bus
+    // see the reference chosen for it, see set_angle_ref_bus
     angle_ref_bus_ = other.angle_ref_bus_;
     angle_ref_by_user_ = other.angle_ref_by_user_;
     fixed_phasor_slack_ = other.fixed_phasor_slack_;
@@ -106,7 +106,6 @@ LSGrid::LSGrid(const LSGrid & other)
     _dc_algo.change_algorithm(other._dc_algo.get_name());
     _dc_algo.set_config(other.get_dc_algo().get_config());
 
-    dc_slack_on_can_participate_ = other.dc_slack_on_can_participate_;
     reactive_dispatch_olf_ = other.reactive_dispatch_olf_;
     gen_reactive_range_max_ = other.gen_reactive_range_max_;
     station_reactive_range_max1_ = other.station_reactive_range_max1_;
@@ -270,7 +269,6 @@ LSGrid::StateRes LSGrid::get_state() const
     // the grid-level settings copy() keeps: a grid read back must solve as this one does
     std::vector<int> grid_settings = {keep_vinit_group_controlled_ ? 1 : 0,
                                       hold_frozen_regulators_ ? 1 : 0,
-                                      dc_slack_on_can_participate_ ? 1 : 0,
                                       reactive_dispatch_olf_ ? 1 : 0,
                                       angle_ref_bus_,
                                       uniform_voltage_start_ ? 1 : 0,
@@ -513,25 +511,24 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 8) {
+        if (settings.size() != 7) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 4 flags, the angle reference bus and 3 flags).");
+                                     "(expected 3 flags, the angle reference bus and 3 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
-        set_dc_distribute_slack_on_can_participate(settings[2] != 0);
-        set_reactive_dispatch_olf(settings[3] != 0);
+        set_reactive_dispatch_olf(settings[2] != 0);
         // the angle reference and whose choice it is: -1 (none chosen yet), or a bus of the grid
         // restored above (set_angle_ref_bus checks it)
-        if (settings[4] == -1) {
+        if (settings[3] == -1) {
             angle_ref_bus_ = -1;
             angle_ref_by_user_ = false;
         } else {
-            set_angle_ref_bus(settings[4]);
-            angle_ref_by_user_ = settings[6] != 0;
+            set_angle_ref_bus(settings[3]);
+            angle_ref_by_user_ = settings[5] != 0;
         }
-        set_uniform_voltage_start(settings[5] != 0);
-        set_fixed_phasor_slack(settings[7] != 0);
+        set_uniform_voltage_start(settings[4] != 0);
+        set_fixed_phasor_slack(settings[6] != 0);
 
         const auto to_eigen = [](const std::vector<double> & vect) {
             RealVect res_(static_cast<Eigen::Index>(vect.size()));
@@ -3768,80 +3765,6 @@ void LSGrid::_check_svc_regulates_a_bus(int svc_id, const char * fun_name) const
     throw std::runtime_error(exc_.str());
 }
 
-void LSGrid::add_gen_slackbus(int gen_id, real_type weight){
-    if(gen_id < 0)
-    {
-        std::ostringstream exc_;
-        exc_ << "LSGrid::add_gen_slackbus: Slack bus should be an id of a generator, thus positive. You provided: ";
-        exc_ << gen_id;
-        throw std::runtime_error(exc_.str());
-    }
-    if(gen_id >= generators_.nb())
-    {
-        std::ostringstream exc_;
-        exc_ << "LSGrid::add_gen_slackbus: There are only " << generators_.nb() << " generators on the grid. ";
-        exc_ << "Generator with id " << gen_id << " does not exist and can't be the slack bus";
-        throw std::runtime_error(exc_.str());
-    }
-    if(weight <= 0.){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::add_gen_slackbus: please enter a valid weight for the slack bus (> 0.)";
-        throw std::runtime_error(exc_.str());
-    }
-    generators_.add_slackbus(gen_id, weight, algo_controler_);
-    if(generators_.get_status(gen_id)) _angle_ref_if_none(generators_.get_bus(gen_id).cast_int());
-}
-
-void LSGrid::remove_gen_slackbus(int gen_id){
-    if(gen_id < 0)
-    {
-        // TODO DEBUG MODE: only check when in debug mode
-        std::ostringstream exc_;
-        exc_ << "LSGrid::remove_gen_slackbus: Slack bus should be an id of a generator, thus positive. You provided: ";
-        exc_ << gen_id;
-        throw std::runtime_error(exc_.str());
-    }
-    if(gen_id >= generators_.nb())
-    {
-        // TODO DEBUG MODE: only check when in debug mode
-        std::ostringstream exc_;
-        exc_ << "LSGrid::remove_gen_slackbus: There are only " << generators_.nb() << " generators on the grid. ";
-        exc_ << "Generator with id " << gen_id << " does not exist and can't be the slack bus";
-        throw std::runtime_error(exc_.str());
-    }
-    generators_.remove_slackbus(gen_id, algo_controler_);
-    if(generators_.get_status(gen_id)) _release_angle_ref_of(generators_.get_bus(gen_id).cast_int(), gen_id, -1);
-}
-
-void LSGrid::add_storage_slackbus(int storage_id, real_type weight){
-    if((storage_id < 0) || (storage_id >= storages_.nb()))
-    {
-        std::ostringstream exc_;
-        exc_ << "LSGrid::add_storage_slackbus: There are " << storages_.nb() << " storage units on the grid. ";
-        exc_ << "Storage unit with id " << storage_id << " does not exist and can't take part in the slack.";
-        throw std::runtime_error(exc_.str());
-    }
-    if(weight <= 0.){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::add_storage_slackbus: please enter a valid weight for the slack bus (> 0.)";
-        throw std::runtime_error(exc_.str());
-    }
-    storages_.add_slackbus(storage_id, weight, algo_controler_);
-    if(storages_.get_status(storage_id)) _angle_ref_if_none(storages_.get_bus(storage_id).cast_int());
-}
-
-void LSGrid::remove_storage_slackbus(int storage_id){
-    if((storage_id < 0) || (storage_id >= storages_.nb()))
-    {
-        std::ostringstream exc_;
-        exc_ << "LSGrid::remove_storage_slackbus: There are " << storages_.nb() << " storage units on the grid. ";
-        exc_ << "Storage unit with id " << storage_id << " does not exist.";
-        throw std::runtime_error(exc_.str());
-    }
-    storages_.remove_slackbus(storage_id, algo_controler_);
-    if(storages_.get_status(storage_id)) _release_angle_ref_of(storages_.get_bus(storage_id).cast_int(), -1, storage_id);
-}
-
 namespace {
 // the id of a unit a slack setter is given: a valid one, or a clear error
 void check_slack_unit_id(int el_id, int nb_el, const char * fun_name, const char * family){
@@ -4072,40 +3995,6 @@ void LSGrid::adopt_angle_ref_bus(int bus_id){
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
     // which theta column goes: a pattern of both families
-    algo_controler_.tell_slack_participate_changed();
-}
-
-bool LSGrid::_unit_can_join_on(int bus, int except_gen, int except_storage) const{
-    const auto on_bus = [bus](const auto & container, int el_id){
-        return container.get_status(el_id) && container.get_bus(el_id).cast_int() == bus &&
-               container.get_slack_participation().can_join(el_id);
-    };
-    for(int el_id = 0; el_id < generators_.nb(); ++el_id){
-        if(el_id != except_gen && on_bus(generators_, el_id)) return true;
-    }
-    for(int el_id = 0; el_id < storages_.nb(); ++el_id){
-        if(el_id != except_storage && on_bus(storages_, el_id)) return true;
-    }
-    for(int el_id = 0; el_id < loads_.nb(); ++el_id){
-        if(on_bus(loads_, el_id)) return true;
-    }
-    for(int el_id = 0; el_id < sgens_.nb(); ++el_id){
-        if(on_bus(sgens_, el_id)) return true;
-    }
-    return false;
-}
-
-void LSGrid::_release_angle_ref_of(int bus, int except_gen, int except_storage){
-    if(angle_ref_by_user_ || bus < 0 || bus != angle_ref_bus_) return;
-    if(_unit_can_join_on(bus, except_gen, except_storage)) return;
-    angle_ref_bus_ = -1;
-    algo_controler_.tell_slack_participate_changed();
-}
-
-void LSGrid::_angle_ref_if_none(int bus){
-    if(angle_ref_bus_ >= 0 || bus < 0) return;
-    angle_ref_bus_ = bus;
-    angle_ref_by_user_ = false;
     algo_controler_.tell_slack_participate_changed();
 }
 
@@ -4340,85 +4229,6 @@ void LSGrid::fillBf_for_PTDF(Eigen::SparseMatrix<real_type> & Bf, bool transpose
 
     Bf.setFromTriplets(tripletList.begin(), tripletList.end());
     Bf.makeCompressed();
-}
-
-// returns only the gen_id with the highest p that is connected to this bus !
-// returns bus_id, gen_bus_id
-std::tuple<int, int> LSGrid::assign_slack_to_most_connected(){
-    auto res = std::tuple<int, int>(-1, -1);
-    int res_bus_id = -1;
-    int res_gen_id = -1;
-    int max_line = -1;
-    const unsigned int nb_busbars = substations_.nb_bus();
-    std::vector<real_type> gen_p_per_bus(nb_busbars, 0.);
-    std::vector<int> nb_line_end_per_bus(nb_busbars, 0);
-
-    // the power the units able to hold the slack produce at each bus, generator convention:
-    // the generators and the storage units (the generic gen_p_per_bus hook also counted the
-    // loads' consumption as production, and could pick a bus no unit of the slack is on)
-    generators_.slack_p_per_bus(gen_p_per_bus);
-    storages_.slack_p_per_bus(gen_p_per_bus);
-
-    // computes the total number of "neighbors" (extremity of connected powerlines and trafo, not real neighbors)
-    for(const GenericContainer * container : _all_containers()) container->nb_line_end(nb_line_end_per_bus);
-
-    // now find the most connected bus a unit produces on
-    for(unsigned int bus_id = 0; bus_id < nb_busbars; ++bus_id)
-    {
-        if(!(gen_p_per_bus[bus_id] > 0.)) continue;
-        const auto & nb_lines_this = nb_line_end_per_bus[bus_id];
-        if(nb_lines_this > max_line){
-            res_bus_id = bus_id;
-            max_line = nb_lines_this;
-        }
-    }
-    // no unit produces anything (synchronous condensers, units at 0 MW): any connected one
-    // may take the slack, in the same order
-    const bool none_produces = res_bus_id == -1;
-    if(none_produces){
-        std::vector<char> has_unit(nb_busbars, 0);
-        for(int gen_id = 0; gen_id < generators_.nb(); ++gen_id){
-            if(generators_.get_status(gen_id)) has_unit[static_cast<std::size_t>(generators_.get_bus(gen_id).cast_int())] = 1;
-        }
-        for(int storage_id = 0; storage_id < storages_.nb(); ++storage_id){
-            if(storages_.get_status(storage_id)) has_unit[static_cast<std::size_t>(storages_.get_bus(storage_id).cast_int())] = 1;
-        }
-        for(unsigned int bus_id = 0; bus_id < nb_busbars; ++bus_id)
-        {
-            if(!has_unit[bus_id]) continue;
-            const auto & nb_lines_this = nb_line_end_per_bus[bus_id];
-            if(nb_lines_this > max_line){
-                res_bus_id = bus_id;
-                max_line = nb_lines_this;
-            }
-        }
-    }
-    // TODO DEBUG MODE
-    if(res_bus_id == -1) throw std::runtime_error("LSGrid::assign_slack_to_most_connected: impossible to find anything connected to a node.");
-    std::get<0>(res) = res_bus_id;
-
-    // the old API (removed by step 4 of the slack refactor): the units of that bus are the
-    // only ones that can join, and the bus holds the angle reference (the rule's choice)
-    generators_.remove_all_slackbus(algo_controler_);
-    storages_.remove_all_slackbus(algo_controler_);
-    res_gen_id = generators_.assign_slack_bus(res_bus_id, gen_p_per_bus, algo_controler_);
-    const int res_storage_id = storages_.assign_slack_bus(res_bus_id, gen_p_per_bus, algo_controler_);
-    if(res_gen_id == -1 && res_storage_id == -1){
-        throw std::runtime_error("LSGrid::assign_slack_to_most_connected: no generator nor storage unit on the chosen bus.");
-    }
-    // the two above put in the slack the units producing there: none does, the one producing
-    // the most (a generator first) holds it alone
-    if(none_produces){
-        if(res_gen_id != -1) generators_.add_slackbus(res_gen_id, 1., algo_controler_);
-        else storages_.add_slackbus(res_storage_id, 1., algo_controler_);
-    }
-    std::get<1>(res) = res_gen_id;
-    angle_ref_by_user_ = false;
-    if(angle_ref_bus_ != static_cast<int>(res_bus_id)){
-        angle_ref_bus_ = static_cast<int>(res_bus_id);
-        algo_controler_.tell_slack_participate_changed();
-    }
-    return res;
 }
 
 real_type LSGrid::_lost_setpoints_mw(const std::vector<bool> & bus_in_main_cc) const{
@@ -4728,7 +4538,7 @@ std::vector<LimitViolation> LSGrid::get_violations(real_type threshold, bool ac,
 }
 
 // TODO DC LINE: one side might be in the connected comp and not the other !
-slack_redistribution::Report LSGrid::consider_only_main_component(bool redistribute_slack){
+slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalance){
     // the angle reference before anything is cut off, to tell the caller whether it moved (-1:
     // none chosen yet, or a bus that already left the grid: the rule's choice below)
     _ensure_bus_counts();
@@ -4782,12 +4592,12 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool redistrib
     // the lost power is shared on the units of the main component that can join (the
     // stranded ones are off by now), with their bounds
     slack_redistribution::Report report;
-    if(redistribute_slack && std::abs(lost_mw) > slack_redistribution::default_eps_mw){
+    if(prebalance && std::abs(lost_mw) > slack_redistribution::default_eps_mw){
         report = prebalance_active_power(lost_mw);
     }
     report.mismatch_mw = lost_mw;
-    report.ref_slack_bus = angle_ref_bus_;
-    report.ref_slack_moved = angle_ref_bus_ != ref_before;
+    report.angle_ref_bus = angle_ref_bus_;
+    report.angle_ref_moved = angle_ref_bus_ != ref_before;
     return report;
 }
 

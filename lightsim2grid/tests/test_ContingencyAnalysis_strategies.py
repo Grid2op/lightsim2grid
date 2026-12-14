@@ -43,6 +43,7 @@ from lightsim2grid.contingencyAnalysis import (ContingencyAnalysis, OperatorStra
                                                StrategyCondition)
 from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op  # noqa: E402
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, ScenarioSweepCPP  # noqa: E402
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 
 def _apply_strategy(grid, cont, topo):
@@ -201,7 +202,7 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         """PR #334: a distributed slack holds the angle of one bus, the reference, at where the
         row starts. A warm strategy started from its contingency's solution, whose angles are
         measured from the contingency analysis' reference, while the strategies' batch may
-        pick another slack bus as its own: there the warm row kept its contingency's angle,
+        pick another angle reference as its own: there the warm row kept its contingency's angle,
         the cold one the batch seed's, and the whole solution came out turned by a constant
         angle. Same flows, other voltages: not "the same solution" the docs promise."""
         from lightsim2grid.algorithm import AlgorithmType
@@ -212,8 +213,8 @@ class TestStrategiesPlainNR(_Case14Sandbox):
             with self.subTest(w0=w0, w5=w5):
                 grid = copy.deepcopy(self.grid)
                 grid.change_algorithm(AlgorithmType.NR_KLU)
-                grid.add_gen_slackbus(0, w0)
-                grid.add_gen_slackbus(5, w5)
+                join_slack_gen(grid, 0, w0)
+                join_slack_gen(grid, 5, w5)
                 warm = self._ca(warm=True, pairs=pairs, actions=acts, grid=grid).get_strategy_sweep()
                 cold = self._ca(warm=False, pairs=pairs, actions=acts, grid=grid).get_strategy_sweep()
                 self.assertTrue(np.all(cold.converged_mask()))
@@ -339,7 +340,7 @@ class TestStrategiesPlainNR(_Case14Sandbox):
         on_ref = [g for g in range(len(ref_grid.get_generators())) if ref_grid.get_generators()[g].bus_id == ref_bus]
         self.assertTrue(on_ref)
         others = [g for g in range(len(ref_grid.get_generators())) if g not in on_ref]
-        ref_grid.add_gen_slackbus(others[0], 0.5)  # a unit left to take the balancing
+        join_slack_gen(ref_grid, others[0], 0.5)  # a unit left to take the balancing
         ref_grid.deactivate_gen(on_ref[0])
         back_on_ref = self._act({"set_bus": {"generators_id": [(on_ref[0], 1)]}})
         # generators 2 and 3 share a bus: 3 off, with a set-point of its own
@@ -600,12 +601,12 @@ class TestStrategiesOuterLoops(unittest.TestCase):
         return [_line_topo(7), _line_topo(12, 14), _line_topo(15)]
 
     # whether the batch shares what a contingency loses before its first solve
-    # (redistribute_slack): a warm strategy then must not share its contingency's loss again
+    # (prebalance_active_power): a warm strategy then must not share its contingency's loss again
     REDISTRIBUTE = False
 
     def _ca(self, warm, nb_thread=1):
         ca = ContingencyAnalysisCPP(self.grid)
-        ca.redistribute_slack = self.REDISTRIBUTE
+        ca.prebalance_active_power = self.REDISTRIBUTE
         for cont in self.CONTS:
             ca.add_contingency(**cont)
         ca.set_remedial_actions(self._actions())
@@ -700,7 +701,7 @@ class TestStrategiesOuterLoops(unittest.TestCase):
 
 
 class TestStrategiesOuterLoopsRedistributeSlack(TestStrategiesOuterLoops):
-    """the same with redistribute_slack: the contingency's loss is shared before its first
+    """the same with prebalance_active_power: the contingency's loss is shared before its first
     solve; a strategy resumed from it starts with that loss already shared"""
     REDISTRIBUTE = True
 

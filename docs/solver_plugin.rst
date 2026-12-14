@@ -383,7 +383,7 @@ costs you nothing but a sparse product.
 Optional: a distributed slack
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The batch classes' ``redistribute_slack`` moves set-points by the ``slack_weights``
+The batch classes' ``prebalance_active_power`` moves set-points by the ``slack_weights``
 your ``compute_pf`` is handed, so it is refused unless the algorithm says it shares
 the imbalance by those weights. A single-slack solver keeps the default (``false``);
 one that distributes the slack says so:

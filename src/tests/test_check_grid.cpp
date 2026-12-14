@@ -32,6 +32,7 @@
 #include "AlgorithmRegistry.hpp"
 #include "AlgorithmTypeNames.hpp"  // name_to_algo_type
 #include "powerflow_algorithm/BaseAlgo.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::LSGrid;
 using ls2g::CplxVect;
@@ -79,7 +80,7 @@ LSGrid make_valid_grid()
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -98,12 +99,10 @@ std::vector<int>& load_bus_id(LSGrid::StateRes & st)
 {
     return std::get<1>(std::get<0>(std::get<0>(std::get<LSGrid::LOAD_ID>(st))));
 }
-// GEN_ID -> GeneratorContainer::StateRes = tuple<OSC_PQ::StateRes, bool,
-//   voltage_reg, vm_pu, min_q, max_q, [6] slack_bus, [7] slack_weight,
-//   [8] regulated_bus_id>
+// GEN_ID -> GeneratorContainer::StateRes, indexed by GeneratorContainer::StateResIdx
 std::vector<real_type>& gen_slack_weight(LSGrid::StateRes & st)
 {
-    return std::get<7>(std::get<LSGrid::GEN_ID>(st));
+    return std::get<ls2g::GeneratorContainer::StateResIdx::SLACK_WEIGHT>(std::get<LSGrid::GEN_ID>(st));
 }
 // AC_ALGO_CONFIG_ID -> tuple<int_params, real_params> (an AlgoConfig)
 // int_params  = {scaling_policy, refactor_policy, ls_max_iter, refactor_every_n, constrained_ordering}
@@ -118,7 +117,7 @@ std::vector<double>& ac_algo_real_params(LSGrid::StateRes & st)
 }
 std::vector<int>& gen_regulated_bus(LSGrid::StateRes & st)
 {
-    return std::get<8>(std::get<LSGrid::GEN_ID>(st));
+    return std::get<ls2g::GeneratorContainer::StateResIdx::REGULATED_BUS_ID>(std::get<LSGrid::GEN_ID>(st));
 }
 // SUBSTATION_ID -> SubstationContainer::StateRes = tuple<[0] n_sub,
 //   [1] nmax_busbar_per_sub, [2] sub_vn_kv, [3] bus_vn_kv, [4] sub_names,

@@ -357,16 +357,16 @@ def bake_outer_loops(
         Left in AC emulation, a loop-free solve lets it transmit beyond its limit.
     return_details
         Return a :class:`BakeResult` rather than the :class:`pandas.Index` described
-        below: ``can_be_pv`` is that same index, and ``can_participate_slack`` holds the
+        below: ``can_be_pv`` is that same index, and ``slack_held_at_limit`` holds the
         generators (and batteries) left out of the slack ONLY because OLF capped them at
         an active limit (``max_p`` for a positive reference mismatch, ``min_p`` for a
         negative one) -- the ones OLF lets take a share again of a mismatch of the other
-        sign. Hand it to ``init_from_pypowsybl(can_participate_slack=...)`` so that
+        sign. Hand it to ``init_from_pypowsybl(slack_held_at_limit=...)`` so that
         lightsim2grid's redistribution pre-pass counts them, away from their limit. A unit
         excluded for one of OLF's own ``checkActivePowerControl`` reasons is not in it.
-        ``can_participate_slack_overshoot`` says how far beyond its limit each of them was,
+        ``slack_held_at_limit_overshoot`` says how far beyond its limit each of them was,
         whose sign tells the bound it is held at
-        (``init_from_pypowsybl(can_participate_slack_overshoot=...)``), and
+        (``init_from_pypowsybl(slack_held_at_limit_overshoot=...)``), and
         ``hvdc_ac_emulation_frozen`` holds the angle-droop hvdc lines frozen at their limit
         (``init_from_pypowsybl(hvdc_ac_emulation_frozen=...)``, for the check of their release).
 
@@ -431,8 +431,8 @@ def bake_outer_loops(
     if bake_remote_voltage_control:
         _bake_remote_voltage_control(network, keep_only_main_comp, df_bus)
     if return_details:
-        return BakeResult(can_be_pv=pinned, can_participate_slack=capped,
-                          can_participate_slack_overshoot=overshoot,
+        return BakeResult(can_be_pv=pinned, slack_held_at_limit=capped,
+                          slack_held_at_limit_overshoot=overshoot,
                           hvdc_ac_emulation_frozen=hvdc_frozen)
     return pinned
 
@@ -443,13 +443,13 @@ class BakeResult(NamedTuple):
     #: (back) to it -- what ``bake_outer_loops`` returns by default
     can_be_pv: pd.Index
     #: the generators and batteries left out of the slack only because OLF capped them
-    #: at an active limit -- for ``init_from_pypowsybl(can_participate_slack=...)``
-    can_participate_slack: pd.Index
+    #: at an active limit -- for ``init_from_pypowsybl(slack_held_at_limit=...)``
+    slack_held_at_limit: pd.Index
     #: how far beyond that limit each of them was in the reference distribution, MW (> 0 above
     #: an upper limit, < 0 below a lower one, indexed
-    #: like ``can_participate_slack``) -- for
-    #: ``init_from_pypowsybl(can_participate_slack_overshoot=...)``
-    can_participate_slack_overshoot: pd.Series = None
+    #: like ``slack_held_at_limit``) -- for
+    #: ``init_from_pypowsybl(slack_held_at_limit_overshoot=...)``
+    slack_held_at_limit_overshoot: pd.Series = None
     #: the angle-droop hvdc lines this bake froze at their active power limit (see
     #: ``_bake_hvdc_ac_emulation_limits``) -- for
     #: ``init_from_pypowsybl(hvdc_ac_emulation_frozen=...)``, which opens them to the check

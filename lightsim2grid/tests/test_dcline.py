@@ -15,6 +15,7 @@ import unittest
 import numpy as np
 import warnings
 import pdb
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 
 class TestDCLine(unittest.TestCase):
@@ -152,7 +153,7 @@ class TestDCLineHoldsASlackBus(unittest.TestCase):
             grid = init_from_pandapower(net)
         gen_on_5 = [k for k, gen in enumerate(grid.get_generators()) if gen.bus_id == 5]
         self.assertEqual(len(gen_on_5), 1)
-        grid.add_gen_slackbus(gen_on_5[0], 0.5)
+        join_slack_gen(grid, gen_on_5[0], 0.5)
         grid.set_gen_voltage_regulator_on(gen_on_5[0], False)
 
         for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
@@ -183,7 +184,7 @@ class TestDCLineHoldsASlackBus(unittest.TestCase):
             gen_on_5 = [k for k, gen in enumerate(grid.get_generators()) if gen.bus_id == 5]
             self.assertEqual(len(gen_on_5), 1)
             if is_slack:
-                grid.add_gen_slackbus(gen_on_5[0], 0.5)
+                join_slack_gen(grid, gen_on_5[0], 0.5)
             grid.set_gen_regulated_bus(gen_on_5[0], regulated_bus)
             for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
                 with self.subTest(is_slack=is_slack, algo=algo):

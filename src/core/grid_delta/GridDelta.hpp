@@ -135,9 +135,9 @@ class LS2G_API GridDelta
          * one. With the status off and the busbar on, an element stays as it is, connected or
          * not, and gets the busbar (apply keeps the fields the delta does not hold).
          *
-         * A unit's slack weight (`slack_weight`) follows its membership (`is_slack`,
-         * `can_join_slack`): where the delta changes whether a unit is a member of the slack,
-         * the weight is kept if one of those fields is, dropped if none is, whatever its own
+         * A unit's slack weight (`slack_weight`) follows `can_join_slack`: where the delta
+         * changes whether a unit can join the slack, the weight is kept if that field is,
+         * dropped if it is not, whatever its own
          * switch says. A weight that changes alone obeys its own switch, and so does
          * `slack_status`. The same goes for an SVC's standby thresholds and set-points,
          * which follow its `standby` flag.

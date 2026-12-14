@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.algorithm import ErrorType, OuterLoopStatus, DistributedSlack, ReactiveLimits
+from lightsim2grid.tests._slack_helpers import set_gens_can_join, user_angle_ref_bus
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -163,9 +164,8 @@ class TestNROuter(unittest.TestCase):
         n_gen = len(grid.get_generators())
         grid.set_keep_vinit_at_group_controlled_buses(True)
         grid.set_hold_frozen_regulators(True)
-        grid.set_dc_distribute_slack_on_can_participate(True)
         grid.set_reactive_dispatch_olf(True)
-        grid.set_reference_slack_bus(3)
+        grid.set_angle_ref_bus(3)
         grid.set_gen_reactive_range_max(np.arange(n_gen, dtype=float))
         grid.set_gen_raw_target_q(np.full(n_gen, np.nan))
         grid.set_gen_capability_curves(np.array([0, 0, 2], dtype=np.int32), np.array([50., 0., 10.]),
@@ -177,9 +177,8 @@ class TestNROuter(unittest.TestCase):
         for other in (pickle.loads(pickle.dumps(grid)), copy.deepcopy(grid), from_file):
             self.assertTrue(other.get_keep_vinit_at_group_controlled_buses())
             self.assertTrue(other.get_hold_frozen_regulators())
-            self.assertTrue(other.get_dc_distribute_slack_on_can_participate())
             self.assertTrue(other.get_reactive_dispatch_olf())
-            self.assertEqual(other.get_reference_slack_bus(), 3)
+            self.assertEqual(user_angle_ref_bus(other), 3)
             np.testing.assert_array_equal(other.get_gen_reactive_range_max(), np.arange(n_gen, dtype=float))
             self.assertTrue(np.all(np.isnan(other.get_gen_raw_target_q())))
             self.assertEqual(other.get_gen_raw_target_q().shape, (n_gen,))
@@ -189,7 +188,7 @@ class TestNROuter(unittest.TestCase):
         # the defaults read back as such
         fresh = pickle.loads(pickle.dumps(_grid(OUTER)))
         self.assertFalse(fresh.get_keep_vinit_at_group_controlled_buses())
-        self.assertEqual(fresh.get_reference_slack_bus(), -1)
+        self.assertEqual(user_angle_ref_bus(fresh), -1)
         self.assertEqual(fresh.get_gen_reactive_range_max().shape, (0,))
 
     def test_same_results_after_load_binary(self):
@@ -219,7 +218,6 @@ class TestNROuter(unittest.TestCase):
             from_file = LSGrid.load_binary(path)
 
         def solve(model):
-            model.set_dc_distribute_slack_on_can_participate(True)
             flat = np.full(model.total_bus(), 1.0 + 0j)
             V0 = np.exp(1j * np.angle(model.dc_pf(flat, 30, 1e-10)))
             return model.ac_pf(V0, 30, 1e-9)
@@ -347,7 +345,7 @@ class TestDistributedSlack(unittest.TestCase):
             grid = init_from_pypowsybl(net, gen_slack_id=0)
         n_gen = len(grid.get_generators())
         self.assertTrue(grid.get_generators()[0].can_join_slack)
-        grid.set_gen_can_participate_slack([False] * n_gen, np.ones(n_gen))
+        set_gens_can_join(grid, [False] * n_gen, np.ones(n_gen))
         self.assertFalse(any(gen.can_join_slack for gen in grid.get_generators()))
         min_p = np.array([gen.min_p_mw for gen in grid.get_generators()])
         max_p = np.array([gen.max_p_mw for gen in grid.get_generators()])
@@ -443,7 +441,7 @@ class TestDistributedSlack(unittest.TestCase):
         """Issue #336 without hvdc: every unit OpenLoadFlow shares the slack on sits on the slack
         bus (two of them here). They were left out of the DistributedSlack loop, which then found
         no participant at all and failed (FAIL_RESIDUE) on a mismatch those units can take; flagged
-        "can participate in the slack", they take it, as with OpenLoadFlow."""
+        able to join the slack, they take it, as with OpenLoadFlow."""
         def net_():
             net = self._net()
             gen = net.get_generators()
@@ -566,9 +564,8 @@ class TestDistributedSlack(unittest.TestCase):
         self.assertAlmostEqual(found[0].value, slack_gen.res_p_mw - slack_gen.target_p_mw, places=6)
         # no unit flagged to share it: reported with OpenLoadFlow's loops (distributedSlack on,
         # its loop runs whatever the participants, #269)...
-        grid.set_gen_can_participate_slack([False] * len(list(grid.get_generators())),
-                                           np.zeros(len(list(grid.get_generators()))))
-        grid.set_storage_can_participate_slack([], np.zeros(0))
+        set_gens_can_join(grid, [False] * len(list(grid.get_generators())),
+                          np.zeros(len(list(grid.get_generators()))))
         self.assertTrue(next(loop for loop in grid.get_outer_loops()
                              if loop.name() == "DistributedSlack").run_without_participant)
         self.assertGreater(_solve(grid).shape[0], 0)
@@ -598,8 +595,7 @@ class TestDistributedSlack(unittest.TestCase):
         nb_gen = len(list(grid.get_generators()))
         # B1-G alone can join: the loader writes can_join_slack, so the other units leave the
         # slack here and B1-G is kept in it explicitly
-        grid.set_gen_can_participate_slack([gen_id == 0 for gen_id in range(nb_gen)], np.ones(nb_gen))
-        grid.set_storage_can_participate_slack([], np.zeros(0))
+        set_gens_can_join(grid, [gen_id == 0 for gen_id in range(nb_gen)], np.ones(nb_gen))
         self.assertGreater(_solve(grid).shape[0], 0)
         self.assertEqual(len([v for v in grid.get_physical_violations()
                               if v.violation_type == LimitViolationType.SLACK_MISMATCH]), 1)
@@ -615,7 +611,7 @@ class TestDistributedSlack(unittest.TestCase):
 
 
 class TestDistributedSlackInNewton(unittest.TestCase):
-    """NROuterDist_*: the Newton shares the slack on the units flagged "can participate", the
+    """NROuterDist_*: the Newton shares the slack on the units that can join it, the
     DistributedSlack loop only caps the units that sharing pushes past a limit."""
 
     _net = staticmethod(TestDistributedSlack._net)

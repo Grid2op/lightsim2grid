@@ -438,11 +438,11 @@ def dc_start(model, distributed, max_iter=50, tol=1e-8):
     """OpenLoadFlow's DC_VALUES start: the angles of a DC load flow, every magnitude at 1 pu
     (DcValueVoltageInitializer; the Newton sets a PV bus at its target). With
     the distributed slack on, OpenLoadFlow's DC load flow already shares the imbalance on
-    the participating units: the same here (set_dc_distribute_slack_on_can_participate),
+    the participating units: so does lightsim2grid's DC, on the units that can join the slack,
     where a single-slack DC would leave it all on the slack generator -- a start far enough
-    from OpenLoadFlow's to reach another root of a weak area."""
+    from OpenLoadFlow's to reach another root of a weak area. ``distributed`` is kept for the
+    callers: the DC shares on whichever units the grid lets join."""
     flat = np.full(model.get_bus_vn_kv().shape[0], 1.0, dtype=complex)
-    model.set_dc_distribute_slack_on_can_participate(distributed)
     v_dc = model.dc_pf(flat, max_iter, tol)
     return np.exp(1j * np.angle(v_dc)) if v_dc.shape[0] > 0 else flat
 

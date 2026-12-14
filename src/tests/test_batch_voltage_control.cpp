@@ -37,6 +37,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -102,7 +103,7 @@ LSGrid make_remote_gen_grid()
     gen_bus << 0, 1;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.tell_solver_need_reset();
     return grid;
@@ -155,7 +156,7 @@ LSGrid make_leaf_remote_gen_grid()
     gen_bus << 0, LEAF_BUS_B;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, LEAF_BUS_D);
     grid.tell_solver_need_reset();
     return grid;
@@ -179,7 +180,7 @@ LSGrid make_shared_reg_bus_grid()
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();
@@ -198,7 +199,7 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     RealVect target_vm(1), q_set(1), slope(1), b_min(1), b_max(1);
     target_vm << V_SET;
@@ -235,8 +236,8 @@ LSGrid make_free_vm_slack_grid()
     const std::vector<bool> vreg_on{true, false};
     grid.init_generators_full(gen_p, gen_v, gen_q, vreg_on, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 0.5);
-    grid.add_gen_slackbus(1, 0.5);
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -255,7 +256,7 @@ LSGrid make_droop_hvdc_grid()
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi bus1(1), bus2(1);
     bus1 << 1;
@@ -564,7 +565,7 @@ TEST_CASE("batch_unsupported_fallback solves the unsupported row as a one-off ac
         gen_max_q << 1000.;
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         RealVect target_vm(1), q(1), slope(1), b_min(1), b_max(1), low(1), high(1), none(1);
         target_vm << 1.;
         q << 5.;
@@ -698,7 +699,7 @@ TEST_CASE("the fallback also works through the multi-threaded batch path", "[bat
         // single-slack algorithm keeps a reference among the slack buses: bus 0, the line's
         // row NOT_SIMULATED
         const bool single_slack = algo == AlgorithmType::NRSing_KLU;
-        CHECK(ca.get_ref_slack_bus() == (single_slack ? 0 : LEAF_BUS_D));
+        CHECK(ca.get_angle_ref_bus() == (single_slack ? 0 : LEAF_BUS_D));
         CHECK(ca.converged()[0] == (single_slack ? 0 : 1));
         for (int b : {0, LEAF_BUS_D}) {
             INFO("bus " << b);
@@ -768,7 +769,7 @@ TEST_CASE("a stranded member of a SHARED control group is unaffected by the cnt=
     gen_max_q << 1000., 1000., 1000.;
     gen_bus << 0, 2, 3;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 1);  // gen on bus 2 regulates bus 1
     grid.set_gen_regulated_bus(2, 1);  // gen on bus 3 regulates bus 1 too
     grid.tell_solver_need_reset();
@@ -848,7 +849,7 @@ TEST_CASE("stale solver state on the source grid cannot leak into a batch", "[ba
         gqx << 1000., 1000.;
         gb << 0, 1;
         grid.init_generators(gp, gv, gqn, gqx, gb);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         grid.set_gen_regulated_bus(1, 3);   // remote control: needs id_ac_solver_to_me_
         grid.tell_solver_need_reset();
     };

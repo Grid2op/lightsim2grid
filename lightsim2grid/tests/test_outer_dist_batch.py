@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_outer_batch as tob  # noqa: E402
 from lightsim2grid.algorithm import OuterLoopStatus  # noqa: E402
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuterDist_KLU  # noqa: F401
@@ -183,7 +184,7 @@ class TestDistResumeKeepsTheParkedUnits(_Dist, unittest.TestCase):
 
 
 class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
-    """a contingency row that loses a unit (redistribute_slack): the units the share of the lost
+    """a contingency row that loses a unit (prebalance_active_power): the units the share of the lost
     power puts at a bound, before the row's first solve, are out of the Newton's share from the
     start. On a feeder that loses the unit next to its load the losses rise, the Newton would push
     them past that bound, and the loop would re-solve to cap them."""
@@ -213,7 +214,7 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
         max_p = np.full(nb_gen, 300.)
         max_p[self.UNIT_C] = self.C_MAX_P
         grid.set_gen_p_limits(np.zeros(nb_gen), max_p)
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [True] * nb_gen, np.full(nb_gen, 300.))
         grid.clear_outer_loops()
         grid.add_outer_loop(DistributedSlack())
         grid.change_algorithm(DIST)
@@ -228,7 +229,7 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
         ca = tob.ContingencyAnalysisCPP(base)
         ca.handle_disconnected_grid = True
         ca.init_from_n_powerflow = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_contingency_gen([self.UNIT_B])
         ca.change_algorithm(DIST)
         ca.compute_gen_results = True
@@ -247,7 +248,7 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
 
 
 class TestDistLostPowerResidueBelowTheThreshold(unittest.TestCase):
-    """PR #339: a contingency row (redistribute_slack) whose lost power the units can take all but
+    """PR #339: a contingency row (prebalance_active_power) whose lost power the units can take all but
     a part. OpenLoadFlow's DistributedSlack loop, and NROuter_*'s, compare what the slack bus holds
     AFTER the share of the lost power with slack_bus_p_max_mismatch_mw: below it nothing more is
     shared, the slack bus keeps the residue and the row converges. NROuterDist_* compared the
@@ -276,7 +277,7 @@ class TestDistLostPowerResidueBelowTheThreshold(unittest.TestCase):
         nb_gen = len(grid.get_generators())
         max_p = np.full(nb_gen, 300.)
         grid.set_gen_p_limits(np.zeros(nb_gen), max_p)
-        grid.set_gen_can_participate_slack([True] * nb_gen, max_p)
+        set_gens_can_join(grid, [True] * nb_gen, max_p)
         grid.clear_outer_loops()
         grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=self.THRESHOLD_MW, fail_on_residue=True))
         grid.change_algorithm(algo)
@@ -290,7 +291,7 @@ class TestDistLostPowerResidueBelowTheThreshold(unittest.TestCase):
         ca = tob.ContingencyAnalysisCPP(grid)
         ca.handle_disconnected_grid = True
         ca.init_from_n_powerflow = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_nk([el.id for el in grid.get_lines() if self.LEAF_BUS in (el.bus1_id, el.bus2_id)])
         ca.change_algorithm(algo)
         ca.compute_gen_results = True
@@ -330,7 +331,7 @@ class TestDistAdjointOfALoopLeftOut(_Dist, unittest.TestCase):
 
     def _only_the_slack_unit_participates(self, grid):
         nb_gen = len(grid.get_generators())
-        grid.set_gen_can_participate_slack([g == self.SLACK_GEN for g in range(nb_gen)], np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [g == self.SLACK_GEN for g in range(nb_gen)], np.full(nb_gen, 300.))
 
     def test_gen_p_terms_of_a_loop_left_out(self):
         grid = self._grid()

@@ -104,7 +104,7 @@ elements of a single kind:
 
 A shunt leaves the admittance matrix (it is an admittance), a load and a generator the
 injection; a generator that was the last one regulating its bus turns that bus PQ for the
-contingency, and the distributed slack makes up what is lost (`redistribute_slack` shares it
+contingency, and the distributed slack makes up what is lost (`prebalance_active_power` shares it
 OpenLoadFlow-style before the solve). `run()` reports, for each contingency, the branches in
 `element_ids` and the rest in `shunt_ids` / `load_ids` / `gen_ids`. The C++ class
 :class:`lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP` takes ids
@@ -150,14 +150,15 @@ When this mode is enabled and a contingency splits the grid:
 - the **largest** connected component is solved as a regular powerflow;
 - the buses of the other component(s) are *masked*: their voltage is reported as ``0.`` (same
   convention as a skipped contingency) and they do not influence the solved component;
-- if a slack generator ends up in a masked component, its slack weight is set to 0 and the
-  remaining slack weights are rescaled so the slack power is shared only among the live slacks.
+- a unit of the slack that ends up in a masked component takes no share in that contingency
+  (its weight is 0 there), and the active power balancing is shared only among the units left
+  in the solved component.
 
 This is implemented **without re-triggering the symbolic factorization** of the linear solver
 (the Jacobian, resp. the DC matrix, sparsity pattern is left unchanged), so it stays compatible
-with the speed of the contingency analysis. To make it possible, the reference slack is chosen
+with the speed of the contingency analysis. To make it possible, the angle reference is chosen
 once, before the computation, so as to minimise the number of contingencies that still have to be
-skipped (those that would disconnect the chosen reference slack itself). See
+skipped (those that would disconnect the chosen reference itself). See
 :ref:`sa_reference_slack` for that choice, and for how the contingencies that strand it can still
 be solved.
 
@@ -174,11 +175,11 @@ cases the masked buses are reported as ``0.``.
 
 .. _sa_reference_slack:
 
-The reference slack
+The angle reference
 +++++++++++++++++++
 
-With ``handle_disconnected_grid``, every contingency is solved with **one** reference slack bus
-(the angle reference, ``theta = 0``), chosen once for the whole batch:
+With ``handle_disconnected_grid``, every contingency is solved with **one** angle reference
+(the bus with ``theta = 0``, see :ref:`slack_doc`), chosen once for the whole batch:
 
 - the one forced on the grid with ``LSGrid.set_angle_ref_bus``, if any (set it on the grid
   *before* building the contingency analysis, which works on a copy). It is always kept, even if
@@ -188,7 +189,7 @@ With ``handle_disconnected_grid``, every contingency is solved with **one** refe
   grid's rule picks among them (``LSGrid.choose_angle_ref_bus``). The bus need not hold a unit
   that shares the slack, except with a single-slack algorithm (``NRSing_*``), where the
   reference takes the whole balancing: there, the candidates are the grid's reference and the
-  buses of the units that can join. ``ContingencyAnalysisCPP.pick_reference_slack()`` returns
+  buses of the units that can join. ``ContingencyAnalysisCPP.pick_angle_ref_bus()`` returns
   that choice before a computation.
 
 A one-off ``ac_pf`` takes the grid's angle reference. The two differ only when nothing is forced
@@ -202,8 +203,8 @@ Until version 1.3.3 the batch chose among the slack buses only, the largest slac
 and could therefore measure its angles from another bus than ``ac_pf`` with no contingency
 stranding anything.
 
-``get_ref_slack_bus()`` gives the reference the last computation used (``run()`` puts it in
-``pre_contingency_result.ref_slack_bus``).
+``get_angle_ref_bus()`` gives the reference the last computation used (``run()`` puts it in
+``pre_contingency_result.angle_ref_bus``).
 
 A contingency that strands this reference -- typically the line or the step-up transformer of
 the unit holding it -- is **not simulated** (``NOT_SIMULATED``). With
@@ -212,11 +213,11 @@ after the batch, one at a time, like the contingencies the batch does not suppor
 
 - its ``batch_unsupported_reason`` says that it strands the reference;
 - it is solved on its main component (``LSGrid.consider_only_main_component`` on a copy of the
-  grid), which gives the reference to another slack bus of the component, or, when none is left
-  there, to the bus it gives the slack (see :ref:`main_component`);
-- its angles are measured from that bus. ``get_row_ref_slack_bus()`` gives, per contingency, the
+  grid), which gives the reference to the bus the grid's rule chooses in that component
+  (``LSGrid.choose_angle_ref_bus``, see :ref:`main_component`);
+- its angles are measured from that bus. ``get_row_angle_ref_bus()`` gives, per contingency, the
   bus its angles are measured from (``-1`` when it has no converged solution), and ``run()``
-  puts it in each result's ``ref_slack_bus``.
+  puts it in each result's ``angle_ref_bus``.
 
 This holds whether the reference was forced on the grid or picked by the batch. The other
 contingencies the fallback solves keep the batch's reference.
@@ -230,27 +231,26 @@ batch's:
     security_analysis.batch_unsupported_fallback = True
     res = security_analysis.run()
 
-    ref = res.pre_contingency_result.ref_slack_bus
+    ref = res.pre_contingency_result.angle_ref_bus
     moved = [cont for cont in res.post_contingency_results
-             if cont.converged and cont.ref_slack_bus != ref]
+             if cont.converged and cont.angle_ref_bus != ref]
 
 **When the choice of the reference matters.** Moving the reference does two things:
 
 - it shifts every angle of the contingency by a constant. To compare its angles with the other
   contingencies', subtract on both sides the angle of a bus that stays in the main component of
   both;
-- it may move where the active power imbalance goes. With a distributed slack (several slack
-  buses in the Newton solve, an ``NROuterDist_*`` algorithm or the ``DistributedSlack`` outer
-  loop), the participants share it whatever the reference, and the voltage magnitudes, flows and
-  limit violations agree up to the slack mismatch tolerance.
+- with a single-slack algorithm (``NRSing_*``), it moves where the active power imbalance goes:
+  the new reference absorbs all of it, losses included, so the flows around it depend on that
+  choice. With a distributed slack (``NR_*``, an ``NROuterDist_*`` algorithm or the
+  ``DistributedSlack`` outer loop), the units that can join share it whatever the reference, and
+  the voltage magnitudes, flows and limit violations do not depend on it.
 
-With a **single slack bus** and no distributed slack, the new reference absorbs the whole active
-power imbalance of the contingency, losses included, so the flows around it depend on that
-choice. To impose your own reference on these contingencies, solve them again: on a copy of the
-grid, make the unit of your choice the slack (``LSGrid.add_gen_slackbus``, and
-``remove_gen_slackbus`` for the old one if it must not share the slack) or, if it is already a
-slack bus, force it with ``LSGrid.set_reference_slack_bus``; then run a new contingency analysis
-on these contingencies only. A reference none of them strands keeps every one of them in the
+To impose your own reference on these contingencies, solve them again: on a copy of the grid,
+set it with ``LSGrid.set_angle_ref_bus`` (and, with ``NRSing_*``, let a unit on that bus join
+the slack with a positive weight: ``LSGrid.set_gen_can_join_slack`` and
+``LSGrid.set_gen_slack_weight``, a unit joining with a weight of 0 taking no share); then run a
+new contingency analysis on these contingencies only. A reference none of them strands keeps every one of them in the
 batch.
 
 In DC, and on a ``ScenarioSweep`` (which has no fallback), a row that strands the reference is
@@ -488,9 +488,9 @@ the same results as the others -- voltages, flows, limit and physical violations
 Jacobian for the gradients, and keep their ``batch_unsupported_reason``, so the slower path stays visible.
 A contingency that splits the grid under ``handle_disconnected_grid`` is solved on its main
 component, as the batch does it (``LSGrid.consider_only_main_component`` on a copy of its own).
-The fallback also solves the contingencies that strand the batch's reference slack, with another
+The fallback also solves the contingencies that strand the batch's angle reference, with another
 reference: see :ref:`sa_reference_slack`. The other contingencies it solves keep the batch's
-reference. Without outer loops, ``redistribute_slack`` is not reproduced by a one-off solve: those
+reference. Without outer loops, ``prebalance_active_power`` is not reproduced by a one-off solve: those
 contingencies stay ``BATCH_UNSUPPORTED``.
 
 Violation checking is fully compatible with the ``handle_disconnected_grid`` and ``nb_thread``

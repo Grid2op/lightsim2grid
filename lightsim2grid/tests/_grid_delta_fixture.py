@@ -17,6 +17,7 @@ import warnings
 import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import RegulationMode, SlackStatus
+from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen
 
 
 # the section table the fixture gives shunt 0 (cumulative p and q of 0, 1, 2 sections)
@@ -115,7 +116,7 @@ def build_case14_full(seed=0):
     grid.set_shunt_section_regulation(0, False, 1.0, 0.01, shunt.bus_id)
 
     # a second slack participant
-    grid.add_gen_slackbus(1, 0.5)
+    join_slack_gen(grid, 1, 0.5)
 
     _set_names(grid)
     _set_optional_fields(grid, rng)
@@ -286,30 +287,7 @@ def _plus(delta):
 
 
 def _not_slack(el):
-    return not getattr(el, "is_slack", False)   # loads and sgens carry no slack tag
-
-
-def _gen_is_slack(grid, rng):
-    gens = grid.get_generators()
-    slacks = [el.id for el in gens if el.is_slack]
-    if len(slacks) > 1:
-        grid.remove_gen_slackbus(int(rng.choice(slacks)))
-    else:
-        i = _pick(rng, gens, _not_slack)
-        grid.add_gen_slackbus(i, 0.3)
-    return True
-
-
-def _storage_is_slack(grid, rng):
-    sto = grid.get_storages()
-    i = _pick(rng, sto)
-    if i is None:
-        return False
-    if sto[i].is_slack:
-        grid.remove_storage_slackbus(i)
-    else:
-        grid.add_storage_slackbus(i, 0.4)
-    return True
+    return not el.is_slack
 
 
 def _slack_mutations(kind_key, getter, prefix):
@@ -548,7 +526,7 @@ def _angle_ref_bus(grid, rng):
     bus = next(b for b in buses if b != grid.get_angle_ref_bus())
     grid.set_angle_ref_bus(bus)
     if not by_user:
-        grid.set_reference_slack_bus(-1)
+        forget_user_angle_ref_bus(grid)
     return True
 
 
@@ -559,7 +537,7 @@ def _angle_ref_bus_by_user(grid, rng):
     if bus < 0:
         grid.set_angle_ref_bus(grid.get_generators()[0].bus_id)
     elif grid.get_angle_ref_bus_by_user():
-        grid.set_reference_slack_bus(-1)
+        forget_user_angle_ref_bus(grid)
     else:
         grid.set_angle_ref_bus(bus)
     return True
@@ -648,7 +626,6 @@ MUTATIONS = (
     ] + [("static_generators", attr, _sgen_limit(attr)) for attr in ("min_p_mw", "max_p_mw", "min_q_mvar", "max_q_mvar")] +
     _slack_mutations("static_generators", SGEN, "sgen") +
     _one_side_mutations("generators", GEN, "deactivate_gen", "reactivate_gen", "change_bus_gen") + [
-        ("generators", "is_slack", _gen_is_slack),
         ("generators", "voltage_regulator_on", _setter(GEN, "", lambda g, i, v: g.set_gen_voltage_regulator_on(i, v), lambda el, r: not el.voltage_regulator_on)),
         ("generators", "target_vm_pu", _setter(GEN, "", lambda g, i, v: g.change_v_gen(i, v), lambda el, r: el.target_vm_pu + 0.01)),
         ("generators", "target_p_mw", _setter(GEN, "", lambda g, i, v: g.change_p_gen_keep_slack(i, v), lambda el, r: el.target_p_mw + 1.)),
@@ -669,7 +646,6 @@ MUTATIONS = (
     _one_side_mutations("storages", STO, "deactivate_storage", "reactivate_storage", "change_bus_storage") + [
         ("storages", "target_p_mw", _setter(STO, "", lambda g, i, v: g.change_p_storage(i, v), lambda el, r: el.target_p_mw + 1.)),
         ("storages", "target_q_mvar", _setter(STO, "", lambda g, i, v: g.change_q_storage(i, v), lambda el, r: el.target_q_mvar + 1.)),
-        ("storages", "is_slack", _storage_is_slack),
         ("storages", "min_p_mw", _p_limits(STO, "set_storage_p_limits", "min")),
         ("storages", "max_p_mw", _p_limits(STO, "set_storage_p_limits", "max")),
         ("storages", "voltage_regulator_on", _setter(STO, "", lambda g, i, v: g.set_storage_voltage_regulator_on(i, v), lambda el, r: not el.voltage_regulator_on)),

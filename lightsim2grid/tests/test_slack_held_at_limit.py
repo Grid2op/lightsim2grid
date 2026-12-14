@@ -6,14 +6,13 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""The "can participate in the slack" flag (``LSGrid.set_gen_can_participate_slack``, a
-``can_join_slack`` unit with its weight): a flagged unit takes part in the bounded redistribution
-pre-pass -- so it moves away from a limit, never across it -- and, since step 2b of the slack
-refactor, in the Newton solve's share as well. A unit at a limit is held there (``slack_status``)
-and takes no share in the Newton until released: the pre-pass holds
-the units it saturates, ``bake_outer_loops(..., return_details=True)`` /
-``init_from_pypowsybl(can_participate_slack=...)`` the units OpenLoadFlow capped, and moving one
-strictly inside its range releases it."""
+"""A unit that can join the slack (``LSGrid.set_gen_can_join_slack``, with its
+``slack_weight``) at one of its active limits: it takes part in the bounded redistribution
+pre-pass -- so it moves away from a limit, never across it -- and in the Newton solve's share.
+A unit at a limit is held there (``slack_status``) and takes no share in the Newton until
+released: the pre-pass holds the units it saturates, ``bake_outer_loops(...,
+return_details=True)`` / ``init_from_pypowsybl(slack_held_at_limit=...)`` the units
+OpenLoadFlow capped, and moving one strictly inside its range releases it."""
 
 import copy
 import os
@@ -25,6 +24,7 @@ import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid, SlackStatus
 from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_weight
 
 try:
     import pypowsybl as pp
@@ -43,9 +43,9 @@ LEAF_LINE = 3       # line 1-4: taking it out islands bus 4
 def _grid(flagged=True, leaf_gen_mw=0., held=False):
     """buses 0-1-2-3 in a row plus a leaf bus 4 off bus 1 (line 3); 60 MW of load on bus 3 and
     20 MW on bus 4 (and a `leaf_gen_mw` generator there). Gen 0, on bus 0, is the slack; gen 1,
-    on bus 2, is dispatched at its max_p and out of the slack -- flagged (or not) "can
-    participate in the slack", with the same weight as gen 0, and `held` at its max_p (as the
-    bake leaves a unit OpenLoadFlow capped there)."""
+    on bus 2, is dispatched at its max_p and out of the slack -- `flagged`: able to join it,
+    with the same weight as gen 0, and `held` at its max_p (as the bake leaves a unit
+    OpenLoadFlow capped there)."""
     grid = LSGrid()
     grid.set_sn_mva(100.)
     grid.set_init_vm_pu(1.0)
@@ -59,10 +59,10 @@ def _grid(flagged=True, leaf_gen_mw=0., held=False):
     grid.init_generators_full(np.array(p), np.full(n, 1.02), np.zeros(n), [True] * n,
                               np.full(n, -1e3), np.full(n, 1e3), np.array(bus))
     grid.set_gen_p_limits(np.zeros(n), np.array([500., 40.] + ([100.] if leaf_gen_mw else [])))
-    grid.add_gen_slackbus(0, 0.5)
+    join_slack_gen(grid, 0, 0.5)
     if flagged:
-        grid.set_gen_can_participate_slack(np.array([False, True] + [False] * (n - 2)),
-                                           np.array([0., 0.5] + [0.] * (n - 2)))
+        grid.set_gen_can_join_slack(CAPPED, True)
+        grid.set_gen_slack_weight(CAPPED, 0.5)
         if held:
             grid.set_gen_slack_status(CAPPED, SlackStatus.AT_UPPER_BOUND)
     grid.tell_solver_need_reset()
@@ -78,17 +78,20 @@ class TestFlag(unittest.TestCase):
     def test_default_set_and_refused(self):
         grid = _grid(flagged=False)
         gen = grid.get_generators()[CAPPED]
-        self.assertFalse(gen.can_participate_slack)
-        self.assertEqual(gen.can_participate_slack_weight, 0.)
-        grid.set_gen_can_participate_slack(np.array([False, True]), np.array([0., 0.5]))
+        self.assertFalse(join_weight(gen) > 0.)
+        self.assertEqual(join_weight(gen), 0.)
+        grid.set_gen_can_join_slack(CAPPED, True)
         gen = grid.get_generators()[CAPPED]
-        self.assertTrue(gen.can_participate_slack)
-        self.assertEqual(gen.can_participate_slack_weight, 0.5)
+        self.assertTrue(gen.can_join_slack)
+        self.assertFalse(gen.is_slack)   # a weight of 0: it takes no share
+        grid.set_gen_slack_weight(CAPPED, 0.5)
+        gen = grid.get_generators()[CAPPED]
+        self.assertEqual(join_weight(gen), 0.5)
         self.assertTrue(gen.is_slack)    # it can join with a positive weight: it shares
-        with self.assertRaises(RuntimeError):   # wrong size
-            grid.set_gen_can_participate_slack(np.array([True]), np.array([1.]))
-        with self.assertRaises(RuntimeError):   # flagged without a weight
-            grid.set_gen_can_participate_slack(np.array([False, True]), np.array([0., 0.]))
+        with self.assertRaises(RuntimeError):   # a negative weight
+            grid.set_gen_slack_weight(CAPPED, -1.)
+        with self.assertRaises(IndexError):   # no such generator
+            grid.set_gen_can_join_slack(7, True)
 
     def test_kept_by_copy_pickle_and_binary(self):
         grid = _grid(held=True)
@@ -100,7 +103,7 @@ class TestFlag(unittest.TestCase):
                 gen = other.get_generators()[CAPPED]
                 self.assertTrue(gen.can_join_slack)
                 self.assertEqual(gen.slack_weight, 0.5)
-                self.assertEqual(gen.can_participate_slack_weight, 0.5)
+                self.assertEqual(join_weight(gen), 0.5)
                 self.assertEqual(gen.slack_status, SlackStatus.AT_UPPER_BOUND)
 
     def test_status_default_and_as_stored(self):
@@ -117,7 +120,7 @@ class TestFlag(unittest.TestCase):
 
 
 class TestPrepass(unittest.TestCase):
-    """consider_only_main_component(redistribute_slack=True) on an island of load (the
+    """consider_only_main_component(prebalance_active_power=True) on an island of load (the
     generation must go down) and of generation (it must go up)."""
 
     def test_flagged_unit_takes_a_share_away_from_its_limit(self):
@@ -144,14 +147,14 @@ class TestPrepass(unittest.TestCase):
         # +30 MW, equal weights: the unit at its max_p cannot take its share, the slack one
         # takes it all, and the saturated unit is held at its upper bound
         grid = _grid(flagged=True)
-        grid.redistribute_active_power(30.)
+        grid.prebalance_active_power(30.)
         np.testing.assert_allclose(_target_p(grid), [60., 40.], atol=1e-6)
         gens = grid.get_generators()
         self.assertEqual(gens[CAPPED].slack_status, SlackStatus.AT_UPPER_BOUND)
         self.assertEqual(gens[0].slack_status, SlackStatus.NO_SHARE)
         # -10 MW: it takes its share again (5 MW each), and stays held: a redistribution
         # does not release, the batch algorithms could not follow it
-        grid.redistribute_active_power(-10.)
+        grid.prebalance_active_power(-10.)
         np.testing.assert_allclose(_target_p(grid), [55., 35.], atol=1e-6)
         self.assertEqual(grid.get_generators()[CAPPED].slack_status, SlackStatus.AT_UPPER_BOUND)
         # moved by the caller, on its bound: still held; strictly inside its range: released
@@ -171,7 +174,7 @@ class TestPrepass(unittest.TestCase):
         grid = _grid(flagged=True, held=True)
         ca = ContingencyAnalysisCPP(grid, True)
         ca.handle_disconnected_grid = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_n1(LEAF_LINE)
         ca.compute(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-11)
         assert list(ca.converged()) == [True]
@@ -237,7 +240,7 @@ class TestPrepass(unittest.TestCase):
         grid = self._grid_only_flagged_has_room()
         ca = ContingencyAnalysisCPP(grid, True)
         ca.handle_disconnected_grid = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.compute_physical_violations = True
         ca.add_n1(LEAF_LINE)
         ca.compute(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-11)
@@ -258,7 +261,7 @@ class TestPrepass(unittest.TestCase):
         grid = _grid(flagged=True)
         ca = ContingencyAnalysisCPP(grid, True)
         ca.handle_disconnected_grid = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_n1(LEAF_LINE)
         ca.compute(np.full(grid.total_bus(), 1.0 + 0j), 30, 1e-11)
         assert list(ca.converged()) == [True]
@@ -280,7 +283,7 @@ class TestFromPypowsybl(unittest.TestCase):
     def test_bake_returns_the_capped_unit(self):
         n, res = self._baked()
         self.assertIsInstance(res, BakeResult)
-        self.assertEqual(list(res.can_participate_slack), ["GTH1"])
+        self.assertEqual(list(res.slack_held_at_limit), ["GTH1"])
         self.assertFalse(n.get_extensions("activePowerControl").loc["GTH1", "participate"])
         # the plain return is unchanged
         n2 = pp.network.create_four_substations_node_breaker_network()
@@ -289,53 +292,53 @@ class TestFromPypowsybl(unittest.TestCase):
 
     def test_bake_returns_the_overshoot_and_init_holds_the_unit(self):
         n, res = self._baked()
-        over = res.can_participate_slack_overshoot
-        self.assertEqual(list(over.index), list(res.can_participate_slack))
+        over = res.slack_held_at_limit_overshoot
+        self.assertEqual(list(over.index), list(res.slack_held_at_limit))
         # capped at its max_p by a positive mismatch: beyond its upper limit, > 0
         self.assertTrue(np.all(np.isfinite(over.to_numpy())) and np.all(over.to_numpy() >= 0.))
         # held at its upper bound, with the overshoot (its sign gives the side) or without
         # (the side its target sits at)
-        for kwargs in ({"can_participate_slack_overshoot": over}, {}):
+        for kwargs in ({"slack_held_at_limit_overshoot": over}, {}):
             with self.subTest(overshoot=bool(kwargs)):
                 grid = init_from_pypowsybl(n, sort_index=False, buses_for_sub=False,
-                                           can_participate_slack=res.can_participate_slack, **kwargs)
+                                           slack_held_at_limit=res.slack_held_at_limit, **kwargs)
                 gens = {g.name: g for g in grid.get_generators()}
                 self.assertEqual(gens["GTH1"].slack_status, SlackStatus.AT_UPPER_BOUND)
                 self.assertEqual(gens["GTH2"].slack_status, SlackStatus.NO_SHARE)
 
     def test_overshoot_without_the_flag_refused(self):
         # the overshoot only means something for a flagged unit: given alone (or with an
-        # explicit slack) it is refused, as `can_participate_slack` itself is
+        # explicit slack) it is refused, as `slack_held_at_limit` itself is
         n, res = self._baked()
-        over = res.can_participate_slack_overshoot
+        over = res.slack_held_at_limit_overshoot
         with self.assertRaises(ValueError):
             init_from_pypowsybl(n, sort_index=False, buses_for_sub=False,
-                                can_participate_slack_overshoot=over)
+                                slack_held_at_limit_overshoot=over)
         with self.assertRaises(ValueError):
             init_from_pypowsybl(n, sort_index=False, buses_for_sub=False, gen_slack_id="GTH2",
-                                can_participate_slack_overshoot=over)
+                                slack_held_at_limit_overshoot=over)
 
     def test_init_flags_it_with_olf_weight(self):
         n, res = self._baked()
         grid = init_from_pypowsybl(n, sort_index=False, buses_for_sub=False,
-                                   can_participate_slack=res.can_participate_slack)
+                                   slack_held_at_limit=res.slack_held_at_limit)
         gens = {g.name: g for g in grid.get_generators()}
         self.assertFalse(gens["GTH1"].is_slack)
-        self.assertTrue(gens["GTH1"].can_participate_slack)
+        self.assertTrue(join_weight(gens["GTH1"]) > 0.)
         self.assertTrue(gens["GTH2"].is_slack)
         # max_p / droop, normalised with the slack weights: GTH1 100 MW, GTH2 400 MW
-        self.assertAlmostEqual(gens["GTH1"].can_participate_slack_weight / gens["GTH2"].slack_weight,
+        self.assertAlmostEqual(join_weight(gens["GTH1"]) / gens["GTH2"].slack_weight,
                                100. / 400., places=12)
-        # nothing flagged out of the slack by default (a slack unit carries the flag on its
-        # own), an unknown id is refused, and an explicit slack too
+        # by default, no unit that can join is left out of the share; an unknown id is
+        # refused, and an explicit slack too
         grid = init_from_pypowsybl(n, sort_index=False, buses_for_sub=False)
-        self.assertFalse(any(g.can_participate_slack and not g.is_slack for g in grid.get_generators()))
+        self.assertFalse(any(join_weight(g) > 0. and not g.is_slack for g in grid.get_generators()))
         with self.assertRaises(ValueError):
             init_from_pypowsybl(n, sort_index=False, buses_for_sub=False,
-                                can_participate_slack=["NOT-A-UNIT"])
+                                slack_held_at_limit=["NOT-A-UNIT"])
         with self.assertRaises(ValueError):
             init_from_pypowsybl(n, sort_index=False, buses_for_sub=False, gen_slack_id="GTH2",
-                                can_participate_slack=res.can_participate_slack)
+                                slack_held_at_limit=res.slack_held_at_limit)
 
 
 if __name__ == "__main__":

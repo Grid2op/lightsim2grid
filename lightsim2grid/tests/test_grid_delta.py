@@ -20,6 +20,7 @@ from lightsim2grid.network import GridDelta
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
 from test_compare_lsgrid_fields import SETPOINT_LISTS
+from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen, join_slack_storage, leave_slack_gen
 
 try:
     import pypowsybl.network as pypo_network
@@ -59,11 +60,11 @@ for _kind, _fields in {
                                     "max_p": "max_p_mw", "can_be_pv": "can_be_pv", "reactive_key": "reactive_key",
                                     "reactive_range_max": "reactive_range_max", "raw_target_q": "raw_target_q",
                                     "voltage_regulator_on": "voltage_regulator_on", "regulated_bus": "regulated_bus_id",
-                                    "is_slack": "is_slack", "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
+                                    "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
     "storage": _one_side("storages", {"p": "target_p_mw", "q": "target_q_mvar", "v": "target_vm_pu",
                                       "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
                                       "max_p": "max_p_mw", "voltage_regulator_on": "voltage_regulator_on",
-                                      "is_slack": "is_slack", "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
+                                      "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
     "shunt": _one_side("shunts", {"section_count": "section_count", "p": "target_p_mw", "q": "target_q_mvar",
                                   "min_section_count": "min_section_count", "regulating": "regulating",
                                   "target_vm": "target_vm_pu", "target_deadband": "target_deadband_pu",
@@ -104,7 +105,7 @@ MUTS = [m for m in MUTATIONS if (m[0], m[1]) not in HEADER_SETTINGS]
 
 
 # the fields a setter writes from a flag, which go with that flag (see GridDelta.filtered)
-_FOLLOWERS = {"slack_weight": ("is_slack", "can_join_slack"),
+_FOLLOWERS = {"slack_weight": ("can_join_slack",),
               **{nm: ("standby",) for nm in ("standby_low_vm", "standby_high_vm", "standby_low_target_vm",
                                             "standby_high_target_vm")}}
 
@@ -150,9 +151,9 @@ class TestFieldLists(unittest.TestCase):
 
 class TestAngleReference(unittest.TestCase):
     """PR #351 (slack refactor, step 2b): the angle reference is a bus kept with whether the user
-    chose it. A delta recorded, and compare_network_input compared, get_reference_slack_bus()
-    alone, which is -1 for a reference the rule chose (choose_angle_ref_bus,
-    assign_slack_to_most_connected, a reference re-chosen once its bus left the grid). Two grids
+    chose it. A delta recorded, and compare_network_input compared, the user's choice of
+    reference alone, which is -1 for a reference the rule chose (choose_angle_ref_bus, a
+    reference re-chosen once its bus left the grid). Two grids
     whose rule-chosen references differ were reported equal, and the delta between them was
     empty: applied, it left the first grid's reference, every angle of the next solve measured
     from another bus. Both now carry the bus and whether the user chose it."""
@@ -164,7 +165,7 @@ class TestAngleReference(unittest.TestCase):
         g2 = g1.copy()
         other = next(gen.bus_id for gen in g2.get_generators() if gen.connected and gen.bus_id != bus)
         g2.set_angle_ref_bus(other)
-        g2.set_reference_slack_bus(-1)   # forgets the user's choice, the bus stays the rule's
+        forget_user_angle_ref_bus(g2)   # forgets the user's choice, the bus stays the rule's
         self.assertFalse(g1.get_angle_ref_bus_by_user())
         self.assertFalse(g2.get_angle_ref_bus_by_user())
         self.assertNotEqual(g1.get_angle_ref_bus(), g2.get_angle_ref_bus())
@@ -944,12 +945,12 @@ class TestWithout(unittest.TestCase):
         # generator 2 joins the slack in A and in B, with different weights: B without A makes
         # it a participant, with B's weight
         grid_a, grid_b = self.ref.copy(), self.ref.copy()
-        grid_a.add_gen_slackbus(2, 0.3)
-        grid_b.add_gen_slackbus(2, 0.6)
+        join_slack_gen(grid_a, 2, 0.3)
+        join_slack_gen(grid_b, 2, 0.6)
         self.assertFalse(self.ref.get_generators()[2].is_slack)
         d_a, d_b = GridDelta.from_grids(self.ref, grid_a), GridDelta.from_grids(self.ref, grid_b)
         r = d_b.without(d_a)
-        self.assertIn("gen_is_slack", r.fields())
+        self.assertIn("gen_can_join_slack", r.fields())
         self._check(r.apply(self.ref, copy=True), grid_b)
 
     def _one_end_then_both(self, synch):
@@ -1161,8 +1162,8 @@ class TestSwitches(unittest.TestCase):
         ``select`` / ``drop``), a unit the delta puts into the slack was left a member with no
         weight, and one it takes out the other way round.
 
-        Checks that the weight of such a unit follows its membership (``is_slack``,
-        ``can_join_slack``): kept if one of them is, dropped if none is, whatever its own switch;
+        Checks that the weight of such a unit follows its membership (``can_join_slack``): kept if
+        it is, dropped if it is not, whatever its own switch;
         that a weight changing alone still obeys its own switch; that every way of taking that
         part of the delta gives the same grid; and that the grid it gives is valid."""
         g1 = build_case14_full()
@@ -1176,10 +1177,10 @@ class TestSwitches(unittest.TestCase):
         self.assertFalse(g1.get_storages()[0].can_join_slack)
         sto_before = state(g1.get_storages()[0])
         g2 = g1.copy()
-        g2.add_gen_slackbus(joins, 0.3)
-        g2.add_gen_slackbus(stays, before[stays][2] + 0.3)   # its weight only
-        g2.remove_gen_slackbus(leaves)
-        g2.add_storage_slackbus(0, 0.2)
+        join_slack_gen(g2, joins, 0.3)
+        join_slack_gen(g2, stays, before[stays][2] + 0.3)   # its weight only
+        leave_slack_gen(g2, leaves)
+        join_slack_storage(g2, 0, 0.2)
         g2.change_p_load(0, g1.get_loads()[0].target_p_mw + 1.)  # written before the slack
         after = {gen.id: state(gen) for gen in g2.get_generators()}
         sto_after = state(g2.get_storages()[0])
@@ -1198,21 +1199,9 @@ class TestSwitches(unittest.TestCase):
                 "storage": sto_after},
             # the weights without the memberships: nobody joins or leaves, the unit that stays
             # in gets its new weight
-            ("gen_is_slack", "gen_can_join_slack", "storage_is_slack", "storage_can_join_slack"): {
+            ("gen_can_join_slack", "storage_can_join_slack"): {
                 f"gen {joins}": before[joins], f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
                 "storage": sto_before},
-            # half of a membership: the weight comes with the half that is kept, and nobody
-            # ends a member of the slack without it. A unit that can join with a weight
-            # shares (``is_slack``) whatever the old API's mark the delta left out
-            ("gen_is_slack", "storage_is_slack"): {
-                f"gen {joins}": (True, True, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": (False, False, 0.),
-                "storage": (True, True, 0.2)},
-            # (the unit that leaves was made the slack by the loader, which writes
-            # can_join_slack and carries no old-API mark: without its can_join_slack, nothing
-            # of its membership changes, so it keeps its weight too)
-            ("gen_can_join_slack", "storage_can_join_slack"): {
-                f"gen {joins}": (False, False, 0.3), f"gen {stays}": after[stays], f"gen {leaves}": before[leaves],
-                "storage": (False, False, 0.2)},
         }
         for off, expected in cases.items():
             switches = {name: False for name in off}

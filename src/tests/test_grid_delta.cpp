@@ -21,6 +21,7 @@
 #include "LSGrid.hpp"
 #include "grid_delta/GridDelta.hpp"
 #include "case_exotic_elements.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::GridDelta;
 using ls2g::LSGrid;
@@ -150,8 +151,8 @@ TEST_CASE("GridDelta: the slack", "[grid_delta]")
 {
     const LSGrid g1 = make_grid();
     LSGrid g2 = g1;
-    g2.add_gen_slackbus(1, 0.4);
-    g2.add_gen_slackbus(0, 2.);
+    ls2g_test::join_slack_gen(g2, 1, 0.4);
+    ls2g_test::join_slack_gen(g2, 0, 2.);
     check_round_trip(g1, g2);
     check_round_trip(g2, g1);
 }

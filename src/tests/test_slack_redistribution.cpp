@@ -19,6 +19,7 @@
 
 #include "element_container/SlackRedistribution.hpp"
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::real_type;
 using ls2g::slack_redistribution::Participant;
@@ -281,19 +282,15 @@ ls2g::LSGrid make_capped_grid(bool flagged)
     gen_bus << 0, 2;
     grid.init_generators_full(gen_p, gen_v, gen_q, std::vector<bool>{true, true}, min_q, max_q, gen_bus);
     grid.set_gen_p_limits(min_p, max_p);
-    grid.add_gen_slackbus(0, 0.5);
-    if(flagged){
-        ls2g::RealVect w(2);
-        w << 0., 0.5;
-        grid.set_gen_can_participate_slack(std::vector<bool>{false, true}, w);
-    }
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    if(flagged) ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.tell_solver_need_reset();
     return grid;
 }
 
 }  // namespace
 
-TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from its limit", "[slack_redistribution]"){
+TEST_CASE("a unit that can join takes a pre-pass share away from its limit", "[slack_redistribution]"){
     SECTION("flagged: it takes half of what the island takes out, and shares in the Newton"){
         ls2g::LSGrid grid = make_capped_grid(true);
         grid.deactivate_powerline(3);
@@ -316,8 +313,8 @@ TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from
     SECTION("the flag is kept by a copy"){
         ls2g::LSGrid grid = make_capped_grid(true);
         const ls2g::LSGrid other = grid.copy();
-        CHECK(other.get_generators().get_can_participate_slack(1));
-        CHECK_THAT(other.get_generators().get_can_participate_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
+        CHECK(other.get_generators().get_can_join_slack(1));
+        CHECK_THAT(other.get_generators().get_join_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
     }
 }
 
@@ -342,7 +339,7 @@ namespace {
 ls2g::LSGrid make_held_grid()
 {
     ls2g::LSGrid grid = make_capped_grid(true);
-    grid.add_gen_slackbus(1, 0.5);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.set_gen_slack_status(1, ls2g::SlackStatus::AT_UPPER_BOUND);
     grid.tell_solver_need_reset();
     return grid;
@@ -376,7 +373,7 @@ TEST_CASE("a held unit is released when moved strictly inside its range", "[slac
         CHECK(std::abs(std::get<0>(grid.get_gen_res())(1) - 35.) > 1e-3);   // its share again
     }
     SECTION("removed by hand: it stays out"){
-        grid.remove_gen_slackbus(1);
+        ls2g_test::leave_slack_gen(grid, 1);
         CHECK_FALSE(grid.get_generators().get_can_join_slack(1));
         grid.change_p_gen(1, 30.);
         CHECK_FALSE(grid.get_generators().is_slack(1));
@@ -549,17 +546,16 @@ ls2g::LSGrid make_stranded_slack_grid()
     gen_bus << 0, 2, 3;
     grid.init_generators_full(gen_p, gen_v, gen_q, std::vector<bool>{true, true, true}, min_q, max_q, gen_bus);
     grid.set_gen_p_limits(min_p, max_p);
-    grid.add_gen_slackbus(0, 1.);
-    ls2g::RealVect w(3);
-    w << 0., 1., 3.;
-    grid.set_gen_can_participate_slack(std::vector<bool>{false, true, true}, w);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
+    ls2g_test::join_slack_gen(grid, 1, 1.);
+    ls2g_test::join_slack_gen(grid, 2, 3.);
     grid.tell_solver_need_reset();
     return grid;
 }
 
 }  // namespace
 
-TEST_CASE("every slack unit stranded: the units that can participate keep their flag", "[slack_redistribution]"){
+TEST_CASE("every slack unit stranded: the units that can join keep joining", "[slack_redistribution]"){
     ls2g::LSGrid grid = make_stranded_slack_grid();
     grid.deactivate_powerline(0);   // bus 0, and the only slack unit with it, cut off
     const Report rep = grid.consider_only_main_component(true);
@@ -570,9 +566,9 @@ TEST_CASE("every slack unit stranded: the units that can participate keep their 
     CHECK_FALSE(grid.get_angle_ref_bus_by_user());
     CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(1., 1e-15));
 
-    // gen 2 can still participate, and shares what gen 0 produced with the new slack unit
-    CHECK(grid.get_generators().get_can_participate_slack(2));
-    CHECK_THAT(grid.get_generators().get_can_participate_slack_weight(2), Catch::Matchers::WithinAbs(3., 1e-15));
+    // gen 2 can still join, and shares what gen 0 produced with gen 1
+    CHECK(grid.get_generators().get_can_join_slack(2));
+    CHECK_THAT(grid.get_generators().get_join_slack_weight(2), Catch::Matchers::WithinAbs(3., 1e-15));
     CHECK(rep.nb_participants == 2);
     CHECK_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(40., 1e-9));
     CHECK_THAT(grid.get_gen_target_p()(2), Catch::Matchers::WithinAbs(60., 1e-9));
@@ -619,7 +615,7 @@ TEST_CASE("a main component without a unit that can join keeps the reference, an
     Eigen::VectorXi gen_bus(2);
     gen_bus << 0, 3;
     grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.deactivate_powerline(4);
     REQUIRE_NOTHROW(grid.consider_only_main_component(false));

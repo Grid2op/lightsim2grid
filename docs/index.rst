@@ -59,6 +59,7 @@ This is a work in progress at the moment
    install_from_source
    lightsimbackend
    solvers
+   slack
    algorithm_names
    outer_loops
    physical_violations

@@ -99,7 +99,9 @@ def _remote_vc_grid(algo_name):
     grid.init_loads(np.array([80.]), np.array([20.]), np.array([3]))
     grid.init_generators(np.array([0., 10.]), np.array([1.02, 1.01]),
                          np.full(2, -1e3), np.full(2, 1e3), np.array([0, 1]))
-    grid.add_gen_slackbus(0, 1.)
+    grid.set_gen_can_join_slack(0, True)
+    grid.set_gen_slack_weight(0, 1.)
+    grid.adopt_angle_ref_bus(0)
     grid.set_gen_regulated_bus(GEN_ID, REG_BUS)
     grid.change_algorithm(algo_name)
     return grid

@@ -19,6 +19,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::BranchContainer;
 using ls2g::BranchPiModel;
@@ -65,7 +66,7 @@ LSGrid make_grid()
     gen_bus << 0;
     grid.init_generators(RealVect::Zero(1), RealVect::Constant(1, 1.02), RealVect::Constant(1, -1000.),
                          RealVect::Constant(1, 1000.), gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 

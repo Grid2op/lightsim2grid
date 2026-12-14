@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "powerflow_algorithm/outer_loop/BaseOuterLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::BaseOuterLoop;
@@ -72,7 +73,7 @@ LSGrid make_grid(bool pv_gen = false)
         gen_bus(1) = 1;
     }
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 

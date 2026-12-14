@@ -65,8 +65,8 @@ def init(net : pypo.network.Network,
          zero_impedance_threshold_pu: float=1e-8,
          battery_active_power_control: str="auto",
          can_be_pv=None,
-         can_participate_slack=None,
-         can_participate_slack_overshoot=None,
+         slack_held_at_limit=None,
+         slack_held_at_limit_overshoot=None,
          hvdc_ac_emulation_frozen=None,
          olf_rules=False,
          olf_parameters=None,
@@ -256,29 +256,29 @@ def init(net : pypo.network.Network,
         ``LSGrid.get_physical_violations``). An unknown id raises.
     :type can_be_pv: None, Iterable[str], pandas.Series or numpy.ndarray
 
-    :param can_participate_slack: The generators and batteries an outer loop left out of the
+    :param slack_held_at_limit: The generators and batteries an outer loop left out of the
         distributed slack ONLY because they sat at an active limit in the reference solve --
-        the ids ``bake_outer_loops(..., return_details=True).can_participate_slack`` returns.
+        the ids ``bake_outer_loops(..., return_details=True).slack_held_at_limit`` returns.
         They can join the slack, with the weight OpenLoadFlow's rule gives a participant
         (``LSGrid.set_gen_can_join_slack``, ``LSGrid.set_gen_slack_weight``), and are
         held at the limit they sit at (``slack_status`` ``AT_LOWER_BOUND`` /
         ``AT_UPPER_BOUND``, see ``LSGrid.set_gen_slack_status``): the bounded redistribution
         pre-pass (``consider_only_main_component(True)``, the batch algorithms'
-        ``redistribute_slack``) counts them within their ``[min_p, max_p]``, so they only move
+        ``prebalance_active_power``) counts them within their ``[min_p, max_p]``, so they only move
         away from that limit, as OpenLoadFlow lets them. Held, they take no share in the
         Newton solve until released. Needs OpenLoadFlow's default distributed slack
         (``gen_slack_id`` and ``slack_bus_id`` left to ``None``). ``None`` (default) flags
         nothing. An unknown id raises.
-    :type can_participate_slack: None or Iterable[str]
+    :type slack_held_at_limit: None or Iterable[str]
 
-    :param can_participate_slack_overshoot: For the units of ``can_participate_slack``: how
+    :param slack_held_at_limit_overshoot: For the units of ``slack_held_at_limit``: how
         far beyond the limit it sits at each one was in the reference distribution, in MW (> 0
         above its upper limit, < 0 below its lower one) --
-        what ``bake_outer_loops(..., return_details=True).can_participate_slack_overshoot``
+        what ``bake_outer_loops(..., return_details=True).slack_held_at_limit_overshoot``
         returns. Only its sign is read: the bound each unit is held at. ``None`` (default):
         the bound its target sits at (the upper one at its ``max_p``, the lower one
         otherwise). A held unit leaves its limit at once on a mismatch of the other sign.
-    :type can_participate_slack_overshoot: None or pandas.Series
+    :type slack_held_at_limit_overshoot: None or pandas.Series
 
     :param hvdc_ac_emulation_frozen: The angle-droop ("AC emulation") hvdc lines an outer loop
         froze at their active power limit -- the ids
@@ -422,8 +422,8 @@ def init(net : pypo.network.Network,
     gen_slack_ids_int = _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                                        df_batt=df_batt,
                                        battery_active_power_control=battery_active_power_control,
-                                       can_participate_slack=can_participate_slack,
-                                       can_participate_slack_overshoot=can_participate_slack_overshoot,
+                                       slack_held_at_limit=slack_held_at_limit,
+                                       slack_held_at_limit_overshoot=slack_held_at_limit_overshoot,
                                        bus_df=bus_df)
     if olf_rules is not None:
         # who OpenLoadFlow's DistributedSlack outer loop shares the slack on, and within what

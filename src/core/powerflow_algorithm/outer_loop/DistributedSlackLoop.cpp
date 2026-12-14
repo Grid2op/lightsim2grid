@@ -149,7 +149,7 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
     std::vector<ParkedUnit> was_parked;
     if (ctx.resume && ctx.resumed != nullptr) _parked_in(*ctx.resumed, was_parked);
     _solve_units(ctx);
-    // every unit flagged "can participate" takes part, the ones on the slack bus included: run
+    // every unit able to join the slack takes part, the ones on the slack bus included: run
     // without a unit off it (run_without_participant), they are the ones that take the mismatch
     units_ = solve_units_;
     unit_solver_bus_ = solve_unit_bus_;

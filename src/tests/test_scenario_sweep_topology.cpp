@@ -23,6 +23,7 @@
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "light_env/topo_action.hpp"
 #include "batch_algorithm/LimitViolation.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -87,7 +88,7 @@ LSGrid make_grid(real_type q_lim = 1000.)
     gen_bus << 0, 2, 3;
     const std::vector<bool> regulates = {true, true, false};
     grid.init_generators_full(gen_p, gen_v, gen_q, regulates, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.deactivate_gen(2);
 
     // what a TopoAction needs: the substation of every element and the busbar count
@@ -343,7 +344,7 @@ TEST_CASE("a base-off generator reactivated on its bus: PQ -> PV at constant spa
     }
     SECTION("a slack participant: it takes its share again (refused until the slack refactor's step 3a)") {
         LSGrid grid = make_grid();
-        grid.add_gen_slackbus(1, 0.5);
+        ls2g_test::join_slack_gen(grid, 1, 0.5);
         grid.deactivate_gen(1);
         std::vector<TopoAction> actions(2);
         actions[0].add_element(ElementType::gen, 1, 1);
@@ -578,7 +579,7 @@ LSGrid make_q_share_grid()
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 2, 1;
     grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 

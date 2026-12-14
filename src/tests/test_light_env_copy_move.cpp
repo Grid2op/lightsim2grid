@@ -21,6 +21,7 @@
 
 #include "LSGrid.hpp"
 #include "light_env/light_env.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::AlgorithmType;
 using ls2g::CplxVect;
@@ -69,7 +70,7 @@ LSGrid make_grid()
     Eigen::VectorXi gen_bus(2);
     gen_bus << 0, 2;
     grid.init_generators(gen_p, gen_v, RealVect::Constant(2, -1000.), RealVect::Constant(2, 1000.), gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.change_algorithm(AlgorithmType::NR_SparseLU);
     return grid;

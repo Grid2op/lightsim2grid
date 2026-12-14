@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/PhaseControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
@@ -75,7 +76,7 @@ LSGrid make_grid(int n_steps, real_type x_pct_per_deg = 0.5)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     std::vector<real_type> rho, alpha, r, x, g, b;
     for (int k = 0; k < n_steps; ++k) {

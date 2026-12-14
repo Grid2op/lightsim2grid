@@ -17,13 +17,13 @@ using namespace ls2g;
 
 void bind_gridmodel(py::module_& m) {
     py::class_<slack_redistribution::Report>(m, "SlackRedistributionReport",
-        "What LSGrid.prebalance_active_power / consider_only_main_component(redistribute_slack=True) did: "
+        "What LSGrid.prebalance_active_power / consider_only_main_component(prebalance_active_power=True) did: "
         "the imbalance shared (MW, > 0: the units inject more), how many units took part, how many reached "
         "a bound (and left the distributed slack), how many rounds it took, what could not be placed, and "
         "whether every unit of the distributed slack saturated (in which case none left it). "
         "consider_only_main_component also says which bus (gridmodel id) holds the angle reference "
-        "afterwards (ref_slack_bus) and whether that is another bus than before the call "
-        "(ref_slack_moved: the island cut the reference off); prebalance_active_power leaves them "
+        "afterwards (angle_ref_bus) and whether that is another bus than before the call "
+        "(angle_ref_moved: the island cut the reference off); prebalance_active_power leaves them "
         "at -1 / False.")
         .def_readonly("mismatch_mw", &slack_redistribution::Report::mismatch_mw)
         .def_readonly("nb_participants", &slack_redistribution::Report::nb_participants)
@@ -31,8 +31,8 @@ void bind_gridmodel(py::module_& m) {
         .def_readonly("nb_rounds", &slack_redistribution::Report::nb_rounds)
         .def_readonly("not_distributed_mw", &slack_redistribution::Report::not_distributed_mw)
         .def_readonly("all_saturated", &slack_redistribution::Report::all_saturated)
-        .def_readonly("ref_slack_bus", &slack_redistribution::Report::ref_slack_bus)
-        .def_readonly("ref_slack_moved", &slack_redistribution::Report::ref_slack_moved)
+        .def_readonly("angle_ref_bus", &slack_redistribution::Report::angle_ref_bus)
+        .def_readonly("angle_ref_moved", &slack_redistribution::Report::angle_ref_moved)
         .def("__repr__", [](const slack_redistribution::Report & r){
             std::ostringstream ss;
             ss << "SlackRedistributionReport(mismatch_mw=" << r.mismatch_mw
@@ -41,8 +41,8 @@ void bind_gridmodel(py::module_& m) {
                << ", nb_rounds=" << r.nb_rounds
                << ", not_distributed_mw=" << r.not_distributed_mw
                << ", all_saturated=" << (r.all_saturated ? "True" : "False")
-               << ", ref_slack_bus=" << r.ref_slack_bus
-               << ", ref_slack_moved=" << (r.ref_slack_moved ? "True" : "False") << ")";
+               << ", angle_ref_bus=" << r.angle_ref_bus
+               << ", angle_ref_moved=" << (r.angle_ref_moved ? "True" : "False") << ")";
             return ss.str();
         });
 
@@ -111,13 +111,6 @@ void bind_gridmodel(py::module_& m) {
         .def("get_algo_name", &LSGrid::get_algo_name, DocLSGrid::get_algo_name.c_str())
         .def("get_algo", &LSGrid::get_algo, py::return_value_policy::reference_internal, DocLSGrid::get_algo.c_str())
         .def("get_dc_algo", &LSGrid::get_dc_algo, py::return_value_policy::reference_internal, DocLSGrid::get_dc_algo.c_str())
-        .def("set_dc_distribute_slack_on_can_participate", &LSGrid::set_dc_distribute_slack_on_can_participate,
-             py::arg("value"),
-             "Deprecated, no effect: every solve, the DC included, shares the active power balancing on the "
-             "units that can join it (set_gen_can_join_slack and the equivalent setter of each family). The "
-             "value is only stored.")
-        .def("get_dc_distribute_slack_on_can_participate", &LSGrid::get_dc_distribute_slack_on_can_participate,
-             "See set_dc_distribute_slack_on_can_participate.")
         .def("clear_outer_loops", &LSGrid::clear_outer_loops,
              "Empty the list of outer loops an NROuter_* algorithm runs (then add_outer_loop the ones wanted, in the "
              "order wanted: the loops are checked in the order of the list). With an empty list an NROuter_* "
@@ -219,10 +212,6 @@ void bind_gridmodel(py::module_& m) {
         .def("init_dclines", &LSGrid::init_dclines, DocLSGrid::init_dclines.c_str())
         .def("init_hvdc_lines", &LSGrid::init_hvdc_lines, DocLSGrid::init_hvdc_lines.c_str())
         .def("init_svcs", &LSGrid::init_svcs, DocLSGrid::init_svcs.c_str())
-        .def("add_gen_slackbus", &LSGrid::add_gen_slackbus, DocLSGrid::add_gen_slackbus.c_str())
-        .def("remove_gen_slackbus", &LSGrid::remove_gen_slackbus, DocLSGrid::remove_gen_slackbus.c_str())
-        .def("add_storage_slackbus", &LSGrid::add_storage_slackbus, DocLSGrid::add_storage_slackbus.c_str())
-        .def("remove_storage_slackbus", &LSGrid::remove_storage_slackbus, DocLSGrid::remove_storage_slackbus.c_str())
         .def("get_bus_vn_kv", &LSGrid::get_bus_vn_kv, DocLSGrid::get_bus_vn_kv.c_str(), py::return_value_policy::reference_internal)
         // NB no return_value_policy::reference: get_bus_status() now BUILDS the vector from the
         // per-bus element counts and returns it by value, so pybind must copy (the default).
@@ -254,9 +243,6 @@ void bind_gridmodel(py::module_& m) {
         .def("get_turnedoff_gen_pv", &LSGrid::get_turnedoff_gen_pv, DocLSGrid::get_turnedoff_gen_pv.c_str())
         .def("update_slack_weights", &LSGrid::update_slack_weights, DocLSGrid::update_slack_weights.c_str())
         .def("update_slack_weights_by_id", &LSGrid::update_slack_weights_by_id, DocLSGrid::update_slack_weights_by_id.c_str())
-        .def("assign_slack_to_most_connected", &LSGrid::assign_slack_to_most_connected, DocLSGrid::assign_slack_to_most_connected.c_str())
-        .def("set_reference_slack_bus", &LSGrid::set_reference_slack_bus, DocLSGrid::set_reference_slack_bus.c_str())
-        .def("get_reference_slack_bus", &LSGrid::get_reference_slack_bus, DocLSGrid::get_reference_slack_bus.c_str())
         .def("set_angle_ref_bus", &LSGrid::set_angle_ref_bus, py::arg("bus_id"), DocLSGrid::set_angle_ref_bus.c_str())
         .def("adopt_angle_ref_bus", &LSGrid::adopt_angle_ref_bus, py::arg("bus_id"), DocLSGrid::adopt_angle_ref_bus.c_str())
         .def("get_angle_ref_bus", &LSGrid::get_angle_ref_bus, DocLSGrid::get_angle_ref_bus.c_str())
@@ -271,11 +257,9 @@ void bind_gridmodel(py::module_& m) {
         .def("get_max_active_power_mismatch_mw", &LSGrid::get_max_active_power_mismatch_mw,
              "See set_max_active_power_mismatch_mw.")
         .def("consider_only_main_component", &LSGrid::consider_only_main_component,
-             py::arg("redistribute_slack") = true, DocLSGrid::consider_only_main_component.c_str())
+             py::arg("prebalance_active_power") = true, DocLSGrid::consider_only_main_component.c_str())
         .def("prebalance_active_power", &LSGrid::prebalance_active_power,
              py::arg("mismatch_mw"), DocLSGrid::prebalance_active_power.c_str())
-        .def("redistribute_active_power", &LSGrid::redistribute_active_power,
-             py::arg("mismatch_mw"), DocLSGrid::redistribute_active_power.c_str())
         .def("set_ignore_status_global", &LSGrid::set_ignore_status_global, DocLSGrid::set_ignore_status_global.c_str())
         .def("set_synch_status_both_side", &LSGrid::set_synch_status_both_side, DocLSGrid::set_synch_status_both_side.c_str())
         .def("get_ignore_status_global", &LSGrid::get_ignore_status_global, DocLSGrid::get_ignore_status_global.c_str())
@@ -314,21 +298,6 @@ void bind_gridmodel(py::module_& m) {
              "physical checks (`get_physical_violations`, the batch algorithms' "
              "`compute_physical_violations`) only consider a flagged PQ machine when looking for "
              "one whose regulated voltage would make an outer loop switch it back to PV.")
-.def("set_gen_can_participate_slack", &LSGrid::set_gen_can_participate_slack,
-             py::arg("flags"), py::arg("weights"),
-             "Kept while the slack handling moves to `set_gen_can_join_slack` / "
-             "`set_gen_slack_weight`: the flagged generators can join the slack, with the given "
-             "weights (finite, > 0; ignored where not flagged); a slack unit not flagged keeps "
-             "joining with its own weight; the others no longer join (their weight is kept). Every "
-             "solve, the bounded redistribution pre-pass (`consider_only_main_component(True)`, the "
-             "batch algorithms' `redistribute_slack`) and the DistributedSlack outer loop share on "
-             "every unit that can join. "
-             "`init_from_pypowsybl(can_participate_slack=...)` fills it from what "
-             "`bake_outer_loops(..., return_details=True)` capped, and holds those units at their "
-             "limit (`set_gen_slack_status`).")
-        .def("set_storage_can_participate_slack", &LSGrid::set_storage_can_participate_slack,
-             py::arg("flags"), py::arg("weights"),
-             "The same as `set_gen_can_participate_slack`, for the storage units.")
         .def("set_gen_can_join_slack", &LSGrid::set_gen_can_join_slack, py::arg("gen_id"), py::arg("value"),
              DocLSGrid::with_id_name(DocLSGrid::set_can_join_slack, "gen_id").c_str())
         .def("set_gen_slack_weight", &LSGrid::set_gen_slack_weight, py::arg("gen_id"), py::arg("weight"),
@@ -473,7 +442,7 @@ void bind_gridmodel(py::module_& m) {
              py::arg("p_min_mw"), py::arg("p_max_mw"),
              "Active power limits (MW) of the storage units, OPTIONAL and never enforced -- "
              "same shape and same purpose as `set_gen_p_limits`, because a storage unit takes "
-             "a share of the distributed slack under the same rule (`add_storage_slackbus`). "
+             "a share of the distributed slack under the same rule (`set_storage_can_join_slack`). "
              "One entry per unit, NaN where a unit has none, two empty vectors to drop them "
              "again (`StorageInfo.min_p_mw` / `max_p_mw` then read NaN).\n\n"
              "/!\\ The limits are in the GENERATOR convention (`min_p <= max_p`, what the unit "
@@ -770,7 +739,7 @@ void bind_gridmodel(py::module_& m) {
         .def("get_gen_slack_shares", &LSGrid::get_gen_slack_shares,
              "Each generator's share of the distributed slack: its weight over the total weight "
              "of every connected participant (storage units included), so that "
-             "P = target_p + share * (slack absorbed). 0 for a generator that does not take part. "
+             "P = target_p + share * get_active_power_balancing(). 0 for a generator that does not take part. "
              "Read off the current weights, which change_p_gen does not update (see "
              "update_slack_weights).")
         .def("get_pv_solver", &LSGrid::get_pv_solver_numpy, DocLSGrid::get_pv_solver.c_str(), py::return_value_policy::copy)

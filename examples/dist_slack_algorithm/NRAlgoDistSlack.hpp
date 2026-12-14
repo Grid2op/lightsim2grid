@@ -165,14 +165,14 @@ public:
         outer_iter_ = 0;
         nr_iter_ = 0;
 
-        // Every distributed-slack participant except the reference (slack_ids(0))
-        // becomes an ordinary PV bus for the inner single-slack solve; Base's own
-        // `pq_slack_buses_` (the grid's slack buses its voltage-control plan has
-        // PQ, independent of the slack_ids we pass here) still gives any of them
-        // that nothing pins locally a free Vm unknown + Q equation, so remote
-        // voltage control (incl. multi-controller sharing groups) keeps working
-        // exactly as it does for the multi-slack case.
-        IntVect my_pv = retrieve_pv_with_slack(slack_ids, pv);
+        // Every bus of slack_ids but the angle reference (slack_ids(0)) is a slot of
+        // the active power balancing: it keeps its P equation in the inner
+        // single-slack solve, as a PV or a PQ bus by the grid's voltage-control plan
+        // (retrieve_pv_pq_with_slack: a load that can join stays PQ). The reference
+        // may carry no unit, with a weight of 0: it then only fixes the angle, and
+        // the mismatch it collects is shared on the others below.
+        IntVect my_pv, my_pq;
+        retrieve_pv_pq_with_slack(slack_ids, pv, pq, my_pv, my_pq);
         IntVect ref_slack_id(1);
         ref_slack_id(0) = slack_ids(0);
 
@@ -189,7 +189,7 @@ public:
         for (outer_iter_ = 0; outer_iter_ < max_outer_iter_; ++outer_iter_) {
             inner_.tell_solver_control(round_control);
             conv = inner_.compute_pf(Ybus, V_round, Sbus_working, ref_slack_id, slack_weights,
-                                      my_pv, pq, max_iter, tol);
+                                      my_pv, my_pq, max_iter, tol);
             nr_iter_ += inner_.get_nb_iter();
             if (!conv) { err_ = inner_.get_error(); break; }
 

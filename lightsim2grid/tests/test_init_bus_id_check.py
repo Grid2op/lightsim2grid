@@ -20,6 +20,7 @@ import unittest
 import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid, ContingencyAnalysisCPP, TimeSeriesCPP
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 N_BUS = 4
 # beyond the grid, exactly total_bus(), a negative id that is not -1
@@ -44,7 +45,7 @@ def _grid(bad=None, case=None):
     g.init_generators(np.array([0., 40.]), np.array([1.02, 1.01]), np.array([-1e3, -1e3]),
                       np.array([1e3, 1e3]), np.array([0, pick("gen", 1)]))
     g.init_shunt(np.array([0.]), np.array([1.]), np.array([pick("shunt", 2)]))
-    g.add_gen_slackbus(0, 1.)
+    join_slack_gen(g, 0, 1.)
     return g
 
 

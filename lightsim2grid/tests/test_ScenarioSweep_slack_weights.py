@@ -11,9 +11,9 @@ ScenarioSweep.set_gen_slack_weights / set_storage_slack_weights: each row gives 
 distributed-slack weights of their own.
 
 The oracle is the grid itself: a row must give what the grid gives once it holds the row's
-weights (LSGrid.add_gen_slackbus / remove_gen_slackbus). The voltages are compared up to a
-common rotation: the batch keeps the angle reference it picked for the whole sweep, while a
-grid taking its first slack bus out of the slack moves its reference elsewhere.
+weights (LSGrid.set_gen_can_join_slack / set_gen_slack_weight). The voltages are compared up to a
+common rotation, so that the check does not depend on the angle reference: the batch keeps the
+one it picked for the whole sweep.
 """
 
 import itertools
@@ -30,6 +30,7 @@ from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.scenarioSweep import ScenarioSweep, ScenarioSweepCPP, LimitViolationType
 from lightsim2grid.lightsim2grid_cpp import DistributedSlack, LSGrid, ViolationElementType
 from lightsim2grid.network import init_from_pandapower
+from lightsim2grid.tests._slack_helpers import join_slack_gen, leave_slack_gen, set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU, NROuterDist_KLU  # noqa: F401
@@ -63,7 +64,7 @@ class TestScenarioSweepSlackWeightsCPP(unittest.TestCase):
         self.grid.change_algorithm(AlgorithmType.NR_KLU)
         self.n_gen = len(self.grid.get_generators())
         for gen_id in range(self.n_gen):
-            self.grid.add_gen_slackbus(gen_id, 1. + gen_id)
+            join_slack_gen(self.grid, gen_id, 1. + gen_id)
 
         # 5 rows: row 0 changes nothing (all NaN), row 3 takes three generators out of the
         # slack (the reference bus's among them)
@@ -95,9 +96,9 @@ class TestScenarioSweepSlackWeightsCPP(unittest.TestCase):
             if np.isnan(w):
                 continue
             if w > 0.:
-                res.add_gen_slackbus(int(gen_id), float(w))
+                join_slack_gen(res, int(gen_id), float(w))
             else:
-                res.remove_gen_slackbus(int(gen_id))
+                leave_slack_gen(res, int(gen_id))
         return res
 
     def _check_rows_against_grid(self, ac):
@@ -222,8 +223,8 @@ class TestScenarioSweepSlackWeightsCPP(unittest.TestCase):
         grid.init_loads(np.array([80.]), np.array([60.]), np.array([3]))
         grid.init_generators(np.array([0., 10., 5.]), np.array([1.02, 1.05, 1.02]),
                              np.full(3, -1e3), np.full(3, 1e3), np.array([0, 1, 0]))
-        grid.add_gen_slackbus(0, 1.)
-        grid.add_gen_slackbus(1, 1.)
+        join_slack_gen(grid, 0, 1.)
+        join_slack_gen(grid, 1, 1.)
         grid.set_gen_p_limits(np.zeros(3), np.array([30., 30., 3.]))
         grid.tell_solver_need_reset()
         V0 = grid.ac_pf(np.ones(4, dtype=complex), 20, 1e-10)
@@ -282,10 +283,10 @@ class TestScenarioSweepSlackWeightsCPP(unittest.TestCase):
 
 
 class TestScenarioSweepSlackWeightsRedistribute(unittest.TestCase):
-    """with redistribute_slack: the bounded pre-pass shares what a row's injections take out
+    """with prebalance_active_power: the bounded pre-pass shares what a row's injections take out
     of the balance with the row's weights. The reference is the one-off path of
     test_batch_redistribute_slack: a copy of the grid holding the row's weights and
-    set-points, LSGrid.redistribute_active_power of what the row loses, then the powerflow."""
+    set-points, LSGrid.prebalance_active_power of what the row loses, then the powerflow."""
 
     MAX_IT = 30
     TOL = 1e-10
@@ -296,7 +297,7 @@ class TestScenarioSweepSlackWeightsRedistribute(unittest.TestCase):
             self.grid = init_from_pandapower(pn.case14())
         self.n_gen = len(self.grid.get_generators())
         for gen_id in range(self.n_gen):
-            self.grid.add_gen_slackbus(gen_id, 1.)
+            join_slack_gen(self.grid, gen_id, 1.)
         self.targets = np.array([el.target_p_mw for el in self.grid.get_generators()])
         self.load_targets = np.array([el.target_p_mw for el in self.grid.get_loads()])
         # generator 1 can only move 2 MW up: a heavy weight saturates it
@@ -320,7 +321,7 @@ class TestScenarioSweepSlackWeightsRedistribute(unittest.TestCase):
         sweep = ScenarioSweepCPP(self.grid)
         sweep.change_algorithm(AlgorithmType.DC_KLU if dc else AlgorithmType.NR_KLU)
         sweep.compute_gen_results = True
-        sweep.redistribute_slack = True
+        sweep.prebalance_active_power = True
         sweep.modify_load_p(self.load_p)
         sweep.set_gen_slack_weights(self.gen_ids, self.weights)
         sweep.compute(self.V0, self.MAX_IT, self.TOL)
@@ -334,13 +335,13 @@ class TestScenarioSweepSlackWeightsRedistribute(unittest.TestCase):
             if np.isnan(w):
                 continue
             if w > 0.:
-                ref.add_gen_slackbus(int(gen_id), float(w))
+                join_slack_gen(ref, int(gen_id), float(w))
             else:
-                ref.remove_gen_slackbus(int(gen_id))
+                leave_slack_gen(ref, int(gen_id))
         for load_id, p in enumerate(self.load_p[row]):
             ref.change_p_load(load_id, float(p))
         lost = -float(np.sum(self.load_targets - self.load_p[row]))
-        report = ref.redistribute_active_power(lost)
+        report = ref.prebalance_active_power(lost)
         V = ref.dc_pf(self.V0, self.MAX_IT, self.TOL) if dc else ref.ac_pf(self.V0, self.MAX_IT, self.TOL)
         self.assertGreater(V.shape[0], 0, "the one-off reference diverged")
         return V, np.array([el.res_p_mw for el in ref.get_generators()]), report
@@ -374,8 +375,8 @@ class TestScenarioSweepSlackWeightsRedistribute(unittest.TestCase):
 class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
     """under outer loops the DistributedSlack loop shares the slack with the row's weights. The
     grid of test_outer_batch: case14, its generators short of reactive power, every one of them
-    able to take part in the slack ("can participate"), generator 1 only 5 MW below its maximum.
-    The reference is that grid holding the row's weights (set_gen_can_participate_slack, the
+    able to join the slack, generator 1 only 5 MW below its maximum.
+    The reference is that grid holding the row's weights (set_gen_slack_weight, the
     weights the loop shares with) and loads, solved once by the same algorithm."""
 
     MAX_IT = 30
@@ -393,7 +394,7 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         max_p = np.full(n_gen, 300.)
         max_p[1] = targets[1] + 5.
         grid.set_gen_p_limits(np.zeros(n_gen), max_p)
-        grid.set_gen_can_participate_slack([True] * n_gen, np.full(n_gen, 300.))
+        set_gens_can_join(grid, [True] * n_gen, np.full(n_gen, 300.))
         grid.change_algorithm(algo)
         if tight:
             # the loop stops within its tolerance of the slack bus' mismatch: tight, two solves
@@ -439,7 +440,7 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         for k, gen_id in enumerate(self.gen_ids):
             if not np.isnan(self.weights[row, k]):
                 w[gen_id] = self.weights[row, k]
-        ref.set_gen_can_participate_slack([bool(x > 0.) for x in w], np.where(w > 0., w, 0.))
+        set_gens_can_join(ref, [bool(x > 0.) for x in w], np.where(w > 0., w, 0.))
         for load_id, p in enumerate(self.load_p[row]):
             ref.change_p_load(load_id, float(p))
         V = ref.ac_pf(V_start, self.MAX_IT, self.TOL)
@@ -532,7 +533,7 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         # generator 2 can no longer take part in the grid's slack
         flags = [True] * self.n_gen
         flags[2] = False
-        grid.set_gen_can_participate_slack(flags, np.where(flags, 300., 0.))
+        set_gens_can_join(grid, flags, np.where(flags, 300., 0.))
         sweep = ScenarioSweepCPP(grid)
         sweep.modify_load_p(self.load_p[:2])
         sweep.set_gen_slack_weights(np.array([2]), np.array([[np.nan], [10.]]))
@@ -542,6 +543,39 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         sweep.set_gen_slack_weights(np.array([2]), np.array([[np.nan], [0.]]))
         sweep.compute(self.V0, self.MAX_IT, self.TOL)
         self.assertTrue(np.all(sweep.converged_mask()))
+
+    def test_a_unit_joining_with_a_weight_of_0_takes_the_row_weight(self):
+        """PR #355: under outer loops, a unit that can join the grid's slack with a weight of 0
+        holds its place (DistributedSlackLoop::_declare reserves it on can_join alone), so a row
+        may give it a positive weight -- what the refusal's own message tells the user to do.
+        The check required a positive weight on the grid as well, and refused the batch. Here
+        generator 2 joins with 0; the row giving it a weight solves as the grid holding that
+        weight."""
+        for algo in (OUTER, OUTER_DIST):
+            with self.subTest(algo=algo):
+                def make():
+                    grid = self._grid(algo)
+                    grid.set_gen_slack_weight(2, 0.)
+                    self.assertTrue(grid.get_generators()[2].can_join_slack)
+                    return grid
+                sweep = ScenarioSweepCPP(make())
+                sweep.compute_gen_results = True
+                sweep.modify_load_p(self.load_p[:2])
+                sweep.set_gen_slack_weights(np.array([2]), np.array([[np.nan], [600.]]))
+                sweep.compute(self.V0, self.MAX_IT, self.TOL)
+                self.assertTrue(np.all(sweep.converged_mask()))
+                self.assertEqual(set(sweep.get_batch_unsupported_reasons()), {""})
+                ref = make()
+                ref.set_uniform_voltage_start(True)
+                ref.set_gen_slack_weight(2, 600.)
+                for load_id, p in enumerate(self.load_p[1]):
+                    ref.change_p_load(load_id, float(p))
+                V_ref = ref.ac_pf(self.V0, self.MAX_IT, self.TOL)
+                self.assertGreater(V_ref.shape[0], 0, "the one-off reference diverged")
+                self.assertLess(_gap_up_to_rotation(sweep.get_voltages()[1], V_ref), 1e-9)
+                # ... and the weight changes the solve: generator 2 takes a share it does not in row 0
+                P = sweep.get_gen_results()[:, :, 0]
+                self.assertGreater(abs(P[1, 2] - P[0, 2]), 1.)
 
     def test_a_row_disconnecting_the_unit_ignores_its_weight(self):
         """issue #318: a row disconnecting a unit ignores the weight it gives it (the unit takes no
@@ -553,7 +587,7 @@ class TestScenarioSweepSlackWeightsOuter(unittest.TestCase):
         grid = self._grid(OUTER)
         flags = [True] * self.n_gen
         flags[2] = False
-        grid.set_gen_can_participate_slack(flags, np.where(flags, 300., 0.))
+        set_gens_can_join(grid, flags, np.where(flags, 300., 0.))
         gen_off = np.zeros((2, self.n_gen), dtype=bool)
         gen_off[:, 2] = True
         for init_from_n in (False, True):

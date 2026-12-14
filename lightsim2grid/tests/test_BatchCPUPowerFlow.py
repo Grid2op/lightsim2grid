@@ -673,14 +673,14 @@ class TestBatchCPUPowerFlowOuterLoops(unittest.TestCase):
                 self.assertGreater(abs(grad), 1e-4)
 
     def test_distributed_slack_in_the_newton_redistribute_slack(self):
-        # each row loses what its loads take above the grid's set-points (redistribute_slack):
+        # each row loses what its loads take above the grid's set-points (prebalance_active_power):
         # DistributedSlack shares it before the first solve, which puts the capped unit at its
         # bound -- held there whatever its set-point, as when the Newton's share parks it
         gen_p = np.where(self.gen_p == 0., 5., self.gen_p)
 
         def make():
             pf = self._make(distributed=True)
-            pf.sweep.redistribute_slack = True
+            pf.sweep.prebalance_active_power = True
             return pf
         pf, tensors = self._check(make, dict(load_p=self.load_p, gen_p=gen_p))
         p_max = float(self._grid().get_gen_target_p()[0]) + 1.

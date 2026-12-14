@@ -21,6 +21,7 @@
 
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/HvdcAcEmulationLimitsLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -65,7 +66,7 @@ LSGrid make_grid(real_type pmax12, real_type pmax21, bool droop = true)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi bus1(1), bus2(1);
     bus1 << 1;

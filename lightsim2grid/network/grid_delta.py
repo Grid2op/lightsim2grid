@@ -115,11 +115,10 @@ class GridDelta:
         needs one); with its status off and its busbar on, it stays connected or disconnected
         as it was, and gets the busbar.
 
-        A unit's slack weight follows its membership (``gen_slack_weight`` follows
-        ``gen_is_slack`` and ``gen_can_join_slack``, the same for a storage unit, a load and a
-        static generator, which have no ``is_slack``): where the delta changes whether a unit
-        is a member of the slack, the weight is kept if one of those is, dropped if none is,
-        whatever its own switch. A weight that changes alone, and ``slack_status``, obey their
+        A unit's slack weight follows whether it can join (``gen_slack_weight`` follows
+        ``gen_can_join_slack``, the same for a storage unit, a load and a static generator):
+        where the delta changes whether a unit can join the slack, the weight is kept if that
+        field is, dropped if it is not, whatever its own switch. A weight that changes alone, and ``slack_status``, obey their
         own switch. The same goes for an SVC's standby thresholds and set-points
         (``svc_standby_low_vm``, ...), which follow ``svc_standby``.
         """

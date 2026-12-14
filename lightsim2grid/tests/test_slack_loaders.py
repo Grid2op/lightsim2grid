@@ -12,7 +12,7 @@ one scale, and which bus is the angle reference -- the file's choice, held as th
 (``LSGrid.adopt_angle_ref_bus``), so that it is re-chosen when its bus leaves the grid.
 
 A loader writes ``can_join_slack`` / ``slack_weight`` directly: no unit carries the old API's
-mark (``add_gen_slackbus``), so a caller saying which units can join is obeyed for the slack
+mark (removed with that API), so a caller saying which units can join is obeyed for the slack
 unit too (cause 9 of the note), and no second pass writes a weight on another scale over the
 first (transient bug 2)."""
 
@@ -33,6 +33,7 @@ except ImportError:
     PYPO_AVAILABLE = False
 
 from test_init_from_matpower import _toy_mpc
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 
 def _ac(grid):
@@ -110,7 +111,7 @@ class TestPandapowerLoader(unittest.TestCase):
         said of who can join. Loaded, it obeys like any other unit."""
         grid = _pp_grid(pn.case14())
         n_gen = len(grid.get_generators())
-        grid.set_gen_can_participate_slack([False] * n_gen, np.ones(n_gen))
+        set_gens_can_join(grid, [False] * n_gen, np.ones(n_gen))
         self.assertFalse(any(gen.can_join_slack for gen in grid.get_generators()))
 
 

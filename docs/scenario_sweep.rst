@@ -251,9 +251,9 @@ weight of their own in each simulation, with the same layout as the branch param
 
 - `gen_ids` / `storage_ids` name the units whose weight varies (ids or names), one column
   each. `weights` has shape `(n_simul, len(ids))`.
-- A weight is the raw (un-normalised) value `LSGrid.add_gen_slackbus` /
-  `add_storage_slackbus` takes. `0` takes the unit out of that row's slack, and a `NaN` cell
-  keeps the grid's weight.
+- A weight is the raw (un-normalised) value `LSGrid.set_gen_slack_weight` /
+  `set_storage_slack_weight` takes. `0` takes the unit out of that row's slack, and a `NaN` cell
+  keeps the grid's weight (see :ref:`slack_doc`).
 
 A row solves as the grid would once it holds the row's weights, and the generators' active
 power (`compute_gen_results`) and their active-power limit violations
@@ -264,10 +264,12 @@ disconnects a unit ignores the weight it gives that unit.
 .. warning::
 
     The buses that share the slack are the grid's, fixed for the whole batch: the Jacobian
-    has a slack entry on those buses only. `compute()` raises for a positive weight to a unit
-    on a bus where no unit takes part in the grid's distributed slack. To vary the share of
-    such a unit, make it a participant of the grid's slack first (`add_gen_slackbus`, with
-    any positive weight) and give it `0` in the rows where it should take no share.
+    has a slack entry only on the angle reference bus and on the buses of the units that can
+    join the grid's slack. `compute()` raises for a positive weight to a unit on any other
+    bus (a unit that cannot join, but stands on one of those buses, is accepted; under outer
+    loops the rule is per unit, see below). To vary the share of such a unit, let it join
+    first (`LSGrid.set_gen_can_join_slack`; a weight of `0` on the grid is enough to reserve
+    its place) and give it `0` in the rows where it should take no share.
 
     The grid's algorithm must distribute the slack (`NR_KLU`, `NR_SparseLU`, ..., or a DC
     one): a single-slack algorithm (`NRSing_*`) puts the whole imbalance on one bus, and the
@@ -275,20 +277,18 @@ disconnects a unit ignores the weight it gives that unit.
 
 Other points:
 
-- The angle reference is the batch's, chosen once. A row taking the reference bus's units out
-  of the slack leaves that bus the angle reference, with no share of the slack. The grid would
-  pick another reference bus for the same weights: the voltage angles then differ by a
-  constant, and nothing else changes.
-- A row leaving no participant at all puts the whole slack on the reference bus.
+- The angle reference is the batch's, chosen once, and needs no unit: a row taking the
+  reference bus's units out of the slack leaves it the angle reference, as the grid would.
+- A row leaving no unit to share the slack puts it all on the reference bus, reported as
+  `ACTIVE_POWER_UNBALANCED` beyond `LSGrid.get_max_active_power_mismatch_mw`.
 - `compute()` raises for a positive weight to a unit that the row's topological action moves
   or reactivates.
-- With `redistribute_slack = True` the bounded pre-pass (see below) shares with the row's
+- With `prebalance_active_power = True` the bounded pre-pass (see below) shares with the row's
   weights too: a positive weight makes the unit one of its participants, `0` leaves it out.
 - Under outer loops (`NROuter_*`, `NROuterDist_*`) the `DistributedSlack` loop shares the
   slack with the row's weights. The units it may share with are reserved once for the batch:
-  only a unit that can take part in the grid's slack (a slack participant, or one flagged
-  with `set_gen_can_participate_slack`) may get a positive weight; `compute()` raises for any
-  other the row keeps connected.
+  only a unit that can join the grid's slack (`can_join_slack`) may get a positive weight;
+  `compute()` raises for any other the row keeps connected.
 
 .. warning::
 
@@ -337,8 +337,8 @@ things instead:
 - takes the generator's active power out of that row's injection (and its reactive
   setpoint too, if it is not a voltage-regulating machine);
 - re-weights the distributed slack without it, renormalised, so a row that drops a
-  participating machine redistributes its share over the others. The **set** of slack
-  buses is not touched: the angle reference is a property of the batch, chosen once;
+  participating machine redistributes its share over the others. The units that can join
+  are not touched, and the angle reference is a property of the batch, chosen once;
 - and, when the **last** generator regulating its own bus is taken out, turns that bus
   from PV to PQ for that row. Its voltage magnitude is then solved for rather than held
   at the setpoint, and the reactive power that machine was supplying is no longer
@@ -347,7 +347,7 @@ things instead:
 The lost MW is picked up by the slack. If you want a redispatch instead, express it
 with `modify_gen_p` -- that is what it is for.
 
-With `redistribute_slack = True`, the active power a row takes out of the balance of the
+With `prebalance_active_power = True`, the active power a row takes out of the balance of the
 grid's own targets is first shared on the units of the distributed slack, OpenLoadFlow
 style (proportionally to their weight, each one clamped to its `[min_p, max_p]`, a
 clamped unit leaving that row's distributed slack), before the powerflow. It counts:
@@ -406,7 +406,7 @@ Shunt and load contingencies
   `modify_load_q`, or the grid's).
 
 What that changes in the balance is made up by the distributed slack, and with
-`redistribute_slack = True` it is shared OpenLoadFlow-style before the solve, as for a
+`prebalance_active_power = True` it is shared OpenLoadFlow-style before the solve, as for a
 generator. A row naming a load in both the mask and its topological action keeps it out:
 :ref:`the contingency wins <ss_contingency_wins>`.
 
@@ -522,7 +522,7 @@ masked, and the row solved, in either mode.
         grid.set_angle_ref_bus(bus_id)
         sweep = ScenarioSweepCPP(grid)
         ...
-        sweep.get_ref_slack_bus()              # the bus every row's angles are measured from
+        sweep.get_angle_ref_bus()              # the bus every row's angles are measured from
 
 .. warning::
 
@@ -581,8 +581,9 @@ exist on every batch class (`TimeSeriesCPP`, `InjectionSweepCPP`, `ContingencyAn
     gen = computer.get_gen_results()           # (n_simul, n_gen, 2): P, Q
 
 Outside a batch, `LSGrid.get_gen_slack_shares()` gives each generator's share of the
-distributed slack (`P = target_p + share * slack absorbed`). The weights it reads are set
-when the grid is built and by `update_slack_weights`; `change_p_gen` does not update them.
+distributed slack (`P = target_p + share * active_power_balancing`). The weights it reads are
+the units' `slack_weight` (set by the loaders, `set_gen_slack_weight` or
+`update_slack_weights`); `change_p_gen` does not update them.
 
 .. _batch_outer_loops:
 

@@ -24,6 +24,7 @@ from lightsim2grid.lightsim2grid_cpp import (ContingencyAnalysisCPP,
                                               ViolationElementType,
                                               LimitViolationType)
 from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 
 def _set_tight_limits(grid, cur_ka=1e-6):
@@ -416,8 +417,8 @@ class TestPythonWrapperRun(unittest.TestCase):
         branches = list(grid.get_lines()) + list(grid.get_trafos())
         leaf_branch = [k for k, br in enumerate(branches) if leaf_bus in (br.bus1_id, br.bus2_id)]
         assert len(leaf_gens) == 1 and len(leaf_branch) == 1, "bus 7 of case14 should be a leaf with a generator"
-        grid.add_gen_slackbus(leaf_gens[0], 1.)
-        grid.set_reference_slack_bus(leaf_bus)
+        join_slack_gen(grid, leaf_gens[0], 1.)
+        grid.set_angle_ref_bus(leaf_bus)
 
         sa = ContingencyAnalysis(self.env, compute_limit_violations=True)
         sa.handle_disconnected_grid = True
@@ -425,18 +426,18 @@ class TestPythonWrapperRun(unittest.TestCase):
         sa.add_single_contingency(leaf_branch[0])
         sa.add_single_contingency(0)
         res = sa.run()
-        ref = res.pre_contingency_result.ref_slack_bus
+        ref = res.pre_contingency_result.angle_ref_bus
         assert ref == leaf_bus
         leaf_res, other_res = res.post_contingency_results
         assert leaf_res.converged
-        assert "strands the reference slack bus" in leaf_res.batch_unsupported_reason
-        assert leaf_res.ref_slack_bus not in (-1, leaf_bus)
+        assert "strands the angle reference bus" in leaf_res.batch_unsupported_reason
+        assert leaf_res.angle_ref_bus not in (-1, leaf_bus)
         assert other_res.converged
-        assert other_res.ref_slack_bus == ref
+        assert other_res.angle_ref_bus == ref
         assert other_res.batch_unsupported_reason == ""
         # the same, in the C++-side order
-        assert sorted(sa.get_row_ref_slack_bus()) == sorted([leaf_res.ref_slack_bus, ref])
-        assert sa.get_ref_slack_bus() == ref
+        assert sorted(sa.get_row_angle_ref_bus()) == sorted([leaf_res.angle_ref_bus, ref])
+        assert sa.get_angle_ref_bus() == ref
 
     def test_run_ac_and_run_dc(self):
         from lightsim2grid.contingencyAnalysis import ContingencyAnalysis

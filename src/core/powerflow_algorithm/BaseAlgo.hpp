@@ -322,7 +322,7 @@ class LS2G_API BaseAlgo : public BaseConstants
          * `slack_weights` it is handed (a distributed slack)? A single-slack one
          * (NRSing_*, Gauss-Seidel) leaves it all on the reference bus whatever the
          * weights say, so a caller that moves set-points by those weights -- the batch
-         * algorithms' `redistribute_slack` -- would describe a state it did not solve.
+         * algorithms' `prebalance_active_power` -- would describe a state it did not solve.
          * Defaults to false, the conservative answer for a plugin that does not say.
          */
         virtual bool distributes_slack() const noexcept { return DISTRIBUTES_SLACK; }

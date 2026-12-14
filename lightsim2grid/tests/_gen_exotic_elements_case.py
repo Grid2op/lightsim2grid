@@ -70,7 +70,9 @@ ALLOWLIST = {
     "deactivate_dcline", "deactivate_dcline_side1", "deactivate_dcline_side2",
     "reactivate_dcline",
     "init_storages", "deactivate_storage", "reactivate_storage",
-    "add_gen_slackbus", "remove_gen_slackbus",
+    "set_gen_can_join_slack", "set_gen_slack_weight", "set_gen_slack_status",
+    "set_storage_can_join_slack", "set_storage_slack_weight", "set_storage_slack_status",
+    "set_angle_ref_bus", "adopt_angle_ref_bus",
     "consider_only_main_component", "init_bus_status",
 }
 

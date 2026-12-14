@@ -35,6 +35,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -115,7 +116,7 @@ LSGrid make_group_grid()
 {
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     return grid;
@@ -131,7 +132,7 @@ LSGrid make_held_frozen_grid()
 {
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(2, 3);
     grid.set_gen_voltage_regulator_on(2, false);
     grid.set_gen_can_be_pv({false, false, true});
@@ -266,7 +267,7 @@ LSGrid make_two_busbar_grid()
     Eigen::VectorXi lb(2); lb << 3, 4;
     grid.init_loads(lp, lq, lb);
     add_gens(grid, {0, 1, 4}, {1.01, V_SET, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_voltage_regulator_on(0, false);
     grid.set_gen_regulated_bus(1, 2);
     return grid;
@@ -339,10 +340,9 @@ TEST_CASE("an injection-only step reuses the plan", "[voltage_control][cache_reu
 TEST_CASE("re-declaring the same slack weights reuses the plan", "[voltage_control][cache_reuse]")
 {
     // ``LightSimBackend._handle_dist_slack`` calls ``update_slack_weights`` on EVERY
-    // step when the distributed slack is on, and that walks every generator calling
-    // add_slackbus / remove_slackbus. Those two do touch an input of the plan -- which
-    // buses are slack buses decides the pv / pq split -- so they must say so, but only
-    // when the role actually moves. Saying so unconditionally would
+    // step when the distributed slack is on, and that walks every generator writing
+    // can_join_slack / slack_weight. Who can join does touch an input of the plan -- which
+    // buses are slack buses -- so it must say so, but only when the role actually moves. Saying so unconditionally would
     // retire the plan on every step of every distributed-slack episode.
     LSGrid g = make_group_grid();
     REQUIRE(solve(g).size() == NB_BUS);
@@ -438,7 +438,7 @@ TEST_CASE("an SVC appearing and disappearing retires the plan", "[voltage_contro
     // one creates or dissolves a group at the bus it regulates
     LSGrid warm = make_skeleton();
     add_gens(warm, {0, 1}, {1.01, V_SET});
-    warm.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(warm, 0, 1.);
     add_voltage_svc(warm, 2, 1.02);
     REQUIRE(solve(warm).size() == NB_BUS);
     REQUIRE(warm.get_ac_voltage_control_plan().controllers().n_controllers() == 1);
@@ -452,7 +452,7 @@ TEST_CASE("an SVC appearing and disappearing retires the plan", "[voltage_contro
     // the same grid, built with the SVC already off
     LSGrid cold = make_skeleton();
     add_gens(cold, {0, 1}, {1.01, V_SET});
-    cold.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(cold, 0, 1.);
     add_voltage_svc(cold, 2, 1.02);
     cold.deactivate_svc(0);
     const CplxVect v_cold = solve(cold);
@@ -470,7 +470,7 @@ LSGrid make_svc_grid()
 {
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1}, {1.01, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     add_voltage_svc(grid, 2, 1.02);
     return grid;
 }
@@ -577,7 +577,7 @@ LSGrid make_local_and_remote_grid()
 {
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 3}, {1.01, V_SET, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     return grid;
 }
@@ -588,7 +588,7 @@ LSGrid make_local_only_grid()
 {
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1}, {1.01, V_SET});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 

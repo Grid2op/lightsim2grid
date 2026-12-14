@@ -159,7 +159,11 @@ namespace ls2g {
 //     after the grid-level real settings. The GridDelta's grid section holds the angle
 //     reference and whether the user chose it in place of the reference slack bus. Format 24
 //     is no longer read.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 25;
+// v26: the old slack API is gone: the GeneratorContainer and StorageContainer StateRes no
+//     longer carry the slack tag, and LSGrid::StateRes's grid-level flags no longer carry
+//     dc_distribute_slack_on_can_participate. The GridDelta has no `is_slack` field any more.
+//     Format 25 is no longer read.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 26;
 
 class LS2G_API BinaryArchive
 {

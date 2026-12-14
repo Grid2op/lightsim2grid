@@ -52,7 +52,7 @@ namespace ls2g {
  * (`LSGrid::_split_q_residual_per_bus`, proportional to each one's reactive range), so a
  * per-machine reactive check would report that convention. The active split is not a
  * convention: each generator's participation factor is input data the caller chose
- * (`add_gen_slackbus(gen_id, weight)`), and the solver distributes by it -- so
+ * (`set_gen_slack_weight(gen_id, weight)`), and the solver distributes by it -- so
  * `target_p + share` is that machine's own power, and its own limits are the right thing
  * to compare it against. Mirrors `GeneratorContainer::set_p_slack`, which is what
  * publishes the very same number after a single solve.

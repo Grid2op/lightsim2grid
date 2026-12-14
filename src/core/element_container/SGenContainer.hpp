@@ -144,7 +144,7 @@ class LS2G_API SGenContainer final: public OneSideContainer_PQ, public IteratorA
         /// see GeneratorContainer::get_newton_slack_weight
         real_type get_newton_slack_weight(int sgen_id) const {return slack_.newton_weight(sgen_id);}
         /// the weight the pre-pass and the DistributedSlack loop share by (SlackParticipation::join_weight)
-        real_type get_can_participate_slack_weight(int sgen_id) const {return slack_.join_weight(sgen_id);}
+        real_type get_join_slack_weight(int sgen_id) const {return slack_.join_weight(sgen_id);}
         /// its active range (MW), the bounds the pre-pass and the DistributedSlack loop share
         /// within: NaN where it is not finite (no bound on that side)
         real_type get_min_p(int sgen_id) const {

@@ -41,6 +41,7 @@
 
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -106,7 +107,7 @@ LSGrid make_mesh(int nx, int ny, real_type load_scale)
         gen_qmax(k) = 1e5;
     }
     grid.init_generators(gen_p, gen_v, gen_qmin, gen_qmax, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -121,8 +122,8 @@ CplxVect flat_start(const LSGrid & grid)
 LSGrid make_dist_slack_mesh(int nx, int ny, real_type load_scale)
 {
     LSGrid grid = make_mesh(nx, ny, load_scale);  // gen 0 is already the slack, weight 1
-    grid.add_gen_slackbus(0, 0.6);
-    grid.add_gen_slackbus(1, 0.4);
+    ls2g_test::join_slack_gen(grid, 0, 0.6);
+    ls2g_test::join_slack_gen(grid, 1, 0.4);
     grid.tell_solver_need_reset();
     return grid;
 }

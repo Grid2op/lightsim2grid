@@ -163,7 +163,7 @@ real_type OuterGridView::gen_slack_weight(int gen_id) const
 {
     real_type res;
     if (row_ != nullptr && _value(row_->gens.slack_weight, gen_id, res)) return res;
-    return grid_.get_generators().get_can_participate_slack_weight(gen_id);
+    return grid_.get_generators().get_join_slack_weight(gen_id);
 }
 
 real_type OuterGridView::gen_target_p_override(const std::vector<real_type> & loops, int gen_id) const
@@ -201,7 +201,7 @@ real_type OuterGridView::storage_slack_weight(int storage_id) const
 {
     real_type res;
     if (row_ != nullptr && _value(row_->storages.slack_weight, storage_id, res)) return res;
-    return grid_.get_storages().get_can_participate_slack_weight(storage_id);
+    return grid_.get_storages().get_join_slack_weight(storage_id);
 }
 
 real_type OuterGridView::storage_target_p(int storage_id) const
@@ -260,7 +260,7 @@ real_type OuterGridView::load_slack_weight(int load_id) const
 {
     real_type res;
     if (row_ != nullptr && _value(row_->loads.slack_weight, load_id, res)) return res;
-    return grid_.get_loads().get_can_participate_slack_weight(load_id);
+    return grid_.get_loads().get_join_slack_weight(load_id);
 }
 
 // ----- static generators ---------------------------------------------------------------
@@ -293,7 +293,7 @@ real_type OuterGridView::sgen_slack_weight(int sgen_id) const
 {
     real_type res;
     if (row_ != nullptr && _value(row_->sgens.slack_weight, sgen_id, res)) return res;
-    return grid_.get_static_generators().get_can_participate_slack_weight(sgen_id);
+    return grid_.get_static_generators().get_join_slack_weight(sgen_id);
 }
 
 // ----- a unit that can join, whatever its family ---------------------------------------

@@ -47,6 +47,7 @@ import warnings
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
+from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen, leave_slack_gen, set_gens_can_join, user_angle_ref_bus
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -126,7 +127,7 @@ def _plain_configs():
                 # every generator, weighted by its maximum output where it has one
                 for gen in grid.get_generators():
                     weight = gen.max_p_mw if np.isfinite(gen.max_p_mw) and gen.max_p_mw > 0. else 100.
-                    grid.add_gen_slackbus(gen.id, weight)
+                    join_slack_gen(grid, gen.id, weight)
             return grid
         return make
 
@@ -302,7 +303,7 @@ class TestCase02OnlySlackUnitTripped(unittest.TestCase):
                 ca = self._batch(family)
                 self.assertEqual(list(ca.converged_mask()), [True])
                 self.assertEqual(list(ca.get_row_errors()), [ErrorType.ActivePowerUnbalanced])
-                self.assertEqual(int(ca.get_ref_slack_bus()), _EXT_GRID_BUS)
+                self.assertEqual(int(ca.get_angle_ref_bus()), _EXT_GRID_BUS)
                 V = ca.get_voltages()[0]
                 np.testing.assert_allclose(np.abs(V), np.abs(V_one_off), rtol=0., atol=1e-8)
                 np.testing.assert_allclose(_rel_angles(V), _rel_angles(V_one_off), rtol=0., atol=1e-8)
@@ -375,7 +376,7 @@ class TestCase03EveryGeneratorTripped(unittest.TestCase):
         grid = _case14()
         nb_gen = len(grid.get_generators())
         for gen_id in range(nb_gen):
-            grid.add_gen_slackbus(gen_id, 1.)
+            join_slack_gen(grid, gen_id, 1.)
         # the synchronous condenser produces something, so that tripping it loses power
         grid.change_p_gen(_LEAF_GEN, 30.)
         ca = ContingencyAnalysisCPP(grid)
@@ -413,8 +414,9 @@ class TestCase04ReferenceStranded(unittest.TestCase):
 
     def setUp(self):
         self.grid = _case14()
-        self.grid.remove_gen_slackbus(_EXT_GRID_GEN)
-        self.grid.add_gen_slackbus(_LEAF_GEN, 1.)
+        leave_slack_gen(self.grid, _EXT_GRID_GEN)
+        join_slack_gen(self.grid, _LEAF_GEN, 1.)
+        self.grid.adopt_angle_ref_bus(_LEAF_BUS)   # the angle reference on its bus, the rule's
         self.grid.change_p_gen(_LEAF_GEN, 40.)
         self.assertGreater(_ac(self.grid).shape[0], 0)
         self.assertEqual(list(self.grid.get_slack_ids()), [_LEAF_BUS])
@@ -441,7 +443,7 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         self.assertTrue(ca.converged_mask()[rows[(0,)]])
         self.assertEqual(ca.get_row_errors()[rows[(0,)]], ErrorType.NoError)
         if by_user:
-            self.assertEqual(int(ca.get_ref_slack_bus()), _LEAF_BUS)
+            self.assertEqual(int(ca.get_angle_ref_bus()), _LEAF_BUS)
         return ca, rows[(self.leaf_branch,)]
 
     def test_row_not_simulated(self):
@@ -451,7 +453,7 @@ class TestCase04ReferenceStranded(unittest.TestCase):
                 self.assertFalse(ca.converged_mask()[row])
                 self.assertEqual([str(v.violation_type) for v in ca.get_violations()[row]],
                                  ["LimitViolationType.NOT_SIMULATED"])
-                self.assertEqual(ca.get_row_ref_slack_bus()[row], -1)
+                self.assertEqual(ca.get_row_angle_ref_bus()[row], -1)
 
     def test_fallback_solves_the_main_component(self):
         """The fallback solves the row one at a time, on its main component, where nothing can
@@ -464,7 +466,7 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         self.assertEqual([str(v.violation_type) for v in ca.get_violations()[row]][:1],
                          ["LimitViolationType.ACTIVE_POWER_UNBALANCED"])
         self.assertGreater(ca.get_active_power_mismatch()[row], 1.)
-        ref = ca.get_row_ref_slack_bus()[row]
+        ref = ca.get_row_angle_ref_bus()[row]
         self.assertNotIn(ref, (-1, _LEAF_BUS))
         self.assertEqual(np.abs(ca.get_voltages()[row][_LEAF_BUS]), 0.)
 
@@ -474,7 +476,7 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         mismatch a single solve of that component reports. Without handle_disconnected_grid the
         batch has no reference to choose (no row is masked): the row stays NOT_SIMULATED."""
         ca, row = self._ca(False, False, by_user=False)
-        self.assertEqual(int(ca.get_ref_slack_bus()), _LEAF_BUS)
+        self.assertEqual(int(ca.get_angle_ref_bus()), _LEAF_BUS)
         self.assertFalse(ca.converged_mask()[row])
 
         ca, row = self._ca(True, False, by_user=False)
@@ -483,10 +485,10 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         one_off.consider_only_main_component(False)
         V_one_off = _ac(one_off)
         self.assertGreater(V_one_off.shape[0], 0)
-        ref = int(ca.get_ref_slack_bus())
+        ref = int(ca.get_angle_ref_bus())
         # the rule's choice among every bus but the leaf: the one-off's on its main component
         self.assertEqual(ref, one_off.get_angle_ref_bus())
-        self.assertEqual(list(ca.get_row_ref_slack_bus()), [ref, ref])
+        self.assertEqual(list(ca.get_row_angle_ref_bus()), [ref, ref])
         self.assertTrue(ca.converged_mask()[row])
         self.assertEqual(ca.get_row_errors()[row], ErrorType.ActivePowerUnbalanced)
         self.assertEqual([str(v.violation_type) for v in ca.get_violations()[row]][:1],
@@ -511,15 +513,15 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         np.testing.assert_allclose(_rel_angles(V), _rel_angles(V_one_off), rtol=0., atol=1e-8)
 
     def test_pick_reference_slack(self):
-        """pick_reference_slack suggests the bus the batch would take, a bus without any unit
+        """pick_angle_ref_bus suggests the bus the batch would take, a bus without any unit
         included, and leaves the next compute()'s reference as it was."""
         ca = ContingencyAnalysisCPP(self.grid)
         ca.handle_disconnected_grid = True
         ca.add_n1(self.leaf_branch)
-        suggested = ca.pick_reference_slack()
+        suggested = ca.pick_angle_ref_bus()
         self.assertNotEqual(suggested, _LEAF_BUS)
         ca.compute(_v0(self.grid), _MAX_IT, _TOL)
-        self.assertEqual(int(ca.get_ref_slack_bus()), suggested)
+        self.assertEqual(int(ca.get_angle_ref_bus()), suggested)
 
     def test_single_solve_on_the_main_component(self):
         """The same situation solved one-off: no unit is made the slack, the reference moves by
@@ -529,10 +531,10 @@ class TestCase04ReferenceStranded(unittest.TestCase):
         self.assertEqual(grid.get_angle_ref_bus(), _LEAF_BUS)
         grid.deactivate_trafo(self.leaf_branch - len(grid.get_lines()))
         report = grid.consider_only_main_component(False)
-        self.assertTrue(report.ref_slack_moved)
+        self.assertTrue(report.angle_ref_moved)
         expected = grid.choose_angle_ref_bus()
         self.assertEqual(grid.get_angle_ref_bus(), expected)
-        self.assertEqual(report.ref_slack_bus, expected)
+        self.assertEqual(report.angle_ref_bus, expected)
         self.assertNotIn(expected, (-1, _LEAF_BUS))
         self.assertFalse(grid.get_angle_ref_bus_by_user())
         self.assertEqual([gen.id for gen in grid.get_generators() if gen.is_slack], [_LEAF_GEN])
@@ -607,7 +609,7 @@ class TestCase06ReferenceMovesWhenALowerIdJoins(unittest.TestCase):
         joining = 2  # generator 2, on bus 5
         self.assertLess(joining, _EXT_GRID_GEN)
         bus = grid.get_generators()[joining].bus_id
-        grid.add_gen_slackbus(joining, 1.)
+        join_slack_gen(grid, joining, 1.)
         V = _ac(grid)
         self.assertGreater(V.shape[0], 0)
         self.assertEqual(grid.get_angle_ref_bus(), _EXT_GRID_BUS)
@@ -639,7 +641,7 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
             with self.subTest(how=how):
                 self.assertEqual(other.get_angle_ref_bus(), ref)
                 self.assertEqual(other.get_angle_ref_bus_by_user(), by_user)
-                self.assertEqual(other.get_reference_slack_bus(), ref if by_user else -1)
+                self.assertEqual(user_angle_ref_bus(other), ref if by_user else -1)
                 self.assertEqual(other.get_fixed_phasor_slack(), grid.get_fixed_phasor_slack())
                 self.assertEqual(other.get_max_active_power_mismatch_mw(), grid.get_max_active_power_mismatch_mw())
                 self.assertGreater(_ac(other).shape[0], 0)
@@ -648,14 +650,14 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
     def test_kept(self):
         grid = _case14()
         joining = 2
-        grid.add_gen_slackbus(joining, 1.)
+        join_slack_gen(grid, joining, 1.)
         bus = grid.get_generators()[joining].bus_id
         self.assertGreater(_ac(grid).shape[0], 0)
         self.assertEqual(list(grid.get_slack_ids()), [_EXT_GRID_BUS, bus])
         # the rule's (the loader's) reference
         self._check_saved(grid, _EXT_GRID_BUS, False)
-        # the user's, through the former name
-        grid.set_reference_slack_bus(bus)
+        # the user's (set_angle_ref_bus)
+        grid.set_angle_ref_bus(bus)
         grid.set_fixed_phasor_slack(True)
         grid.set_max_active_power_mismatch_mw(0.25)
         self.assertGreater(_ac(grid).shape[0], 0)
@@ -667,10 +669,10 @@ class TestCase07ForcedReferenceSaved(unittest.TestCase):
         grid = _case14()
         grid.set_angle_ref_bus(3)
         self.assertTrue(grid.get_angle_ref_bus_by_user())
-        grid.set_reference_slack_bus(-1)
+        forget_user_angle_ref_bus(grid)
         self.assertEqual(grid.get_angle_ref_bus(), 3)
         self.assertFalse(grid.get_angle_ref_bus_by_user())
-        self.assertEqual(grid.get_reference_slack_bus(), -1)
+        self.assertEqual(user_angle_ref_bus(grid), -1)
         with self.assertRaises(Exception):
             grid.set_angle_ref_bus(grid.total_bus())
 
@@ -747,7 +749,7 @@ class TestCase08SlackUnitMovedToAnotherBusbar(unittest.TestCase):
 # case 10: the rejoin rule
 # ---------------------------------------------------------------------------------------------
 class TestCase10RejoinRule(unittest.TestCase):
-    """Case 10 (cause 2): a unit flagged "can participate in the slack" without being in it used
+    """Case 10 (cause 2): a unit able to join the slack without being in it used
     to join the slack set as soon as its set-point was written through change_p_gen, off its
     limits, and stay out when written through change_p_gen_keep_slack: the dispatch depended on
     which setter wrote them. FIXED by step 2a of the slack refactor: no setter tags a unit (a
@@ -762,7 +764,7 @@ class TestCase10RejoinRule(unittest.TestCase):
         grid = _case14()
         grid.change_algorithm(_algo(family))
         flags = [gen_id == self._GEN for gen_id in range(len(grid.get_generators()))]
-        grid.set_gen_can_participate_slack(flags, np.ones(len(flags)))
+        set_gens_can_join(grid, flags, np.ones(len(flags)))
         getattr(grid, setter)(self._GEN, self._TARGET_MW)
         V = _ac(grid)
         self.assertGreater(V.shape[0], 0)
@@ -813,9 +815,10 @@ class TestCase11UnitsOnTheReferenceBus(unittest.TestCase):
         self.assertEqual(len(on_ref), 2)
         for gen in gens:
             if gen.is_slack:
-                grid.remove_gen_slackbus(gen.id)
+                leave_slack_gen(grid, gen.id)
         for gen_id, weight in zip(on_ref, self._WEIGHTS):
-            grid.add_gen_slackbus(gen_id, weight)
+            join_slack_gen(grid, gen_id, weight)
+        grid.adopt_angle_ref_bus(self._REF_BUS)
         grid.change_algorithm(algo)
         return grid, on_ref
 

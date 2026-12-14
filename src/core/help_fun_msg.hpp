@@ -238,8 +238,6 @@ struct LS2G_API DocIterator
     static const std::string svc_regulated_bus_id;
     static const std::string svc_standby;
     static const std::string svc_can_be_pv;
-    static const std::string can_participate_slack;
-    static const std::string can_participate_slack_weight;
     static const std::string can_join_slack;
     static const std::string slack_status;
     static const std::string svc_standby_low_vm_pu;
@@ -491,8 +489,6 @@ struct LS2G_API DocLSGrid
     // slack / pv-pq bookkeeping
     static const std::string turnedoff_no_pv;
     static const std::string turnedoff_pv;
-    static const std::string set_reference_slack_bus;
-    static const std::string get_reference_slack_bus;
     static const std::string set_angle_ref_bus;
     static const std::string adopt_angle_ref_bus;
     static const std::string get_angle_ref_bus;
@@ -582,10 +578,8 @@ struct LS2G_API DocLSGrid
     static const std::string get_turnedoff_gen_pv;
     static const std::string update_slack_weights;
     static const std::string update_slack_weights_by_id;
-    static const std::string assign_slack_to_most_connected;
     static const std::string consider_only_main_component;
     static const std::string prebalance_active_power;
-    static const std::string redistribute_active_power;
     static const std::string get_physical_violations;
     static const std::string cap_slack_at_active_limits;
     static const std::string get_violations;
@@ -720,10 +714,6 @@ struct LS2G_API DocLSGrid
     static const std::string prevent_cache_reuse;
 
     // slack designation
-    static const std::string add_gen_slackbus;
-    static const std::string remove_gen_slackbus;
-    static const std::string add_storage_slackbus;
-    static const std::string remove_storage_slackbus;
     // how a unit takes part in balancing the active power (one doc per quantity, shared by the
     // generators, storage units, loads and static generators): bind them through
     // `with_id_name`, which names their `{id}` parameter as the binding does (gen_id, ...)
@@ -904,8 +894,8 @@ struct LS2G_API DocTimeSeries
     static const std::string nb_solved;
     static const std::string nb_converged;
     static const std::string converged_mask;
-    static const std::string get_ref_slack_bus;
-    static const std::string get_row_ref_slack_bus;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_row_angle_ref_bus;
     static const std::string get_status;
 
     static const std::string compute_Vs;

@@ -15,6 +15,7 @@ import unittest
 import warnings
 import numpy as np
 import pandapower.networks as pn
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -39,7 +40,7 @@ class TestLSGridPhysicalViolations(unittest.TestCase):
         gens = self.grid.get_generators()
         self.n_gen = len(gens)
         for g in gens:
-            self.grid.add_gen_slackbus(g.id, 1.)
+            join_slack_gen(self.grid, g.id, 1.)
         self.V0 = np.ones(self.grid.get_bus_vn_kv().shape[0], dtype=complex)
 
     def _batch_n_case(self, dc=False):
@@ -123,7 +124,7 @@ class TestLSGridPhysicalViolations(unittest.TestCase):
         max_p = np.full(self.n_gen, np.inf)
         max_p[1] = targets[1] + 1.
         self.grid.set_gen_p_limits(np.full(self.n_gen, -np.inf), max_p)
-        report = self.grid.redistribute_active_power(30.)
+        report = self.grid.prebalance_active_power(30.)
         self.assertEqual(report.nb_saturated, 1)
         V = self.grid.ac_pf(1. * self.V0, _MAX_IT, _TOL)
         self.assertGreater(V.shape[0], 0)

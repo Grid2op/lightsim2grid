@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lightsim2grid.network import LSGrid  # noqa: E402
 from lightsim2grid.elements import VoltageControlStatus, SlackStatus, StandbyStatus, HvdcDroopStatus  # noqa: E402
 from lightsim2grid.lightsim2grid_cpp import LimitViolationType  # noqa: E402
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage
 
 try:
     import pandapower.networks as pn
@@ -65,7 +66,7 @@ def _case14():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         grid = init_from_pandapower(pn.case14())
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     return grid
 
 
@@ -239,7 +240,7 @@ class TestSlackStatus(unittest.TestCase):
     def test_storage_unit(self):
         grid = _case14()
         grid.init_storages(np.array([10.]), np.array([0.]), np.array([9], dtype=np.int32))
-        grid.add_storage_slackbus(0, 0.5)
+        join_slack_storage(grid, 0, 0.5)
         _ac(grid)
         storage = grid.get_storages()[0]
         self.assertEqual(storage.res_slack_status, SlackStatus.SHARING)
@@ -311,7 +312,7 @@ def _svc_feeder(svc_mode=VOLTAGE_MODE, b_min=-1., b_max=1.):
     grid.init_loads(np.array([80.]), np.array([60.]), np.array([3]))
     grid.init_generators_full(np.array([0.]), np.array([1.02]), np.array([0.]), [True],
                               np.array([-1e3]), np.array([1e3]), np.array([0]))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     grid.init_svcs([svc_mode], np.array([1.0]), np.array([0.]), np.array([0.]),
                    np.array([b_min]), np.array([b_max]), np.array([2], dtype=np.int32),
                    np.array([2], dtype=np.int32))
@@ -565,7 +566,7 @@ class TestOuterLoopEndState(unittest.TestCase):
             with self.subTest(algo=algo):
                 grid = _case14()
                 grid.init_storages(np.array([10.]), np.array([0.]), np.array([9], dtype=np.int32))
-                grid.add_storage_slackbus(0, 5.)
+                join_slack_storage(grid, 0, 5.)
                 grid.change_p_gen(4, 150.)
                 grid.tell_solver_need_reset()
                 _ac(grid, algo)
