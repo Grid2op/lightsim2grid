@@ -1229,13 +1229,40 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
              << xbar.rows() << ", " << xbar.cols() << ").";
         throw std::runtime_error(exc_.str());
     }
-    // one system, k right-hand sides: BatchAdjoint's single row with k directions laid
-    // end to end, which is exactly a (k, dim) row-major block read flat
+    std::vector<std::vector<int> > identity(1);
+    power_flow_adjoint::identity_rows(prep.info, nullptr, _algo.get_p_to_J_row_python(), _algo.get_q_to_J_row_python(), identity[0]);
+
+    // The algorithm's own linear solver analyzed this pattern in the forward solve, and
+    // _prepare_adjoint only changed J's values: a refactorization serves every direction.
+    if(_algo.refactorize_J_at_solution()){
+        AdjointMat lambda(xbar.rows(), dim);
+        RealVect rhs(dim);
+        bool all_ok = true;
+        for(Eigen::Index d = 0; d < xbar.rows(); ++d){
+            rhs = xbar.row(d).transpose();
+            if(!_algo.solve_J_transpose(rhs)){
+                all_ok = false;
+                break;
+            }
+            lambda.row(d) = rhs.transpose();
+        }
+        if(all_ok){
+            // the multipliers of the equations frozen to the identity, dropped as
+            // BatchAdjoint does (see there)
+            for(int eq : identity[0]){
+                if(eq >= 0 && eq < dim) lambda.col(eq).setZero();
+            }
+            return lambda;
+        }
+    }
+
+    // An algorithm that cannot (or a refactorization that failed): a linear solver of its
+    // own, analyzed and factorized here. One system, k right-hand sides: BatchAdjoint's
+    // single row with k directions laid end to end, which is exactly a (k, dim) row-major
+    // block read flat
     BatchAdjoint adjoint;
     adjoint.allocate(1, J);
     adjoint.store_row(0, J);
-    std::vector<std::vector<int> > identity(1);
-    power_flow_adjoint::identity_rows(prep.info, nullptr, _algo.get_p_to_J_row_python(), _algo.get_q_to_J_row_python(), identity[0]);
     const AdjointMat flat = Eigen::Map<const AdjointMat>(AdjointMat(xbar).data(), 1, xbar.rows() * dim);
     std::vector<char> ok;
     const AdjointMat lambda = adjoint.solve_JT(flat, identity, 1, ok);

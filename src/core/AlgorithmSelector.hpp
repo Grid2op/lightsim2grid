@@ -287,6 +287,12 @@ class LS2G_API AlgorithmSelector final
         void refresh_J_at_solution() {
             get_prt_solver("refresh_J_at_solution", false)->refresh_J_at_solution();
         }
+        bool refactorize_J_at_solution() {
+            return get_prt_solver("refactorize_J_at_solution", false)->refactorize_J_at_solution();
+        }
+        bool solve_J_transpose(Eigen::Ref<RealVect> b) {
+            return get_prt_solver("solve_J_transpose", false)->solve_J_transpose(b);
+        }
         void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const {
             get_prt_solver("get_adjoint_solve_info", false)->get_adjoint_solve_info(vm_buses, out);
         }

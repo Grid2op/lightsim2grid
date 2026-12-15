@@ -14,6 +14,7 @@
 #include <cmath>     // std::isfinite (policy parameter validation)
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>  // std::integral_constant (refactorize_J_at_solution)
 
 #include "BaseAlgo.hpp"
 #include "NRSystem.hpp"
@@ -255,6 +256,15 @@ public:
             _system.vm_column(bus, out.vm_col_row, out.vm_col_val);
             out.vm_col_start.push_back(static_cast<int>(out.vm_col_row.size()));
         }
+    }
+
+    // see BaseAlgo::refactorize_J_at_solution. Numeric only: the pattern is the one the
+    // forward analyzed, and the next compute_pf factorizes on its first iteration anyway.
+    bool refactorize_J_at_solution() override {
+        return _refactorize_J_at_solution(std::integral_constant<bool, LinearSolver::CAN_SOLVE_TRANSPOSE>());
+    }
+    bool solve_J_transpose(Eigen::Ref<RealVect> b) override {
+        return _solve_J_transpose(b, std::integral_constant<bool, LinearSolver::CAN_SOLVE_TRANSPOSE>());
     }
 
     void set_masked_buses(const std::vector<int> & solver_bus_ids) override {
@@ -635,6 +645,23 @@ protected:
     static IntVect _to_intvect(const std::vector<int>& v) {
         return Eigen::Map<const IntVect>(v.data(), static_cast<Eigen::Index>(v.size()));
     }
+
+    // refactorize_J_at_solution / solve_J_transpose, for a linear solver that solves the
+    // transposed system (std::true_type) or not (std::false_type: they decline, and the
+    // linear solver's own solve_transpose, which would answer NotImplemented, is never called)
+    bool _refactorize_J_at_solution(std::true_type) {
+        if (_system.J().rows() <= 0) return false;
+        if (_linear_solver.refactorize(_system.J()) == ErrorType::NoError) return true;
+        // a failed refactorization leaves no factorization to start the next solve from:
+        // have it factorize afresh, as request_factorize does
+        need_numeric_factorize_ = true;
+        return false;
+    }
+    bool _refactorize_J_at_solution(std::false_type) { return false; }
+    bool _solve_J_transpose(Eigen::Ref<RealVect> b, std::true_type) {
+        return _linear_solver.solve_transpose(b) == ErrorType::NoError;
+    }
+    bool _solve_J_transpose(Eigen::Ref<RealVect> /*b*/, std::false_type) { return false; }
 
     LinearSolver _linear_solver;
     NRSystem     _system;

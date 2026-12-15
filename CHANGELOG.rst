@@ -376,6 +376,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   solved as PV.
 - [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
   algorithm does with them).
+- [BREAKING] (C++ / plugins) ``BaseAlgo::refactorize_J_at_solution`` and ``solve_J_transpose``: the adjoint's
+  transposed solve out of the algorithm's own linear solver.
+- [IMPROVED] ``LSGrid.solve_JT`` reuses the forward solve's symbolic analysis: one refactorization, no
+  analyze and factorize of a separate solver (unless the linear solver has no transposed solve).
 
 
 [1.3.2] 2026-12-03

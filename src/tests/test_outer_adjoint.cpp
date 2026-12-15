@@ -675,3 +675,81 @@ TEST_CASE("a single grid's gradient needs the grid as its last solve left it", "
     gs.ac_pf(flat(gs), 1000, 1e-8);
     REQUIRE_THROWS(gs.dim_J());
 }
+
+
+// The transposed solve of a single grid needs no analysis and no factorization of its own:
+// the algorithm's linear solver analyzed J's pattern in the forward, and the Jacobian
+// refreshed at the solution only has new values. One refactorization, one transposed solve
+// per direction -- and the same lambda as a solve of J^T from scratch.
+void check_solve_JT_reuses_the_forward(LSGrid & grid)
+{
+    REQUIRE(grid.ac_pf(flat(grid), 30, TOL).size() == 4);
+    const int dim = grid.dim_J();
+    const ls2g::LinearSolverStats before = grid.get_algo().get_linear_solver_stats();
+
+    AdjointMat xbar(3, dim);
+    for(int d = 0; d < 3; ++d) {
+        for(int j = 0; j < dim; ++j) xbar(d, j) = 1. + 0.5 * d - 0.25 * j;
+    }
+    const AdjointMat lambda = grid.solve_JT(xbar);
+
+    const ls2g::LinearSolverStats after = grid.get_algo().get_linear_solver_stats();
+    CHECK(after.nb_analyze == before.nb_analyze);
+    CHECK(after.nb_factorize == before.nb_factorize);
+    CHECK(after.nb_refactorize == before.nb_refactorize + 1);
+    CHECK(after.nb_solve_transpose == before.nb_solve_transpose + 3);
+
+    // the reference: J (as refreshed at the solution) transposed, solved densely, with the
+    // multipliers of the identity rows dropped as solve_JT documents
+    const Eigen::MatrixXd J = Eigen::MatrixXd(grid.get_algo().get_J());
+    REQUIRE(J.rows() == dim);
+    const Eigen::MatrixXd ref_t = J.transpose().fullPivLu().solve(Eigen::MatrixXd(xbar.transpose()));
+    Eigen::MatrixXd ref = ref_t.transpose();
+    for(int j = 0; j < dim; ++j) {
+        const bool identity_row = (J.row(j).cwiseAbs().sum() == 1.) && (J(j, j) == 1.);
+        if(identity_row) ref.col(j).setZero();
+    }
+    CHECK((Eigen::MatrixXd(lambda) - ref).cwiseAbs().maxCoeff() < 1e-9 * (1. + ref.cwiseAbs().maxCoeff()));
+
+    // asked again, the same answer (the refactorization does not drift)
+    CHECK((grid.solve_JT(xbar) - lambda).cwiseAbs().maxCoeff() == 0.);
+
+    // and the next forward solve starts from its own factorization, untouched by the adjoint
+    LSGrid fresh = grid.copy();
+    grid.change_p_load(0, 61.);
+    fresh.change_p_load(0, 61.);
+    const CplxVect V = grid.ac_pf(flat(grid), 30, TOL);
+    const CplxVect V_fresh = fresh.ac_pf(flat(fresh), 30, TOL);
+    REQUIRE(V.size() == 4);
+    REQUIRE(V_fresh.size() == 4);
+    CHECK((V - V_fresh).cwiseAbs().maxCoeff() < 1e-10);
+}
+
+TEST_CASE("a single grid's transposed solve reuses the analysis of the forward solve", "[outer][adjoint]")
+{
+    SECTION("SparseLU, under the outer loops") {
+        LSGrid grid = rl_grid(rl_inputs());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+#ifdef KLU_SOLVER_AVAILABLE
+    SECTION("KLU, under the outer loops") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLU");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+    SECTION("KLU, a plain Newton-Raphson") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NR_KLU");
+        check_solve_JT_reuses_the_forward(grid);
+    }
+    SECTION("KLU with static pivots: the transposed solve out of its own refactorized factors") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLUStaticPivot");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+#endif
+}
