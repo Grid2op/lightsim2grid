@@ -329,4 +329,21 @@ ErrorType KLUStaticPivotLinearSolver::solve_transpose(Eigen::Ref<RealVect> b){
     return ErrorType::NoError;
 }
 
+ErrorType KLUStaticPivotLinearSolver::solve_transpose_mat(Eigen::Ref<RealMat> B){
+    if(B.cols() == 0) return ErrorType::NoError;
+    if(factors_ == Factors::Klu){
+        // KLU's own factors: every column in one call
+        int ok = klu_tsolve(symbolic_.get(), numeric_.get(), static_cast<int>(B.outerStride()),
+                            static_cast<int>(B.cols()), B.data(), &common_);
+        if(ok != 1) return ErrorType::SolverSolve;
+        return ErrorType::NoError;
+    }
+    // the static-pivot factors: their triangular solves, one column after the other
+    for(Eigen::Index j = 0; j < B.cols(); ++j){
+        const ErrorType err = solve_transpose(B.col(j));
+        if(err != ErrorType::NoError) return err;
+    }
+    return ErrorType::NoError;
+}
+
 } // namespace ls2g

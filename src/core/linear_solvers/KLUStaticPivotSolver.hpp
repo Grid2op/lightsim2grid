@@ -96,9 +96,10 @@ class LS2G_API KLUStaticPivotLinearSolver final
         ErrorType refactorize(const EigenRefConstRealSpMat & J);  // static pivots, see above
         ErrorType solve(Eigen::Ref<RealVect> b);
         ErrorType solve_transpose(Eigen::Ref<RealVect> b);  // J^T x = b, out of the factorization of J
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> B);  // J^T X = B, every column (see the .cpp)
 
-        // can this linear solver solve problem where RHS is a matrix
-        static constexpr bool CAN_SOLVE_MAT = false;
+        // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
+        static constexpr bool CAN_SOLVE_MAT = true;
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;
@@ -247,8 +248,9 @@ class LS2G_API KLUStaticPivotLinearSolver final
         ErrorType refactorize(const EigenRefConstRealSpMat & /*J*/) { return ErrorType::NoError; }
         ErrorType solve(Eigen::Ref<RealVect> /*b*/) { return ErrorType::NoError; }
         ErrorType solve_transpose(Eigen::Ref<RealVect> /*b*/) { return ErrorType::NoError; }
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> /*B*/) { return ErrorType::NoError; }
 
-        static constexpr bool CAN_SOLVE_MAT = false;
+        static constexpr bool CAN_SOLVE_MAT = true;
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;
 
     private:

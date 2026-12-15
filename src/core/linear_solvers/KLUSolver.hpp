@@ -58,6 +58,7 @@ class LS2G_API KLULinearSolver final
         ErrorType refactorize(const EigenRefConstRealSpMat & J);  // re-numeric factorization, reuses symbolic
         ErrorType solve(Eigen::Ref<RealVect> b);
         ErrorType solve_transpose(Eigen::Ref<RealVect> b);  // J^T x = b, out of the factorization of J
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> B);  // J^T X = B, every column at once (klu_tsolve, nrhs)
 
         // A refactorization keeps the pivot order chosen at the last factorization, and
         // KLU only reports it failed on an exactly-zero pivot: a Jacobian that has
@@ -74,8 +75,8 @@ class LS2G_API KLULinearSolver final
             guard_pivot_growth_ = val;
         }
 
-        // can this linear solver solve problem where RHS is a matrix
-        static constexpr bool CAN_SOLVE_MAT = false;
+        // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
+        static constexpr bool CAN_SOLVE_MAT = true;
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;  // klu_tsolve
@@ -189,9 +190,10 @@ class LS2G_API KLULinearSolver final
         ErrorType refactorize(const EigenRefConstRealSpMat & /*J*/) { return ErrorType::NoError; }
         ErrorType solve(Eigen::Ref<RealVect> /*b*/) { return ErrorType::NoError; }
         ErrorType solve_transpose(Eigen::Ref<RealVect> /*b*/) { return ErrorType::NoError; }
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> /*B*/) { return ErrorType::NoError; }
 
-        // can this linear solver solve problem where RHS is a matrix
-        static constexpr bool CAN_SOLVE_MAT = false;
+        // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
+        static constexpr bool CAN_SOLVE_MAT = true;
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;

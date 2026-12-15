@@ -118,4 +118,14 @@ ErrorType KLULinearSolver::solve_transpose(Eigen::Ref<RealVect> b){
     return ErrorType::NoError;
 }
 
+ErrorType KLULinearSolver::solve_transpose_mat(Eigen::Ref<RealMat> B){
+    // the same, for every column of B in one call: klu_tsolve walks the factors once per
+    // few right-hand sides rather than once per right-hand side
+    if(B.cols() == 0) return ErrorType::NoError;
+    int ok = klu_tsolve(symbolic_.get(), numeric_.get(), static_cast<int>(B.outerStride()),
+                        static_cast<int>(B.cols()), B.data(), &common_);
+    if(ok != 1) return ErrorType::SolverSolve;
+    return ErrorType::NoError;
+}
+
 } // namespace ls2g

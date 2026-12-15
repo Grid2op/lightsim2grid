@@ -695,3 +695,31 @@ TEST_CASE("the policy forwards the fill-reducing ordering to a KLU solver", "[li
 }
 
 #endif  // KLU_SOLVER_AVAILABLE
+
+TEST_CASE("a block of right-hand sides is solved transposed on either factors", "[linear_solver][klu][static_pivot][block]")
+{
+    const auto pattern = jacobian_like_pattern(N);
+    const SpMat first = with_values(N, pattern, 2);
+    const SpMat next = with_values(N, pattern, 3);
+    const int k = 4;
+    ls2g::RealMat B(N, k);
+    for(int j = 0; j < k; ++j) B.col(j) = rhs(N) * (1. + j) + RealVect::Constant(N, 0.25 * j);
+
+    KLUStaticPivotLinearSolver solver;
+    REQUIRE(solver.analyze(first) == ErrorType::NoError);
+    REQUIRE(solver.factorize(first) == ErrorType::NoError);
+
+    const auto check = [&](const SpMat & J) {
+        ls2g::RealMat X = B;
+        REQUIRE(solver.solve_transpose_mat(X) == ErrorType::NoError);
+        for(int j = 0; j < k; ++j){
+            RealVect x = B.col(j);
+            REQUIRE(solver.solve_transpose(x) == ErrorType::NoError);
+            CHECK((X.col(j) - x).cwiseAbs().maxCoeff() < 1e-13);
+            CHECK(residual(SpMat(J.transpose()), x, RealVect(B.col(j))) < 1e-11);
+        }
+    };
+    check(first);                                         // on KLU's factors
+    REQUIRE(solver.refactorize(next) == ErrorType::NoError);
+    check(next);                                          // on the solver's own
+}

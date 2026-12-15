@@ -383,6 +383,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   transposed solve).
 - [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
   lambda once per powerflow, and read lambda without copying it.
+- [IMPROVED] (C++) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``): true
+  for KLU, KLU with static pivots and SparseLU.
 
 
 [1.3.2] 2026-12-03
