@@ -376,15 +376,15 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   solved as PV.
 - [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
   algorithm does with them).
-- [BREAKING] (C++ / plugins) ``BaseAlgo::refactorize_J_at_solution`` and ``solve_J_transpose``: the adjoint's
-  transposed solve out of the algorithm's own linear solver.
+- [BREAKING] (C++ / plugins) ``BaseAlgo::refactorize_J_at_solution`` and ``solve_J_transpose`` (a block of
+  right-hand sides): the adjoint's transposed solve out of the algorithm's own linear solver.
 - [IMPROVED] ``LSGrid.solve_JT`` reuses the forward solve's symbolic analysis, and keeps its one
   refactorization for the next calls until the next powerflow (unless the linear solver has no
   transposed solve).
 - [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
   lambda once per powerflow, and read lambda without copying it.
-- [IMPROVED] (C++) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``): true
-  for KLU, KLU with static pivots and SparseLU. ``BaseAlgo::solve_J_transpose`` takes a block.
+- [BREAKING] (C++ / plugins) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``),
+  which a linear solver setting it must provide; true for KLU, KLU with static pivots and SparseLU.
 - [ADDED] ``LSGrid.sensitivities_JT``: the derivatives of many outputs with respect to every
   generator's target P and voltage set-point, in one call.
 - [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
