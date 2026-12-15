@@ -47,17 +47,37 @@ A **weak grid** is made from the reference (`ref.weak_copy()`, name to settle). 
 that structure read-only and never changes it: "read-only for the solver". Everything it
 writes is a value.
 
-| shared with the reference, read-only | owned by each weak grid |
-|---|---|
-| elements, buses, topology, substations | set-points (gen P / V, loads, sgens, storage), slack weights |
-| solver bus labelling, pv / pq split, slack set | branch r / x / h, ratio / shift, hence its Ybus values |
-| Ybus pattern, Jacobian pattern, the Newton system's layout | statuses, as values |
-| the linear solver's symbolic analysis (and the static-pivot plan) | Jacobian values, numeric factors, V, results |
-| | outer-loop state, adjoint preparation |
+### The reference is read-only while weak grids exist
 
-The shared part lives behind a `std::shared_ptr<const ...>`: a weak grid keeps it alive,
-so the reference stays a normal grid, free to change or be destroyed afterwards (see
-"Decisions").
+As a batch's grid is during `compute()`: while at least one weak grid made from it exists,
+the reference **refuses every change, values included, and does not solve**. It becomes a
+normal grid again when its last weak grid is gone. Reading it (getters, results, `copy()`)
+stays allowed.
+
+This is the strict form, chosen first because it is the simplest to guarantee and enough for
+the use that motivates it (a template, then variants of it). It can be loosened later to
+"refuses structural changes only" without breaking a caller.
+
+What it buys: the structure exists once, is never copied, and cannot drift between the
+reference and its weak grids, because nothing writes it while it is shared.
+
+| | lives where | a weak grid |
+|---|---|---|
+| elements' structure: buses, topology, substations | the frozen structure | reads it |
+| solver bus labelling, pv / pq split, slack set, Ybus pattern | the frozen structure | reads it |
+| the Newton system's layout (ledger, Jacobian pattern, value positions) | the frozen structure | starts from a copy (see piece 2) |
+| the linear solver's symbolic analysis (KLU), the static-pivot plan | the frozen structure | shares it read-only |
+| set-points, slack weights, branch r / x / h / ratio / shift, statuses as values | each weak grid | its own |
+| Jacobian values, numeric factors, V, results, adjoint preparation | each weak grid | its own, copied once at creation |
+| outer-loop loops and controls | each weak grid | its own, built from scratch at creation |
+
+**Ownership.** At the first `weak_copy()`, the reference's structure moves into an
+immutable object behind a `std::shared_ptr<const ...>`, which the reference and every weak
+grid hold. The reference is read-only while that object has another owner than itself; the
+last owner frees it. So a weak grid stays valid even if the reference is destroyed first (a
+C++ caller can do that; Python keeps the reference alive anyway as long as a weak grid
+refers to it, through pybind11's `keep_alive`, which also keeps the reference read-only
+until the weak grids are collected).
 
 ### What a weak grid can change
 
@@ -90,8 +110,10 @@ status changes raise until a step covers them.
 
 ### Solving, results and the adjoint
 
-A weak grid solves with its own algorithm, cloned from the reference's (see "Cloning an
-algorithm"), so its first solve refactorizes instead of analyzing. It publishes its own
+A weak grid solves with its own algorithm, cloned from the reference's (see piece 2), so
+its first solve refactorizes instead of analyzing. Its outer loops start fresh, as the
+reference's next solve would without resuming: they do not inherit the units the
+reference's last solve parked or the buses it switched. It publishes its own
 results; `solve_JT` and `sensitivities_JT` work on it as on any grid, on its own
 factorization.
 
@@ -99,11 +121,17 @@ factorization.
 
 ### Piece 1: the shared structure and the weak mode (`LSGrid`)
 
-- A frozen-structure object, built from the reference's AC solver-side cache and the
-  element layout, held by `std::shared_ptr<const ...>`.
+- The frozen structure: the structural part of the reference's AC solver-side cache and of
+  the element layout, moved at the first `weak_copy()` into an immutable object held by
+  `std::shared_ptr<const ...>` (see "Ownership").
+- **The reference's lock.** Every mutator of `LSGrid` and every solve entry point checks
+  "shared with a weak grid" first and refuses with a message naming the weak grids. One
+  check at the entry of each mutator, not at the flag level: a value change must be
+  refused too, and before anything is written. Reads are untouched.
 - `LSGrid` gains a weak mode: `weak_copy()` copies the elements' values, points at the
-  shared structure, clones the algorithm, and copies the change flags so that a change
-  pending on the reference is pending on the copy too.
+  frozen structure, clones the algorithm (piece 2), and copies the change flags. What a
+  reference that has not solved since its last change does on `weak_copy()` is open
+  decision 4.
 - **The guard sits at the flag level, not setter by setter.** About a hundred call sites
   raise one of the seven structural flags of `AlgoControl` (`tell_ybus_change_sparsity_pattern`,
   `tell_pv_changed`, `tell_dimension_changed`, `tell_one_el_changed_bus`,
@@ -127,19 +155,46 @@ factorization.
     `refactorize` guard checks the plan rather than KLU's numeric object;
   - SparseLU (Eigen's sparse solvers are non-copyable), NICSLU and CKTSO (opaque handles):
     decline.
-- **`NRAlgo` / `NRSystem`**: a clone copies the ledger, the Jacobian and its value-position
-  maps, each extension's state (`MultiSlack`, `Hvdc`, `VoltageControl`), and clones what
-  sits behind a `unique_ptr` (the scaling policy). To check, extension by extension:
-  whether a member-wise copy is right, or a hand-written clone is needed.
-- **`OuterLoopAlgo`**: the loops (cloned, as `set_outer_loops` already does), their
-  signature, the reserved controls; the outer state per the decision below.
+- **`NRAlgo` / `NRSystem`**: copied member by member: the ledger, the Jacobian and its
+  value-position maps, each extension's state (`MultiSlack`, `Hvdc`, `VoltageControl`,
+  `BranchControl`, `ShuntControl`), with hand-written copies only for what sits behind a
+  `unique_ptr` (the scaling policy) and for the linear solver (above). The system's
+  pointers are safe to copy: the grid, the Ybus the controls edit and the mismatch buffers
+  are all re-pointed at every solve, on purpose (see the comment on `ybus_v_ptr_`), and the
+  outer loops' closure (`set_in_solve`) is installed per solve and cleared after.
+- **`OuterLoopAlgo`: the loops and their controls are built from scratch, not copied.**
+  The controls are a web of pointers (`OuterControls`: controls stored at stable
+  addresses, maps of pointers to them, each control's pointer to its owner, the loops'
+  pointers to the controls they reserved, the controls' reference to their Newton
+  system). Copying it would mean remapping every one of those pointers; a missed one
+  leaves the clone acting on the reference's controls. It does not need copying: the
+  link to the Newton system goes one way. The controls push their declarations into the
+  system as plain ids (`NROuterInner::_reserve`: switchable buses, phase shifters, ratio
+  and shunt groups, held voltage controllers), and the system keeps no pointer back.
+  So the clone:
+  1. copies the Newton system and the linear solver (above);
+  2. builds fresh loops (clones of the reference's, as `set_outer_loops` does) and fresh
+     controls bound to its own system;
+  3. lets the loops declare again into them, and compares the declarations with the
+     ones the copied system holds. Equal (the normal case: same grid, same loops): no
+     rebuild, the analysis is kept. Different: the clone rebuilds and analyzes as today,
+     slower but never wrong.
+
+  The copied system also holds the values the reference's last solve left in it: taps a
+  loop moved, buses pinned PQ, SVCs switched on, the slack share. The clone's first
+  solve resets them exactly as the reference's own next solve would (it starts again
+  from the grid's state unless told to resume). The test for it: a clone's first solve
+  gives, bit for bit, what the reference's next solve gives, with loops that move taps
+  and switch buses.
 - **`BaseAlgo::clone()`**, a new virtual returning null by default ("cannot: start cold"),
   forwarded by `OuterLoopAlgo`, `AlgorithmSelector` and the `dist_slack_algorithm`
   example. A plugin-interface change: the three example plugins, `docs/solver_plugin.rst`,
   a `[BREAKING] (C++ / plugins)` entry. 1.3.3 already requires rebuilding plugins.
 - **In the batches**: `make_thread_algo` clones the member algorithm, which has just solved
   the base case, instead of building one by name. Each worker then starts with the pattern,
-  the shared analysis and (static pivots) the pivot plan.
+  the shared analysis and (static pivots) the pivot plan. The batch's grid is already
+  read-only during `compute()`: the same rule as a frozen reference, and the reason the
+  clone can share the analysis there too.
 
 ### Piece 3: Ybus in a fixed pattern
 
@@ -189,9 +244,15 @@ One PR each, each usable on its own:
   tolerance; and `nb_analyze == 0` on the weak grid. Over every kind of status the step
   covers, with and without outer loops (DistributedSlack, ReactiveLimits), on a few grids.
 - **Refusals.** Each change outside the structure raises, and leaves the weak grid usable.
-- **Independence.** The reference changed, solved or destroyed after its weak grids were
-  made: the weak grids unchanged. Two weak grids changed differently: neither sees the
-  other.
+- **The reference's lock.** While a weak grid exists, every mutator of the reference and
+  every solve refuses, and leaves it unchanged; reads work. Once the last weak grid is
+  gone (Python: collected), the reference is a normal grid again: it changes and solves as
+  before, and its next solve gives what it would have given without the weak grids.
+- **Independence.** Two weak grids changed differently: neither sees the other, nor does
+  the reference. The reference destroyed first (C++): the weak grids still solve.
+- **The clone's first solve.** Bit for bit what the reference's next solve gives (same
+  values), with loops that move taps and switch buses; and with a loop list whose
+  declarations differ, a rebuild with the right answer.
 - **The batches.** Every batch test file unchanged after the extractions of steps 2 to 4;
   after step 1, the threaded batches' results bitwise identical with cloned workers, and
   their analysis counters showing one analysis in all.
@@ -214,9 +275,17 @@ One PR each, each usable on its own:
 
 - The reference stays a normal `LSGrid`; weak grids are made from it and are read-only for
   the solver.
-- A weak grid starts from a **clone** of the reference's algorithm carrying the analysis.
-  (Rejected: a fresh algorithm seeded with the analysis and adopting it after comparing
-  patterns. Smaller, but it rebuilds the Newton system at every first solve.)
+- **The reference is strictly read-only while weak grids exist**: every change refused,
+  values included, and no solve; a normal grid again when the last weak grid is gone. The
+  structure lives once, in an object the reference and its weak grids share. (Loosening it
+  to "structural changes only" is left for later.)
+- A weak grid starts from a **clone** of the reference's algorithm carrying the analysis:
+  the Newton system and the linear solver copied, the outer loops and their controls built
+  from scratch and checked against the copied system. (Rejected: a fresh algorithm seeded
+  with the analysis and adopting it after comparing patterns, which rebuilds the Newton
+  system at every first solve; and copying the controls, a web of pointers.)
+- A weak grid's outer loops start fresh, as the reference's next solve would without
+  resuming.
 - A written plan before any code, then one PR per step.
 
 ### Open (recommendation first)
@@ -224,17 +293,17 @@ One PR each, each usable on its own:
 1. **One class or two.** The same `LSGrid` type in a weak mode, so every getter,
    `solve_JT` and `sensitivities_JT` work unchanged; or a `WeakLSGrid` class, clearer to
    read but forwarding hundreds of methods.
-2. **The reference changing afterwards.** The weak grids keep the structure they were made
-   from (shared pointer), the reference is free; or the reference refuses structural
-   changes while weak grids exist.
-3. **A change outside the structure.** Raise; or turn that weak grid into a normal grid
+2. **A change outside the structure.** Raise; or turn that weak grid into a normal grid
    (one analysis, counted in the stats).
-4. **Outer-loop state of a new weak grid.** Start fresh, as a cold grid does; or resume
-   from the reference's end state.
+3. **A weak grid of a weak grid.** Refuse at first; or allow it, sharing the same frozen
+   structure (no new freeze needed).
+4. **`weak_copy()` on a reference not solved since its last change.** Refuse, so that the
+   structure the weak grids share is the one the reference last solved; or solve it first.
 5. **The angle reference's unit going off** (its bus still in the grid). Keep the bus as
    the reference with the unit at zero; or refuse.
-6. **Stats.** Count clones that kept an analysis (`nb_analysis_shared`?) and refused
-   changes, in `get_linear_solver_stats()` or on the grid.
+6. **Stats.** Count clones that kept an analysis (`nb_analysis_shared`?), declaration
+   mismatches that forced a rebuild, and refused changes, in `get_linear_solver_stats()` or
+   on the grid.
 7. **Names.** `weak_copy()`, "weak grid", "frozen structure".
 
 ## Size
@@ -251,5 +320,7 @@ included. Tests are about a third of the total.
 | docs, all steps | | 400–700 | easy |
 
 What could make it larger: an extension of `NRSystem` that cannot be copied member-wise;
+a loop whose declarations depend on more than the grid and the loop list (then the
+comparison fails and the clone rebuilds: slower, still right);
 allowing reactivation of elements off in the reference (slots reserved up front);
 covering SVCs and HVDC lines.
