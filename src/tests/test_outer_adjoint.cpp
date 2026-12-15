@@ -711,8 +711,29 @@ void check_solve_JT_reuses_the_forward(LSGrid & grid)
     }
     CHECK((Eigen::MatrixXd(lambda) - ref).cwiseAbs().maxCoeff() < 1e-9 * (1. + ref.cwiseAbs().maxCoeff()));
 
-    // asked again, the same answer (the refactorization does not drift)
+    // asked again: the same answer, out of the same factorization, kept since the first call
+    // (the reads in between, which need no solve, do not drop it)
+    grid.dim_J();
+    grid.gen_v_indirect_grad(RealVect(lambda.row(0).transpose()));
     CHECK((grid.solve_JT(xbar) - lambda).cwiseAbs().maxCoeff() == 0.);
+    const ls2g::LinearSolverStats again = grid.get_algo().get_linear_solver_stats();
+    CHECK(again.nb_analyze == after.nb_analyze);
+    CHECK(again.nb_factorize == after.nb_factorize);
+    CHECK(again.nb_refactorize == after.nb_refactorize);
+    CHECK(again.nb_solve_transpose == after.nb_solve_transpose + 3);
+
+    // a powerflow run since, even on the same grid, drops it: the next call refactorizes
+    REQUIRE(grid.ac_pf(flat(grid), 30, TOL).size() == 4);
+    const ls2g::LinearSolverStats rerun = grid.get_algo().get_linear_solver_stats();
+    const AdjointMat lambda_rerun = grid.solve_JT(xbar);
+    CHECK(grid.get_algo().get_linear_solver_stats().nb_refactorize == rerun.nb_refactorize + 1);
+    CHECK((lambda_rerun - lambda).cwiseAbs().maxCoeff() < 1e-9 * (1. + ref.cwiseAbs().maxCoeff()));
+
+    // so does a change of algorithm configuration (the algorithm, and the grid, unchanged)
+    grid.set_ac_algo_config(grid.get_algo().get_config());
+    const ls2g::LinearSolverStats reconf = grid.get_algo().get_linear_solver_stats();
+    grid.solve_JT(xbar);
+    CHECK(grid.get_algo().get_linear_solver_stats().nb_refactorize == reconf.nb_refactorize + 1);
 
     // and the next forward solve starts from its own factorization, untouched by the adjoint
     LSGrid fresh = grid.copy();

@@ -3679,14 +3679,23 @@ class LS2G_API LSGrid final
             bool valid = false;
             power_flow_adjoint::GenVLayout layout;
             AdjointSolveInfo info;
+            // How solve_JT solves J^T: not decided yet, out of the algorithm's own linear
+            // solver refactorized at the solution (that factorization then serves every
+            // following call, until the prep goes with it), or with a separate solver
+            enum class TransposedSolve { Undecided, AlgoFactorization, Separate };
+            TransposedSolve transposed_solve = TransposedSolve::Undecided;
         };
         // The checks every reverse-mode entry point makes (an AC Newton-Raphson, converged,
         // the grid unchanged since), then the AdjointPrep of the last solve.
         const AdjointPrep & _prepare_adjoint(const char * fun_name);
         // the AC algorithm may hold another solve, or another state of it: work the
         // AdjointPrep out again on the next read (every ac_pf, change of algorithm, of its
-        // config, reset)
-        void _invalidate_adjoint() { adjoint_prep_.valid = false; }
+        // config, reset). These are also the only writers of the algorithm's J and of its
+        // linear solver, so the factorization solve_JT keeps goes with the prep.
+        void _invalidate_adjoint() {
+            adjoint_prep_.valid = false;
+            adjoint_prep_.transposed_solve = AdjointPrep::TransposedSolve::Undecided;
+        }
 
         /**
          * THE BUILD. Everything a solver family needs, assembled out of this grid

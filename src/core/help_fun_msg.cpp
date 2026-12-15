@@ -4741,9 +4741,10 @@ const std::string DocLSGrid::solve_JT = R"mydelimiter(
     multipliers of its identity rows (a bus pinned PV) are 0.
 
     The algorithm's own linear solver serves it: the symbolic analysis of the forward solve,
-    one numeric refactorization at the converged voltages and one transposed solve per row of
-    ``xbar``, so pass every direction in one call. A linear solver without a transposed solve
-    (NICSLU, CKTSO) has a KLU (or SparseLU) solver analyzed and factorized for the call instead.
+    one numeric refactorization at the converged voltages, made by the first call and kept
+    until the next powerflow (or change of algorithm, of its configuration), and one
+    transposed solve per row of ``xbar``. A linear solver without a transposed solve (NICSLU,
+    CKTSO) has a KLU (or SparseLU) solver analyzed and factorized at every call instead.
 
     lambda is the gradient with respect to the per-unit bus injections: a load's active power
     gradient is ``-lambda[get_p_row_of_bus()[bus]] / sn_mva``, a generator's

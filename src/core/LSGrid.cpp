@@ -1183,6 +1183,7 @@ const LSGrid::AdjointPrep & LSGrid::_prepare_adjoint(const char * fun_name)
         adjoint_prep_.layout = power_flow_adjoint::gen_v_layout(*this, ac_cache_, ac_cache_.voltage_control);
         adjoint_prep_.info.clear();  // every list: an algorithm built against an older header clears its own
         _algo.get_adjoint_solve_info(adjoint_prep_.layout.vm_buses, adjoint_prep_.info);
+        adjoint_prep_.transposed_solve = AdjointPrep::TransposedSolve::Undecided;  // J was just refilled
         adjoint_prep_.valid = true;
     }
     return adjoint_prep_;
@@ -1233,8 +1234,14 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
     power_flow_adjoint::identity_rows(prep.info, nullptr, _algo.get_p_to_J_row_python(), _algo.get_q_to_J_row_python(), identity[0]);
 
     // The algorithm's own linear solver analyzed this pattern in the forward solve, and
-    // _prepare_adjoint only changed J's values: a refactorization serves every direction.
-    if(_algo.refactorize_J_at_solution()){
+    // _prepare_adjoint only changed J's values: one refactorization, made by the first call
+    // and kept for the next ones (see AdjointPrep), serves every direction.
+    using TransposedSolve = AdjointPrep::TransposedSolve;
+    if(adjoint_prep_.transposed_solve == TransposedSolve::Undecided){
+        adjoint_prep_.transposed_solve = _algo.refactorize_J_at_solution() ? TransposedSolve::AlgoFactorization
+                                                                           : TransposedSolve::Separate;
+    }
+    if(adjoint_prep_.transposed_solve == TransposedSolve::AlgoFactorization){
         AdjointMat lambda(xbar.rows(), dim);
         RealVect rhs(dim);
         bool all_ok = true;
@@ -1254,6 +1261,7 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
             }
             return lambda;
         }
+        adjoint_prep_.transposed_solve = TransposedSolve::Separate;
     }
 
     // An algorithm that cannot (or a refactorization that failed): a linear solver of its
@@ -2045,6 +2053,10 @@ CplxVect LSGrid::_pre_process_own_cache(
         if(is_ac) _algo.reset();
         else _dc_algo.reset();
     }
+    // and whatever runs next, the AC algorithm's last solve (its J, its factorization) is
+    // not the one an adjoint was prepared from (ac_pf says so already; a C++ caller of
+    // pre_process_solver may not)
+    if(is_ac) _invalidate_adjoint();
 
     // The algorithm that is about to run on this cache is OURS, so it is ours to ask
     // whether the voltage-control layers are worth building at all. `_algo` -- the AC

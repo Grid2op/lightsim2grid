@@ -109,8 +109,9 @@ again first. The same is available without pytorch, on the grid itself:
 ``LSGrid.solve_JT``, ``get_theta_col_of_bus`` and the other maps,
 ``gen_v_indirect_grad``, ``gen_p_indirect_grad``, ``load_p_indirect_grad`` and
 ``sgen_p_indirect_grad``, read after an ``ac_pf`` that converged, the grid unchanged since.
-``solve_JT`` reuses the symbolic analysis the forward made: it costs one refactorization of
-the Jacobian at the solution, then one transposed solve per row of ``xbar``.
+``solve_JT`` reuses the symbolic analysis the forward made: the first call after a powerflow
+refactorizes the Jacobian at the solution, and every call then costs one transposed solve per
+row of ``xbar``.
 
 With outer loops
 ----------------
