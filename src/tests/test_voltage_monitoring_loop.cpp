@@ -312,3 +312,44 @@ TEST_CASE("which monitors a batch holds is its own algorithm's call", "[outer][s
         CHECK((V - V_ref).cwiseAbs().maxCoeff() < 1e-8);
     }
 }
+
+TEST_CASE("a loop list changes the solver's structure only through the monitors it holds", "[outer][svc]")
+{
+    // the same list built again costs no analysis; a monitoring loop added to a list
+    // without one makes the plan hold the monitor, or the loop would have nothing to switch
+    const auto solve_with = [](LSGrid & grid, bool monitoring) {
+        grid.clear_outer_loops();
+        if(monitoring) grid.add_outer_loop(std::make_shared<VoltageMonitoringLoop>());
+        grid.add_outer_loop(std::make_shared<ls2g::ReactiveLimitsLoop>());
+        return grid.ac_pf(flat_start(grid), 30, 1e-10);
+    };
+    LSGrid ref = make_grid();
+    set_monitor(ref, 0.99, 1.10);  // switched on at its low set-point by the loop
+    ref.change_algorithm("NROuter_SparseLU");
+    const CplxVect V_on = solve_with(ref, true);
+    REQUIRE(V_on.size() == 4);
+    REQUIRE(std::abs(V_on(2)) == Approx(0.97).margin(1e-9));
+    LSGrid idle = make_grid();
+    idle.change_algorithm("NRSing_SparseLU");
+    const CplxVect V_idle = idle.ac_pf(flat_start(idle), 30, 1e-10);
+    REQUIRE(V_idle.size() == 4);
+
+    LSGrid grid = make_grid();
+    set_monitor(grid, 0.99, 1.10);
+    grid.change_algorithm("NROuter_SparseLU");
+    const auto nb_analyze = [&grid]() { return grid.get_algo().get_linear_solver_stats().nb_analyze; };
+
+    // no monitoring loop: the SVC stays idle, and the plan does not hold it
+    CHECK((solve_with(grid, false) - V_idle).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(grid.get_ac_voltage_control_plan().controllers().n_controllers() == 0);
+    REQUIRE(nb_analyze() == 1);
+    // the same list, cleared and built again with new loops: no new analysis
+    CHECK((solve_with(grid, false) - V_idle).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 1);
+
+    // the monitoring loop added: the plan holds the monitor, which the loop switches on
+    CHECK((solve_with(grid, true) - V_on).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 2);
+    CHECK((solve_with(grid, true) - V_on).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 2);
+}

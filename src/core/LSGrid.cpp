@@ -138,7 +138,6 @@ void LSGrid::add_outer_loop(const std::shared_ptr<BaseOuterLoop> & loop)
         }
     }
     outer_loops_.push_back(loop);
-    _tell_outer_loops_changed();
 }
 
 bool LSGrid::_holds_svc_monitors(bool runs_outer_loops) const
@@ -1086,6 +1085,7 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
     // redo every step and _pre_process_own_cache reset the algorithm, and it
     // short-circuits both that assertion and `unset_changes()`, which retires the
     // cache outright.
+    _tell_if_svc_monitors_changed();
     DualAlgoControl solve_control = algo_controler_;
     algo_controler_.ac_algo_controler().tell_all_changed();
     algo_controler_.dc_algo_controler().tell_all_changed();

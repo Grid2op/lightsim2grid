@@ -27,6 +27,7 @@ void VoltageControlPlan::clear() noexcept
     group_reg_buses_.clear();
     pq_slack_buses_.clear();
     controllers_.clear();
+    holds_monitors_ = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,6 +237,7 @@ void VoltageControlPlan::build_controllers(const GeneratorContainer & generators
                                            bool hold_monitors)
 {
     controllers_.clear();
+    holds_monitors_ = hold_monitors;
     const int nb_bus_solver = static_cast<int>(id_solver_to_me.size());
     // Nothing has been labelled yet (a grid that never solved, or a cache just retired):
     // there is no solver bus to express any of this in.

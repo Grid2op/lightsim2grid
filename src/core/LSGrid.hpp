@@ -497,14 +497,12 @@ class LS2G_API LSGrid final
         void clear_outer_loops() {
             outer_loops_.clear();
             outer_loops_default_ = false;
-            _tell_outer_loops_changed();
         }
         void add_outer_loop(const std::shared_ptr<BaseOuterLoop> & loop);
         /// back to OpenLoadFlow's default list
         void reset_outer_loops() {
             outer_loops_.clear();
             outer_loops_default_ = true;
-            _tell_outer_loops_changed();
         }
         [[nodiscard]] std::vector<std::shared_ptr<BaseOuterLoop> > get_outer_loops() const;
 
@@ -4252,8 +4250,12 @@ class LS2G_API LSGrid final
         // that solves it runs outer loops (`runs_outer_loops`: ours, or a batch's own) and
         // one of them asks for it (BaseOuterLoop::holds_svc_monitors)
         bool _holds_svc_monitors(bool runs_outer_loops) const;
-        // a loop list may change who that plan holds
-        void _tell_outer_loops_changed() {
+        // A loop list changes the solver's structure through one thing only: whether the
+        // plan holds the monitors (the algorithm sees a list of other loops itself, see
+        // OuterLoopAlgo::set_outer_loops). Asked before each solve rather than at each edit,
+        // so that a list cleared and built again the same costs nothing.
+        void _tell_if_svc_monitors_changed() {
+            if(ac_cache_.voltage_control.holds_monitors() == _holds_svc_monitors(_algo.supports_outer_loops())) return;
             algo_controler_.tell_pv_changed();
             algo_controler_.ac_algo_controler().tell_voltage_control_changed();
         }

@@ -389,6 +389,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   generator's target P and voltage set-point, in one call.
 - [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
   chunks of right-hand sides, each factor entry read once per chunk.
+- [IMPROVED] ``clear_outer_loops`` / ``add_outer_loop`` / ``reset_outer_loops`` no longer force a new symbolic
+  analysis: only a change of the SVC monitors the voltage-control plan holds does.
 
 
 [1.3.2] 2026-12-03
