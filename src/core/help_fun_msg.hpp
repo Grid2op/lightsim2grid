@@ -60,6 +60,7 @@ struct LS2G_API DocSolver
     static const std::string LinearSolverStats;
     static const std::string nb_reset;
     static const std::string nb_analyze;
+    static const std::string nb_analysis_shared;
     static const std::string nb_factorize;
     static const std::string nb_refactorize;
     static const std::string nb_refactorize_failed;

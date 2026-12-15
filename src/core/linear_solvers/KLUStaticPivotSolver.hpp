@@ -14,6 +14,7 @@
 
 #include "Utils.hpp"
 #include "linear_solvers/OrderingConstraints.hpp"
+#include "linear_solvers/KLUSharedSymbolic.hpp"
 
 #include "Eigen/Core"
 #include "Eigen/Dense"
@@ -83,7 +84,7 @@ class LS2G_API KLUStaticPivotLinearSolver final
     public:
         KLUStaticPivotLinearSolver() noexcept :
             common_(),
-            symbolic_(nullptr, SymbolicDeleter{&common_}),
+            symbolic_(),
             numeric_(nullptr, NumericDeleter{&common_})
             { set_defaults(); }
 
@@ -103,6 +104,21 @@ class LS2G_API KLUStaticPivotLinearSolver final
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;
+
+        // Can this linear solver become a clone of another one, carrying its analysis
+        // (clone_from)? A clone shares `other`'s symbolic analysis, read-only (see
+        // KluSharedSymbolic), and copies its settings, its frozen plan and its own factors:
+        // its next factorization may be a refactorize, and if `other` last refactorized
+        // (its own factors), the clone can even solve at once. KLU's numeric factorization
+        // is not copied. False if `other` holds no analysis, or one no factorization has
+        // gone through yet: the clone then starts as a new solver does.
+        static constexpr bool CAN_SHARE_ANALYSIS = true;
+        bool clone_from(const KLUStaticPivotLinearSolver & other);
+        // whether the next factorization may be a refactorize: a frozen plan, or a KLU
+        // numeric factorization to freeze one from
+        bool ready_to_refactorize() const noexcept {
+            return symbolic_ != nullptr && (plan_valid_ || numeric_ != nullptr);
+        }
 
         // Above 0, a refactorization whose reciprocal pivot growth falls below this threshold
         // is rejected, so that the caller factorizes again (choosing new pivots); same meaning
@@ -128,16 +144,8 @@ class LS2G_API KLUStaticPivotLinearSolver final
         FillReducingOrdering fill_reducing_ordering() const noexcept { return fill_reducing_ordering_; }
 
     private:
-        // see KLULinearSolver: the deleters need `common_`, declared before the handles
-        struct SymbolicDeleter {
-            klu_common* common_ = nullptr;
-            void operator()(klu_symbolic* ptr) const noexcept {
-                if(ptr != nullptr){
-                    klu_symbolic* tmp = ptr;
-                    klu_free_symbolic(&tmp, common_);
-                }
-            }
-        };
+        // see KLULinearSolver: the numeric deleter needs `common_`, declared before the
+        // handle; the symbolic analysis is shared (KluSharedSymbolic)
         struct NumericDeleter {
             klu_common* common_ = nullptr;
             void operator()(klu_numeric* ptr) const noexcept {
@@ -159,7 +167,8 @@ class LS2G_API KLUStaticPivotLinearSolver final
         bool same_pivots_as_plan() const;
 
         klu_common common_;
-        std::unique_ptr<klu_symbolic, SymbolicDeleter> symbolic_;
+        KluSharedSymbolic symbolic_;
+        bool symbolic_settled_ = false;  // a klu_factor on symbolic_ went through (see KluSharedSymbolic)
         std::unique_ptr<klu_numeric, NumericDeleter> numeric_;
         real_type rgrowth_threshold_ = 0.;
         real_type last_rgrowth_ = 1.;
@@ -254,6 +263,10 @@ class LS2G_API KLUStaticPivotLinearSolver final
 
         static constexpr bool CAN_SOLVE_MAT = true;
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;
+
+        static constexpr bool CAN_SHARE_ANALYSIS = true;
+        bool clone_from(const KLUStaticPivotLinearSolver & /*other*/) { return false; }
+        bool ready_to_refactorize() const noexcept { return false; }
 
     private:
         KLUStaticPivotLinearSolver(const KLUStaticPivotLinearSolver&) = delete;

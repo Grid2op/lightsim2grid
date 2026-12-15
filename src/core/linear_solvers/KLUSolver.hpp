@@ -17,6 +17,7 @@
 // and to optimize the matrix operations
 #include "Utils.hpp"
 #include "linear_solvers/OrderingConstraints.hpp"
+#include "linear_solvers/KLUSharedSymbolic.hpp"
 
 #include "Eigen/Core"
 #include "Eigen/Dense"
@@ -44,11 +45,12 @@ class LS2G_API KLULinearSolver final
     public:
         KLULinearSolver() noexcept :
             common_(),
-            symbolic_(nullptr, SymbolicDeleter{&common_}),
+            symbolic_(),
             numeric_(nullptr, NumericDeleter{&common_})
             { klu_defaults(&common_); }
 
-        // symbolic_ / numeric_ are unique_ptr with custom deleters and free themselves.
+        // symbolic_ / numeric_ free themselves (symbolic_ when its last owner goes, see
+        // KluSharedSymbolic)
         ~KLULinearSolver() noexcept = default;
 
         // public api
@@ -80,6 +82,18 @@ class LS2G_API KLULinearSolver final
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;  // klu_tsolve
+
+        // Can this linear solver become a clone of another one, carrying its analysis
+        // (clone_from)? A clone shares `other`'s symbolic analysis, read-only (see
+        // KluSharedSymbolic), and takes its settings; not its numeric factorization, which
+        // KLU offers no way to copy: the clone's next factorization is a factorize, not a
+        // refactorize (ready_to_refactorize). False if `other` holds no analysis, or one no
+        // factorization has gone through yet (see KluSharedSymbolic): the clone then starts
+        // as a new solver does.
+        static constexpr bool CAN_SHARE_ANALYSIS = true;
+        bool clone_from(const KLULinearSolver & other);
+        // whether the next factorization may be a refactorize: a numeric factorization exists
+        bool ready_to_refactorize() const noexcept { return numeric_ != nullptr; }
 
         // klu_refactor keeps the pivot sequence of the last klu_factor and only stops on
         // a pivot that is now exactly zero: a pivot that became merely tiny goes through
@@ -113,21 +127,12 @@ class LS2G_API KLULinearSolver final
     private:
         bool   guard_pivot_growth_ = false;
         double rcond_ref_          = 0.;   // klu_rcond of the last full factorization
-        // KLU frees its symbolic / numeric handles through a pair of functions that
-        // also need the `klu_common` control struct, so the deleters are stateful and
-        // hold a pointer to `common_`. `common_` is therefore declared *before* the two
-        // handles: members are destroyed in reverse declaration order, so the handles
-        // (and their deleters, which dereference `common_`) are released while `common_`
-        // is still alive.
-        struct SymbolicDeleter {
-            klu_common* common_ = nullptr;
-            void operator()(klu_symbolic* ptr) const noexcept {
-                if(ptr != nullptr){
-                    klu_symbolic* tmp = ptr;  // klu_free_symbolic takes a klu_symbolic**
-                    klu_free_symbolic(&tmp, common_);
-                }
-            }
-        };
+        // KLU frees its numeric handle through a function that also needs the
+        // `klu_common` control struct, so the deleter is stateful and holds a pointer to
+        // `common_`. `common_` is therefore declared *before* the handle: members are
+        // destroyed in reverse declaration order, so the handle (and its deleter, which
+        // dereferences `common_`) is released while `common_` is still alive. The
+        // symbolic analysis is shared (KluSharedSymbolic) and frees itself without it.
         struct NumericDeleter {
             klu_common* common_ = nullptr;
             void operator()(klu_numeric* ptr) const noexcept {
@@ -140,7 +145,8 @@ class LS2G_API KLULinearSolver final
 
         // solver initialization (declaration order matters, see note above)
         klu_common common_;
-        std::unique_ptr<klu_symbolic, SymbolicDeleter> symbolic_;
+        KluSharedSymbolic symbolic_;
+        bool symbolic_settled_ = false;  // a klu_factor on symbolic_ went through (see KluSharedSymbolic)
         std::unique_ptr<klu_numeric, NumericDeleter> numeric_;
         real_type rgrowth_threshold_ = 0.;
         real_type last_rgrowth_ = std::numeric_limits<real_type>::quiet_NaN();
@@ -197,6 +203,10 @@ class LS2G_API KLULinearSolver final
 
         // can this linear solver solve J^T x = b out of the factorization of J
         static constexpr bool CAN_SOLVE_TRANSPOSE = true;
+
+        static constexpr bool CAN_SHARE_ANALYSIS = true;
+        bool clone_from(const KLULinearSolver & /*other*/) { return false; }
+        bool ready_to_refactorize() const noexcept { return false; }
 
     private:
         // no copy allowed (matches the real KLULinearSolver)

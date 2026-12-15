@@ -28,6 +28,7 @@ can copy them across directly.
 struct LinearSolverStats {
     std::size_t nb_reset = 0;
     std::size_t nb_analyze = 0;
+    std::size_t nb_analysis_shared = 0;            // analyses taken from another solver instead (clone_from)
     std::size_t nb_factorize = 0;                  // includes fallback-triggered factorize() calls
     std::size_t nb_refactorize = 0;                // refactorize() attempts
     std::size_t nb_refactorize_failed = 0;         // of those, how many failed
@@ -62,6 +63,7 @@ namespace detail {
     // failures and fallbacks, their timers, and the smallest pivot growth of the two
     inline void add_factorization_stats(LinearSolverStats & into, const LinearSolverStats & from) noexcept {
         into.nb_analyze += from.nb_analyze;
+        into.nb_analysis_shared += from.nb_analysis_shared;
         into.nb_factorize += from.nb_factorize;
         into.nb_refactorize += from.nb_refactorize;
         into.nb_refactorize_failed += from.nb_refactorize_failed;
@@ -89,6 +91,7 @@ namespace detail {
         LinearSolverStats res = now;
         res.nb_reset -= before.nb_reset;
         res.nb_analyze -= before.nb_analyze;
+        res.nb_analysis_shared -= before.nb_analysis_shared;
         res.nb_factorize -= before.nb_factorize;
         res.nb_refactorize -= before.nb_refactorize;
         res.nb_refactorize_failed -= before.nb_refactorize_failed;

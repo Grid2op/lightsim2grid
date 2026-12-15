@@ -15,6 +15,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>  // std::integral_constant (refactorize_J_at_solution)
+#include <typeinfo>     // typeid (clone)
 
 #include "BaseAlgo.hpp"
 #include "NRSystem.hpp"
@@ -230,6 +231,25 @@ public:
     // The system the Newton solves, for a driver editing it between two newton calls.
     NRSystem & system() { return _system; }
     const NRSystem & system() const { return _system; }
+
+    // ----- copies (BaseAlgo::clone) --------------------------------------------
+    std::unique_ptr<BaseAlgo> clone() const override {
+        // a class deriving from this one would be sliced: it declines, as BaseAlgo does
+        if (typeid(*this) != typeid(NRAlgo)) return nullptr;
+        std::unique_ptr<NRAlgo> res(new NRAlgo());
+        res->clone_from(*this);
+        return std::unique_ptr<BaseAlgo>(std::move(res));
+    }
+
+    // This algorithm becomes a copy of `other` (see BaseAlgo::clone): its settings, and, if
+    // its linear solver can share an analysis (LinearSolverPolicy::clone_from), the system
+    // `other` built and the analysis, so that the next solve skips both. Otherwise the next
+    // solve rebuilds, as a new algorithm's first does. Not bound to a grid (set_lsgrid).
+    //
+    // The copied system holds the declarations `other`'s outer-loop controls made. A driver
+    // whose controls are new (NROuterInner) declares again in the next setup's callback,
+    // which compares them with the copied ones: the same, the copy stands; else it rebuilds.
+    void clone_from(const NRAlgo & other);
 
     // ----- bus masking ---------------------------------------------------------
     bool supports_bus_masking() const override { return true; }
@@ -668,6 +688,8 @@ protected:
 
     bool need_factorize_;
     bool need_numeric_factorize_ = false;  // see request_factorize
+    // a copy (clone_from) whose next setup re-declares and compares, see clone_from
+    bool redeclare_pending_ = false;
     // number of non zero coefficients of the Ybus the sparsity of J was last built for. Only
     // read by a debug (no NDEBUG) check in solve. The member itself is not conditional on NDEBUG,
     // so the layout of the class is the same in every translation unit

@@ -14,9 +14,10 @@
 namespace ls2g {
 
 ErrorType KLULinearSolver::reset(){
-    // release both handles (their deleters use common_) before resetting common_
+    // release both handles (the numeric one's deleter uses common_) before resetting common_
     numeric_.reset();
     symbolic_.reset();
+    symbolic_settled_ = false;
     common_ = klu_common();
     klu_defaults(&common_);
     ordering_constraints_.clear();
@@ -30,21 +31,42 @@ ErrorType KLULinearSolver::analyze(const EigenRefConstRealSpMat & J){
     // so re-analyzing without a prior reset() no longer leaks the old handles
     numeric_.reset();
     symbolic_.reset();
+    symbolic_settled_ = false;
     common_ = klu_common();
     klu_defaults(&common_);
     auto * Ap = const_cast<Eigen::SparseMatrix<real_type>::StorageIndex *>(J.outerIndexPtr());
     auto * Ai = const_cast<Eigen::SparseMatrix<real_type>::StorageIndex *>(J.innerIndexPtr());
     if(ordering_constraints_.empty() && fill_reducing_ordering_ == FillReducingOrdering::AMD){
-        symbolic_.reset(klu_analyze(n, Ap, Ai, &common_));
+        symbolic_ = klu_share_symbolic(klu_analyze(n, Ap, Ai, &common_));
     } else {
         // the order is the one given: BTF's strongly connected components would reorder it
         common_.btf = 0;
         std::vector<int> perm;
         if(!constrained_order(static_cast<int>(n), Ap, Ai, ordering_constraints_, fill_reducing_ordering_, perm)) return ErrorType::SolverAnalyze;
-        symbolic_.reset(klu_analyze_given(n, Ap, Ai, perm.data(), perm.data(), &common_));
+        symbolic_ = klu_share_symbolic(klu_analyze_given(n, Ap, Ai, perm.data(), perm.data(), &common_));
     }
     if(common_.status != KLU_OK) return ErrorType::SolverAnalyze;
     return ErrorType::NoError;
+}
+
+bool KLULinearSolver::clone_from(const KLULinearSolver & other){
+    if(&other == this) return symbolic_ != nullptr && symbolic_settled_;
+    numeric_.reset();  // with the current common_, before it is overwritten
+    // the settings, then the analysis: klu_factor reads its options off common_, the
+    // ordering off the symbolic object (which records whether BTF was used)
+    common_ = other.common_;
+    guard_pivot_growth_ = other.guard_pivot_growth_;
+    rcond_ref_ = 0.;  // no reference until this solver's first factorize
+    rgrowth_threshold_ = other.rgrowth_threshold_;
+    last_rgrowth_ = std::numeric_limits<real_type>::quiet_NaN();
+    ordering_constraints_ = other.ordering_constraints_;
+    fill_reducing_ordering_ = other.fill_reducing_ordering_;
+    // an analysis no factorization went through yet is not shared: klu_factor would still
+    // write its fill estimates (see KluSharedSymbolic)
+    const bool share = other.symbolic_ != nullptr && other.symbolic_settled_;
+    symbolic_ = share ? other.symbolic_ : KluSharedSymbolic();
+    symbolic_settled_ = share;
+    return share;
 }
 
 ErrorType KLULinearSolver::factorize(const EigenRefConstRealSpMat & J){
@@ -55,6 +77,7 @@ ErrorType KLULinearSolver::factorize(const EigenRefConstRealSpMat & J){
                               const_cast<real_type*>(J.valuePtr()),
                               symbolic_.get(), &common_));
     if(common_.status != KLU_OK) return ErrorType::SolverFactor;
+    symbolic_settled_ = true;
     if(guard_pivot_growth_){
         // the reference a later refactorization is judged against
         rcond_ref_ = 0.;

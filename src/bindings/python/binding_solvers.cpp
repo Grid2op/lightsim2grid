@@ -619,6 +619,7 @@ void bind_solvers(py::module_& m) {
     py::class_<LinearSolverStats>(m, "LinearSolverStats", DocSolver::LinearSolverStats.c_str())
         .def_readonly("nb_reset",                      &LinearSolverStats::nb_reset, DocSolver::nb_reset.c_str())
         .def_readonly("nb_analyze",                     &LinearSolverStats::nb_analyze, DocSolver::nb_analyze.c_str())
+        .def_readonly("nb_analysis_shared",             &LinearSolverStats::nb_analysis_shared, DocSolver::nb_analysis_shared.c_str())
         .def_readonly("nb_factorize",                   &LinearSolverStats::nb_factorize, DocSolver::nb_factorize.c_str())
         .def_readonly("nb_refactorize",                 &LinearSolverStats::nb_refactorize, DocSolver::nb_refactorize.c_str())
         .def_readonly("nb_refactorize_failed",          &LinearSolverStats::nb_refactorize_failed, DocSolver::nb_refactorize_failed.c_str())

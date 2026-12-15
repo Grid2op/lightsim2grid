@@ -86,6 +86,7 @@ bool constrained_amd_order(int n, const int * Ap, const int * Ai,
 ErrorType KLUStaticPivotLinearSolver::reset(){
     numeric_.reset();
     symbolic_.reset();
+    symbolic_settled_ = false;
     common_ = klu_common();
     set_defaults();
     plan_valid_ = false;
@@ -99,6 +100,7 @@ ErrorType KLUStaticPivotLinearSolver::analyze(const EigenRefConstRealSpMat & J){
     const auto n = J.cols();
     numeric_.reset();
     symbolic_.reset();
+    symbolic_settled_ = false;
     common_ = klu_common();
     set_defaults();
     plan_valid_ = false;
@@ -106,12 +108,12 @@ ErrorType KLUStaticPivotLinearSolver::analyze(const EigenRefConstRealSpMat & J){
     auto * Ap = const_cast<Eigen::SparseMatrix<real_type>::StorageIndex *>(J.outerIndexPtr());
     auto * Ai = const_cast<Eigen::SparseMatrix<real_type>::StorageIndex *>(J.innerIndexPtr());
     if(ordering_constraints_.empty() && fill_reducing_ordering_ == FillReducingOrdering::AMD){
-        symbolic_.reset(klu_analyze(n, Ap, Ai, &common_));
+        symbolic_ = klu_share_symbolic(klu_analyze(n, Ap, Ai, &common_));
     } else {
         // symmetric: the rows the constraints move sit on the diagonal of their pivot column
         std::vector<int> perm;
         if(!constrained_order(static_cast<int>(n), Ap, Ai, ordering_constraints_, fill_reducing_ordering_, perm)) return ErrorType::SolverAnalyze;
-        symbolic_.reset(klu_analyze_given(n, Ap, Ai, perm.data(), perm.data(), &common_));
+        symbolic_ = klu_share_symbolic(klu_analyze_given(n, Ap, Ai, perm.data(), perm.data(), &common_));
     }
     if(common_.status != KLU_OK) return ErrorType::SolverAnalyze;
     return ErrorType::NoError;
@@ -125,6 +127,7 @@ ErrorType KLUStaticPivotLinearSolver::factorize(const EigenRefConstRealSpMat & J
                               const_cast<real_type*>(J.valuePtr()),
                               symbolic_.get(), &common_));
     if(common_.status != KLU_OK) return ErrorType::SolverFactor;
+    symbolic_settled_ = true;
     // The patterns of L and U follow from the pattern of J and the pivot sequence alone: a
     // factorization that chose the frozen pivots again (the column order only changes at
     // analyze) keeps the plan, and the next refactorization does not extract anything.
@@ -204,9 +207,46 @@ bool KLUStaticPivotLinearSolver::freeze_plan(const EigenRefConstRealSpMat & J){
     return true;
 }
 
+bool KLUStaticPivotLinearSolver::clone_from(const KLUStaticPivotLinearSolver & other){
+    if(&other == this) return symbolic_ != nullptr && symbolic_settled_;
+    numeric_.reset();  // with the current common_, before it is overwritten
+    common_ = other.common_;
+    rgrowth_threshold_ = other.rgrowth_threshold_;
+    last_rgrowth_ = 1.;
+    ordering_constraints_ = other.ordering_constraints_;
+    fill_reducing_ordering_ = other.fill_reducing_ordering_;
+    // an analysis no factorization went through yet is not shared: klu_factor would still
+    // write its fill estimates (see KluSharedSymbolic)
+    const bool share = other.symbolic_ != nullptr && other.symbolic_settled_;
+    symbolic_ = share ? other.symbolic_ : KluSharedSymbolic();
+    symbolic_settled_ = share;
+    // the frozen plan and the factors computed on it: plain vectors. KLU's own factors
+    // (Factors::Klu) live in the numeric object, which is not copied.
+    plan_valid_ = share && other.plan_valid_;
+    if(plan_valid_){
+        n_ = other.n_;
+        nnz_ = other.nnz_;
+        P_ = other.P_;
+        Q_ = other.Q_;
+        Brow_ = other.Brow_;
+        Lp_ = other.Lp_;
+        Li_ = other.Li_;
+        Lx_ = other.Lx_;
+        Up_ = other.Up_;
+        Ui_ = other.Ui_;
+        Ux_ = other.Ux_;
+        Udiag_ = other.Udiag_;
+        x_.assign(n_, 0.);  // all zeros between two refactorizations
+        y_.resize(n_);
+    }
+    factors_ = (plan_valid_ && other.factors_ == Factors::Own) ? Factors::Own : Factors::None;
+    return share;
+}
+
 ErrorType KLUStaticPivotLinearSolver::refactorize(const EigenRefConstRealSpMat & J){
-    if(symbolic_ == nullptr || numeric_ == nullptr) return ErrorType::SolverReFactor;
-    if(!plan_valid_ && !freeze_plan(J)) return ErrorType::SolverReFactor;
+    // a clone holds a frozen plan without KLU's numeric object (clone_from)
+    if(symbolic_ == nullptr) return ErrorType::SolverReFactor;
+    if(!plan_valid_ && (numeric_ == nullptr || !freeze_plan(J))) return ErrorType::SolverReFactor;
     // the pattern is the one of the analysis: only its size can be checked cheaply
     if(J.cols() != n_ || J.nonZeros() != nnz_) return ErrorType::SolverReFactor;
     factors_ = Factors::None;  // until this one has gone through

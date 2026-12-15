@@ -382,6 +382,13 @@ const std::string DocSolver::nb_analyze = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocSolver::nb_analysis_shared = R"mydelimiter(
+    Number of times the linear solver started from another solver's analysis instead of
+    making its own: a solver cloned with its algorithm (a weak grid, a batch's worker
+    threads). Only the KLU solvers can; for the others it stays 0 and the clone analyzes.
+
+)mydelimiter";
+
 const std::string DocSolver::nb_factorize = R"mydelimiter(
     Number of times the underlying linear solver's ``factorize()`` (full numeric factorization)
     was called.

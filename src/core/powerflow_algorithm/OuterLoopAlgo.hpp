@@ -58,6 +58,18 @@ namespace ls2g {
  * The loop list is the grid's (LSGrid::add_outer_loop), handed over before each solve
  * through set_outer_loops; the algorithm runs clones of it.
  */
+namespace detail {
+    // an inner driver that can become a copy of another (NROuterInner::clone_from); one that
+    // cannot -- a plugin's own driver -- makes OuterLoopAlgo::clone decline
+    template<class I>
+    auto outer_inner_clone_from(I & to, const I & from, int) -> decltype(to.clone_from(from), true) {
+        to.clone_from(from);
+        return true;
+    }
+    template<class I>
+    bool outer_inner_clone_from(I &, const I &, long) { return false; }
+}  // namespace detail
+
 template<class Inner>
 class OuterLoopAlgo final : public BaseAlgo
 {
@@ -95,6 +107,32 @@ public:
     }
 
     void set_outer_row_view(const OuterRowView * row) override { row_ = row; }
+
+    // A copy (see BaseAlgo::clone): the Newton, its system and its analysis (NRAlgo::
+    // clone_from), the driver's parameters and clones of the loops. The loops' controls are
+    // built anew and declare in the copy's first solve; nothing of this algorithm's last
+    // solve is resumed (a new algorithm's state: get_outer_end_state is empty until it
+    // solves). Not bound to a grid, nor to a row view. Null with an inner driver that has no
+    // clone_from (a plugin's own): the caller then makes a new algorithm, as BaseAlgo says.
+    std::unique_ptr<BaseAlgo> clone() const override {
+        std::unique_ptr<OuterLoopAlgo> res(new OuterLoopAlgo());
+        if(!detail::outer_inner_clone_from(res->inner_, inner_, 0)) return nullptr;
+        res->params_ = params_;
+        res->signature_ = signature_;
+        res->loops_.reserve(loops_.size());
+        for(const auto & loop : loops_) res->loops_.push_back(loop->clone());
+        // what the last solve published (get_V, ...), as NRAlgo::clone_from does
+        res->n_ = n_;
+        res->V_ = V_;
+        res->Vm_ = Vm_;
+        res->Va_ = Va_;
+        res->nr_iter_ = nr_iter_;
+        res->err_ = err_;
+        res->mis_bus_ = mis_bus_;
+        res->ybus_v_ = ybus_v_;
+        res->_solver_control = _solver_control;
+        return std::unique_ptr<BaseAlgo>(std::move(res));
+    }
     OuterLoopStats get_outer_loop_stats() const override { return stats_; }
 
     void get_outer_end_state(OuterEndState & out) const override;

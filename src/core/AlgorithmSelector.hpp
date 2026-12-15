@@ -191,6 +191,15 @@ class LS2G_API AlgorithmSelector final
         // the same for change_algorithm(type); false for AlgorithmType::Custom
         bool is_current(const AlgorithmType& type) const;
 
+        // This selector's algorithm becomes a copy of `other`'s (BaseAlgo::clone): the same
+        // algorithm, its settings and, where it can copy them, the layout and the analysis
+        // of its last solve, so that its first solve here skips the analysis. An algorithm
+        // that cannot (BaseAlgo::clone returns null) is made anew by name, with `other`'s
+        // configuration, and analyzes on its first solve: false is then returned. Bound to
+        // this selector's grid (set_lsgrid), not to `other`'s. `other` is only read: several
+        // threads may clone one selector at once, as long as nothing solves with it.
+        bool clone_from(const AlgorithmSelector& other);
+
         void reset() {
             get_prt_solver("reset", false)->reset();
         }

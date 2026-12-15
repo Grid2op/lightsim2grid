@@ -109,6 +109,18 @@ public:
     // a new solve: false if the algorithm cannot run
     bool begin() { return algo_.begin_solve(); }
 
+    // This driver becomes a copy of `other` (OuterLoopAlgo::clone): the Newton is copied
+    // (NRAlgo::clone_from), and so is what a caller handed the controls. The controls
+    // themselves are not: they are a web of pointers into one another and into the loops
+    // that reserved them. This driver's stay as they are, empty until the loops declare
+    // into them in the next setup, which NRAlgo then checks against the copied system.
+    void clone_from(const NROuterInner & other) {
+        if (&other == this) return;
+        algo_.clone_from(other.algo_);
+        controls_.set_caller_switchable(other.controls_.caller_switchable());
+        controls_.set_caller_pinned(other.controls_.caller_pinned());
+    }
+
     // The Newton's setup, on the driver's private Ybus (whose values the phase shifters and
     // the shunts patch). On a rebuild of the topology only, the reservations are cleared,
     // `declare()` lets the loops reserve their controls (controls()), and what they reserved

@@ -967,6 +967,18 @@ class LS2G_API BranchControl
         }
         /// the ratio groups to handle; read at the next init_topology
         void set_ratio_groups(const std::vector<RatioGroupDecl> & groups) { declared_groups_ = groups; }
+        /// what set_controllers and set_ratio_groups declared (NRSystem::declarations)
+        const std::vector<int> & declared_controllers() const { return declared_; }
+        const std::vector<char> & declared_columns() const { return declared_column_; }
+        const std::vector<RatioGroupDecl> & declared_ratio_groups() const { return declared_groups_; }
+        /// forget what belongs to the solve of another system: a copy's are re-bound at its
+        /// own first solve (NRSystem::copy_state_from)
+        void detach() {
+            ybus_ = nullptr;
+            V_ = nullptr;
+            lsgrid_ = nullptr;
+            in_solve_ = nullptr;
+        }
         /// the matrix Ybus refers to, writable (null: nothing is patched and nothing declared
         /// may act)
         void set_mutable_ybus(Eigen::SparseMatrix<cplx_type> * ybus) { ybus_ = ybus; }
@@ -1162,6 +1174,14 @@ class LS2G_API ShuntControl
         ShuntControl() = default;
 
         void set_groups(const std::vector<GroupDecl> & groups) { declared_ = groups; }
+        /// what set_groups declared (NRSystem::declarations)
+        const std::vector<GroupDecl> & declared_groups() const { return declared_; }
+        /// see BranchControl::detach
+        void detach() {
+            ybus_ = nullptr;
+            V_ = nullptr;
+            lsgrid_ = nullptr;
+        }
         void set_mutable_ybus(Eigen::SparseMatrix<cplx_type> * ybus) { ybus_ = ybus; }
 
         void update_state(const Base * nr_system_base_ptr, const LSGrid * lsgrid_ptr,
@@ -1368,6 +1388,7 @@ class LS2G_API VoltageControl
         // sharing can be any active one. Caller-set, before the sparsity build it should
         // affect (an outer loop's declaration, see OuterLoopAlgo); off, nothing changes.
         void set_may_hold_controllers(bool val) { may_hold_ = val; }
+        bool may_hold_controllers() const { return may_hold_; }
 
         // A batch row that trips some controllers (positions in the plan's controller list,
         // an empty list: none). Such a controller is gone, as one on a masked bus: never the
@@ -2155,6 +2176,86 @@ public:
         if (vc != nullptr) vc->set_v_set_override(v_set);
     }
 
+    // ----- copies (BaseAlgo::clone) -------------------------------------------------
+    //
+    // This system becomes a copy of `other`: its layout (ledger, J and its value maps, each
+    // extension's state), its run configuration and the values its last solve left, so that
+    // the next solve needs no rebuild. What points outside the system -- the grid, the
+    // caller's Ybus and Sbus, the owner's mismatch buffers, the outer loops' mutable Ybus and
+    // their per-solve closure -- is dropped: it is all re-bound at the start of every solve
+    // (setup, update_state, NROuterInner::setup), so a copy never reaches `other`'s.
+    void copy_state_from(const NRSystem & other) {
+        if (&other == this) return;
+        *this = other;
+        lsgrid_ptr_ = nullptr;
+        Ybus_ref_ = EigenRefConstCplxSpMat(_EmptySpMat);
+        Sbus_data_ptr_ = nullptr;
+        Sbus_size_ = 0;
+        ybus_v_ptr_ = nullptr;
+        mis_ptr_ = nullptr;
+        ybus_v_at_V_ = false;
+        BranchControl* bc = _find_extension<BranchControl>();
+        if (bc != nullptr) bc->detach();
+        ShuntControl* sc = _find_extension<ShuntControl>();
+        if (sc != nullptr) sc->detach();
+    }
+
+    // What a caller or the outer loops' controls declared, to be read at the next sparsity
+    // build: switchable buses, slack participants, held voltage controllers, phase
+    // transformers, ratio and shunt groups. Two copies of one system whose declarations agree
+    // build the same J. Compared by a cloned algorithm, whose new outer-loop controls declare
+    // again into the copy (NRAlgo::setup).
+    struct Declarations {
+        std::set<int> switchable_vm_buses;
+        std::vector<int> slack_participant_buses;
+        bool may_hold_controllers = false;
+        std::vector<int> phase_trafos;
+        std::vector<char> phase_columns;
+        std::vector<BranchControl::RatioGroupDecl> ratio_groups;
+        std::vector<ShuntControl::GroupDecl> shunt_groups;
+
+        bool operator==(const Declarations & o) const {
+            if (switchable_vm_buses != o.switchable_vm_buses ||
+                slack_participant_buses != o.slack_participant_buses ||
+                may_hold_controllers != o.may_hold_controllers ||
+                phase_trafos != o.phase_trafos || phase_columns != o.phase_columns ||
+                ratio_groups.size() != o.ratio_groups.size() ||
+                shunt_groups.size() != o.shunt_groups.size()) return false;
+            for (std::size_t k = 0; k < ratio_groups.size(); ++k) {
+                const BranchControl::RatioGroupDecl & a = ratio_groups[k];
+                const BranchControl::RatioGroupDecl & b = o.ratio_groups[k];
+                if (a.bus_solver != b.bus_solver || a.target_vm != b.target_vm ||
+                    a.trafos != b.trafos || a.solved != b.solved) return false;
+            }
+            for (std::size_t k = 0; k < shunt_groups.size(); ++k) {
+                const ShuntControl::GroupDecl & a = shunt_groups[k];
+                const ShuntControl::GroupDecl & b = o.shunt_groups[k];
+                if (a.bus_solver != b.bus_solver || a.target_vm != b.target_vm ||
+                    a.controller_buses != b.controller_buses || a.shunts != b.shunts ||
+                    a.solved != b.solved) return false;
+            }
+            return true;
+        }
+        bool operator!=(const Declarations & o) const { return !(*this == o); }
+    };
+    Declarations declarations() const {
+        Declarations res;
+        res.switchable_vm_buses = base_.switchable_vm_buses();
+        const MultiSlack* ms = _find_extension<MultiSlack>();
+        if (ms != nullptr) res.slack_participant_buses = ms->slack_participant_buses();
+        const VoltageControl* vc = _find_extension<VoltageControl>();
+        if (vc != nullptr) res.may_hold_controllers = vc->may_hold_controllers();
+        const BranchControl* bc = _find_extension<BranchControl>();
+        if (bc != nullptr) {
+            res.phase_trafos = bc->declared_controllers();
+            res.phase_columns = bc->declared_columns();
+            res.ratio_groups = bc->declared_ratio_groups();
+        }
+        const ShuntControl* sc = _find_extension<ShuntControl>();
+        if (sc != nullptr) res.shunt_groups = sc->declared_groups();
+        return res;
+    }
+
     // Reserve a Vm unknown + a Q equation for each of these PV buses, so their
     // labelling can be flipped later with set_pv_pinned_buses at no sparsity cost.
     // Like set_may_mask_voltage_control, this must be called BEFORE the
@@ -2916,7 +3017,8 @@ private:
 private:
     NRSystem(const NRSystem&)            = delete;
     NRSystem(NRSystem&&)                 = delete;
-    NRSystem& operator=(const NRSystem&) = delete;
+    // member-wise, only through copy_state_from, which drops what points outside
+    NRSystem& operator=(const NRSystem&) = default;
     NRSystem& operator=(NRSystem&&)      = delete;
 };
 

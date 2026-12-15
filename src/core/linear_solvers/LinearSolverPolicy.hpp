@@ -84,6 +84,29 @@ namespace detail {
     }
     template<class S>
     void set_pivot_growth_guard_impl(S &, bool, long) noexcept {}
+
+    // Whether a solver can become a clone of another one carrying its analysis (its
+    // CAN_SHARE_ANALYSIS, false for a solver that does not declare it), and the calls that
+    // go with it: clone_from, which says whether the analysis was kept, and
+    // ready_to_refactorize. Solvers without the capability (SparseLU: Eigen's solvers are
+    // not copyable; NICSLU and CKTSO: opaque handles) decline, and a clone of them starts
+    // cold.
+    template<class... >
+    struct void_type { using type = void; };
+    template<class S, class = void>
+    struct can_share_analysis : std::false_type {};
+    template<class S>
+    struct can_share_analysis<S, typename void_type<decltype(S::CAN_SHARE_ANALYSIS)>::type>
+        : std::integral_constant<bool, S::CAN_SHARE_ANALYSIS> {};
+
+    template<class S>
+    bool clone_from_impl(S & solver, const S & other, std::true_type) { return solver.clone_from(other); }
+    template<class S>
+    bool clone_from_impl(S &, const S &, std::false_type) { return false; }
+    template<class S>
+    bool ready_to_refactorize_impl(const S & solver, std::true_type) noexcept { return solver.ready_to_refactorize(); }
+    template<class S>
+    bool ready_to_refactorize_impl(const S &, std::false_type) noexcept { return false; }
 }  // namespace detail
 
 template<class LinearSolver>
@@ -99,6 +122,31 @@ class LinearSolverPolicy
         // can this linear solver solve J^T x = b using the factorization of J itself,
         // without ever forming J^T (see solve_transpose)
         static constexpr bool CAN_SOLVE_TRANSPOSE = LinearSolver::CAN_SOLVE_TRANSPOSE;
+
+        // can this linear solver become a clone of another one, keeping its analysis
+        // (clone_from)
+        static constexpr bool CAN_SHARE_ANALYSIS = detail::can_share_analysis<LinearSolver>::value;
+
+        // Makes this solver a clone of `other`: its settings (fallback, threshold, guard,
+        // ordering) and, for a solver that can (CAN_SHARE_ANALYSIS), its analysis, so that
+        // the clone's next factorization skips `analyze`. Returns whether the analysis was
+        // kept (counted in nb_analysis_shared); if not, the clone is as a new solver: reset
+        // it, then analyze, as usual. The counters start from zero.
+        bool clone_from(const LinearSolverPolicy & other) {
+            stats_ = LinearSolverStats();
+            const bool kept = detail::clone_from_impl(inner_, other.inner_,
+                                                      std::integral_constant<bool, CAN_SHARE_ANALYSIS>());
+            rgrowth_threshold_ = other.rgrowth_threshold_;
+            guard_wanted_ = other.guard_wanted_;
+            set_refactor_fallback(other.refactor_fallback_);
+            if (kept) ++stats_.nb_analysis_shared;
+            return kept;
+        }
+        // whether the next factorization may be a refactorize (always false for a solver
+        // without CAN_SHARE_ANALYSIS, which is never asked)
+        bool ready_to_refactorize() const noexcept {
+            return detail::ready_to_refactorize_impl(inner_, std::integral_constant<bool, CAN_SHARE_ANALYSIS>());
+        }
 
         ErrorType reset() {
             ++stats_.nb_reset;

@@ -391,6 +391,8 @@ class LS2G_API OuterControls
         /// bus controls from the next reservation on; whether they changed is returned.
         bool set_caller_switchable(const std::vector<int> & buses);
         void set_caller_pinned(const std::vector<int> & buses);
+        const std::vector<int> & caller_switchable() const { return caller_switchable_; }
+        const std::vector<int> & caller_pinned() const { return caller_pinned_; }
         /// every reserved bus (the caller's and the loops'), sorted
         std::vector<int> switchable_buses() const;
         /// the reserved buses that are PV now, sorted

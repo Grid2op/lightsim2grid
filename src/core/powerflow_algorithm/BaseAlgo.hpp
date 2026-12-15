@@ -697,6 +697,21 @@ class LS2G_API BaseAlgo : public BaseConstants
 
         virtual AlgoConfig get_config() const { return AlgoConfig{}; }
         virtual void set_config(const AlgoConfig&) {}
+
+        /**
+         * A new algorithm of the same kind with this one's settings and, where it can, what
+         * its last solve built: the Jacobian's layout and the linear solver's analysis, which
+         * the copy shares read-only. Its first solve then skips the analysis, and gives what
+         * this algorithm's next solve would give. Not bound to a grid: the caller's
+         * set_lsgrid. The two are independent afterwards, and may solve at the same time,
+         * from two threads.
+         *
+         * Null, the default: this algorithm cannot; the caller makes a new one by name and
+         * set_config, which analyzes on its first solve. NRAlgo and the outer-loop driver
+         * can (OuterLoopAlgo builds the copy's loops and controls anew); a plugin that wraps
+         * one of them forwards it. Not to be called while this algorithm solves.
+         */
+        virtual std::unique_ptr<BaseAlgo> clone() const { return nullptr; }
         
     protected:
         virtual void reset_timer(){

@@ -49,7 +49,7 @@ bool NRAlgo<LinearSolver, NRSystem>::setup(
     auto timer_pre = CustTimer();
 
     // Determine whether topology rebuild is required.
-    const bool need_rebuild = (
+    bool need_rebuild = (
         need_factorize_ ||
         _solver_control.need_reset_solver() ||
         _solver_control.has_dimension_changed() ||
@@ -73,6 +73,11 @@ bool NRAlgo<LinearSolver, NRSystem>::setup(
            "Ybus changed its sparsity pattern without being flagged (tell_ybus_change_sparsity_pattern)");
 #endif
 
+    // a copy keeping the system it was copied with lets the driver declare again first (see
+    // clone_from); a copy that rebuilds anyway has nothing to compare
+    const bool redeclare = redeclare_pending_ && !need_rebuild;
+    redeclare_pending_ = false;
+
     if (need_rebuild) {
         // Reset linear solver state before re-initialization.
         ErrorType rs = _linear_solver.reset();
@@ -95,6 +100,24 @@ bool NRAlgo<LinearSolver, NRSystem>::setup(
     _system.update_state(BaseAlgo::lsgrid_ptr_, Ybus, V, Sbus, slack_weights);
     // a few comparisons, set before the first (re)factorization of this solve
     detail::set_pivot_growth_guard_impl(_linear_solver, _system.has_voltage_controllers(), 0);
+
+    // A copy's first setup: the driver's controls are new and have reserved nothing. They
+    // declare now, at the point a rebuild would have them declare; what they declare in the
+    // system is compared with what the copy holds. The same: the copied layout and the
+    // analysis stand. Different (they would not build the J the copy holds): rebuild.
+    if (redeclare) {
+        const typename NRSystem::Declarations copied = _system.declarations();
+        before_init_topology();
+        if (_system.declarations() != copied) {
+            need_rebuild = true;
+            ErrorType rs = _linear_solver.reset();
+            if (rs != ErrorType::NoError) {
+                err_ = rs;
+                timer_pre_proc_ += timer_pre.duration();
+                return false;
+            }
+        }
+    }
 
     // Phase 1: rebuild pvpq maps, lag, etc. (skipped when topology is unchanged).
     if (need_rebuild) {
@@ -281,6 +304,41 @@ void NRAlgo<LinearSolver, NRSystem>::finalize()
                       << "\n\n";
         }
     #endif
+}
+
+template<class LinearSolver, class NRSystem>
+void NRAlgo<LinearSolver, NRSystem>::clone_from(const NRAlgo & other)
+{
+    if (&other == this) return;
+    // the settings: the Newton's parameters (scaling, refactor policy, orderings, the
+    // linear solver's fallback threshold), then the linear solver's own
+    set_config(other.get_config());
+    constrained_ordering_ = other.constrained_ordering_;
+    fill_reducing_ordering_ = other.fill_reducing_ordering_;
+    reset_timer();
+    // what the last solve published (get_V, ...), and its state: the copy's next solve is
+    // the one `other`'s next solve would be
+    n_ = other.n_;
+    V_ = other.V_;
+    Vm_ = other.Vm_;
+    Va_ = other.Va_;
+    nr_iter_ = other.nr_iter_;
+    err_ = other.err_;
+    mis_bus_ = other.mis_bus_;
+    ybus_v_ = other.ybus_v_;
+    _solver_control = other._solver_control;
+
+    // The system carries the run configuration (switchable buses, masks, caches, ...) as
+    // well as the layout, so it is copied either way; the layout is kept only with the
+    // analysis it goes with.
+    _system.copy_state_from(other._system);
+    const bool kept = _linear_solver.clone_from(other._linear_solver) && !other.need_factorize_;
+    need_factorize_ = !kept;
+    redeclare_pending_ = kept;
+    // KLU's numeric factorization is not copied: factorize (the analysis kept) rather
+    // than refactorize, unless the linear solver holds what a refactorization needs
+    need_numeric_factorize_ = kept && (other.need_numeric_factorize_ || !_linear_solver.ready_to_refactorize());
+    ybus_nnz_ = kept ? other.ybus_nnz_ : -1;
 }
 
 template<class LinearSolver, class NRSystem>

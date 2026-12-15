@@ -128,6 +128,29 @@ void AlgorithmSelector::change_algorithm(const std::string& name)
     _algo->reset();
 }
 
+bool AlgorithmSelector::clone_from(const AlgorithmSelector& other)
+{
+    if (&other == this) return true;
+    if (!other._algo) throw std::runtime_error("AlgorithmSelector::clone_from: no solver is active in the source");
+    std::unique_ptr<BaseAlgo> copy = other._algo->clone();
+    const bool cloned = copy != nullptr;
+    if (cloned) {
+        if (_gridmodel_ptr) copy->set_lsgrid(_gridmodel_ptr);
+    } else {
+        // as change_algorithm(name) builds it, then with the source's configuration
+        copy = AlgorithmRegistry::instance().make(other._algo_name);
+        if (_gridmodel_ptr) copy->set_lsgrid(_gridmodel_ptr);
+        copy->reset();
+        copy->set_config(other._algo->get_config());
+    }
+    _algo = std::move(copy);
+    _algo_type = other._algo_type;
+    _algo_name = other._algo_name;
+    _algo_is_builtin = other._algo_is_builtin;
+    _algo_type_used_for_nr = other._algo_type_used_for_nr;
+    return cloned;
+}
+
 // ---------------------------------------------------------------------------
 // operator<<
 // ---------------------------------------------------------------------------
