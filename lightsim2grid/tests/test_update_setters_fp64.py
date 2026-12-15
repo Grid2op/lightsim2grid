@@ -6,13 +6,15 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""The masked set-point setters (update_gens_p, update_gens_v, update_loads_p, update_loads_q):
-a float64 array is written as given, a float32 one (the grid2op backend's) as before."""
+"""The masked set-point setters (update_gens_p, update_gens_v, update_sgens_p, update_loads_p,
+update_loads_q, update_storages_p): a float64 array is written as given, a float32 one (the
+grid2op backend's) as before."""
 
 import unittest
 import warnings
 
 import numpy as np
+import pandapower as pp
 import pandapower.networks as pn
 
 from lightsim2grid.network import init_from_pandapower
@@ -23,6 +25,8 @@ SETTERS = {
     "update_gens_v": ("get_generators", "target_vm_pu", "change_v_gen"),
     "update_loads_p": ("get_loads", "target_p_mw", "change_p_load"),
     "update_loads_q": ("get_loads", "target_q_mvar", "change_q_load"),
+    "update_sgens_p": ("get_static_generators", "target_p_mw", "change_p_sgen"),
+    "update_storages_p": ("get_storages", "target_p_mw", "change_p_storage"),
 }
 
 
@@ -30,7 +34,14 @@ class TestUpdateSettersFp64(unittest.TestCase):
     def setUp(self):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
-            self.grid = init_from_pandapower(pn.case14())
+            net = pn.case14()
+            # case14 has no static generator and no storage unit: a few of each
+            for bus, p in ((3, 5.), (8, 3.), (12, 2.)):
+                pp.create_sgen(net, bus, p_mw=p)
+                pp.create_storage(net, bus, p_mw=-p / 2., max_e_mwh=100.)
+            self.grid = init_from_pandapower(net)
+        self.assertEqual(len(self.grid.get_static_generators()), 3)
+        self.assertEqual(len(self.grid.get_storages()), 3)
 
     def _read(self, grid, getter, attr):
         return np.array([getattr(el, attr) for el in getattr(grid, getter)()])

@@ -922,7 +922,10 @@ void bind_gridmodel(py::module_& m) {
              py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_gens_p.c_str())
         .def("update_gens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_gens_p),
              py::arg("has_changed"), py::arg("new_values"))
-        .def("update_sgens_p", &LSGrid::update_sgens_p, DocLSGrid::update_sgens_p.c_str())
+        .def("update_sgens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_sgens_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_sgens_p.c_str())
+        .def("update_sgens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_sgens_p),
+             py::arg("has_changed"), py::arg("new_values"))
         .def("update_gens_v", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_gens_v),
              py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_gens_v.c_str())
         .def("update_gens_v", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_gens_v),
@@ -936,7 +939,10 @@ void bind_gridmodel(py::module_& m) {
         .def("update_loads_q", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_loads_q),
              py::arg("has_changed"), py::arg("new_values"))
         .def("update_topo", &LSGrid::update_topo, DocLSGrid::update_topo.c_str())
-        .def("update_storages_p", &LSGrid::update_storages_p, DocLSGrid::update_storages_p.c_str())
+        .def("update_storages_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_storages_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_storages_p.c_str())
+        .def("update_storages_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_storages_p),
+             py::arg("has_changed"), py::arg("new_values"))
 
         // auxiliary functions
         .def("set_n_sub", &LSGrid::set_n_sub, DocLSGrid::set_n_sub.c_str())
