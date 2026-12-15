@@ -1,7 +1,10 @@
 # Weak grids: many `LSGrid`s solving on one frozen structure
 
-**Design note, not documentation. Nothing below is implemented.** It is not part of the
-built documentation (`docs/*.rst`); the user-facing page is one of the deliverables (see
+**Design note, not documentation. Nothing below is merged.** The design is **open again**
+(see "Finding: the structure cannot be shared in step 1"), and part of step 1 was started
+then set aside, on the branch `weak_grid_wip` (see "Status of the implementation" at the
+end for exactly what is there and what is missing). It is not part of the built
+documentation (`docs/*.rst`); the user-facing page is one of the deliverables (see
 "Documentation"). The feature request is #356; the two changes it builds on (re-adding the
 same outer loops costs no analysis, float64 masked set-point setters) are #358.
 
@@ -269,9 +272,43 @@ One PR each, each usable on its own:
 - `docs/add_linear_solver.rst`: the optional capability to share an analysis;
 - `CHANGELOG.rst`: one short entry per step.
 
+## Finding: the structure cannot be shared in step 1
+
+Found while starting step 1, and the reason the design is open again. The strictly
+read-only reference (below, "Taken") was chosen because it lets the structure live once,
+shared by the reference and its weak grids. Looking at the code, that sharing is not
+available in step 1:
+
+- **The elements cannot be split.** Each element container holds structure and values
+  together (a generator's bus and its set-point, a line's ends and its r / x). A weak grid
+  needs values of its own, so it copies the containers anyway; sharing their structural
+  half means splitting every container into two, a refactor of its own.
+- **The solver-side cache is mostly per weak grid.** `AcSolverCache` (`SolverSideCache.hpp`)
+  is the bus labelling, the pv / pq split, the slack set and the voltage-control plan (all
+  O(n) vectors), plus Ybus and Sbus, whose values each weak grid changes. Only the
+  labelling and the plan could be shared, and `LSGrid` reads `ac_cache_` directly in a very
+  large number of places.
+- **What is worth sharing is shared without a lock.** The linear solver's analysis (KLU's
+  symbolic object) and the static-pivot plan are immutable once made: a solver that
+  analyzes again makes new ones, and the weak grids keep theirs (shared_ptr). The
+  reference changing or solving again cannot reach them.
+
+So with the structure copied, the lock on the reference protects nothing, and costs much:
+every mutator of `LSGrid` would need a check before it writes, because the `AlgoControl`
+flags are raised after the write (a container mutator checks the id, tests for a no-op,
+writes, then notifies). The same holds for the guard that makes a weak grid refuse
+structural changes: without it, a weak grid that changes its topology raises the flags,
+rebuilds and analyzes on its own, and gets the right answer (open decision 2's second
+option).
+
+**The question this leaves open** (decision 0 below): keep the strict design as written
+(locked reference, weak grids refusing structural changes), or the lighter one (a free
+reference; a weak grid is "a copy that keeps the solver state", and a structural change on
+it costs one new analysis). Not decided.
+
 ## Decisions
 
-### Taken
+### Taken (decision 0 below may undo the second one)
 
 - The reference stays a normal `LSGrid`; weak grids are made from it and are read-only for
   the solver.
@@ -289,6 +326,11 @@ One PR each, each usable on its own:
 - A written plan before any code, then one PR per step.
 
 ### Open (recommendation first)
+
+0. **Strict or light** (see "Finding: the structure cannot be shared in step 1"): the
+   strictly read-only reference and the refusing weak grids as written above; or a free
+   reference and weak grids that rebuild on a structural change. Not decided; the light
+   one was proposed after the finding.
 
 1. **One class or two.** The same `LSGrid` type in a weak mode, so every getter,
    `solve_JT` and `sensitivities_JT` work unchanged; or a `WeakLSGrid` class, clearer to
@@ -324,3 +366,82 @@ a loop whose declarations depend on more than the grid and the loop list (then t
 comparison fails and the clone rebuilds: slower, still right);
 allowing reactivation of elements off in the reference (slots reserved up front);
 covering SVCs and HVDC lines.
+
+## Status of the implementation
+
+Part of step 1 was started, then set aside while decision 0 is open. **The code is on the
+branch `weak_grid_wip`** (one commit on top of this note's first two versions), not on
+`kept_grid_reuse`. It has **not been built nor run**: only syntax-checked at C++14 (the
+core's explicit algorithm instantiations, with KLU and with the doc stubs, and the
+`rebuild_outer_algorithm` example plugin). No test, no changelog entry, no user
+documentation.
+
+### Started, in `weak_grid_wip`
+
+Piece 2, "cloning an algorithm with its analysis", is written up to the algorithm wrapper
+the grid holds:
+
+- **KLU's shared analysis**: `src/core/linear_solvers/KLUSharedSymbolic.hpp` (new): the
+  symbolic object behind a `shared_ptr`, freed by its last owner with a `klu_common` of its
+  own. `klu_factor` writes the analysis once (its fill estimate per block, after
+  `klu_analyze_given`), so an analysis is shared only once a factorization went through it
+  (`symbolic_settled_`).
+- **KLU**: `src/core/linear_solvers/KLUSolver.{hpp,cpp}`: `CAN_SHARE_ANALYSIS`,
+  `clone_from` (settings + shared analysis; the numeric factorization is not copied, so the
+  clone's first factorization is a factorize), `ready_to_refactorize`; the doc-only stub
+  kept in step.
+- **KLU static pivot**: `src/core/linear_solvers/KLUStaticPivotSolver.{hpp,cpp}`: the same,
+  plus the frozen plan and its own factors copied, so a clone can refactorize at once;
+  `refactorize` no longer needs KLU's numeric object once a plan exists.
+- **The policy**: `src/core/linear_solvers/LinearSolverPolicy.hpp`: `clone_from` and
+  `ready_to_refactorize`, detected by trait (`detail::can_share_analysis`), so SparseLU,
+  NICSLU, CKTSO and a plugin's linear solver decline without any change.
+  `src/core/linear_solvers/LinearSolverStats.hpp`: a new counter `nb_analysis_shared`
+  (also in `add_factorization_stats` and `counters_since`), bound in
+  `src/bindings/python/binding_solvers.cpp`, documented in `src/core/help_fun_msg.{hpp,cpp}`.
+- **The Newton system**: `src/core/powerflow_algorithm/NRSystem.hpp`: `copy_state_from`
+  (member-wise copy through a private defaulted assignment, then every pointer outside the
+  system dropped: grid, Ybus / Sbus views, mismatch buffers, the controls' mutable Ybus,
+  voltages and `in_solve` closure, through `BranchControl::detach` / `ShuntControl::detach`);
+  `Declarations` and `declarations()`, what the outer controls declare, comparable.
+- **NRAlgo**: `src/core/powerflow_algorithm/NRAlgo.{hpp,tpp}`: `clone()` (declines for a
+  derived class, by `typeid`), `clone_from` (settings through `get_config` / `set_config`,
+  last results, system and linear solver copied; the layout kept only with the analysis),
+  and in `setup` a re-declare check for a copy (`redeclare_pending_`): its new controls
+  declare, and different declarations force a rebuild.
+- **The outer-loop driver**: `src/core/powerflow_algorithm/OuterLoopAlgo.hpp`: `clone()`
+  (loops cloned, controls built anew, nothing resumed; declines when the inner driver has
+  no `clone_from`, as a plugin's own driver does); `NROuterInner.hpp`: `clone_from` (the
+  Newton, and the caller's switchable / pinned buses); `outer_loop/OuterControls.hpp`:
+  getters for those two.
+- **BaseAlgo**: `src/core/powerflow_algorithm/BaseAlgo.hpp`: `virtual clone()`, null by
+  default.
+- **AlgorithmSelector**: `src/core/AlgorithmSelector.{hpp,cpp}`: `clone_from`, falling back
+  to a new algorithm by name with the source's configuration.
+
+### Not started
+
+- **The grid side (piece 1)**: no `weak_copy()`. What it needs whatever decision 0 says: the
+  copy constructor's work, plus `ac_cache_`, the AC `AlgoControl` flags and
+  `_algo.clone_from(other._algo)` instead of the cold reset. Strict only: the lock and the
+  refusals.
+- **The batches**: `make_thread_algo` (`src/core/batch_algorithm/BaseBatchSolverSynch.cpp`)
+  still builds each worker by name. Switching it to `clone_from` is not enough: a new
+  worker's first row raises `tell_all_changed` (`_run_range`'s `needs_solver_init`, in
+  `BaseBatchSweep.cpp`, and the masked path), which would rebuild anyway; that flag has to
+  depend on whether the clone kept the analysis.
+- **Plugins**: the `dist_slack_algorithm` example does not forward `clone()`; the three
+  example plugins not rebuilt against it; `docs/solver_plugin.rst` and the `[BREAKING]
+  (C++ / plugins)` changelog entry for the new virtual not written.
+- Threads and the GIL, every test of "Tests", the documentation, the changelog.
+
+### To check before going on
+
+- Nothing has run. The first tests to write: a clone's first solve bit for bit the
+  reference's next solve (NR, static pivot, with and without outer loops that move taps and
+  switch buses); `nb_analyze == 0` and `nb_analysis_shared == 1` on the clone; a linear
+  solver that declines gives a cold but correct clone.
+- `NRSystem`'s member-wise copy: re-read every extension for state that points outside it
+  (only `BranchControl` and `ShuntControl` were found to).
+- The `linear_solver_plugin` example was not compiled (its header needs its build tree).
+
