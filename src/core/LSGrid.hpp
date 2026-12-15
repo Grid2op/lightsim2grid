@@ -3679,6 +3679,12 @@ class LS2G_API LSGrid final
             bool valid = false;
             power_flow_adjoint::GenVLayout layout;
             AdjointSolveInfo info;
+            // what every read of the solve needs and no lambda changes, worked out once per
+            // solve: the bus -> magnitude column map, where each generator's gen_v gradient is
+            // read, and the J rows that are identities (solve_JT drops their multipliers)
+            IntVect vm_col;
+            power_flow_adjoint::GenVSolveMap gen_v_map;
+            std::vector<int> identity_rows;
             // How solve_JT solves J^T: not decided yet, out of the algorithm's own linear
             // solver refactorized at the solution (that factorization then serves every
             // following call, until the prep goes with it), or with a separate solver

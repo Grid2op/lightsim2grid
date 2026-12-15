@@ -381,6 +381,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] ``LSGrid.solve_JT`` reuses the forward solve's symbolic analysis, and keeps its one
   refactorization for the next calls until the next powerflow (unless the linear solver has no
   transposed solve).
+- [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
+  lambda once per powerflow, and read lambda without copying it.
 
 
 [1.3.2] 2026-12-03

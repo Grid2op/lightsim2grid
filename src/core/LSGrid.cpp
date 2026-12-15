@@ -1183,6 +1183,12 @@ const LSGrid::AdjointPrep & LSGrid::_prepare_adjoint(const char * fun_name)
         adjoint_prep_.layout = power_flow_adjoint::gen_v_layout(*this, ac_cache_, ac_cache_.voltage_control);
         adjoint_prep_.info.clear();  // every list: an algorithm built against an older header clears its own
         _algo.get_adjoint_solve_info(adjoint_prep_.layout.vm_buses, adjoint_prep_.info);
+        adjoint_prep_.vm_col = _algo.get_vm_to_J_col_python();
+        adjoint_prep_.gen_v_map = power_flow_adjoint::gen_v_solve_map(adjoint_prep_.layout, adjoint_prep_.info,
+                                                                      adjoint_prep_.vm_col, _algo.get_group_v_row());
+        adjoint_prep_.identity_rows.clear();
+        power_flow_adjoint::identity_rows(adjoint_prep_.info, nullptr, _algo.get_p_to_J_row_python(),
+                                          _algo.get_q_to_J_row_python(), adjoint_prep_.identity_rows);
         adjoint_prep_.transposed_solve = AdjointPrep::TransposedSolve::Undecided;  // J was just refilled
         adjoint_prep_.valid = true;
     }
@@ -1203,8 +1209,8 @@ IntVect LSGrid::get_theta_col_of_bus()
 
 IntVect LSGrid::get_vm_col_of_bus()
 {
-    _prepare_adjoint("get_vm_col_of_bus");
-    return power_flow_adjoint::bus_map_to_grid(ac_cache_, _algo.get_vm_to_J_col_python());
+    const AdjointPrep & prep = _prepare_adjoint("get_vm_col_of_bus");
+    return power_flow_adjoint::bus_map_to_grid(ac_cache_, prep.vm_col);
 }
 
 IntVect LSGrid::get_p_row_of_bus()
@@ -1230,9 +1236,6 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
              << xbar.rows() << ", " << xbar.cols() << ").";
         throw std::runtime_error(exc_.str());
     }
-    std::vector<std::vector<int> > identity(1);
-    power_flow_adjoint::identity_rows(prep.info, nullptr, _algo.get_p_to_J_row_python(), _algo.get_q_to_J_row_python(), identity[0]);
-
     // The algorithm's own linear solver analyzed this pattern in the forward solve, and
     // _prepare_adjoint only changed J's values: one refactorization, made by the first call
     // and kept for the next ones (see AdjointPrep), serves every direction.
@@ -1256,7 +1259,7 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
         if(all_ok){
             // the multipliers of the equations frozen to the identity, dropped as
             // BatchAdjoint does (see there)
-            for(int eq : identity[0]){
+            for(int eq : prep.identity_rows){
                 if(eq >= 0 && eq < dim) lambda.col(eq).setZero();
             }
             return lambda;
@@ -1272,6 +1275,7 @@ LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
     adjoint.allocate(1, J);
     adjoint.store_row(0, J);
     const AdjointMat flat = Eigen::Map<const AdjointMat>(AdjointMat(xbar).data(), 1, xbar.rows() * dim);
+    const std::vector<std::vector<int> > identity(1, prep.identity_rows);
     std::vector<char> ok;
     const AdjointMat lambda = adjoint.solve_JT(flat, identity, 1, ok);
     if(ok.empty() || !ok[0]){
@@ -1287,11 +1291,9 @@ RealVect LSGrid::gen_v_indirect_grad(const Eigen::Ref<const RealVect> & lambda)
     if(lambda.size() != _algo.get_J().rows()){
         throw std::runtime_error("LSGrid::gen_v_indirect_grad: lambda must have dim_J entries: pass what solve_JT returned.");
     }
-    const power_flow_adjoint::GenVLayout & layout = prep.layout;
-    RealVect res = RealVect::Zero(layout.share.size());
-    const RealVect lam = lambda;
-    power_flow_adjoint::gen_v_indirect(layout, prep.info, _algo.get_vm_to_J_col_python(), _algo.get_group_v_row(),
-                                       lam.data(), res.data());
+    // lambda is read where it lies: a Ref to a vector is contiguous
+    RealVect res = RealVect::Zero(prep.gen_v_map.share.size());
+    power_flow_adjoint::gen_v_indirect(prep.gen_v_map, prep.info, lambda.data(), res.data());
     return res;
 }
 
@@ -1303,8 +1305,7 @@ RealVect LSGrid::gen_p_indirect_grad(const Eigen::Ref<const RealVect> & lambda)
     }
     const Eigen::Index nb_gen = static_cast<Eigen::Index>(generators_.nb());
     RealVect res = RealVect::Zero(nb_gen);
-    const RealVect lam = lambda;
-    power_flow_adjoint::gen_p_indirect(prep.info, lam.data(), res.data(), nb_gen);
+    power_flow_adjoint::gen_p_indirect(prep.info, lambda.data(), res.data(), nb_gen);
     return res;
 }
 
@@ -1316,9 +1317,8 @@ RealVect LSGrid::_p_terms_indirect_grad(const Eigen::Ref<const RealVect> & lambd
     }
     const Eigen::Index nb_el = static_cast<Eigen::Index>(load ? loads_.nb() : sgens_.nb());
     RealVect res = RealVect::Zero(nb_el);
-    const RealVect lam = lambda;
     power_flow_adjoint::p_terms_indirect(load ? prep.info.load_p_terms : prep.info.sgen_p_terms,
-                                         lam.data(), res.data(), nb_el);
+                                         lambda.data(), res.data(), nb_el);
     return res;
 }
 
@@ -1330,12 +1330,7 @@ IntVect LSGrid::get_gen_v_target_bus()
 
 RealVect LSGrid::get_gen_v_share()
 {
-    const AdjointPrep & prep = _prepare_adjoint("get_gen_v_share");
-    const power_flow_adjoint::GenVLayout & layout = prep.layout;
-    const IntVect vm_col = _algo.get_vm_to_J_col_python();
-    RealVect res = RealVect::Zero(layout.share.size());
-    for(Eigen::Index g = 0; g < res.size(); ++g) res[g] = power_flow_adjoint::share_in_solve(layout, prep.info, vm_col, g);
-    return res;
+    return _prepare_adjoint("get_gen_v_share").gen_v_map.share;
 }
 
 std::tuple<IntVect, Eigen::Matrix<cplx_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> >
