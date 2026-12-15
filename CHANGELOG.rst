@@ -391,6 +391,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   chunks of right-hand sides, each factor entry read once per chunk.
 - [IMPROVED] ``clear_outer_loops`` / ``add_outer_loop`` / ``reset_outer_loops`` no longer force a new symbolic
   analysis: only a change of the SVC monitors the voltage-control plan holds does.
+- [ADDED] ``LSGrid.update_gens_p`` / ``update_gens_v`` / ``update_loads_p`` / ``update_loads_q`` take float64 values
+  too, written as given (float32 arrays take the grid2op path as before).
 
 
 [1.3.2] 2026-12-03

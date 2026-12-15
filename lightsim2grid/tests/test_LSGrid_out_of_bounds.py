@@ -178,13 +178,15 @@ class TestOutOfBoundsBindings(unittest.TestCase):
         ]
         calls = []
         for name, n in specs:
-            # has_changed longer than new_values by one -> mismatch (works for n == 0 too)
+            # has_changed longer than new_values by one -> mismatch (works for n == 0 too),
+            # through the float32 and the float64 overload
             has_changed = np.zeros(n + 1, dtype=bool)
             has_changed[-1] = True
-            new_values = np.zeros(n, dtype=np.float32)
-            calls.append((f"{name}(len mismatch)",
-                          lambda name=name, hc=has_changed, nv=new_values:
-                          getattr(self.grid, name)(hc, nv)))
+            for dtype in (np.float32, np.float64):
+                new_values = np.zeros(n, dtype=dtype)
+                calls.append((f"{name}(len mismatch, {dtype.__name__})",
+                              lambda name=name, hc=has_changed, nv=new_values:
+                              getattr(self.grid, name)(hc, nv)))
         self._assert_raises_each(RuntimeError, calls)
 
     def test_set_pos_topo_vect_and_subid_size_mismatch(self):

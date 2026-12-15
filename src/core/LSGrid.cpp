@@ -4209,6 +4209,12 @@ void LSGrid::update_gens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dyna
     update_continuous_values(has_changed, new_values, &LSGrid::change_p_gen);
 }
 
+void LSGrid::update_gens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                              const Eigen::Ref<const RealVect> & new_values)
+{
+    update_continuous_values(has_changed, new_values, &LSGrid::change_p_gen);
+}
+
 void LSGrid::update_sgens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                               const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values)
 {
@@ -4221,14 +4227,32 @@ void LSGrid::update_gens_v(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dyna
     update_continuous_values(has_changed, new_values, &LSGrid::change_v_gen);
 }
 
+void LSGrid::update_gens_v(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                              const Eigen::Ref<const RealVect> & new_values)
+{
+    update_continuous_values(has_changed, new_values, &LSGrid::change_v_gen);
+}
+
 void LSGrid::update_loads_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                               const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values)
 {
     update_continuous_values(has_changed, new_values, &LSGrid::change_p_load);
 }
 
+void LSGrid::update_loads_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                              const Eigen::Ref<const RealVect> & new_values)
+{
+    update_continuous_values(has_changed, new_values, &LSGrid::change_p_load);
+}
+
 void LSGrid::update_loads_q(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                               const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values)
+{
+    update_continuous_values(has_changed, new_values, &LSGrid::change_q_load);
+}
+
+void LSGrid::update_loads_q(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                              const Eigen::Ref<const RealVect> & new_values)
 {
     update_continuous_values(has_changed, new_values, &LSGrid::change_q_load);
 }
