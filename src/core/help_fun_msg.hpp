@@ -548,6 +548,7 @@ struct LS2G_API DocLSGrid
     static const std::string get_p_row_of_bus;
     static const std::string get_q_row_of_bus;
     static const std::string solve_JT;
+    static const std::string sensitivities_JT;
     static const std::string gen_v_indirect_grad;
     static const std::string gen_p_indirect_grad;
     static const std::string load_p_indirect_grad;

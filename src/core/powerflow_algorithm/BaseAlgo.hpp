@@ -529,11 +529,13 @@ class LS2G_API BaseAlgo : public BaseConstants
         // refresh_J_at_solution). It returns false when the algorithm cannot then solve the
         // transposed system (no Jacobian, or a linear solver without a transposed solve) or
         // when the refactorization failed: the caller then solves with a solver of its own.
-        // solve_J_transpose solves J^T x = b in place out of that factorization, and returns
-        // false on failure. Neither is meaningful unless the first returned true. The
-        // defaults decline, which is right for any algorithm that does not override both.
+        // solve_J_transpose solves J^T X = B in place out of that factorization, one
+        // right-hand side per column of B (in one block where the linear solver can, see
+        // CAN_SOLVE_MAT), and returns false on failure. Neither is meaningful unless the
+        // first returned true. The defaults decline, which is right for any algorithm that
+        // does not override both.
         virtual bool refactorize_J_at_solution() { return false; }
-        virtual bool solve_J_transpose(Eigen::Ref<RealVect> /*b*/) { return false; }
+        virtual bool solve_J_transpose(Eigen::Ref<RealMat> /*B*/) { return false; }
 
         // Tells the algorithm whether a stranded-controller Jacobian slot (see
         // VoltageControl::declare_feature_entries in NRSystem.hpp) is worth reserving

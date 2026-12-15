@@ -1183,7 +1183,20 @@ const LSGrid::AdjointPrep & LSGrid::_prepare_adjoint(const char * fun_name)
         adjoint_prep_.layout = power_flow_adjoint::gen_v_layout(*this, ac_cache_, ac_cache_.voltage_control);
         adjoint_prep_.info.clear();  // every list: an algorithm built against an older header clears its own
         _algo.get_adjoint_solve_info(adjoint_prep_.layout.vm_buses, adjoint_prep_.info);
+        adjoint_prep_.theta_col = _algo.get_theta_to_J_col_python();
         adjoint_prep_.vm_col = _algo.get_vm_to_J_col_python();
+        {
+            const IntVect p_row = _algo.get_p_to_J_row_python();
+            const Eigen::Index nb_gen = static_cast<Eigen::Index>(generators_.nb());
+            adjoint_prep_.gen_p_row = IntVect::Constant(nb_gen, -1);
+            for(Eigen::Index g = 0; g < nb_gen; ++g){
+                const int bus_me = generators_.get_bus(static_cast<int>(g)).cast_int();
+                if(bus_me < 0) continue;   // disconnected
+                const int bus_solver = ac_cache_.id_me_to_solver[bus_me].cast_int();
+                if(bus_solver < 0 || bus_solver >= p_row.size()) continue;
+                adjoint_prep_.gen_p_row[g] = p_row[bus_solver];
+            }
+        }
         adjoint_prep_.gen_v_map = power_flow_adjoint::gen_v_solve_map(adjoint_prep_.layout, adjoint_prep_.info,
                                                                       adjoint_prep_.vm_col, _algo.get_group_v_row());
         adjoint_prep_.identity_rows.clear();
@@ -1225,64 +1238,140 @@ IntVect LSGrid::get_q_row_of_bus()
     return power_flow_adjoint::bus_map_to_grid(ac_cache_, _algo.get_q_to_J_row_python());
 }
 
-LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
+void LSGrid::_solve_JT_block(RealMat & B, const char * fun_name)
 {
-    const AdjointPrep & prep = _prepare_adjoint("solve_JT");
+    const AdjointPrep & prep = adjoint_prep_;
     const Eigen::Ref<const Eigen::SparseMatrix<real_type> > J = _algo.get_J();
     const Eigen::Index dim = J.rows();
-    if(xbar.cols() != dim || xbar.rows() == 0){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::solve_JT: xbar must be (k, dim_J) = (k, " << dim << "), k >= 1, got ("
-             << xbar.rows() << ", " << xbar.cols() << ").";
-        throw std::runtime_error(exc_.str());
-    }
+    const Eigen::Index k = B.cols();
+
     // The algorithm's own linear solver analyzed this pattern in the forward solve, and
     // _prepare_adjoint only changed J's values: one refactorization, made by the first call
-    // and kept for the next ones (see AdjointPrep), serves every direction.
+    // and kept for the next ones (see AdjointPrep), serves every right-hand side, all of
+    // them in one block where the linear solver can (CAN_SOLVE_MAT).
     using TransposedSolve = AdjointPrep::TransposedSolve;
     if(adjoint_prep_.transposed_solve == TransposedSolve::Undecided){
         adjoint_prep_.transposed_solve = _algo.refactorize_J_at_solution() ? TransposedSolve::AlgoFactorization
                                                                            : TransposedSolve::Separate;
     }
     if(adjoint_prep_.transposed_solve == TransposedSolve::AlgoFactorization){
-        AdjointMat lambda(xbar.rows(), dim);
-        RealVect rhs(dim);
-        bool all_ok = true;
-        for(Eigen::Index d = 0; d < xbar.rows(); ++d){
-            rhs = xbar.row(d).transpose();
-            if(!_algo.solve_J_transpose(rhs)){
-                all_ok = false;
-                break;
-            }
-            lambda.row(d) = rhs.transpose();
-        }
-        if(all_ok){
+        RealMat X = B;   // left as it was if the solve fails half way
+        if(_algo.solve_J_transpose(X)){
             // the multipliers of the equations frozen to the identity, dropped as
             // BatchAdjoint does (see there)
             for(int eq : prep.identity_rows){
-                if(eq >= 0 && eq < dim) lambda.col(eq).setZero();
+                if(eq >= 0 && eq < dim) X.row(eq).setZero();
             }
-            return lambda;
+            B = std::move(X);
+            return;
         }
         adjoint_prep_.transposed_solve = TransposedSolve::Separate;
     }
 
     // An algorithm that cannot (or a refactorization that failed): a linear solver of its
     // own, analyzed and factorized here. One system, k right-hand sides: BatchAdjoint's
-    // single row with k directions laid end to end, which is exactly a (k, dim) row-major
-    // block read flat
+    // single row with k directions laid end to end, which is exactly B's columns read flat
     BatchAdjoint adjoint;
     adjoint.allocate(1, J);
     adjoint.store_row(0, J);
-    const AdjointMat flat = Eigen::Map<const AdjointMat>(AdjointMat(xbar).data(), 1, xbar.rows() * dim);
+    const AdjointMat flat = Eigen::Map<const AdjointMat>(B.data(), 1, k * dim);
     const std::vector<std::vector<int> > identity(1, prep.identity_rows);
     std::vector<char> ok;
     const AdjointMat lambda = adjoint.solve_JT(flat, identity, 1, ok);
     if(ok.empty() || !ok[0]){
-        throw std::runtime_error("LSGrid::solve_JT: the transposed system could not be solved "
-                                 "(the Jacobian of the last solve is singular).");
+        throw std::runtime_error(std::string("LSGrid::") + fun_name + ": the transposed system could not be "
+                                 "solved (the Jacobian of the last solve is singular).");
     }
-    return Eigen::Map<const AdjointMat>(lambda.data(), xbar.rows(), dim);
+    B = Eigen::Map<const RealMat>(lambda.data(), dim, k);
+}
+
+LSGrid::AdjointMat LSGrid::solve_JT(const Eigen::Ref<const AdjointMat> & xbar)
+{
+    _prepare_adjoint("solve_JT");
+    const Eigen::Index dim = _algo.get_J().rows();
+    if(xbar.cols() != dim || xbar.rows() == 0){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::solve_JT: xbar must be (k, dim_J) = (k, " << dim << "), k >= 1, got ("
+             << xbar.rows() << ", " << xbar.cols() << ").";
+        throw std::runtime_error(exc_.str());
+    }
+    RealMat B = xbar.transpose();   // one cotangent per column
+    _solve_JT_block(B, "solve_JT");
+    return B.transpose();
+}
+
+std::tuple<LSGrid::AdjointMat, LSGrid::AdjointMat> LSGrid::sensitivities_JT(
+    const Eigen::Ref<const AdjointCplxMat> & grad_V,
+    const Eigen::Ref<const AdjointMat> & xbar)
+{
+    const AdjointPrep & prep = _prepare_adjoint("sensitivities_JT");
+    const Eigen::Index dim = _algo.get_J().rows();
+    const auto me_to_solver = ac_cache_.id_me_to_solver.as_eigen();
+    const Eigen::Index nb_bus = me_to_solver.size();
+    const Eigen::Index k_v = grad_V.rows();
+    const Eigen::Index k_x = xbar.rows();
+    if((k_v > 0 && grad_V.cols() != nb_bus) || (k_x > 0 && xbar.cols() != dim) || k_v + k_x == 0){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::sensitivities_JT: grad_V must be (k_v, nb_bus) = (k_v, " << nb_bus << ") and xbar "
+                "(k_x, dim_J) = (k_x, " << dim << "), k_v + k_x >= 1, got (" << grad_V.rows() << ", "
+             << grad_V.cols() << ") and (" << xbar.rows() << ", " << xbar.cols() << ").";
+        throw std::runtime_error(exc_.str());
+    }
+    const Eigen::Ref<const CplxVect> V = _algo.get_V();   // solver buses
+
+    // the cotangents in the Jacobian's columns, one per column of B: grad_V's rows projected
+    // on the angle and magnitude unknowns, then xbar's rows as they are
+    // (row by row: a row of grad_V and a column of B are each contiguous)
+    struct BusCols { Eigen::Index bus_me; int th, vm; cplx_type conj_v, conj_u; };
+    std::vector<BusCols> bus_cols;
+    bus_cols.reserve(static_cast<std::size_t>(nb_bus));
+    for(Eigen::Index bus_me = 0; bus_me < nb_bus; ++bus_me){
+        const int bus = me_to_solver[bus_me];
+        if(bus < 0) continue;
+        const int th = bus < prep.theta_col.size() ? prep.theta_col[bus] : -1;
+        const int vm = bus < prep.vm_col.size() ? prep.vm_col[bus] : -1;
+        if(th < 0 && vm < 0) continue;
+        const cplx_type v = V(bus);
+        bus_cols.push_back(BusCols{bus_me, th, vm, std::conj(v), std::conj(v / std::abs(v))});
+    }
+    RealMat B = RealMat::Zero(dim, k_v + k_x);
+    for(Eigen::Index r = 0; r < k_v; ++r){
+        real_type * col = B.col(r).data();
+        for(const BusCols & bc : bus_cols){
+            const cplx_type gv = grad_V(r, bc.bus_me);
+            if(bc.th >= 0) col[bc.th] = (bc.conj_v * gv).imag();
+            if(bc.vm >= 0) col[bc.vm] = (bc.conj_u * gv).real();
+        }
+    }
+    if(k_x > 0) B.rightCols(k_x) = xbar.transpose();
+
+    _solve_JT_block(B, "sensitivities_JT");
+
+    const Eigen::Index nb_gen = prep.gen_p_row.size();
+    AdjointMat d_gen_p = AdjointMat::Zero(k_v + k_x, nb_gen);
+    AdjointMat d_gen_v = AdjointMat::Zero(k_v + k_x, nb_gen);
+    const auto solver_to_me = ac_cache_.id_solver_to_me.as_eigen();
+    for(Eigen::Index r = 0; r < k_v + k_x; ++r){
+        const real_type * lambda = B.col(r).data();
+        // gen_p: lambda at the P row of its bus, per MW, plus what that row does not carry
+        for(Eigen::Index g = 0; g < nb_gen; ++g){
+            const int row = prep.gen_p_row[g];
+            if(row >= 0) d_gen_p(r, g) = lambda[row] / sn_mva_;
+        }
+        power_flow_adjoint::gen_p_indirect(prep.info, lambda, d_gen_p.row(r).data(), nb_gen);
+        // gen_v: the indirect half, then (for an output given on the voltages) the direct
+        // one, the set-point's own effect on the magnitude of the bus it fixes
+        power_flow_adjoint::gen_v_indirect(prep.gen_v_map, prep.info, lambda, d_gen_v.row(r).data());
+        if(r >= k_v) continue;
+        for(Eigen::Index g = 0; g < nb_gen; ++g){
+            const real_type share = prep.gen_v_map.share[g];
+            const int bus = prep.layout.target_bus[g];
+            if(share == 0. || bus < 0) continue;
+            const cplx_type v = V(bus);
+            d_gen_v(r, g) += (std::conj(v / std::abs(v)) * grad_V(r, solver_to_me[bus])).real() * share;
+        }
+    }
+    return std::make_tuple(std::move(d_gen_p), std::move(d_gen_v));
 }
 
 RealVect LSGrid::gen_v_indirect_grad(const Eigen::Ref<const RealVect> & lambda)

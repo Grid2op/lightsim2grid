@@ -263,8 +263,8 @@ public:
     bool refactorize_J_at_solution() override {
         return _refactorize_J_at_solution(std::integral_constant<bool, LinearSolver::CAN_SOLVE_TRANSPOSE>());
     }
-    bool solve_J_transpose(Eigen::Ref<RealVect> b) override {
-        return _solve_J_transpose(b, std::integral_constant<bool, LinearSolver::CAN_SOLVE_TRANSPOSE>());
+    bool solve_J_transpose(Eigen::Ref<RealMat> B) override {
+        return _solve_J_transpose(B, std::integral_constant<bool, LinearSolver::CAN_SOLVE_TRANSPOSE>());
     }
 
     void set_masked_buses(const std::vector<int> & solver_bus_ids) override {
@@ -658,10 +658,10 @@ protected:
         return false;
     }
     bool _refactorize_J_at_solution(std::false_type) { return false; }
-    bool _solve_J_transpose(Eigen::Ref<RealVect> b, std::true_type) {
-        return _linear_solver.solve_transpose(b) == ErrorType::NoError;
+    bool _solve_J_transpose(Eigen::Ref<RealMat> B, std::true_type) {
+        return detail::solve_transpose_mat(_linear_solver, B) == ErrorType::NoError;
     }
-    bool _solve_J_transpose(Eigen::Ref<RealVect> /*b*/, std::false_type) { return false; }
+    bool _solve_J_transpose(Eigen::Ref<RealMat> /*B*/, std::false_type) { return false; }
 
     LinearSolver _linear_solver;
     NRSystem     _system;

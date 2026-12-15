@@ -4752,6 +4752,39 @@ const std::string DocLSGrid::solve_JT = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::sensitivities_JT = R"mydelimiter(
+    The derivatives of ``k`` outputs of the last AC powerflow with respect to every
+    generator's target active power and voltage set-point, all at once.
+
+    Parameters
+    ----------
+    grad_V: ``numpy.ndarray``, complex, ``(k_v, nb_bus)``
+        One output per row: its derivative with respect to the voltage of each grid bus,
+        ``dL/dRe(V) + 1j * dL/dIm(V)``. May have no row.
+    xbar: ``numpy.ndarray``, ``(k_x, dim_J)``, optional
+        More outputs, each given directly as a cotangent in the Jacobian's columns, as
+        :func:`LSGrid.solve_JT` takes it (the unit vector at
+        :func:`LSGrid.get_slack_col_solver` gives the response of the distributed slack).
+
+    Returns
+    -------
+    d_gen_p: ``numpy.ndarray``, ``(k_v + k_x, nb_gen)``
+        Derivative of each output with respect to each generator's target active power,
+        per MW.
+    d_gen_v: ``numpy.ndarray``, ``(k_v + k_x, nb_gen)``
+        Derivative with respect to each generator's voltage set-point, per pu. Generators
+        sharing a set-point each carry their :func:`LSGrid.get_gen_v_share` of it: the
+        derivative with respect to that set-point is their sum. The rows of ``xbar`` have no
+        direct term (the set-point's own effect on the magnitude it fixes).
+
+    The rows of ``grad_V`` come first, then those of ``xbar``. Every right-hand side is
+    solved in one block, out of the same factorization as :func:`LSGrid.solve_JT`. This is
+    what :func:`LSGrid.solve_JT`, :func:`LSGrid.gen_p_indirect_grad`,
+    :func:`LSGrid.gen_v_indirect_grad` and the direct half of the ``gen_v`` gradient give,
+    row by row.
+
+)mydelimiter";
+
 const std::string DocLSGrid::gen_v_indirect_grad = R"mydelimiter(
     The indirect half of the ``gen_v`` gradient of the last AC powerflow, one entry per
     generator, already weighted by :func:`LSGrid.get_gen_v_share`: ``-lambda^T dF/dv``, the

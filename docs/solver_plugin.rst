@@ -273,12 +273,12 @@ algorithm built on ``NRAlgo`` inherits a complete one; a plugin wrapping one (as
 .. code-block:: cpp
 
     virtual bool refactorize_J_at_solution();
-    virtual bool solve_J_transpose(Eigen::Ref<RealVect> b);
+    virtual bool solve_J_transpose(Eigen::Ref<RealMat> B);
 
 The transposed solve of ``LSGrid.solve_JT`` out of the algorithm's own linear solver.
 ``refactorize_J_at_solution`` refactorizes it on ``get_J()`` as ``refresh_J_at_solution()``
 left it, reusing the forward's symbolic analysis; ``solve_J_transpose`` then solves
-``J^T x = b`` in place. Return ``false`` when the algorithm cannot (no transposed solve in
+``J^T X = B`` in place, one right-hand side per column of ``B``. Return ``false`` when the algorithm cannot (no transposed solve in
 its linear solver) or when the call failed: ``LSGrid`` then analyzes and factorizes a solver
 of its own. The base implementations return ``false``. ``NRAlgo`` implements both; a plugin
 wrapping one forwards them (as ``examples/dist_slack_algorithm`` does).

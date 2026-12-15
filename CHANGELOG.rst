@@ -384,7 +384,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
   lambda once per powerflow, and read lambda without copying it.
 - [IMPROVED] (C++) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``): true
-  for KLU, KLU with static pivots and SparseLU.
+  for KLU, KLU with static pivots and SparseLU. ``BaseAlgo::solve_J_transpose`` takes a block.
+- [ADDED] ``LSGrid.sensitivities_JT``: the derivatives of many outputs with respect to every
+  generator's target P and voltage set-point, in one call.
 
 
 [1.3.2] 2026-12-03

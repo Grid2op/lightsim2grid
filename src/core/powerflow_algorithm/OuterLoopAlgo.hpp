@@ -226,7 +226,7 @@ public:
     bool supports_jacobian() const override { return inner_.algo().supports_jacobian(); }
     void refresh_J_at_solution() override { inner_.algo().refresh_J_at_solution(); }
     bool refactorize_J_at_solution() override { return inner_.algo().refactorize_J_at_solution(); }
-    bool solve_J_transpose(Eigen::Ref<RealVect> b) override { return inner_.algo().solve_J_transpose(b); }
+    bool solve_J_transpose(Eigen::Ref<RealMat> B) override { return inner_.algo().solve_J_transpose(B); }
     // the inner Newton's, plus how the loops' last state changes the way gen_p reaches it
     void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const override;
     void set_masked_buses(const std::vector<int> & solver_bus_ids) override { inner_.algo().set_masked_buses(solver_bus_ids); }

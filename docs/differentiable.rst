@@ -113,6 +113,13 @@ again first. The same is available without pytorch, on the grid itself:
 refactorizes the Jacobian at the solution, and every call then costs one transposed solve per
 row of ``xbar``.
 
+For many outputs at once, ``LSGrid.sensitivities_JT(grad_V, xbar=None)`` returns the
+derivatives of each with respect to every generator's target P (per MW) and voltage
+set-point (per pu), ``(k, nb_gen)`` each. It does in one call what the functions above do
+row by row: ``grad_V`` holds one output's ``dL/dRe(V) + 1j dL/dIm(V)`` per row, over the
+grid's buses, and the direct effect of a set-point on the magnitude it fixes is included;
+``xbar`` adds outputs given directly in the Jacobian's columns.
+
 With outer loops
 ----------------
 
