@@ -184,6 +184,8 @@ class LS2G_API KLUStaticPivotLinearSolver final
         // work vectors: x_ is all zeros between two refactorizations
         std::vector<real_type> x_;
         std::vector<real_type> y_;
+        // solve_transpose_mat's: a chunk of right-hand sides, row-major (see there)
+        std::vector<real_type> Y_;
         // klu_extract's output, kept to not reallocate at every freeze
         std::vector<int> ext_Lp_, ext_Li_, ext_Up_, ext_Ui_;
         std::vector<real_type> ext_Lx_, ext_Ux_;

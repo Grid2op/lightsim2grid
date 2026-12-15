@@ -338,10 +338,54 @@ ErrorType KLUStaticPivotLinearSolver::solve_transpose_mat(Eigen::Ref<RealMat> B)
         if(ok != 1) return ErrorType::SolverSolve;
         return ErrorType::NoError;
     }
-    // the static-pivot factors: their triangular solves, one column after the other
-    for(Eigen::Index j = 0; j < B.cols(); ++j){
-        const ErrorType err = solve_transpose(B.col(j));
-        if(err != ErrorType::NoError) return err;
+    if(factors_ != Factors::Own || B.rows() != n_) return ErrorType::SolverSolve;
+
+    // The static-pivot factors: solve_transpose's two triangular solves, on CHUNK right-hand
+    // sides at a time. Y_ holds the chunk row-major -- row i the chunk's values of unknown
+    // i -- so each factor entry, and its row index, is read once per chunk and updates w
+    // contiguous values, rather than once per right-hand side for a single one. Per column,
+    // the arithmetic is solve_transpose's, in the same order. The chunk keeps Y_ small enough to stay in cache whatever the number of
+    // right-hand sides: of the widths tried on large grids (8 to 128), 16 was the fastest.
+    // A lone column gains nothing from the layout: solve_transpose.
+    constexpr int CHUNK = 16;
+    const Eigen::Index nb_rhs = B.cols();
+    for(Eigen::Index c0 = 0; c0 < nb_rhs; c0 += CHUNK){
+        const int w = static_cast<int>(std::min<Eigen::Index>(CHUNK, nb_rhs - c0));
+        if(w == 1){
+            const ErrorType err = solve_transpose(B.col(c0));
+            if(err != ErrorType::NoError) return err;
+            continue;
+        }
+        Y_.resize(static_cast<std::size_t>(n_) * static_cast<std::size_t>(w));
+        real_type * Y = Y_.data();
+        // J^T x = b  <=>  U^T L^T z = d, with d(k) = b(Q(k)) and x(P(k)) = z(k)
+        for(int c = 0; c < w; ++c){
+            const real_type * b = B.col(c0 + c).data();
+            for(int k = 0; k < n_; ++k) Y[static_cast<std::size_t>(k) * w + c] = b[Q_[k]];
+        }
+        for(int j = 0; j < n_; ++j){
+            // row j of U^T is column j of U
+            real_type * yj = Y + static_cast<std::size_t>(j) * w;
+            for(int q = Up_[j]; q < Up_[j + 1]; ++q){
+                const real_type u = Ux_[q];
+                const real_type * yi = Y + static_cast<std::size_t>(Ui_[q]) * w;
+                for(int c = 0; c < w; ++c) yj[c] -= u * yi[c];
+            }
+            const real_type d = Udiag_[j];
+            for(int c = 0; c < w; ++c) yj[c] /= d;
+        }
+        for(int j = n_ - 1; j >= 0; --j){
+            real_type * yj = Y + static_cast<std::size_t>(j) * w;
+            for(int r = Lp_[j]; r < Lp_[j + 1]; ++r){
+                const real_type l = Lx_[r];
+                const real_type * yi = Y + static_cast<std::size_t>(Li_[r]) * w;
+                for(int c = 0; c < w; ++c) yj[c] -= l * yi[c];
+            }
+        }
+        for(int c = 0; c < w; ++c){
+            real_type * x = B.col(c0 + c).data();
+            for(int k = 0; k < n_; ++k) x[P_[k]] = Y[static_cast<std::size_t>(k) * w + c];
+        }
     }
     return ErrorType::NoError;
 }

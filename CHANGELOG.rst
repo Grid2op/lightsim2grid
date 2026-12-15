@@ -387,6 +387,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   for KLU, KLU with static pivots and SparseLU. ``BaseAlgo::solve_J_transpose`` takes a block.
 - [ADDED] ``LSGrid.sensitivities_JT``: the derivatives of many outputs with respect to every
   generator's target P and voltage set-point, in one call.
+- [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
+  chunks of right-hand sides, each factor entry read once per chunk.
 
 
 [1.3.2] 2026-12-03
