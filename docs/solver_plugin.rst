@@ -268,6 +268,21 @@ only when ``supports_jacobian()`` is true. The base implementation leaves it emp
 algorithm built on ``NRAlgo`` inherits a complete one; a plugin wrapping one (as
 ``examples/dist_slack_algorithm`` does) forwards it with ``get_J``.
 
+``refactorize_J_at_solution`` / ``solve_J_transpose`` *(virtual — override only for Newton-Raphson algorithms that serve an adjoint)*
+
+.. code-block:: cpp
+
+    virtual bool refactorize_J_at_solution();
+    virtual bool solve_J_transpose(Eigen::Ref<RealMat> B);
+
+The transposed solve of ``LSGrid.solve_JT`` out of the algorithm's own linear solver.
+``refactorize_J_at_solution`` refactorizes it on ``get_J()`` as ``refresh_J_at_solution()``
+left it, reusing the forward's symbolic analysis; ``solve_J_transpose`` then solves
+``J^T X = B`` in place, one right-hand side per column of ``B``. Return ``false`` when the algorithm cannot (no transposed solve in
+its linear solver) or when the call failed: ``LSGrid`` then analyzes and factorizes a solver
+of its own. The base implementations return ``false``. ``NRAlgo`` implements both; a plugin
+wrapping one forwards them (as ``examples/dist_slack_algorithm`` does).
+
 ``get_ordering_constraints`` *(virtual — override only for algorithms built on an ``NRSystem``)*
 
 .. code-block:: cpp

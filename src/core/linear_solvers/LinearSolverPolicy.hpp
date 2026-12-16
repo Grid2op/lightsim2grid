@@ -10,6 +10,7 @@
 #define LINEAR_SOLVER_POLICY_H
 
 #include <limits>
+#include <type_traits>
 #include <utility>
 
 #include "Utils.hpp"
@@ -37,6 +38,26 @@ vtable / indirect-call overhead that a virtual interface would add to every sing
 solver call for no actual polymorphism ever exercised.
 **/
 namespace detail {
+    // J^T X = B, one right-hand side per column of B, in place: in one call where the solver
+    // solves a block (CAN_SOLVE_MAT, so it has solve_transpose_mat), one column after the
+    // other through solve_transpose otherwise. Only for a solver with CAN_SOLVE_TRANSPOSE.
+    template<class S>
+    ErrorType solve_transpose_mat_impl(S & solver, Eigen::Ref<RealMat> B, std::true_type) {
+        return solver.solve_transpose_mat(B);
+    }
+    template<class S>
+    ErrorType solve_transpose_mat_impl(S & solver, Eigen::Ref<RealMat> B, std::false_type) {
+        for (Eigen::Index j = 0; j < B.cols(); ++j) {
+            const ErrorType err = solver.solve_transpose(B.col(j));
+            if (err != ErrorType::NoError) return err;
+        }
+        return ErrorType::NoError;
+    }
+    template<class S>
+    ErrorType solve_transpose_mat(S & solver, Eigen::Ref<RealMat> B) {
+        return solve_transpose_mat_impl(solver, B, std::integral_constant<bool, S::CAN_SOLVE_MAT>());
+    }
+
     // a solver that can reject a refactorization on its pivot growth gets the threshold,
     // any other one is left as it is
     template<class T>
@@ -72,7 +93,7 @@ class LinearSolverPolicy
         LinearSolverPolicy() noexcept = default;
         ~LinearSolverPolicy() noexcept = default;
 
-        // can this linear solver solve problem where RHS is a matrix
+        // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
         static constexpr bool CAN_SOLVE_MAT = LinearSolver::CAN_SOLVE_MAT;
 
         // can this linear solver solve J^T x = b using the factorization of J itself,
@@ -128,6 +149,25 @@ class LinearSolverPolicy
                     ++stats_.nb_factorize;
                     if (res != ErrorType::NoError) ++stats_.nb_fallback_factorize_failed;
                 }
+            }
+            return res;
+        }
+
+        // A refactorize() judged by the pivot-growth guard whatever this policy's switches,
+        // and a numeric factorize() (new pivots, symbolic analysis kept) when it is rejected:
+        // for a solve no Newton iteration will correct, the transposed solve of an adjoint
+        // (NRAlgo::refactorize_J_at_solution). A refactorization whose pivots collapsed is
+        // otherwise accepted, and the solve out of it is wrong with no error. The guard is
+        // back as the switches have it on return. A solver without the guard refactorizes.
+        ErrorType refactorize_guarded(const EigenRefConstRealSpMat & J) {
+            detail::set_pivot_growth_guard_impl(inner_, true, 0);
+            ErrorType res = refactorize(J);
+            _apply_pivot_growth_guard();
+            if (res != ErrorType::NoError && !refactor_fallback_) {
+                // refactorize() counted the failure; this is its fallback, as it would have run it
+                ++stats_.nb_fallback_factorize;
+                res = factorize(J);
+                if (res != ErrorType::NoError) ++stats_.nb_fallback_factorize_failed;
             }
             return res;
         }
@@ -206,6 +246,17 @@ class LinearSolverPolicy
             ++stats_.nb_solve_transpose;
             auto timer = CustTimer();
             ErrorType res = inner_.solve_transpose(b);
+            stats_.timer_solve_transpose_ += timer.duration();
+            return res;
+        }
+
+        // The same, for every column of B (J^T X = B in place), counted as that many
+        // transposed solves: in one call where the solver solves a block (CAN_SOLVE_MAT),
+        // one column after the other otherwise (detail::solve_transpose_mat).
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> B) {
+            stats_.nb_solve_transpose += static_cast<std::size_t>(B.cols());
+            auto timer = CustTimer();
+            ErrorType res = detail::solve_transpose_mat(inner_, B);
             stats_.timer_solve_transpose_ += timer.duration();
             return res;
         }

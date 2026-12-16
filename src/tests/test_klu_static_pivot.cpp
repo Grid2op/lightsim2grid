@@ -695,3 +695,58 @@ TEST_CASE("the policy forwards the fill-reducing ordering to a KLU solver", "[li
 }
 
 #endif  // KLU_SOLVER_AVAILABLE
+
+TEST_CASE("a block of right-hand sides is solved transposed on either factors", "[linear_solver][klu][static_pivot][block]")
+{
+    const auto pattern = jacobian_like_pattern(N);
+    const SpMat first = with_values(N, pattern, 2);
+    const SpMat next = with_values(N, pattern, 3);
+    const int k = 4;
+    ls2g::RealMat B(N, k);
+    for(int j = 0; j < k; ++j) B.col(j) = rhs(N) * (1. + j) + RealVect::Constant(N, 0.25 * j);
+
+    KLUStaticPivotLinearSolver solver;
+    REQUIRE(solver.analyze(first) == ErrorType::NoError);
+    REQUIRE(solver.factorize(first) == ErrorType::NoError);
+
+    const auto check = [&](const SpMat & J) {
+        ls2g::RealMat X = B;
+        REQUIRE(solver.solve_transpose_mat(X) == ErrorType::NoError);
+        for(int j = 0; j < k; ++j){
+            RealVect x = B.col(j);
+            REQUIRE(solver.solve_transpose(x) == ErrorType::NoError);
+            CHECK((X.col(j) - x).cwiseAbs().maxCoeff() < 1e-13);
+            CHECK(residual(SpMat(J.transpose()), x, RealVect(B.col(j))) < 1e-11);
+        }
+    };
+    check(first);                                         // on KLU's factors
+    REQUIRE(solver.refactorize(next) == ErrorType::NoError);
+    check(next);                                          // on the solver's own
+}
+
+TEST_CASE("the block transposed solve on the solver's own factors goes chunk by chunk", "[linear_solver][klu][static_pivot][block]")
+{
+    // several full chunks then a lone column (which goes through solve_transpose), in a
+    // block of a taller matrix (an outer stride larger than the system): every column as
+    // solve_transpose gives it, the rows below the block untouched
+    const auto pattern = jacobian_like_pattern(N);
+    const SpMat first = with_values(N, pattern, 2);
+    const SpMat next = with_values(N, pattern, 3);
+    const int k = 49;
+    ls2g::RealMat tall = ls2g::RealMat::Constant(N + 3, k, -5.);
+    for(int j = 0; j < k; ++j) tall.col(j).head(N) = rhs(N) * (1. + 0.1 * j) + RealVect::Constant(N, 0.01 * j * j);
+    const ls2g::RealMat B = tall.topRows(N);
+
+    KLUStaticPivotLinearSolver solver;
+    REQUIRE(solver.analyze(first) == ErrorType::NoError);
+    REQUIRE(solver.factorize(first) == ErrorType::NoError);
+    REQUIRE(solver.refactorize(next) == ErrorType::NoError);   // the solver's own factors
+
+    REQUIRE(solver.solve_transpose_mat(tall.topRows(N)) == ErrorType::NoError);
+    for(int j = 0; j < k; ++j){
+        RealVect x = B.col(j);
+        REQUIRE(solver.solve_transpose(x) == ErrorType::NoError);
+        CHECK((tall.col(j).head(N) - x).cwiseAbs().maxCoeff() <= 1e-13 * (1. + x.cwiseAbs().maxCoeff()));
+    }
+    CHECK((tall.bottomRows(3).array() == -5.).all());
+}

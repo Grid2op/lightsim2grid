@@ -77,6 +77,9 @@ public:
     void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const override {
         inner_.get_adjoint_solve_info(vm_buses, out);
     }
+    // the transposed solve of that adjoint, out of the inner Newton's own factorization
+    bool refactorize_J_at_solution() override { return inner_.refactorize_J_at_solution(); }
+    bool solve_J_transpose(Eigen::Ref<RealMat> B) override { return inner_.solve_J_transpose(B); }
     OrderingConstraints get_ordering_constraints() const override { return inner_.get_ordering_constraints(); }
 
     // No in-Jacobian slack column (that's the whole point) -- but there IS a

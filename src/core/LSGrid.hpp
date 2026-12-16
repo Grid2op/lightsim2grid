@@ -3173,6 +3173,17 @@ class LS2G_API LSGrid final
         /// set-point reaches nothing (see BaseBatchSweep::get_gen_v_share_rows): what the
         /// DIRECT half of its gradient is weighted by
         [[nodiscard]] RealVect get_gen_v_share();
+
+        /// The derivatives of k outputs with respect to every generator's target P (per MW) and
+        /// voltage set-point (per pu), (k, nb_gen) each: what solve_JT, the *_indirect_grad and
+        /// the direct half of gen_v assemble, for all k at once, in one block of transposed
+        /// solves. Row r of `grad_V` (k_v, nb_bus), GRID buses, is d(output r)/dV in the
+        /// dL/dRe V + i dL/dIm V convention; row r of `xbar` (k_x, dim_J, may be empty) is a
+        /// cotangent already in the Jacobian's columns (one with no direct gen_v term, e.g. the
+        /// slack column's unit vector). The k_v rows come first, then the k_x ones.
+        using AdjointCplxMat = Eigen::Matrix<cplx_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+        std::tuple<AdjointMat, AdjointMat> sensitivities_JT(const Eigen::Ref<const AdjointCplxMat> & grad_V,
+                                                            const Eigen::Ref<const AdjointMat> & xbar);
         /// the transformers the last AC powerflow's outer loops left at another tap than the
         /// grid's, and the pi block (y11, y12, y21, y22, pu) they have there: what its flows are
         /// computed with (empty without outer loops, or when no loop moved a tap)
@@ -3679,14 +3690,36 @@ class LS2G_API LSGrid final
             bool valid = false;
             power_flow_adjoint::GenVLayout layout;
             AdjointSolveInfo info;
+            // what every read of the solve needs and no lambda changes, worked out once per
+            // solve: the bus -> magnitude column map, where each generator's gen_v gradient is
+            // read, and the J rows that are identities (solve_JT drops their multipliers)
+            IntVect theta_col;
+            IntVect vm_col;
+            power_flow_adjoint::GenVSolveMap gen_v_map;
+            std::vector<int> identity_rows;
+            IntVect gen_p_row;   // the J row of each generator's bus active power, -1 if none
+            // How solve_JT solves J^T: not decided yet, out of the algorithm's own linear
+            // solver refactorized at the solution (that factorization then serves every
+            // following call, until the prep goes with it), or with a separate solver
+            enum class TransposedSolve { Undecided, AlgoFactorization, Separate };
+            TransposedSolve transposed_solve = TransposedSolve::Undecided;
         };
         // The checks every reverse-mode entry point makes (an AC Newton-Raphson, converged,
         // the grid unchanged since), then the AdjointPrep of the last solve.
         const AdjointPrep & _prepare_adjoint(const char * fun_name);
+        // J^T X = B in place, B (dim_J, k) one cotangent per column, for the solve
+        // _prepare_adjoint just checked: out of the algorithm's own factorization where it
+        // can (kept between calls, see AdjointPrep), a separate solver otherwise. The
+        // multipliers of the identity rows are 0. Throws if the system cannot be solved.
+        void _solve_JT_block(RealMat & B, const char * fun_name);
         // the AC algorithm may hold another solve, or another state of it: work the
         // AdjointPrep out again on the next read (every ac_pf, change of algorithm, of its
-        // config, reset)
-        void _invalidate_adjoint() { adjoint_prep_.valid = false; }
+        // config, reset). These are also the only writers of the algorithm's J and of its
+        // linear solver, so the factorization solve_JT keeps goes with the prep.
+        void _invalidate_adjoint() {
+            adjoint_prep_.valid = false;
+            adjoint_prep_.transposed_solve = AdjointPrep::TransposedSolve::Undecided;
+        }
 
         /**
          * THE BUILD. Everything a solver family needs, assembled out of this grid
