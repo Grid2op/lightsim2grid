@@ -106,11 +106,37 @@ real_type share_in_solve(const GenVLayout & layout, const AdjointSolveInfo & inf
     return 0.;
 }
 
-void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
-                    const IntVect & vm_col, const IntVect & group_v_row,
-                    const real_type * lambda, real_type * out)
+GenVSolveMap gen_v_solve_map(const GenVLayout & layout, const AdjointSolveInfo & info,
+                             const IntVect & vm_col, const IntVect & group_v_row)
 {
     const Eigen::Index nb_gen = layout.share.size();
+    GenVSolveMap map;
+    map.share = RealVect::Zero(nb_gen);
+    map.vm_col_pos = IntVect::Constant(nb_gen, -1);
+    map.group_row = IntVect::Constant(nb_gen, -1);
+    for(Eigen::Index g = 0; g < nb_gen; ++g){
+        const real_type s = share_in_solve(layout, info, vm_col, g);
+        map.share[g] = s;
+        if(s == 0.) continue;
+        const int b = layout.target_bus[g];
+        if(b >= 0){
+            // the set-point fixes |V_b|: through the starting voltage (no unknown), or through
+            // the pinned row |V_b| = v (the unknown's own column, whose identity entry meets a
+            // dropped multiplier)
+            const auto it = std::lower_bound(info.vm_col_bus.begin(), info.vm_col_bus.end(), b);
+            if(it != info.vm_col_bus.end() && *it == b) map.vm_col_pos[g] = static_cast<int>(it - info.vm_col_bus.begin());
+            continue;
+        }
+        // a group's v_set: dF_v/dv_set = -1, so lambda at the group's voltage row
+        const int grp = layout.vc_group[g];
+        if(grp < group_v_row.size() && group_v_row[grp] >= 0) map.group_row[g] = group_v_row[grp];
+    }
+    return map;
+}
+
+void gen_v_indirect(const GenVSolveMap & map, const AdjointSolveInfo & info,
+                    const real_type * lambda, real_type * out)
+{
     // -lambda^T dF/d|V_b| for each bus whose column the solve gave, once per bus
     std::vector<real_type> acc(info.vm_col_bus.size(), 0.);
     for(std::size_t k = 0; k < info.vm_col_bus.size(); ++k){
@@ -120,24 +146,20 @@ void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
         }
         acc[k] = a;
     }
-    for(Eigen::Index g = 0; g < nb_gen; ++g){
+    for(Eigen::Index g = 0; g < map.share.size(); ++g){
         out[g] = 0.;
-        const real_type s = share_in_solve(layout, info, vm_col, g);
+        const real_type s = map.share[g];
         if(s == 0.) continue;
-        const int b = layout.target_bus[g];
-        if(b >= 0){
-            // the set-point fixes |V_b|: through the starting voltage (no unknown), or through
-            // the pinned row |V_b| = v (the unknown's own column, whose identity entry meets a
-            // dropped multiplier)
-            const auto it = std::lower_bound(info.vm_col_bus.begin(), info.vm_col_bus.end(), b);
-            if(it == info.vm_col_bus.end() || *it != b) continue;
-            out[g] = acc[static_cast<std::size_t>(it - info.vm_col_bus.begin())] * s;
-            continue;
-        }
-        // a group's v_set: dF_v/dv_set = -1, so lambda at the group's voltage row
-        const int grp = layout.vc_group[g];
-        if(grp < group_v_row.size() && group_v_row[grp] >= 0) out[g] = lambda[group_v_row[grp]] * s;
+        if(map.vm_col_pos[g] >= 0) out[g] = acc[static_cast<std::size_t>(map.vm_col_pos[g])] * s;
+        else if(map.group_row[g] >= 0) out[g] = lambda[map.group_row[g]] * s;
     }
+}
+
+void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
+                    const IntVect & vm_col, const IntVect & group_v_row,
+                    const real_type * lambda, real_type * out)
+{
+    gen_v_indirect(gen_v_solve_map(layout, info, vm_col, group_v_row), info, lambda, out);
 }
 
 void p_terms_indirect(const std::vector<AdjointSolveInfo::GenPTerm> & terms, const real_type * lambda,

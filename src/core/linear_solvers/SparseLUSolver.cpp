@@ -41,6 +41,14 @@ ErrorType SparseLULinearSolver::solve_transpose(Eigen::Ref<RealVect> b){
     return err;
 }
 
+ErrorType SparseLULinearSolver::solve_transpose_mat(Eigen::Ref<RealMat> B){
+    if(B.cols() == 0) return ErrorType::NoError;
+    RealMat X = solver_.transpose().solve(B);
+    if(solver_.info() != Eigen::Success) return ErrorType::SolverSolve;
+    B = X;
+    return ErrorType::NoError;
+}
+
 ErrorType SparseLULinearSolver::solve(Eigen::Ref<RealVect> b) const{
     ErrorType err = ErrorType::NoError;
     RealVect Va = solver_.solve(b);

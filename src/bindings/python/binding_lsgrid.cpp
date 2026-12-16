@@ -790,6 +790,8 @@ void bind_gridmodel(py::module_& m) {
         .def("get_p_row_of_bus", &LSGrid::get_p_row_of_bus, DocLSGrid::get_p_row_of_bus.c_str())
         .def("get_q_row_of_bus", &LSGrid::get_q_row_of_bus, DocLSGrid::get_q_row_of_bus.c_str())
         .def("solve_JT", &LSGrid::solve_JT, py::arg("xbar"), DocLSGrid::solve_JT.c_str())
+        .def("sensitivities_JT", &LSGrid::sensitivities_JT, py::arg("grad_V"),
+             py::arg("xbar") = LSGrid::AdjointMat(0, 0), DocLSGrid::sensitivities_JT.c_str())
         .def("gen_v_indirect_grad", &LSGrid::gen_v_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_v_indirect_grad.c_str())
         .def("gen_p_indirect_grad", &LSGrid::gen_p_indirect_grad, py::arg("lambda_"), DocLSGrid::gen_p_indirect_grad.c_str())
         .def("load_p_indirect_grad", &LSGrid::load_p_indirect_grad, py::arg("lambda_"), DocLSGrid::load_p_indirect_grad.c_str())

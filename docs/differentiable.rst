@@ -109,6 +109,18 @@ again first. The same is available without pytorch, on the grid itself:
 ``LSGrid.solve_JT``, ``get_theta_col_of_bus`` and the other maps,
 ``gen_v_indirect_grad``, ``gen_p_indirect_grad``, ``load_p_indirect_grad`` and
 ``sgen_p_indirect_grad``, read after an ``ac_pf`` that converged, the grid unchanged since.
+``solve_JT`` reuses the symbolic analysis the forward made: the first call after a powerflow
+refactorizes the Jacobian at the solution, and every call then costs one transposed solve per
+row of ``xbar``. That refactorization keeps the pivots the forward chose at its first
+iteration; with KLU, when they no longer suit the Jacobian at the solution (its pivot growth
+collapsed), it factorizes again with new pivots rather than return a wrong gradient.
+
+For many outputs at once, ``LSGrid.sensitivities_JT(grad_V, xbar=None)`` returns the
+derivatives of each with respect to every generator's target P (per MW) and voltage
+set-point (per pu), ``(k, nb_gen)`` each. It does in one call what the functions above do
+row by row: ``grad_V`` holds one output's ``dL/dRe(V) + 1j dL/dIm(V)`` per row, over the
+grid's buses, and the direct effect of a set-point on the magnitude it fixes is included;
+``xbar`` adds outputs given directly in the Jacobian's columns.
 
 With outer loops
 ----------------
