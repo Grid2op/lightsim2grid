@@ -651,7 +651,18 @@ protected:
     // linear solver's own solve_transpose, which would answer NotImplemented, is never called)
     bool _refactorize_J_at_solution(std::true_type) {
         if (_system.J().rows() <= 0) return false;
-        if (_linear_solver.refactorize(_system.J()) == ErrorType::NoError) return true;
+        // A solve that rebuilt its system and then converged without an iteration (it started
+        // at a solution) never analyzed this J: the linear solver holds no symbolic analysis,
+        // or that of another pattern, and refactorizing on it reads out of bounds. Decline,
+        // the caller then solves with a solver of its own.
+        if (need_factorize_) return false;
+        // likewise a numeric factorization was asked for and not made: make it
+        const ErrorType err = need_numeric_factorize_ ? _linear_solver.factorize(_system.J())
+                                                      : _linear_solver.refactorize(_system.J());
+        if (err == ErrorType::NoError) {
+            need_numeric_factorize_ = false;
+            return true;
+        }
         // a failed refactorization leaves no factorization to start the next solve from:
         // have it factorize afresh, as request_factorize does
         need_numeric_factorize_ = true;

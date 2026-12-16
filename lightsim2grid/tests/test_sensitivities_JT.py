@@ -80,6 +80,27 @@ class TestSensitivitiesJT(unittest.TestCase):
         np.testing.assert_allclose(d_p, d_p_all[:5], rtol=0., atol=1e-13)
         np.testing.assert_allclose(d_v, d_v_all[:5], rtol=0., atol=1e-13)
 
+    def test_solve_converged_without_an_iteration(self):
+        """PR #357: an ac_pf that rebuilds its algorithm (here a fresh one) and converges in
+        zero iterations, because it starts from a solution, never analyzed the Jacobian.
+        solve_JT then refactorized a linear solver that held no analysis of it: SparseLU read
+        a symbolic factorization that did not exist. It must give the multipliers of the
+        same solve reached with iterations."""
+        from lightsim2grid.network import init_from_pandapower
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case118())
+        grid.change_algorithm(self.ALGO)
+        V = grid.ac_pf(self.V, 30, 1e-8)
+        self.assertEqual(V.size, grid.total_bus())
+        self.assertEqual(grid.get_algo().get_nb_iter(), 0)
+        np.testing.assert_allclose(np.asarray(grid.solve_JT(self.xbar)),
+                                   np.asarray(self.grid.solve_JT(self.xbar)), rtol=1e-8, atol=1e-10)
+        d_p, d_v = grid.sensitivities_JT(self.grad_V, self.xbar)
+        d_p_ref, d_v_ref = self.grid.sensitivities_JT(self.grad_V, self.xbar)
+        np.testing.assert_allclose(d_p, d_p_ref, rtol=1e-8, atol=1e-10)
+        np.testing.assert_allclose(d_v, d_v_ref, rtol=1e-8, atol=1e-10)
+
     def test_refused_without_a_solve(self):
         self.grid.change_p_load(0, 1.)
         with self.assertRaises(RuntimeError):
