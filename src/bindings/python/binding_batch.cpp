@@ -1755,10 +1755,13 @@ void bind_batch(py::module_& m) {
                       [](ContingencyAnalysis & self, int val){ self.set_nb_thread(val); },
                       "Number of OS threads used to solve the contingencies (default ``1``). "
                       "With nb_thread == 1 the behaviour is identical to the legacy sequential "
-                      "computation. With nb_thread > 1 the contingency list is split into "
-                      "contiguous ranges, each solved by its own thread (each with its own solver "
-                      "and admittance matrix copy), writing to disjoint rows of the result matrix. "
-                      "The results do not depend on the number of threads. Values < 1 are "
+                      "computation. With nb_thread > 1 each thread (each with its own solver "
+                      "and admittance matrix copy) solves one contingency, then takes the next "
+                      "one nobody has taken yet, writing to disjoint rows of the result matrix. "
+                      "Each row starts from the same state, so the results do not depend on the "
+                      "number of threads beyond the solver's tolerance; a thread's solver keeps the "
+                      "pivot order of its last full factorization, so a row at a near-tie may end "
+                      "one iteration apart depending on the thread that solved it. Values < 1 are "
                       "clamped to 1.")
 
         // solver control

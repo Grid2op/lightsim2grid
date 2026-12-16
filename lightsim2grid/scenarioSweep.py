@@ -112,10 +112,10 @@ class ScenarioSweep:
     def nb_thread(self):
         """Number of OS threads used to compute the steps (default: ``1``).
 
-        The steps are split into contiguous ranges, each solved by its own thread with its
-        own solver (and its own admittance-matrix copy, since a contingency edits it), writing
-        to disjoint rows of the result matrix: the results do **not** depend on the number of
-        threads. Values ``< 1`` are clamped to ``1``.
+        Each thread, with its own solver (and its own admittance-matrix copy, since a
+        contingency edits it), solves one step then takes the next one nobody has taken yet,
+        writing to disjoint rows of the result matrix: the results do **not** depend on the
+        number of threads, beyond the solver's tolerance. Values ``< 1`` are clamped to ``1``.
 
         Must be set before ``compute()`` actually runs; it has no effect on a batch that has
         already been computed.

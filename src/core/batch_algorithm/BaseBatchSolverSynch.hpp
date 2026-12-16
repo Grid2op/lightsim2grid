@@ -14,6 +14,7 @@
 #include "SharedMat.hpp"
 
 #include <array>
+#include <atomic>
 #include <memory>
 
 namespace ls2g {
@@ -781,6 +782,61 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         static void split_range(size_t nb_items, int nb_thread, int t,
                                 size_t & begin, size_t & end);
 
+        // The rows one worker of compute() solves, handed out one at a time: either a
+        // contiguous range [begin, end) of its own, or the next row of a queue all the
+        // workers share (a counter they increment). With the queue, a worker that draws
+        // expensive rows does not hold the others back: the rows of a batch differ in cost
+        // (a contingency stranding a part of the grid, one switching many controls) and
+        // neighbouring rows tend to cost alike, so contiguous ranges leave some threads
+        // idle while others still work. With the queue, worker `t` first solves row `t`
+        // (the shared counter starts at the number of workers), then takes the next free
+        // row: every worker solves at least one row, so each builds its solver once, as with
+        // contiguous ranges, however fast the others drain the queue.
+        class RowSource {
+            public:
+                RowSource(size_t begin, size_t end) : next_(begin), end_(end), shared_(nullptr), first_(false) {}
+                RowSource(std::atomic<size_t> & shared, size_t first, size_t end)
+                    : next_(first), end_(end), shared_(&shared), first_(true) {}
+                // the next row in `i`; false once there is none left
+                bool next(size_t & i){
+                    if(shared_ == nullptr || first_){
+                        first_ = false;
+                        i = next_++;
+                    } else {
+                        // relaxed: the counter only has to hand each row out once; what a
+                        // row writes is read after the workers are joined
+                        i = shared_->fetch_add(1, std::memory_order_relaxed);
+                    }
+                    return i < end_;
+                }
+            private:
+                size_t next_;
+                size_t end_;
+                std::atomic<size_t> * shared_;
+                bool first_;
+        };
+
+        // A row's result before it is solved: all zeros, which is what a row that does not
+        // converge (or is not simulated) reads back. The result matrix is sized without
+        // being zeroed (see _size_result_buffers): each worker zeroes the rows it takes,
+        // in parallel, and the pages of a row are first touched by the thread that solves it.
+        void _zero_result_row(size_t i){
+            const Eigen::Index row = static_cast<Eigen::Index>(i);
+            if(_dc_lazy_storage_used_){
+                if(row < _thetas.rows()) _thetas.row(row).setZero();
+            } else {
+                CplxMat & voltages = _voltages.raw();
+                if(row < voltages.rows()) voltages.row(row).setZero();
+            }
+        }
+        // ... and the rows a worker leaves unsolved: a chained range stopped by a diverging
+        // step, or a worker that threw (the batch then throws too, but its results must
+        // still read as "not computed" rather than as whatever memory held)
+        void _zero_result_rows_left(RowSource & rows){
+            size_t i = 0;
+            while(rows.next(i)) _zero_result_row(i);
+        }
+
         CplxVect extract_Vsolver_from_Vinit(const Eigen::Ref<const CplxVect> & Vinit,
                                             size_t nb_buses_solver,
                                             size_t nb_total_bus,
@@ -886,12 +942,17 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             // the DC theta-only fast path accumulates into _thetas (real) instead of
             // _voltages (complex) -- see get_voltages() / _flows_of_row.
             _dc_lazy_storage_used_ = use_dc_lazy_v;
+            // NOT zeroed here: zeroing every row on the calling thread is serial work
+            // proportional to the size of the batch, which no thread count shortens. The
+            // workers zero each row as they take it (_zero_result_row), every row of
+            // [0, nb_steps) is taken by one of them, and a base case that does not converge
+            // zeroes the whole matrix itself (_finish_preprocessing).
             if(use_dc_lazy_v){
-                _thetas = RealMat::Zero(nb_steps, nb_total_bus);
+                _thetas.resize(static_cast<Eigen::Index>(nb_steps), static_cast<Eigen::Index>(nb_total_bus));
                 _dc_row_solved_.assign(nb_steps, 0);
                 _voltages.reset();
             } else {
-                _voltages.overwrite() = BaseBatchSolverSynch::CplxMat::Zero(nb_steps, nb_total_bus);
+                _voltages.overwrite().resize(static_cast<Eigen::Index>(nb_steps), static_cast<Eigen::Index>(nb_total_bus));
                 _thetas = RealMat();
                 _dc_row_solved_.clear();
             }
@@ -1019,6 +1080,12 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                 conv = true;   // it converged when it was built, or it was not kept
             } else {
                 conv = _solve_n_case(Vinit_solver, max_iter, tol);
+            }
+            // no row runs after a base case that does not converge: the rows read back as
+            // not computed (see _size_result_buffers, which leaves the zeroing to the rows)
+            if(!conv){
+                if(_dc_lazy_storage_used_) _thetas.setZero();
+                else _voltages.raw().setZero();
             }
             // check if we init the n-1 cases with results from the n cases or not
             if(conv && _init_from_n_powerflow) Vinit_solver = _base_case_v_solver_;

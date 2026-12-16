@@ -7368,8 +7368,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             return _has_pv_switching() && i < _row_pv_pinned_.size() && _row_pv_pinned_[i] != _switchable_buses_;
         }
 
-        // per-range worker: NON mask-mode path, shared by every instantiation.
-        void _run_range(size_t step_begin, size_t step_end,
+        // per-worker row loop: NON mask-mode path, shared by every instantiation. `rows`
+        // hands out the rows this worker solves (see RowSource).
+        void _run_range(RowSource & rows,
                         AlgorithmSelector & algo, AlgoControl & control,
                         Eigen::SparseMatrix<cplx_type> & Ybus,
                         const Eigen::Ref<const CplxVect> & Vinit_solver,
@@ -7384,7 +7385,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                            int & nb_solved, int & nb_converged, double & timer_solver, double & timer_modif_ybus,
                            bool & conv, bool & invertible, OuterRowView * row_view);
 
-        // per-range worker: mask-mode path (ContingencyAnalysis AND ScenarioSweep --
+        // per-worker row loop: mask-mode path (ContingencyAnalysis AND ScenarioSweep --
         // shared, using _step_sbus(cont_id) instead of a hardcoded fixed ac_cache_.inj so it
         // picks up per-row injections on ScenarioSweep; a no-op change for
         // ContingencyAnalysis, whose overload of _step_sbus still returns ac_cache_.inj).
@@ -7392,7 +7393,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // called from compute() (non-template, .cpp-confined) -- safe to stay
         // declared here / defined out-of-line in BaseBatchSweep.cpp.
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void _run_range_masked(size_t cont_begin, size_t cont_end,
+        void _run_range_masked(RowSource & rows,
                                AlgorithmSelector & algo, AlgoControl & control,
                                Eigen::SparseMatrix<cplx_type> & Ybus,
                                const Eigen::Ref<const CplxVect> & Vinit_solver,
@@ -7417,7 +7418,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 algo.set_masked_buses(_base_masked_);
                 if(_has_pv_switching()) algo.set_pv_pinned_buses(_switchable_buses_);
 
-                for(size_t cont_id = cont_begin; cont_id < cont_end; ++cont_id){
+                size_t cont_id = 0;
+                while(rows.next(cont_id)){
+                    _zero_result_row(cont_id);
                     const std::vector<Coeff> & coeffs_modif = ybus_policy_.li_coeffs[cont_id];
                     bool conv = false;
                     bool do_store = false;
@@ -7521,6 +7524,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             } catch(...) {
                 err = std::current_exception();
             }
+            if(err) _zero_result_rows_left(rows);
             // the view dies here: the algorithm must not keep pointing at it
             if(outer) algo.set_outer_row_view(&_base_row_view_);
         }
@@ -7528,19 +7532,19 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // AND ScenarioSweep); unreachable on TimeSeries/InjectionSweep
         // (_handle_disconnected_grid can never be true there -- no setter reaches it).
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void _maybe_run_range_masked(size_t cont_begin, size_t cont_end,
+        void _maybe_run_range_masked(RowSource & rows,
                                      AlgorithmSelector & algo, AlgoControl & control,
                                      Eigen::SparseMatrix<cplx_type> & Ybus,
                                      const Eigen::Ref<const CplxVect> & Vinit_solver,
                                      bool ac_solver_used, int max_iter, real_type tol, real_type sn_mva,
                                      double & timer_modif_ybus, int & nb_solved, int & nb_converged, double & timer_solver,
                                      int & first_diverging_step, std::exception_ptr & err, bool needs_solver_init){
-            _run_range_masked(cont_begin, cont_end, algo, control, Ybus, Vinit_solver, ac_solver_used,
+            _run_range_masked(rows, algo, control, Ybus, Vinit_solver, ac_solver_used,
                               max_iter, tol, sn_mva, timer_modif_ybus, nb_solved, nb_converged, timer_solver,
                               first_diverging_step, err, needs_solver_init);
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
-        void _maybe_run_range_masked(size_t, size_t, AlgorithmSelector &, AlgoControl &,
+        void _maybe_run_range_masked(RowSource &, AlgorithmSelector &, AlgoControl &,
                                      Eigen::SparseMatrix<cplx_type> &, const Eigen::Ref<const CplxVect> &,
                                      bool, int, real_type, real_type, double &, int &, int &, double &,
                                      int &, std::exception_ptr &, bool){

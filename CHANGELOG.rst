@@ -376,6 +376,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   solved as PV.
 - [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
   algorithm does with them).
+- [IMPROVED] multi-threaded batches hand their rows to the threads from a shared queue instead of
+  contiguous ranges: a thread drawing expensive rows no longer holds the others back.
+- [IMPROVED] the batches no longer zero their result matrix on the calling thread before solving:
+  each thread zeroes the rows it takes.
 
 
 [1.3.2] 2026-12-03

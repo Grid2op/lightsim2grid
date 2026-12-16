@@ -70,3 +70,105 @@ three markedly faster than `NROuter_KLU`, close to twice as fast.
    gains little, because the fill it adds costs a `klu_refactor` nearly what the fallbacks
    did; hence opt-in. Not profiled further: whether a lighter set of constraints keeps most
    of the benefit at less fill.
+
+## Multi-threaded batches (`nb_thread`)
+
+The items above are about one thread. This section is about how a batch scales with
+`nb_thread`, measured on a full N-1 (`ContingencyAnalysis`, `NROuterDist_KLUStaticPivot`
+and `NROuter_KLUStaticPivot`, `handle_disconnected_grid`, `init_from_n_powerflow`,
+`compute_limit_violations`) of large grids on a two-socket machine, `nb_thread` from 1 to
+twice the number of logical CPUs. As for the bench above, the scripts and their timings live
+outside the repository.
+
+### How a multi-threaded `compute()` runs
+
+`BaseBatchSweep::compute()`, then `_compute_threaded`:
+
+1. on the calling thread, the preprocessing (`preprocessing_time()`): the per-row
+   preparation (Ybus edit lists, the connectivity verdict of every contingency, the island
+   masks, the slack redistribution of every row, ...), the batch's own "n" solve (ledger,
+   Jacobian pattern, analysis and factorization), and `_size_result_buffers`, which sizes
+   the result voltage matrix (one row per batch row, one column per bus of the grid, the
+   busbars no element uses included, complex) **without zeroing it**;
+2. `nb_thread - 1` `std::thread` are spawned (`thread_init_time()` stops here), the
+   calling thread taking worker 0;
+3. each worker builds its algorithm (`make_thread_algo`), copies Ybus and, with outer
+   loops, solves the base case (`warmup_solver`); the workers are kept between two
+   `compute()` calls when the base case is reused;
+4. the rows come from a `RowSource`: worker `t` solves row `t` first, then takes the next
+   row of a counter shared by all the workers (every worker solves at least one row, so each
+   builds its solver once, as with the contiguous ranges before). Each worker zeroes a row
+   when it takes it (`_zero_result_row`), and the rows it leaves (a worker that threw) when it
+   stops; a base case that does not converge zeroes the whole matrix (`ContinuationSweep`,
+   which writes its points itself, zeroes each point's row before writing its solver buses).
+   A chained batch
+   (`TimeSeries`, which refuses `nb_thread > 1`) would keep contiguous ranges.
+
+### What the sweep showed (before the queue)
+
+- Up to a few dozen threads, the per-row work did not slow down, and the time of the
+  parallel part was what the imbalance of the contiguous ranges predicted from the
+  single-thread per-row costs: rows next to each other in the contingency list cost alike,
+  so some ranges were markedly more expensive than others, and the imbalance grew with
+  `nb_thread`.
+- The preprocessing did not shrink with `nb_thread` and grew linearly with the number of
+  rows (it is small for a one-row batch: the "n" solve, the Jacobian and the grid input are
+  not what it cost). Stack samples taken during it all fell in the `memset` that zeroed the
+  result matrix. At a few dozen threads and above it was a large share of the wall time.
+- Above that, each row's CPU time grows with `nb_thread` (the threads compute more slowly,
+  they do not wait), and the wall time stops improving well before the number of physical
+  cores. Above the number of logical CPUs, oversubscription makes everything worse,
+  thread spawning included.
+- The results are not exactly independent of `nb_thread`: a few rows end one Newton or
+  outer iteration apart (and a violation value rounds differently). A worker refactorizes
+  with the pivot sequence of its last full factorization, which depends on the rows it
+  solved before; near-ties then tip either way. With the queue, which worker solves which
+  row depends on timing, so this now also varies from one run to the next.
+
+### Done
+
+- **The rows are balanced between the workers** by the shared queue (one row at a time:
+  the counter costs nothing next to a row's solve). Simulated on the measured per-row costs,
+  the queue removes nearly all of the imbalance; a round-robin assignment would have
+  removed most of it, deterministically.
+- **The result matrix is no longer zeroed on the calling thread**: the zeroing is done by
+  the workers, row by row, in parallel, and a row's pages are first touched by the thread
+  that writes it (so they sit on its NUMA node). On a laptop, four threads, a full N-1 of a
+  large grid: the preprocessing becomes negligible and the imbalance disappears.
+
+### Open items
+
+1. **Results independent of the schedule.** Starting every row from the base case's pivot
+   sequence would make the results independent of which worker solves which row, of
+   `nb_thread` and of the run. It needs a save / restore of the numeric factorization in
+   every `LinearSolverPolicy` (KLU has no copy of a `klu_numeric`): an interface change of the
+   linear solvers, and a cost to measure.
+2. **The result matrix, further.** It is still sized for every bus of the grid, and the
+   zeroing, now parallel, still writes all of it. Keeping only the solver buses (the
+   connected ones) and expanding to every grid bus in `get_voltages()` would divide the
+   memory and that traffic, but changes what `get_voltages()`, `share_voltages()` (zero-copy to
+   Python, which it would lose), the flow computations and the violation checks read: a few
+   hundred lines. Cheaper: a switch not to keep the voltages at all when only the violations or
+   the flows are read. The rest of the per-row preparation (connectivity, masks, slack
+   redistribution) also grows with the number of rows and runs on one thread; it did not show
+   in the samples, but look at it again on the bench now that the zeroing is gone.
+3. **The per-worker set-up.** Building the algorithm, copying Ybus and the base-case solve
+   (analysis and factorization) are paid once per worker, inside the parallel part, so
+   they matter when each worker has few rows. `thread_init_time()` does not count them: it
+   times the thread spawning only, while its docstring says it covers building the per-thread
+   solvers. Either move the timer or fix the docstring (a few lines), and report the
+   per-worker set-up time separately.
+4. **The per-row slowdown at high thread counts.** Not explained yet. Candidates: the clock
+   frequency falling as more cores are busy, two threads sharing a physical core,
+   cache and memory bandwidth (every worker has its own Jacobian, factors and Ybus),
+   remote NUMA accesses, allocator contention (per-row vectors, violation lists).
+   Needs its own bench: threads pinned to physical cores on one socket, on both sockets,
+   then packed on hyperthread pairs; hardware counters (cycles, instructions, last-level
+   cache misses) per row; violations off; another allocator (jemalloc / tcmalloc); and
+   several processes with fewer threads each against one process with all of them.
+5. **Thread spawning.** Every multi-threaded `compute()` spawns and joins its threads; a
+   persistent pool would remove that cost, which only shows when the threads outnumber the
+   logical CPUs.
+6. **Measure the queue on the two-socket bench.** The laptop has few cores; the gain is
+   expected to grow with `nb_thread` (the imbalance of the contiguous ranges did), up to where
+   item 4 takes over.
