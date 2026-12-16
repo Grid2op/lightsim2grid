@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -352,4 +353,39 @@ TEST_CASE("a loop list changes the solver's structure only through the monitors 
     CHECK(nb_analyze() == 2);
     CHECK((solve_with(grid, true) - V_on).cwiseAbs().maxCoeff() < 1e-9);
     CHECK(nb_analyze() == 2);
+}
+
+TEST_CASE("an algorithm without voltage control leaves the plan holding no monitor", "[outer][svc]")
+{
+    // PR #358: ac_pf asks for a new structure when the monitors the plan was built with differ
+    // from those the loop list asks for. Only build_controllers recorded them, and it does not
+    // run for an algorithm that reads no voltage control: after a solve whose loops held the
+    // monitor, a fast-decoupled or Gauss-Seidel solve kept a plan that "held" it while the
+    // list (no outer loops for such an algorithm) asked for none, and every solve from then
+    // on rebuilt the solver's structure. The plan must hold no monitor once rebuilt for them,
+    // and their answer is that of a grid that never ran the loops.
+    for(const std::string algo : {"FDPF_XB_SparseLU", "GaussSeidel"}){
+        CAPTURE(algo);
+        LSGrid fresh = make_grid();
+        set_monitor(fresh, 0.99, 1.10);
+        fresh.change_algorithm(algo);
+        const CplxVect V_ref = fresh.ac_pf(flat_start(fresh), 1000, 1e-8);
+        REQUIRE(V_ref.size() == 4);
+
+        LSGrid grid = make_grid();
+        set_monitor(grid, 0.99, 1.10);
+        grid.change_algorithm("NROuter_SparseLU");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<VoltageMonitoringLoop>());
+        REQUIRE(grid.ac_pf(flat_start(grid), 30, 1e-10).size() == 4);
+        REQUIRE(grid.get_ac_voltage_control_plan().holds_monitors());
+
+        grid.change_algorithm(algo);
+        for(int k = 0; k < 2; ++k){
+            const CplxVect V = grid.ac_pf(flat_start(grid), 1000, 1e-8);
+            REQUIRE(V.size() == 4);
+            CHECK((V - V_ref).cwiseAbs().maxCoeff() < 1e-9);
+            CHECK_FALSE(grid.get_ac_voltage_control_plan().holds_monitors());
+        }
+    }
 }
