@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -310,5 +311,81 @@ TEST_CASE("which monitors a batch holds is its own algorithm's call", "[outer][s
         LSGrid grid = grid_with_loop("NROuter_SparseLU");
         const CplxVect V = base_case(grid, "NRSing_SparseLU");
         CHECK((V - V_ref).cwiseAbs().maxCoeff() < 1e-8);
+    }
+}
+
+TEST_CASE("a loop list changes the solver's structure only through the monitors it holds", "[outer][svc]")
+{
+    // the same list built again costs no analysis; a monitoring loop added to a list
+    // without one makes the plan hold the monitor, or the loop would have nothing to switch
+    const auto solve_with = [](LSGrid & grid, bool monitoring) {
+        grid.clear_outer_loops();
+        if(monitoring) grid.add_outer_loop(std::make_shared<VoltageMonitoringLoop>());
+        grid.add_outer_loop(std::make_shared<ls2g::ReactiveLimitsLoop>());
+        return grid.ac_pf(flat_start(grid), 30, 1e-10);
+    };
+    LSGrid ref = make_grid();
+    set_monitor(ref, 0.99, 1.10);  // switched on at its low set-point by the loop
+    ref.change_algorithm("NROuter_SparseLU");
+    const CplxVect V_on = solve_with(ref, true);
+    REQUIRE(V_on.size() == 4);
+    REQUIRE(std::abs(V_on(2)) == Approx(0.97).margin(1e-9));
+    LSGrid idle = make_grid();
+    idle.change_algorithm("NRSing_SparseLU");
+    const CplxVect V_idle = idle.ac_pf(flat_start(idle), 30, 1e-10);
+    REQUIRE(V_idle.size() == 4);
+
+    LSGrid grid = make_grid();
+    set_monitor(grid, 0.99, 1.10);
+    grid.change_algorithm("NROuter_SparseLU");
+    const auto nb_analyze = [&grid]() { return grid.get_algo().get_linear_solver_stats().nb_analyze; };
+
+    // no monitoring loop: the SVC stays idle, and the plan does not hold it
+    CHECK((solve_with(grid, false) - V_idle).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(grid.get_ac_voltage_control_plan().controllers().n_controllers() == 0);
+    REQUIRE(nb_analyze() == 1);
+    // the same list, cleared and built again with new loops: no new analysis
+    CHECK((solve_with(grid, false) - V_idle).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 1);
+
+    // the monitoring loop added: the plan holds the monitor, which the loop switches on
+    CHECK((solve_with(grid, true) - V_on).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 2);
+    CHECK((solve_with(grid, true) - V_on).cwiseAbs().maxCoeff() < 1e-9);
+    CHECK(nb_analyze() == 2);
+}
+
+TEST_CASE("an algorithm without voltage control leaves the plan holding no monitor", "[outer][svc]")
+{
+    // PR #358: ac_pf asks for a new structure when the monitors the plan was built with differ
+    // from those the loop list asks for. Only build_controllers recorded them, and it does not
+    // run for an algorithm that reads no voltage control: after a solve whose loops held the
+    // monitor, a fast-decoupled or Gauss-Seidel solve kept a plan that "held" it while the
+    // list (no outer loops for such an algorithm) asked for none, and every solve from then
+    // on rebuilt the solver's structure. The plan must hold no monitor once rebuilt for them,
+    // and their answer is that of a grid that never ran the loops.
+    for(const std::string algo : {"FDPF_XB_SparseLU", "GaussSeidel"}){
+        CAPTURE(algo);
+        LSGrid fresh = make_grid();
+        set_monitor(fresh, 0.99, 1.10);
+        fresh.change_algorithm(algo);
+        const CplxVect V_ref = fresh.ac_pf(flat_start(fresh), 1000, 1e-8);
+        REQUIRE(V_ref.size() == 4);
+
+        LSGrid grid = make_grid();
+        set_monitor(grid, 0.99, 1.10);
+        grid.change_algorithm("NROuter_SparseLU");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<VoltageMonitoringLoop>());
+        REQUIRE(grid.ac_pf(flat_start(grid), 30, 1e-10).size() == 4);
+        REQUIRE(grid.get_ac_voltage_control_plan().holds_monitors());
+
+        grid.change_algorithm(algo);
+        for(int k = 0; k < 2; ++k){
+            const CplxVect V = grid.ac_pf(flat_start(grid), 1000, 1e-8);
+            REQUIRE(V.size() == 4);
+            CHECK((V - V_ref).cwiseAbs().maxCoeff() < 1e-9);
+            CHECK_FALSE(grid.get_ac_voltage_control_plan().holds_monitors());
+        }
     }
 }

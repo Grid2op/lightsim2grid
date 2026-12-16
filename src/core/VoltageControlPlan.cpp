@@ -27,6 +27,7 @@ void VoltageControlPlan::clear() noexcept
     group_reg_buses_.clear();
     pq_slack_buses_.clear();
     controllers_.clear();
+    holds_monitors_ = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -38,6 +39,10 @@ void VoltageControlPlan::build_groups(const GeneratorContainer & generators,
                                       bool hold_frozen)
 {
     group_reg_buses_.clear();
+    // layer 3 follows (build_controllers) only for an algorithm that reads it: until then the
+    // plan holds no monitor, or LSGrid::_tell_if_svc_monitors_changed would see a change at
+    // every solve of an algorithm without voltage control
+    holds_monitors_ = false;
     // An algorithm with no bordered block cannot honour a group, and taking a bus
     // out of PV for one it will not build leaves that bus' magnitude pinned by
     // nothing at all. Leaving the set empty is what gives layer 2 the classical
@@ -236,6 +241,7 @@ void VoltageControlPlan::build_controllers(const GeneratorContainer & generators
                                            bool hold_monitors)
 {
     controllers_.clear();
+    holds_monitors_ = hold_monitors;
     const int nb_bus_solver = static_cast<int>(id_solver_to_me.size());
     // Nothing has been labelled yet (a grid that never solved, or a cache just retired):
     // there is no solver bus to express any of this in.

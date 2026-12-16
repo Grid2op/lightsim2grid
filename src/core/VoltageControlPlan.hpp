@@ -286,6 +286,8 @@ class LS2G_API VoltageControlPlan
         [[nodiscard]] const VoltageControlSolverData & controllers() const noexcept {
             return controllers_;
         }
+        /// the `hold_monitors` layer 3 was last built with (false while it is not built)
+        [[nodiscard]] bool holds_monitors() const noexcept { return holds_monitors_; }
 
     private:
         /// one candidate controller, before the grouping pass
@@ -346,6 +348,7 @@ class LS2G_API VoltageControlPlan
         std::set<int> group_reg_buses_;   ///< layer 1, GRID bus ids
         std::set<int> pq_slack_buses_;    ///< layer 2's slack buses that are PQ, SOLVER bus ids
         VoltageControlSolverData controllers_;  ///< layer 3
+        bool holds_monitors_ = false;           ///< see holds_monitors
         // The split itself has no member: it belongs to the solver-side cache
         // (SolverBusLayout::bus_pv / bus_pq), where everything downstream already
         // reads it. This class owns the rule, not a second copy of the answer; it

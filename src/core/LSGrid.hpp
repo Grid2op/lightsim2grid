@@ -497,14 +497,12 @@ class LS2G_API LSGrid final
         void clear_outer_loops() {
             outer_loops_.clear();
             outer_loops_default_ = false;
-            _tell_outer_loops_changed();
         }
         void add_outer_loop(const std::shared_ptr<BaseOuterLoop> & loop);
         /// back to OpenLoadFlow's default list
         void reset_outer_loops() {
             outer_loops_.clear();
             outer_loops_default_ = true;
-            _tell_outer_loops_changed();
         }
         [[nodiscard]] std::vector<std::shared_ptr<BaseOuterLoop> > get_outer_loops() const;
 
@@ -3193,18 +3191,31 @@ class LS2G_API LSGrid final
         [[nodiscard]] real_type get_computation_time() const{ return _algo.get_computation_time();}
         [[nodiscard]] real_type get_dc_computation_time() const{ return _dc_algo.get_computation_time();}
 
-        // part dedicated to grid2op backend, optimized for grid2op data representation (for speed)
-        // this is not recommended to use it outside of its intended usage within grid2op !
+        // Masked, vectorized set-point setters: the per-element setter (change_p_gen, ...) for
+        // every element whose has_changed is true. The float overloads are the grid2op
+        // backend's (its data is float32); the double ones write the values as given, for a
+        // caller to whom float32 is too coarse (see set_setpoint_change_tol for the changes
+        // small enough to be ignored).
         void update_gens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                            const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_gens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                           const Eigen::Ref<const RealVect> & new_values);
         void update_sgens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                            const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_sgens_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                           const Eigen::Ref<const RealVect> & new_values);
         void update_gens_v(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                            const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_gens_v(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                           const Eigen::Ref<const RealVect> & new_values);
         void update_loads_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                             const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_loads_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                            const Eigen::Ref<const RealVect> & new_values);
         void update_loads_q(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                             const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_loads_q(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                            const Eigen::Ref<const RealVect> & new_values);
         /**
          * Update the topology based on the topology vector id.
          *
@@ -3215,6 +3226,8 @@ class LS2G_API LSGrid final
                          const Eigen::Ref<const Eigen::Array<int, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
         void update_storages_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                                const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
+        void update_storages_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                               const Eigen::Ref<const RealVect> & new_values);
 
         void set_load_pos_topo_vect(const Eigen::Ref<const IntVect> & load_pos_topo_vect)
         {
@@ -4028,9 +4041,9 @@ class LS2G_API LSGrid final
         /**
         optimization for grid2op
         **/
-        template<class T>
+        template<class Values, class T>
         void update_continuous_values(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
-                                      const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values,
+                                      const Values & new_values,
                                       T fun)
         {
             // new_values is indexed by has_changed's length below; a shorter new_values
@@ -4252,8 +4265,12 @@ class LS2G_API LSGrid final
         // that solves it runs outer loops (`runs_outer_loops`: ours, or a batch's own) and
         // one of them asks for it (BaseOuterLoop::holds_svc_monitors)
         bool _holds_svc_monitors(bool runs_outer_loops) const;
-        // a loop list may change who that plan holds
-        void _tell_outer_loops_changed() {
+        // A loop list changes the solver's structure through one thing only: whether the
+        // plan holds the monitors (the algorithm sees a list of other loops itself, see
+        // OuterLoopAlgo::set_outer_loops). Asked before each solve rather than at each edit,
+        // so that a list cleared and built again the same costs nothing.
+        void _tell_if_svc_monitors_changed() {
+            if(ac_cache_.voltage_control.holds_monitors() == _holds_svc_monitors(_algo.supports_outer_loops())) return;
             algo_controler_.tell_pv_changed();
             algo_controler_.ac_algo_controler().tell_voltage_control_changed();
         }

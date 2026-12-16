@@ -914,13 +914,35 @@ void bind_gridmodel(py::module_& m) {
         .def("get_Bf_solver", [](LSGrid & self){ return sparse_to_scipy(self.get_Bf_solver()); }, DocLSGrid::get_Bf_solver.c_str())
 
         // apply action faster (optimized for grid2op representation)
-        .def("update_gens_p", &LSGrid::update_gens_p, DocLSGrid::update_gens_p.c_str())
-        .def("update_sgens_p", &LSGrid::update_sgens_p, DocLSGrid::update_sgens_p.c_str())
-        .def("update_gens_v", &LSGrid::update_gens_v, DocLSGrid::update_gens_v.c_str())
-        .def("update_loads_p", &LSGrid::update_loads_p, DocLSGrid::update_loads_p.c_str())
-        .def("update_loads_q", &LSGrid::update_loads_q, DocLSGrid::update_loads_q.c_str())
+        // the double overloads first: pybind11 tries every overload without conversion before
+        // any with, so a float32 array (the grid2op backend's) still takes the float one, a
+        // float64 array the double one, and anything that needs converting (a list, ints)
+        // the double one, which is exact
+        .def("update_gens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_gens_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_gens_p.c_str())
+        .def("update_gens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_gens_p),
+             py::arg("has_changed"), py::arg("new_values"))
+        .def("update_sgens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_sgens_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_sgens_p.c_str())
+        .def("update_sgens_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_sgens_p),
+             py::arg("has_changed"), py::arg("new_values"))
+        .def("update_gens_v", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_gens_v),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_gens_v.c_str())
+        .def("update_gens_v", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_gens_v),
+             py::arg("has_changed"), py::arg("new_values"))
+        .def("update_loads_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_loads_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_loads_p.c_str())
+        .def("update_loads_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_loads_p),
+             py::arg("has_changed"), py::arg("new_values"))
+        .def("update_loads_q", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_loads_q),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_loads_q.c_str())
+        .def("update_loads_q", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_loads_q),
+             py::arg("has_changed"), py::arg("new_values"))
         .def("update_topo", &LSGrid::update_topo, DocLSGrid::update_topo.c_str())
-        .def("update_storages_p", &LSGrid::update_storages_p, DocLSGrid::update_storages_p.c_str())
+        .def("update_storages_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const RealVect> &>(&LSGrid::update_storages_p),
+             py::arg("has_changed"), py::arg("new_values"), DocLSGrid::update_storages_p.c_str())
+        .def("update_storages_p", py::overload_cast<const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > &, const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > &>(&LSGrid::update_storages_p),
+             py::arg("has_changed"), py::arg("new_values"))
 
         // auxiliary functions
         .def("set_n_sub", &LSGrid::set_n_sub, DocLSGrid::set_n_sub.c_str())

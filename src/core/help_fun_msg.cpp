@@ -8117,6 +8117,10 @@ const std::string DocLSGrid::update_gens_p = R"mydelimiter(
     :class:`~lightsim2grid.lightSimBackend.LightSimBackend` to apply a whole timestep's
     injections in one call instead of looping over :func:`change_p_gen`.
 
+    ``new_values`` may be ``float32`` (what grid2op sends) or ``float64``, kept as given: a
+    ``float64`` array (or a list) is written without going through single precision. A change
+    smaller than :func:`set_setpoint_change_tol` is ignored, as by :func:`change_p_gen`.
+
 )mydelimiter";
 
 const std::string DocLSGrid::update_sgens_p = R"mydelimiter(
