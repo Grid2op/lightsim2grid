@@ -376,6 +376,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   solved as PV.
 - [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
   algorithm does with them).
+- [ADDED] matpower loader: reads the ``mpc.storage`` table PowerModels.jl adds to the format, so a
+  ``grid.m`` / ``grid.mat`` environment can have storage units.
 
 
 [1.3.2] 2026-12-03

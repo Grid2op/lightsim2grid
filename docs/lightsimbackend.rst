@@ -181,6 +181,15 @@ What MATPOWER does not say, and what lightsim2grid does about it:
   want actual kV.
 - **generators**: several `mpc.gen` rows on the same bus stay independent generators (they
   are *not* aggregated), and each one is a grid2op generator of its own.
+- **storage units**: MATPOWER has none, but PowerModels.jl adds an `mpc.storage` table to
+  the format, and it is read. Its first column is the bus, its second and third the
+  active and reactive setpoints in MW / MVAr (positive when the unit charges, like a
+  load) and its last the status; the others (energy, ratings, efficiencies, inverter
+  impedance) are not used. As for any grid2op environment with storage, the units'
+  characteristics come from its ``storage_units_charac.csv``, named the grid2op way
+  (`storage_4_0` for the first unit, on substation 4), and its generators need their
+  redispatching data (``prods_charac.csv``). A lightsim2grid older than 1.3.3 ignores
+  the table and loads the grid without its storage units.
 
 A full example of such an environment lives in `lightsim2grid/tests/case_14_matpower`.
 

@@ -245,6 +245,81 @@ class TestInitFromMatpowerDCLine(unittest.TestCase):
         self.assertGreater(Vfinal.shape[0], 0)
 
 
+def _storage_row(bus=20, ps=10., qs=2., status=1):
+    # PowerModels.jl's `mpc.storage` layout: storage_bus, ps, qs, energy, energy_rating,
+    # charge_rating, discharge_rating, charge_efficiency, discharge_efficiency,
+    # thermal_rating, qmin, qmax, r, x, p_loss, q_loss, status
+    return [bus, ps, qs, 5., 20., 15., 15., 0.95, 0.95, 15., -5., 5., 0., 0., 0., 0., status]
+
+
+_TOY_M_STORAGE_BLOCK = """
+%% storage data
+%   storage_bus ps qs energy energy_rating charge_rating discharge_rating charge_efficiency discharge_efficiency thermal_rating qmin qmax r x p_loss q_loss status
+mpc.storage = [
+\t20\t10.0\t2.0\t5.0\t20.0\t15.0\t15.0\t0.95\t0.95\t15.0\t-5.0\t5.0\t0.0\t0.0\t0.0\t0.0\t1;
+\t40\t-3.0\t0.0\t5.0\t20.0\t15.0\t15.0\t0.95\t0.95\t15.0\t-5.0\t5.0\t0.0\t0.0\t0.0\t0.0\t1;
+];
+"""
+
+
+class TestInitFromMatpowerStorage(unittest.TestCase):
+    """MATPOWER has no storage unit; `mpc.storage` is the table PowerModels.jl adds to
+    the format, and is read when present."""
+
+    def test_no_storage_key_at_all(self):
+        raw = _toy_mpc()
+        self.assertNotIn("storage", raw)
+        model = init_from_matpower(raw)
+        self.assertEqual(len(model.get_storages()), 0)
+
+    def test_storage_is_on_its_bus(self):
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(bus=20), _storage_row(bus=40, ps=-3.)])
+        model = init_from_matpower(raw)
+        storages = model.get_storages()
+        self.assertEqual(len(storages), 2)
+        # matpower buses 20 and 40 are the 2nd and 4th rows of `mpc.bus`
+        self.assertEqual([el.bus_id for el in storages], [1, 3])
+        self.assertEqual([el.sub_id for el in storages], [1, 3])
+        self.assertEqual([el.target_p_mw for el in storages], [10., -3.])
+        self.assertEqual(storages[0].target_q_mvar, 2.)
+
+    def test_a_charging_storage_withdraws_like_a_load(self):
+        # PowerModels' "ps" / "qs" are withdrawn from the grid: a unit charging 10 MW /
+        # 2 MVAr at a bus is, for the powerflow, 10 MW / 2 MVAr more load at that bus
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(bus=20, ps=10., qs=2.)])
+        V_storage = _run_pf(init_from_matpower(raw))
+
+        ref = _toy_mpc()
+        ref["bus"][1, 2] += 10.  # PD of bus 20
+        ref["bus"][1, 3] += 2.   # QD of bus 20
+        V_load = _run_pf(init_from_matpower(ref))
+        self.assertGreater(V_storage.shape[0], 0)
+        np.testing.assert_allclose(V_storage, V_load, rtol=0., atol=1e-10)
+
+    def test_deactivated_storage(self):
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(status=0)])
+        model = init_from_matpower(raw)
+        self.assertFalse(model.get_storages()[0].connected)
+        V_off = _run_pf(model)
+        V_none = _run_pf(init_from_matpower(_toy_mpc()))
+        np.testing.assert_allclose(V_off, V_none, rtol=0., atol=1e-10)
+
+    def test_too_few_columns_raises(self):
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row()[:5]])
+        with self.assertRaises(RuntimeError):
+            init_from_matpower(raw)
+
+    def test_unknown_bus_raises(self):
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(bus=99)])
+        with self.assertRaises(RuntimeError):
+            init_from_matpower(raw)
+
+
 class TestInitFromMatpowerFile(unittest.TestCase):
     """Tests for the file-path dispatch (".m" via matpowercaseframes, ".mat" via scipy)."""
 
@@ -298,6 +373,44 @@ class TestInitFromMatpowerFile(unittest.TestCase):
         model = init_from_matpower(path)
         gen_p, _, _ = model.get_gen_res()
         self.assertEqual(len(gen_p), 1)
+
+    def test_m_file_with_storage(self):
+        try:
+            import matpowercaseframes  # noqa
+        except ImportError:
+            self.skipTest("matpowercaseframes is not installed")
+        path = os.path.join(self.tmpdir.name, "case_test_storage.m")
+        with open(path, "w") as f:
+            f.write(_TOY_M_FILE + _TOY_M_STORAGE_BLOCK)
+        storages = init_from_matpower(path).get_storages()
+        self.assertEqual([el.bus_id for el in storages], [1, 3])
+        self.assertEqual([el.target_p_mw for el in storages], [10., -3.])
+
+    def test_mat_file_with_storage(self):
+        try:
+            import scipy.io
+        except ImportError:
+            self.skipTest("scipy is not installed")
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(bus=20), _storage_row(bus=40, ps=-3.)])
+        path = os.path.join(self.tmpdir.name, "case_test_storage.mat")
+        scipy.io.savemat(path, {"mpc": raw})
+        storages = init_from_matpower(path).get_storages()
+        self.assertEqual([el.bus_id for el in storages], [1, 3])
+        self.assertEqual([el.target_p_mw for el in storages], [10., -3.])
+
+    def test_mat_file_single_storage(self):
+        # the same squeeze_me=True collapse as above, for a single storage unit
+        try:
+            import scipy.io
+        except ImportError:
+            self.skipTest("scipy is not installed")
+        raw = _toy_mpc()
+        raw["storage"] = np.array([_storage_row(bus=40)])
+        path = os.path.join(self.tmpdir.name, "case_test_1storage.mat")
+        scipy.io.savemat(path, {"mpc": raw})
+        storages = init_from_matpower(path).get_storages()
+        self.assertEqual([el.bus_id for el in storages], [3])
 
     def test_unsupported_extension_raises(self):
         path = os.path.join(self.tmpdir.name, "case_test.json")

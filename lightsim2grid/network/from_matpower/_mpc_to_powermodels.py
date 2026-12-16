@@ -16,10 +16,11 @@ from ._my_const import (
     F_BUS, T_BUS, BR_R, BR_X, BR_B, RATE_A, TAP, SHIFT, BR_STATUS,
     DC_F_BUS, DC_T_BUS, DC_BR_STATUS, DC_PF, DC_VF, DC_VT,
     DC_QMINF, DC_QMAXF, DC_QMINT, DC_QMAXT, DC_LOSS0, DC_LOSS1,
+    ST_BUS, ST_PS, ST_QS, ST_STATUS,
 )
 
 
-def mpc_to_powermodels(bus, gen, branch, dcline, baseMVA) -> dict:
+def mpc_to_powermodels(bus, gen, branch, dcline, storage, baseMVA) -> dict:
     """
     Convert raw MATPOWER-shaped `bus`/`gen`/`branch`/`dcline` matrices into a
     PowerModels.jl-style network data dictionary (see
@@ -29,6 +30,9 @@ def mpc_to_powermodels(bus, gen, branch, dcline, baseMVA) -> dict:
     (`PowerModels.jl/src/io/matpower.jl`): loads/shunts are split off the bus rows,
     `tap == 0` (matpower's "this is a plain line" sentinel) becomes `tap = 1.0` with
     `transformer = False`, and angles are converted from degrees to radians.
+
+    `mpc.storage`, which MATPOWER does not define, is PowerModels.jl's own extension of
+    the format, and is passed on as PowerModels parses it.
     """
     network = {"baseMVA": float(baseMVA), "bus": {}, "gen": {}, "branch": {}, "load": {}, "shunt": {}}
 
@@ -154,6 +158,22 @@ def mpc_to_powermodels(bus, gen, branch, dcline, baseMVA) -> dict:
                 "qmaxt": float(dcline[i, DC_QMAXT]),
                 "loss0": float(dcline[i, DC_LOSS0]),
                 "loss1": float(dcline[i, DC_LOSS1]),
+            }
+
+    if storage.shape[0]:
+        # PowerModels keeps "ps" / "qs" in MW / MVAr when it parses a case, like "pd" /
+        # "qd" above, and withdrawn from the grid, the load sign convention: a positive
+        # "ps" charges the unit. Energies, ratings, efficiencies and the inverter
+        # impedance have no counterpart in lightsim2grid's storage model, so they are
+        # not read; grid2op takes them from the environment's storage_units_charac.csv.
+        network["storage"] = {}
+        for i in range(storage.shape[0]):
+            key = str(i + 1)
+            network["storage"][key] = {
+                "storage_bus": int(storage[i, ST_BUS]),
+                "ps": float(storage[i, ST_PS]),
+                "qs": float(storage[i, ST_QS]),
+                "status": int(storage[i, ST_STATUS]),
             }
 
     return network

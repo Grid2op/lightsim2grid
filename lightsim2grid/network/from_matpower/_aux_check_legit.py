@@ -6,10 +6,13 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-from ._my_const import MIN_BUS_COLS, MIN_GEN_COLS, MIN_BRANCH_COLS, MIN_DCLINE_COLS
+import numpy as np
+
+from ._my_const import (MIN_BUS_COLS, MIN_GEN_COLS, MIN_BRANCH_COLS, MIN_DCLINE_COLS,
+                        MIN_STORAGE_COLS, BUS_I, ST_BUS)
 
 
-def _aux_check_legit(bus, gen, branch, dcline):
+def _aux_check_legit(bus, gen, branch, dcline, storage):
     """
     Check that the raw matpower matrices have enough columns to be interpreted at all.
 
@@ -23,7 +26,7 @@ def _aux_check_legit(bus, gen, branch, dcline):
 
     Parameters
     ----------
-    bus, gen, branch, dcline: numpy arrays
+    bus, gen, branch, dcline, storage: numpy arrays
         The raw matpower matrices, as returned by `_parse_matpower_source.load_matpower_data`
 
     """
@@ -35,3 +38,11 @@ def _aux_check_legit(bus, gen, branch, dcline):
         raise RuntimeError(f"`mpc.branch` should have at least {MIN_BRANCH_COLS} columns, found {branch.shape[1]}.")
     if dcline.shape[0] and dcline.shape[1] < MIN_DCLINE_COLS:
         raise RuntimeError(f"`mpc.dcline` should have at least {MIN_DCLINE_COLS} columns, found {dcline.shape[1]}.")
+    if storage.shape[0]:
+        if storage.shape[1] < MIN_STORAGE_COLS:
+            raise RuntimeError(f"`mpc.storage` should have at least {MIN_STORAGE_COLS} columns (the "
+                               f"PowerModels.jl layout, read by position), found {storage.shape[1]}.")
+        unknown = np.setdiff1d(storage[:, ST_BUS], bus[:, BUS_I])
+        if unknown.size:
+            raise RuntimeError(f"`mpc.storage` connects storage units to bus(es) {unknown.tolist()}, "
+                               "which `mpc.bus` does not have.")

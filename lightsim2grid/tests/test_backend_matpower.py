@@ -25,6 +25,7 @@ import warnings
 import numpy as np
 
 import grid2op
+from grid2op.Action import PlayableAction
 from grid2op.Runner import Runner
 
 from lightsim2grid import LightSimBackend
@@ -105,7 +106,7 @@ class TestLoadGridMatpower(unittest.TestCase):
         assert cls.n_gen == NB_GEN
         assert cls.n_load == NB_LOAD
         assert cls.n_shunt == NB_SHUNT
-        assert cls.n_storage == 0, "matpower has no storage unit table"
+        assert cls.n_storage == 0, "this grid.m has no mpc.storage table"
         assert cls.shunts_data_available
 
     def test_one_substation_per_matpower_bus(self):
@@ -172,7 +173,7 @@ class TestSubidComeFromTheLoader(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.bus, self.gen, self.branch, _, _ = load_matpower_data(GRID_M)
+        self.bus, self.gen, self.branch, _, _, _ = load_matpower_data(GRID_M)
         # matpower bus number -> lightsim2grid substation id
         self.mp_to_sub = {int(b): i for i, b in enumerate(self.bus[:, 0])}
         self.model = init_from_matpower(GRID_M)
@@ -226,7 +227,7 @@ class TestSubidComeFromTheLoader(unittest.TestCase):
         reading `el.bus_id` back: a disconnected element reports `bus_id == -1`, while
         the substation it belongs to is a property of the grid, not of its status.
         """
-        bus, gen, branch, _, baseMVA = load_matpower_data(GRID_M)
+        bus, gen, branch, _, _, baseMVA = load_matpower_data(GRID_M)
         gen = gen.copy()
         gen[2, 7] = 0  # GEN_STATUS of the bus-6 machine
         branch = branch.copy()
@@ -374,7 +375,7 @@ class TestLoaderKwargs(unittest.TestCase):
     def test_grid_kwarg_skips_the_file(self):
         """`loader_kwargs={"grid": <an already parsed case>}` uses that case and
         ignores the path, exactly like the pypowsybl loader's own "grid" kwarg."""
-        bus, gen, branch, _, baseMVA = load_matpower_data(GRID_M)
+        bus, gen, branch, _, _, baseMVA = load_matpower_data(GRID_M)
         mpc = {"bus": bus, "gen": gen, "branch": branch, "baseMVA": baseMVA}
         backend = LightSimBackend(loader_method="matpower", loader_kwargs={"grid": mpc})
         type(backend)._clear_grid_dependant_class_attributes()
@@ -412,7 +413,7 @@ class TestMatFile(unittest.TestCase):
     """An environment can just as well ship the ".mat" matpower saves."""
 
     def test_load_a_mat_grid(self):
-        bus, gen, branch, _, baseMVA = load_matpower_data(GRID_M)
+        bus, gen, branch, _, _, baseMVA = load_matpower_data(GRID_M)
         with tempfile.TemporaryDirectory() as tmp_dir:
             scipy.io.savemat(os.path.join(tmp_dir, "grid.mat"),
                              {"mpc": {"bus": bus, "gen": gen, "branch": branch,
@@ -519,6 +520,95 @@ class TestEnvMatpower(unittest.TestCase):
             env_cpy.close()
 
 
+@unittest.skipIf(not CAN_READ_DOT_M, "matpowercaseframes is not installed")
+class TestEnvMatpowerStorage(unittest.TestCase):
+    """
+    MATPOWER has no storage unit, but the `mpc.storage` table PowerModels.jl adds to
+    the format is read. Here `case_14_matpower/grid.m` gets two of them, and the
+    environment the `storage_units_charac.csv` grid2op reads their characteristics from.
+    """
+    STORAGE_BLOCK = """
+%% storage data
+%   storage_bus ps qs energy energy_rating charge_rating discharge_rating charge_efficiency discharge_efficiency thermal_rating qmin qmax r x p_loss q_loss status
+mpc.storage = [
+\t5\t0\t0\t10\t20\t10\t10\t1\t1\t10\t0\t0\t0\t0\t0\t0\t1;
+\t12\t0\t0\t5\t10\t5\t5\t1\t1\t5\t0\t0\t0\t0\t0\t0\t1;
+];
+"""
+    # grid2op's default names: matpower buses 5 and 12 are substations 4 and 11
+    STORAGE_CHARAC = (
+        "Emax,Emin,name,type,max_p_prod,max_p_absorb,marginal_cost,power_loss,"
+        "charging_efficiency,discharging_efficiency\n"
+        "20,0,storage_4_0,battery,10,10,1,0.0,1.0,1.0\n"
+        "10,0,storage_11_1,battery,5,5,1,0.0,1.0,1.0\n")
+    # an environment with storage needs the redispatching data of its generators
+    # (they make up for what the storage units take or give back): the PMAX of grid.m,
+    # and ramps wide enough never to limit anything
+    PRODS_CHARAC = (
+        "Pmax,Pmin,name,type,bus,max_ramp_up,max_ramp_down,min_up_time,min_down_time,"
+        "marginal_cost,shut_down_cost,start_cost\n"
+        "140,0,gen_1_0,thermal,1,140,140,0,0,10,0,0\n"
+        "100,0,gen_2_1,thermal,2,100,100,0,0,10,0,0\n"
+        "100,0,gen_5_2,thermal,5,100,100,0,0,10,0,0\n"
+        "100,0,gen_7_3,thermal,7,100,100,0,0,10,0,0\n"
+        "332.4,0,gen_0_4,thermal,0,332.4,332.4,0,0,10,0,0\n")
+
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        env_dir = os.path.join(self.tmp_dir.name, "case_14_matpower_storage")
+        os.mkdir(env_dir)
+        with open(GRID_M) as f:
+            grid_m = f.read()
+        with open(os.path.join(env_dir, "grid.m"), "w") as f:
+            f.write(grid_m + self.STORAGE_BLOCK)
+        with open(os.path.join(PATH_CASE_14_MATPOWER, "config.py")) as f:
+            config = f.read()
+        with open(os.path.join(env_dir, "config.py"), "w") as f:
+            f.write(config)
+        with open(os.path.join(env_dir, "storage_units_charac.csv"), "w") as f:
+            f.write(self.STORAGE_CHARAC)
+        with open(os.path.join(env_dir, "prods_charac.csv"), "w") as f:
+            f.write(self.PRODS_CHARAC)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            self.env = grid2op.make(env_dir,
+                                    backend=LightSimBackend(loader_method="matpower"),
+                                    action_class=PlayableAction,
+                                    test=True,
+                                    _add_to_name=type(self).__name__)
+        super().setUp()
+
+    def tearDown(self) -> None:
+        self.env.close()
+        self.tmp_dir.cleanup()
+        return super().tearDown()
+
+    def test_storage_units_are_there(self):
+        cls = type(self.env)
+        assert cls.n_storage == 2
+        assert list(cls.name_storage) == ["storage_4_0", "storage_11_1"]
+        assert list(cls.storage_to_subid) == [4, 11]
+        # the other shapes do not move
+        assert cls.n_gen == NB_GEN
+        assert cls.n_load == NB_LOAD
+
+    def test_storage_action(self):
+        obs = self.env.reset(seed=0)
+        charge_before = obs.storage_charge.copy()
+        obs, reward, done, info = self.env.step(self.env.action_space({"set_storage": [5., -3.]}))
+        assert not done, f"the storage action ended the episode: {info['exception']}"
+        assert not info["exception"]
+        np.testing.assert_allclose(obs.storage_power, [5., -3.], atol=1e-4)
+        assert obs.storage_charge[0] > charge_before[0]  # charging
+        assert obs.storage_charge[1] < charge_before[1]  # discharging
+        # what the powerflow actually injected at the storage buses
+        res_p = [el.res_p_mw for el in self.env.backend._grid.get_storages()]
+        np.testing.assert_allclose(res_p, [5., -3.], atol=1e-4)
+        # the generators make up for the net 2 MW the storage units take, plus losses
+        losses = obs.gen_p.sum() - obs.load_p.sum() - obs.storage_power.sum()
+        assert 0. < losses < 0.1 * obs.load_p.sum(), f"unbalanced grid: losses = {losses}"
+
+
 if CAN_DO_TEST_SUITE and CAN_READ_DOT_M:
     from grid2op.tests.aaa_test_backend_interface import AAATestBackendAPI
 
@@ -542,8 +632,7 @@ if CAN_DO_TEST_SUITE and CAN_READ_DOT_M:
             grid2op's own `educ_case14_storage` ("This test will NOT pass if the grid
             is not the educ_case14_storage file", says its docstring): 6 generators and
             2 storage units. `case_14_matpower/grid.m` is the IEEE 14 bus case, which
-            has 5 machines and -- matpower having no storage table at all -- no storage
-            unit. `TestLoadGridMatpower` above checks the same thing against the shape
+            has 5 machines and no storage unit (no `mpc.storage` table). `TestLoadGridMatpower` above checks the same thing against the shape
             this grid actually has. Every other test of the suite runs.
             """
             self.skipTest("the grid is not grid2op's educ_case14_storage, which this "
