@@ -822,18 +822,15 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // converge (or is not simulated) reads back. The result matrix is sized without
         // being zeroed (see _size_result_buffers): each worker zeroes the rows it takes,
         // in parallel, and the pages of a row are first touched by the thread that solves it.
+        // A RowSource only hands out rows of [0, nb_steps), the matrix's own rows.
         void _zero_result_row(size_t i){
             const Eigen::Index row = static_cast<Eigen::Index>(i);
-            if(_dc_lazy_storage_used_){
-                if(row < _thetas.rows()) _thetas.row(row).setZero();
-            } else {
-                CplxMat & voltages = _voltages.raw();
-                if(row < voltages.rows()) voltages.row(row).setZero();
-            }
+            if(_dc_lazy_storage_used_) _thetas.row(row).setZero();
+            else _voltages.raw().row(row).setZero();
         }
         // ... and the rows a worker leaves unsolved: a chained range stopped by a diverging
         // step, or a worker that threw (the batch then throws too, but its results must
-        // still read as "not computed" rather than as whatever memory held)
+        // still read as "not computed" rather than as whatever memory held).
         void _zero_result_rows_left(RowSource & rows){
             size_t i = 0;
             while(rows.next(i)) _zero_result_row(i);
