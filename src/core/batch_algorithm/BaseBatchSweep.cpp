@@ -336,7 +336,15 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
     // one worker, whichever thread ends up running it
     auto body = [&](int t){
         RowSource rows = rows_of(t);
-        init_thread(t);
+        // building the worker's algorithm: an exception must reach th_err, not a worker's
+        // std::thread (which would terminate the process), nor leave the calling thread
+        // with the others still joinable (same). The batch throws then; the rows read back
+        // as not computed.
+        try { init_thread(t); } catch(...) {
+            th_err[t] = std::current_exception();
+            _zero_result_rows_left(rows);
+            return;
+        }
         _run_range(rows, *algos[t], controls[t], ac_cache_.mat, Vinit_solver, ac_solver_used, max_iter, tol_,
                   th_nb_solved[t], th_nb_converged[t], th_timer_solver[t], th_timer_modif_ybus[t], th_diverge[t], th_err[t],
                   !reuse_workers);

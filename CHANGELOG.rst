@@ -392,6 +392,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] multi-threaded batches hand their rows to the threads from a shared queue instead of
   contiguous ranges: a thread drawing expensive rows no longer holds the others back. The results stay
   equivalent but are no longer bit-identical between two calls with the same ``nb_thread``.
+- [FIXED] multi-threaded ``InjectionSweep``: a worker whose algorithm could not be built (a plugin's
+  factory throwing) terminated the process; the batch throws instead, as ``ContingencyAnalysis`` does.
 - [IMPROVED] the batches no longer zero their result matrix on the calling thread before solving:
   each thread zeroes the rows it takes.
 

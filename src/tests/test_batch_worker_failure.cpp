@@ -279,3 +279,32 @@ TEST_CASE("an injection sweep whose rows throw leaves the rows it did not solve 
         }
     }
 }
+
+TEST_CASE("an injection sweep whose workers cannot be built throws instead of terminating",
+          "[batch][thread_queue][exception_safety]")
+{
+    // A worker is built on its own thread: an exception escaping there is a std::terminate
+    // of the whole process, and one escaping on the calling thread, with the other threads
+    // still joinable, too. The batch must catch it, as the contingency one does, and throw.
+    register_algo();
+    reset_knobs();
+    LSGrid grid = make_grid();
+    InjectionSweep sweep(grid);
+    sweep.change_algorithm(std::string(ALGO_NAME));
+    sweep.set_nb_thread(2);
+    set_injections(sweep);
+    sweep.compute(flat(), 30, 1e-8);
+    require_all_rows_solved(sweep.get_voltages());
+
+    throw_past(1);
+    REQUIRE_THROWS_AS(sweep.compute(flat(), 30, 1e-8), std::runtime_error);
+    require_only_first_rows(sweep.get_voltages(), 2);
+
+    reset_knobs();
+    g_factory_throws = true;
+    REQUIRE_THROWS_AS(sweep.compute(flat(), 30, 1e-8), std::runtime_error);
+    REQUIRE(sweep.base_case_was_reused());
+    REQUIRE_FALSE(sweep.thread_algos_were_reused());
+    require_all_rows_zero(sweep.get_voltages());
+    reset_knobs();
+}
