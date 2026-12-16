@@ -771,6 +771,11 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v
     );
+    // the result matrix is sized, not zeroed: its rows zero themselves once handed out
+    // (_compute_threaded). Until then, a throw must leave it reading zeros, not the memory
+    // it was sized on. A base case that did not converge has zeroed it already.
+    ResultMatrixGuard result_guard(*this);
+    if(!n_powerflow_has_conv) result_guard.release();
     // the rows' own seeds on this labelling (set_row_seeds; nothing without), filled with the
     // batch's seed where they give no value: after the "n" solve, which init_from_n_powerflow
     // makes that seed
@@ -872,6 +877,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // compute the powerflows, possibly split across several threads
     // the contingency rows the strategies resume from keep their loops' state (ContingencyAnalysis)
     _prepare_strategies(nb_steps);
+    result_guard.release();
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
     _record_rows_angle_ref_bus();
     // ... and, where asked, the rows the batch does not support -- and the ones that strand its

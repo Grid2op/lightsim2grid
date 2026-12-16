@@ -836,6 +836,26 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             size_t i = 0;
             while(rows.next(i)) _zero_result_row(i);
         }
+        // ... and every row, when none will be solved
+        void _zero_result_matrix(){
+            if(_dc_lazy_storage_used_) _thetas.setZero();
+            else _voltages.raw().setZero();
+        }
+
+        // Zeroes the whole result matrix when it goes out of scope, unless released first:
+        // armed between the sizing of the matrix and the moment its rows are handed out, so
+        // that a compute() leaving in between -- a throw, or a base case that does not
+        // converge -- does not leave the uninitialised matrix to be read as results.
+        class ResultMatrixGuard {
+            public:
+                explicit ResultMatrixGuard(BaseBatchSolverSynch & owner) : owner_(&owner) {}
+                ~ResultMatrixGuard(){ if(owner_ != nullptr) owner_->_zero_result_matrix(); }
+                void release(){ owner_ = nullptr; }
+                ResultMatrixGuard(const ResultMatrixGuard &) = delete;
+                ResultMatrixGuard & operator=(const ResultMatrixGuard &) = delete;
+            private:
+                BaseBatchSolverSynch * owner_;
+        };
 
         CplxVect extract_Vsolver_from_Vinit(const Eigen::Ref<const CplxVect> & Vinit,
                                             size_t nb_buses_solver,
@@ -945,8 +965,9 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             // NOT zeroed here: zeroing every row on the calling thread is serial work
             // proportional to the size of the batch, which no thread count shortens. The
             // workers zero each row as they take it (_zero_result_row), every row of
-            // [0, nb_steps) is taken by one of them, and a base case that does not converge
-            // zeroes the whole matrix itself (_finish_preprocessing).
+            // [0, nb_steps) is taken by one of them, and a compute() that stops before
+            // handing the rows out -- a base case that does not converge, a throw --
+            // zeroes the whole matrix (ResultMatrixGuard).
             if(use_dc_lazy_v){
                 _thetas.resize(static_cast<Eigen::Index>(nb_steps), static_cast<Eigen::Index>(nb_total_bus));
                 _dc_row_solved_.assign(nb_steps, 0);
@@ -1073,6 +1094,8 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             bool use_dc_lazy_v = false   // see BaseBatchSweep::compute()
         ){
             _size_result_buffers(nb_steps, nb_total_bus, use_dc_lazy_v);
+            // until the base case has converged: the caller hands the rows out only then
+            ResultMatrixGuard result_guard(*this);
 
             bool conv;
             if(_batch_inputs_valid_){
@@ -1081,12 +1104,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             } else {
                 conv = _solve_n_case(Vinit_solver, max_iter, tol);
             }
-            // no row runs after a base case that does not converge: the rows read back as
-            // not computed (see _size_result_buffers, which leaves the zeroing to the rows)
-            if(!conv){
-                if(_dc_lazy_storage_used_) _thetas.setZero();
-                else _voltages.raw().setZero();
-            }
+            // no row runs after a base case that does not converge: the guard leaves the rows
+            // reading back as not computed. Otherwise the caller takes over (and guards the
+            // rest of its own preprocessing).
+            if(conv) result_guard.release();
             // check if we init the n-1 cases with results from the n cases or not
             if(conv && _init_from_n_powerflow) Vinit_solver = _base_case_v_solver_;
             // ... in which case the rows start from a solved state: nothing to lift

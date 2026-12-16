@@ -99,7 +99,8 @@ outside the repository.
    row of a counter shared by all the workers (every worker solves at least one row, so each
    builds its solver once, as with the contiguous ranges before). Each worker zeroes a row
    when it takes it (`_zero_result_row`), and the rows it leaves (a worker that threw) when it
-   stops; a base case that does not converge zeroes the whole matrix (`ContinuationSweep`,
+   stops; a `compute()` that stops before handing the rows out (a base case that does not
+   converge, a throw) zeroes the whole matrix (`ResultMatrixGuard`; `ContinuationSweep`,
    which writes its points itself, zeroes each point's row before writing its solver buses).
    A chained batch
    (`TimeSeries`, which refuses `nb_thread > 1`) would keep contiguous ranges.

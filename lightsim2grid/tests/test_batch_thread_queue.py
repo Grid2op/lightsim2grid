@@ -17,7 +17,9 @@ zeroed by the workers, row by row, instead of on the calling thread.
   memory) as in one a previous compute() filled (its storage is reused when Python holds
   no view of it any more);
 - the continuation powerflow, which writes only the solver buses of each point, reads
-  zeros at a bus no element uses.
+  zeros at a bus no element uses;
+- a compute() that throws after sizing the result matrix, before any row ran, leaves it
+  reading zeros, not the uninitialised memory it was sized on.
 """
 
 import gc
@@ -119,6 +121,62 @@ class TestBatchThreadQueue(unittest.TestCase):
                     with self.subTest(nb_thread=nb_thread, handle_disconnected_grid=hdg, keep_view=keep_view):
                         self._rows_that_fail(self._analysis(nb_thread, hdg), keep_view)
 
+
+
+@unittest.skipUnless(PP_AVAILABLE, "needs pandapower")
+class TestThrowBeforeTheRows(unittest.TestCase):
+    """PR #360: the result matrix is sized without being zeroed, the rows zeroing themselves as
+    they are solved. A compute() that throws after the sizing and before any row ran left the
+    whole matrix as malloc handed it over, and get_voltages() returned that memory as if it
+    were solved voltages. It must read zeros, as a row that was not computed does."""
+
+    NB_ROWS = 10
+
+    def setUp(self):
+        warnings.filterwarnings("ignore")
+        self.grid = init_from_pandapower(pn.case14())
+        self.v0 = np.ones(self.grid.total_bus(), dtype=complex)
+
+    def _analysis(self, algo, keep_jacobian):
+        sa = ContingencyAnalysisCPP(self.grid)
+        sa.change_algorithm(algo)
+        sa.add_multiple_n1(list(range(self.NB_ROWS)))
+        sa.keep_jacobian = keep_jacobian
+        return sa
+
+    def _poison_the_heap(self):
+        # freed, non zero, blocks of the size of the result matrix: what an uninitialised
+        # one is then made of
+        junk = [np.full((self.NB_ROWS, self.grid.total_bus()), 7. + 7.j) for _ in range(200)]
+        del junk
+
+    def _check_zero_after_throw(self, sa, max_iter, tol):
+        self._poison_the_heap()
+        with self.assertRaises(Exception):
+            sa.compute(self.v0, max_iter, tol)
+        V = np.asarray(sa.get_voltages())
+        self.assertEqual(V.shape, (self.NB_ROWS, self.grid.total_bus()))
+        self.assertTrue(np.all(V == 0.), "uninitialised memory read back as voltages")
+
+    def test_throw_after_the_base_case(self):
+        # the base case converges (Gauss-Seidel), then keep_jacobian is refused: Gauss-Seidel
+        # builds no Jacobian. The throw comes after _finish_preprocessing sized the matrix.
+        for _ in range(3):
+            sa = self._analysis(AlgorithmType.GaussSeidel, keep_jacobian=True)
+            self._check_zero_after_throw(sa, 10000, 1e-6)
+
+    def test_throw_in_the_base_case(self):
+        # the base case solve itself throws (the fast decoupled one, which a contingency
+        # analysis does not set up: an older, separate problem). Skipped once it no longer throws.
+        sa = self._analysis(AlgorithmType.FDPF_XB_KLU, keep_jacobian=False)
+        self._poison_the_heap()
+        try:
+            sa.compute(self.v0, 30, 1e-8)
+        except Exception:
+            V = np.asarray(sa.get_voltages())
+            self.assertTrue(np.all(V == 0.), "uninitialised memory read back as voltages")
+        else:
+            self.skipTest("the fast decoupled base case no longer throws in a contingency analysis")
 
 
 @unittest.skipUnless(PP_AVAILABLE, "needs pandapower")
