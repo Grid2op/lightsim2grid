@@ -291,6 +291,11 @@ consequence:
   depends on the contingencies that thread solved before -- and so on ``nb_thread`` and on the
   timing of each call. Two calls, even with the same ``nb_thread``, can then differ in the last
   digits, and a contingency at a near-tie can end one Newton iteration apart;
+- an exception raised while solving a contingency (or while setting up a thread's solver) fails
+  the whole batch: the other threads finish the contingency they are on and take no other, the
+  contingencies left unsolved read back as zeros, and ``compute`` raises that exception. A
+  contingency that merely does not converge is not an exception: it reads zeros and the batch
+  carries on;
 - it works for the AC (Newton-Raphson), DC and ``handle_disconnected_grid`` modes alike;
 - there is a small per-thread set-up cost (one extra solver "warm-up" and one admittance-matrix
   copy per additional thread), so the speed-up is sub-linear and most useful when there are many

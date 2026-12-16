@@ -830,7 +830,9 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         }
         // ... and the rows a worker leaves unsolved: a chained range stopped by a diverging
         // step, or a worker that threw (the batch then throws too, but its results must
-        // still read as "not computed" rather than as whatever memory held).
+        // still read as "not computed" rather than as whatever memory held). A worker that
+        // threw drains the shared queue, so the other workers take no new row: one
+        // exception fails the whole batch, and it stops as soon as the rows in flight end.
         void _zero_result_rows_left(RowSource & rows){
             size_t i = 0;
             while(rows.next(i)) _zero_result_row(i);

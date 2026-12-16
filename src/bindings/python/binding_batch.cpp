@@ -1764,7 +1764,10 @@ void bind_batch(py::module_& m) {
                       "factorization, which depends on the rows that thread solved before, and "
                       "so on the number of threads and on the timing of each call. Two calls "
                       "can differ in the last digits, and a row at a near-tie may end one "
-                      "iteration apart. Values < 1 are clamped to 1.")
+                      "iteration apart. An exception in one row (or in setting up a thread's "
+                      "solver) fails the whole batch: the other threads take no new row, the "
+                      "rows left unsolved read zeros, and compute raises it (a row that does "
+                      "not converge is not an exception). Values < 1 are clamped to 1.")
 
         // solver control
         .def("change_algorithm", py::overload_cast<const AlgorithmType&>(&ContingencyAnalysis::change_algorithm), DocLSGrid::change_algorithm.c_str())
