@@ -8674,10 +8674,12 @@ const std::string DocTimeSeries::nb_thread = R"mydelimiter(
     ``nb_thread > 1`` each thread (each with its own solver) solves one step, then takes the
     next one nobody has taken yet, writing to disjoint rows of the result matrix: a thread
     drawing expensive steps does not hold the others back. Each step starts from the same
-    state, so the results do not depend on the number of threads beyond the solver's
-    tolerance (a thread's solver keeps the pivot order of its last full factorization, so
-    a step at a near-tie may end one iteration apart depending on the thread that solved
-    it). Values ``< 1`` are clamped to ``1``.
+    state, so the results are equivalent (within the solver's tolerance) whatever the
+    number of threads, but not bit-identical: a thread's solver keeps the pivot order of its
+    last full factorization, which depends on the steps that thread solved before, and so on
+    the number of threads and on the timing of each call. Two calls can differ in the last
+    digits, and a step at a near-tie may end one iteration apart. Values ``< 1`` are clamped
+    to ``1``.
 
     .. warning::
         This is only available on :class:`lightsim2grid.injectionSweep.InjectionSweepCPP`

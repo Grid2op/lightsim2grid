@@ -122,9 +122,11 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
 
         // Number of OS threads used to solve the batch (default: 1). With nb_thread == 1
         // the behaviour is identical to the legacy sequential path. With nb_thread > 1
-        // the batch is split into contiguous ranges, each solved by its own thread (own
-        // solver), writing to disjoint rows of the result matrix -- so the results do not
-        // depend on the number of threads. Values < 1 are clamped to 1.
+        // each thread (own solver) takes the rows one at a time from a shared queue (see
+        // RowSource), writing to disjoint rows of the result matrix. The results are
+        // equivalent whatever the number of threads, not bit-identical: a solver
+        // refactorizes with the pivot order of its last full factorization, which depends
+        // on the rows its thread solved before. Values < 1 are clamped to 1.
         int get_nb_thread() const {return _nb_thread;}
         void set_nb_thread(int n) {
             // rejected here rather than at compute time: an algorithm that chains its

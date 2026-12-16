@@ -1758,11 +1758,13 @@ void bind_batch(py::module_& m) {
                       "computation. With nb_thread > 1 each thread (each with its own solver "
                       "and admittance matrix copy) solves one contingency, then takes the next "
                       "one nobody has taken yet, writing to disjoint rows of the result matrix. "
-                      "Each row starts from the same state, so the results do not depend on the "
-                      "number of threads beyond the solver's tolerance; a thread's solver keeps the "
-                      "pivot order of its last full factorization, so a row at a near-tie may end "
-                      "one iteration apart depending on the thread that solved it. Values < 1 are "
-                      "clamped to 1.")
+                      "Each row starts from the same state, so the results are equivalent "
+                      "(within the solver's tolerance) whatever the number of threads, but not "
+                      "bit-identical: a thread's solver keeps the pivot order of its last full "
+                      "factorization, which depends on the rows that thread solved before, and "
+                      "so on the number of threads and on the timing of each call. Two calls "
+                      "can differ in the last digits, and a row at a near-tie may end one "
+                      "iteration apart. Values < 1 are clamped to 1.")
 
         // solver control
         .def("change_algorithm", py::overload_cast<const AlgorithmType&>(&ContingencyAnalysis::change_algorithm), DocLSGrid::change_algorithm.c_str())

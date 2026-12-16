@@ -390,7 +390,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
   chunks of right-hand sides, each factor entry read once per chunk.
 - [IMPROVED] multi-threaded batches hand their rows to the threads from a shared queue instead of
-  contiguous ranges: a thread drawing expensive rows no longer holds the others back.
+  contiguous ranges: a thread drawing expensive rows no longer holds the others back. The results stay
+  equivalent but are no longer bit-identical between two calls with the same ``nb_thread``.
 - [IMPROVED] the batches no longer zero their result matrix on the calling thread before solving:
   each thread zeroes the rows it takes.
 

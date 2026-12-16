@@ -852,8 +852,11 @@ class ContingencyAnalysis(object):
         With ``nb_thread == 1`` the behaviour is identical to the legacy
         sequential computation. With ``nb_thread > 1`` each thread (with its own
         solver and admittance matrix copy) solves one contingency, then takes the
-        next one nobody has taken yet; the results do not depend on the number of
-        threads, beyond the solver's tolerance.
+        next one nobody has taken yet. The results are equivalent (within the
+        solver's tolerance) whatever the number of threads, but not bit-identical:
+        a thread's solver keeps the pivot order of its last full factorization,
+        which depends on the contingencies that thread solved before, so two calls
+        can differ in the last digits.
         """
         return self.computer.nb_thread
 
