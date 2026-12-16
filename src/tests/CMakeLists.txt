@@ -116,6 +116,7 @@ add_executable(lightsim2grid_unit_tests
     test_branch_pi_model.cpp
     test_scenario_sweep_branch_params.cpp
     test_scenario_sweep_slack_weights.cpp
+    test_batch_worker_failure.cpp
 )
 target_link_libraries(lightsim2grid_unit_tests PRIVATE lightsim2grid_core Catch2::Catch2WithMain)
 
