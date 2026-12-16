@@ -55,11 +55,10 @@ ErrorType KLULinearSolver::factorize(const EigenRefConstRealSpMat & J){
                               const_cast<real_type*>(J.valuePtr()),
                               symbolic_.get(), &common_));
     if(common_.status != KLU_OK) return ErrorType::SolverFactor;
-    if(guard_pivot_growth_){
-        // the reference a later refactorization is judged against
-        rcond_ref_ = 0.;
-        if(klu_rcond(symbolic_.get(), numeric_.get(), &common_) == 1) rcond_ref_ = common_.rcond;
-    }
+    // the reference a later refactorization is judged against, guard on or not: the guard
+    // may be armed after this factorization (see set_pivot_growth_guard)
+    rcond_ref_ = 0.;
+    if(klu_rcond(symbolic_.get(), numeric_.get(), &common_) == 1) rcond_ref_ = common_.rcond;
     return ErrorType::NoError;
 }
 

@@ -656,9 +656,12 @@ protected:
         // or that of another pattern, and refactorizing on it reads out of bounds. Decline,
         // the caller then solves with a solver of its own.
         if (need_factorize_) return false;
-        // likewise a numeric factorization was asked for and not made: make it
+        // likewise a numeric factorization was asked for and not made: make it. Otherwise
+        // refactorize on the forward's pivots, guarded: they were chosen at its first
+        // iteration, and a pivot can have collapsed since without KLU reporting it. A Newton
+        // step corrects an inexact solve, a gradient does not (refactorize_guarded).
         const ErrorType err = need_numeric_factorize_ ? _linear_solver.factorize(_system.J())
-                                                      : _linear_solver.refactorize(_system.J());
+                                                      : _linear_solver.refactorize_guarded(_system.J());
         if (err == ErrorType::NoError) {
             need_numeric_factorize_ = false;
             return true;

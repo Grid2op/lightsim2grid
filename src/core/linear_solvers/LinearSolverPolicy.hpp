@@ -153,6 +153,25 @@ class LinearSolverPolicy
             return res;
         }
 
+        // A refactorize() judged by the pivot-growth guard whatever this policy's switches,
+        // and a numeric factorize() (new pivots, symbolic analysis kept) when it is rejected:
+        // for a solve no Newton iteration will correct, the transposed solve of an adjoint
+        // (NRAlgo::refactorize_J_at_solution). A refactorization whose pivots collapsed is
+        // otherwise accepted, and the solve out of it is wrong with no error. The guard is
+        // back as the switches have it on return. A solver without the guard refactorizes.
+        ErrorType refactorize_guarded(const EigenRefConstRealSpMat & J) {
+            detail::set_pivot_growth_guard_impl(inner_, true, 0);
+            ErrorType res = refactorize(J);
+            _apply_pivot_growth_guard();
+            if (res != ErrorType::NoError && !refactor_fallback_) {
+                // refactorize() counted the failure; this is its fallback, as it would have run it
+                ++stats_.nb_fallback_factorize;
+                res = factorize(J);
+                if (res != ErrorType::NoError) ++stats_.nb_fallback_factorize_failed;
+            }
+            return res;
+        }
+
         // Whether a failed refactorize() falls back to a numeric factorize() before
         // reporting the failure (see there). Off by default: a plain algorithm
         // reports the failure, so a systematic one stays visible in the stats.

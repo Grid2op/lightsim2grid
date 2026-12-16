@@ -68,12 +68,12 @@ class LS2G_API KLULinearSolver final
         // garbage. With this guard on, refactorize() reports such a factorization as failed (SolverReFactor) so that a
         // caller with a fallback (LinearSolverPolicy::set_refactor_fallback) re-pivots with
         // a numeric factorize, symbolic analysis kept. Off by default: it costs one
-        // klu_rcond (O(n)) per factorization, and a caller with no fallback would
-        // only turn a poor-but-working solve into an error.
-        void set_pivot_growth_guard(bool val) noexcept {
-            if(val != guard_pivot_growth_) rcond_ref_ = 0.;   // no reference until the next factorize
-            guard_pivot_growth_ = val;
-        }
+        // klu_rcond (O(n)) per refactorization, and a caller with no fallback would
+        // only turn a poor-but-working solve into an error. The reference it judges against
+        // is taken at every factorize, guard on or off (one klu_rcond there too), so that a
+        // guard armed after the factorization -- the adjoint's, see
+        // LinearSolverPolicy::refactorize_guarded -- has something to compare with.
+        void set_pivot_growth_guard(bool val) noexcept { guard_pivot_growth_ = val; }
 
         // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
         static constexpr bool CAN_SOLVE_MAT = true;

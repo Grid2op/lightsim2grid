@@ -380,7 +380,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   right-hand sides): the adjoint's transposed solve out of the algorithm's own linear solver.
 - [IMPROVED] ``LSGrid.solve_JT`` reuses the forward solve's symbolic analysis, and keeps its one
   refactorization for the next calls until the next powerflow (unless the linear solver has no
-  transposed solve).
+  transposed solve). With KLU it re-pivots when the forward's pivots collapsed at the solution.
 - [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
   lambda once per powerflow, and read lambda without copying it.
 - [BREAKING] (C++ / plugins) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``),
