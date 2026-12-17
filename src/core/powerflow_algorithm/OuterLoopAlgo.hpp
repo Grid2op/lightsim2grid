@@ -97,17 +97,7 @@ public:
     void set_outer_row_view(const OuterRowView * row) override { row_ = row; }
     OuterLoopStats get_outer_loop_stats() const override { return stats_; }
 
-    void get_outer_target_p(std::vector<real_type> & gen_p_mw,
-                            std::vector<real_type> & storage_p_mw) const override {
-        gen_p_mw = injections_.gen_target_p;
-        storage_p_mw = injections_.storage_target_p;
-    }
-    void get_outer_hvdc_status(std::vector<int> & status) const override {
-        status = inner_.controls().hvdc_regimes();
-    }
-    void get_outer_phase_tap(std::vector<int> & positions) const override { inner_.phase_tap(positions); }
-    void get_outer_shunt_sections(std::vector<int> & counts) const override { inner_.shunt_sections(counts); }
-    void get_outer_ratio_tap(std::vector<int> & positions) const override { inner_.ratio_tap(positions); }
+    void get_outer_end_state(OuterEndState & out) const override;
     std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const override;
     OuterControlLayout get_outer_control_layout() const override {
         OuterControlLayout out;
@@ -189,9 +179,13 @@ public:
     static constexpr bool SUPPORTS_HVDC_DROOP = Inner::Algo::SUPPORTS_HVDC_DROOP;
     static constexpr bool SUPPORTS_REMOTE_VOLTAGE_CONTROL = Inner::Algo::SUPPORTS_REMOTE_VOLTAGE_CONTROL;
     static constexpr bool FILLS_BUS_MISMATCH = Inner::Algo::FILLS_BUS_MISMATCH;
+    // the Newton's own sharing (NROuterDist_*: by weight, NROuter_*: the reference bus);
+    // what the DistributedSlack loop moves on top is the loop's to report
+    static constexpr bool DISTRIBUTES_SLACK = Inner::Algo::DISTRIBUTES_SLACK;
     bool supports_hvdc_droop() const noexcept override { return SUPPORTS_HVDC_DROOP; }
     bool supports_remote_voltage_control() const noexcept override { return SUPPORTS_REMOTE_VOLTAGE_CONTROL; }
     bool fills_bus_mismatch() const noexcept override { return FILLS_BUS_MISMATCH; }
+    bool distributes_slack() const noexcept override { return DISTRIBUTES_SLACK; }
 
     EigenRefConstRealSpMat get_J() const override { return inner_.algo().get_J(); }
     IntVect get_theta_to_J_col_python() const override { return inner_.algo().get_theta_to_J_col_python(); }
@@ -231,6 +225,8 @@ public:
     bool supports_bus_masking() const override { return inner_.algo().supports_bus_masking(); }
     bool supports_jacobian() const override { return inner_.algo().supports_jacobian(); }
     void refresh_J_at_solution() override { inner_.algo().refresh_J_at_solution(); }
+    bool refactorize_J_at_solution() override { return inner_.algo().refactorize_J_at_solution(); }
+    bool solve_J_transpose(Eigen::Ref<RealMat> B) override { return inner_.algo().solve_J_transpose(B); }
     // the inner Newton's, plus how the loops' last state changes the way gen_p reaches it
     void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const override;
     void set_masked_buses(const std::vector<int> & solver_bus_ids) override { inner_.algo().set_masked_buses(solver_bus_ids); }
@@ -273,13 +269,14 @@ private:
     void _copy_ybus(const EigenRefConstCplxSpMat & Ybus);
     // OuterContext on the algorithm's current state
     OuterContext _context();
-    // resuming: the taps and sections the last solve settled on, asked of the controls
+    // resuming: the taps and sections the solve resumed from settled on, asked of the controls
     // before the loops initialize (one place for every loop that moves them)
-    void _apply_carried_positions();
-    // resuming its own last solve: that solve's voltages, which the loops read before the
-    // first solve of this one, moved to this solve's solver labelling when a topology change
-    // since gave the buses other ids. `V` is this solve's start, for a bus that one did not have
-    void _relabel_carried_voltages(const Eigen::Ref<const CplxVect> & V);
+    void _apply_positions(const OuterEndState & from);
+    // resuming: the voltages of the solve resumed from (in V_, Va_, Vm_), which the loops read
+    // before the first solve of this one, moved to this solve's solver labelling when a topology
+    // change since gave the buses other ids. `bus_grid` is the grid bus of each solver bus of
+    // that solve, `V` this solve's start, for a bus that one did not have
+    void _relabel_voltages(const std::vector<int> & bus_grid, const Eigen::Ref<const CplxVect> & V);
 
     // the loop's name and its parameters, exactly: the only way to tell a loop from the one
     // already held (parameters are set at construction), so a decimal rendering, which loses
@@ -319,21 +316,28 @@ private:
     RealVect controller_q_;  // the context's copy, refreshed with it
     int slack_bus_ = -1;     // solver id of the slack bus of the current solve
     const OuterRowView * row_ = nullptr;  // the caller's, see set_outer_row_view
-    // a row resuming from another solve (OuterRowView::resume_from): its loops, the positions
-    // they settled on and its voltages, then the targets they moved
-    void _take_loops(const OuterResumePoint & from);
+    // a row resuming from another solve (OuterRowView::resume_from): it ran the same loops
+    // (throws otherwise), and its units start from the targets they moved
+    void _check_loop_names(const OuterResumePoint & from) const;
     void _take_targets(const OuterResumePoint & from);
 
-    // what a resumed solve starts from: the positions the last converged solve settled on
-    // (INT_MIN where nothing handled them), and whether there is such a solve
-    std::vector<int> carried_phase_tap_;
-    std::vector<int> carried_ratio_tap_;
-    std::vector<int> carried_sections_;
-    std::vector<int> carried_bus_grid_;  // the grid bus of each solver bus of that solve
-    // the input of each unit a loop moved in that solve (OuterResumePoint::gen_input_p)
-    std::vector<real_type> carried_gen_input_p_;
-    std::vector<real_type> carried_storage_input_p_;
+    // whether the last solve converged, so that another may resume from it -- from its end
+    // state (get_outer_end_state), read off the loops and the controls when needed, and from
+    // what of it depends on the row it ran on, read at its end: the grid bus of each of its
+    // solver buses, and the input of each unit a loop moved (OuterResumePoint::gen_input_p)
     bool has_carry_ = false;
+    std::vector<int> last_bus_grid_;
+    // indexed by slack_redistribution::UnitKind
+    std::vector<real_type> last_input_p_[4];
+    // a solve resuming from the algorithm's own last one: that one's end state, read before
+    // this solve resets the controls and the injections that hold it
+    OuterEndState own_state_;
+    // the units the last solve's distributed-slack Newton gave no share to although they may
+    // carry a weight: every one off the reference bus when no loop handed it units
+    // (_record_newton_unshared, reported by get_outer_end_state)
+    // indexed by slack_redistribution::UnitKind
+    std::vector<int> newton_unshared_[4];
+    void _record_newton_unshared();
     OuterInjections injections_;  // what the loops inject; kept after the solve for its results
     OuterSolveCache solve_cache_;  // what the loops share, emptied at each solve (see _context)
 };

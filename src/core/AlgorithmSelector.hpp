@@ -287,6 +287,12 @@ class LS2G_API AlgorithmSelector final
         void refresh_J_at_solution() {
             get_prt_solver("refresh_J_at_solution", false)->refresh_J_at_solution();
         }
+        bool refactorize_J_at_solution() {
+            return get_prt_solver("refactorize_J_at_solution", false)->refactorize_J_at_solution();
+        }
+        bool solve_J_transpose(Eigen::Ref<RealMat> B) {
+            return get_prt_solver("solve_J_transpose", false)->solve_J_transpose(B);
+        }
         void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const {
             get_prt_solver("get_adjoint_solve_info", false)->get_adjoint_solve_info(vm_buses, out);
         }
@@ -344,20 +350,8 @@ class LS2G_API AlgorithmSelector final
         OuterLoopStats get_outer_loop_stats() const {
             return get_prt_solver("get_outer_loop_stats", false)->get_outer_loop_stats();
         }
-        void get_outer_target_p(std::vector<real_type> & gen_p_mw, std::vector<real_type> & storage_p_mw) const {
-            get_prt_solver("get_outer_target_p", false)->get_outer_target_p(gen_p_mw, storage_p_mw);
-        }
-        void get_outer_hvdc_status(std::vector<int> & status) const {
-            get_prt_solver("get_outer_hvdc_status", false)->get_outer_hvdc_status(status);
-        }
-        void get_outer_phase_tap(std::vector<int> & positions) const {
-            get_prt_solver("get_outer_phase_tap", false)->get_outer_phase_tap(positions);
-        }
-        void get_outer_shunt_sections(std::vector<int> & counts) const {
-            get_prt_solver("get_outer_shunt_sections", false)->get_outer_shunt_sections(counts);
-        }
-        void get_outer_ratio_tap(std::vector<int> & positions) const {
-            get_prt_solver("get_outer_ratio_tap", false)->get_outer_ratio_tap(positions);
+        void get_outer_end_state(OuterEndState & out) const {
+            get_prt_solver("get_outer_end_state", false)->get_outer_end_state(out);
         }
         std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const {
             return get_prt_solver("get_outer_resume_point", false)->get_outer_resume_point();

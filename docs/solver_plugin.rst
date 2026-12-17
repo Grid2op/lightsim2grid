@@ -182,9 +182,13 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
 +-------------------+------------------------------------------------------+
 | ``Sbus``          | Complex bus power injections (loads + generators).   |
 +-------------------+------------------------------------------------------+
-| ``slack_ids``     | Indices of slack (reference) buses.                  |
+| ``slack_ids``     | ``slack_ids(0)`` is the angle reference: its angle   |
+|                   | is fixed, it may carry no unit and a weight of 0.    |
+|                   | The others are the buses of the units that can join  |
+|                   | the active power balancing (see the note below).     |
 +-------------------+------------------------------------------------------+
-| ``slack_weights`` | Per-slack participation factors (sum to 1).          |
+| ``slack_weights`` | Per-bus participation factors (one per bus, sum to   |
+|                   | 1): how the active power balancing is shared.        |
 +-------------------+------------------------------------------------------+
 | ``pv``            | Indices of PV buses (voltage-controlled generators). |
 +-------------------+------------------------------------------------------+
@@ -202,6 +206,17 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
     :class:`lightsim2grid.lightSimBackend.LightSimBackend` or a batch algorithm is in MVA,
     and lightsim2grid divides it by the grid's ``sn_mva`` before calling your algorithm. Your
     algorithm has no ``sn_mva`` to convert with, and must not try to.
+
+.. note::
+    ``slack_ids(0)`` is the angle reference (``LSGrid.get_angle_ref_bus``), a gauge that needs
+    no unit: its weight in ``slack_weights`` may be 0. The other entries are the buses of the
+    units that can join the active power balancing, whatever their weight (a held unit, or one
+    with a weight of 0, keeps its bus there, so that a weight change is a change of values
+    only). Such a bus keeps its active power equation and is PV or PQ by the voltage-control
+    plan: ``retrieve_pv_with_slack`` makes them all PV, ``retrieve_pv_pq_with_slack`` keeps as
+    PQ the ones the plan has PQ (a load joining the balancing). When no unit can take any of
+    it, ``slack_weights`` is 1 on ``slack_ids(0)``: lightsim2grid then reports what is left
+    there as ``LSGrid.get_active_power_mismatch``.
 
 Return ``true`` on convergence; store results in the protected members
 listed below and set ``err_ = ErrorType::NoError`` (or an appropriate
@@ -248,10 +263,25 @@ Returns the last Jacobian matrix.  The base implementation throws
 What the gradient of the last solve needs besides ``get_J()`` (``AdjointSolveInfo.hpp``):
 the buses whose Q row the solve pinned to the identity, the voltage-control groups whose
 voltage row lost its set-point, ``dF/d|V|`` of each bus of ``vm_buses`` by Jacobian row,
-and the corrections to the ``gen_p`` gradient. Read after ``refresh_J_at_solution()``,
+and the corrections to the ``gen_p``, ``load_p`` and ``sgen_p`` gradients. Read after ``refresh_J_at_solution()``,
 only when ``supports_jacobian()`` is true. The base implementation leaves it empty. An
 algorithm built on ``NRAlgo`` inherits a complete one; a plugin wrapping one (as
 ``examples/dist_slack_algorithm`` does) forwards it with ``get_J``.
+
+``refactorize_J_at_solution`` / ``solve_J_transpose`` *(virtual — override only for Newton-Raphson algorithms that serve an adjoint)*
+
+.. code-block:: cpp
+
+    virtual bool refactorize_J_at_solution();
+    virtual bool solve_J_transpose(Eigen::Ref<RealMat> B);
+
+The transposed solve of ``LSGrid.solve_JT`` out of the algorithm's own linear solver.
+``refactorize_J_at_solution`` refactorizes it on ``get_J()`` as ``refresh_J_at_solution()``
+left it, reusing the forward's symbolic analysis; ``solve_J_transpose`` then solves
+``J^T X = B`` in place, one right-hand side per column of ``B``. Return ``false`` when the algorithm cannot (no transposed solve in
+its linear solver) or when the call failed: ``LSGrid`` then analyzes and factorizes a solver
+of its own. The base implementations return ``false``. ``NRAlgo`` implements both; a plugin
+wrapping one forwards them (as ``examples/dist_slack_algorithm`` does).
 
 ``get_ordering_constraints`` *(virtual — override only for algorithms built on an ``NRSystem``)*
 
@@ -368,7 +398,7 @@ costs you nothing but a sparse product.
 Optional: a distributed slack
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The batch classes' ``redistribute_slack`` moves set-points by the ``slack_weights``
+The batch classes' ``prebalance_active_power`` moves set-points by the ``slack_weights``
 your ``compute_pf`` is handed, so it is refused unless the algorithm says it shares
 the imbalance by those weights. A single-slack solver keeps the default (``false``);
 one that distributes the slack says so:
@@ -429,15 +459,20 @@ interface, so a plugin built against an earlier version **must be rebuilt**.
        no override, when it was given a resume point (``set_outer_resume_point``).
    * - ``OuterLoopStats get_outer_loop_stats() const`` (empty)
      - What the last solve's loops did.
-   * - ``get_outer_target_p(std::vector<real_type> & gen_p_mw, std::vector<real_type> & storage_p_mw)``,
-       ``get_outer_hvdc_status(std::vector<int> &)``, ``get_outer_phase_tap(std::vector<int> &)``,
-       ``get_outer_ratio_tap(std::vector<int> &)``, ``get_outer_shunt_sections(std::vector<int> &)`` (clear the vectors)
-     - Read-backs of what the loops settled on, published in the results: the moved active power targets (MW, NaN where
+   * - ``void get_outer_end_state(OuterEndState & out) const`` (clears it)
+     - Where the loops left the elements, published in the results: the moved active power targets (MW, NaN where
        unchanged; storage in load convention), the droop regime of each hvdc line, the phase and ratio tap and the section
-       count of each element (grid id; ``INT_MIN`` where the grid's own is kept).
+       count of each element (grid id; ``INT_MIN`` where the grid's own is kept), and the statuses the loops set
+       (voltage control, slack, standby; ``OuterEndState::KEEP`` where the solve's own reading stands, an empty vector
+       for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``. ``ReactiveLimits`` also lists
+       the controllers its robust mode stopped (``robust_holds``): not published, but a resuming solve needs them to
+       stop those controllers again.
    * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
      - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
-       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``).
+       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``):
+       the names of its loops, its end state (an ``OuterEndState``, as above, ``robust_holds`` included), the input
+       target of each unit a loop moved (``gen_input_p`` / ``storage_input_p``, MW, NaN elsewhere: a resuming solve keeps
+       a moved target only where that input is unchanged), the voltages and the grid bus of each solver bus.
        ``nullptr`` when it did not converge.
    * - ``OuterControlLayout get_outer_control_layout() const`` (empty layout)
      - The J rows and columns of the continuous controls (phase shifters, ratio groups, shunt controllers) in the

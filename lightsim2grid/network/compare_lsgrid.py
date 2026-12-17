@@ -28,8 +28,10 @@ ATTR_GRID_SETTINGS = [
     # how a branch end's status is handled
     "ignore_status_global",
     "synch_status_both_side",
-    # the reference slack bus the user chose (-1: none)
-    "reference_slack_bus",
+    # the angle reference (-1: none chosen yet, the next solve applies the rule), and whether
+    # the user chose it: a bus the rule chose counts as much, every angle is measured from it
+    "angle_ref_bus",
+    "angle_ref_bus_by_user",
 ]
 # how to solve rather than what is solved: compared under "all" only
 ATTR_GRID_SOLVER_SETTINGS = [
@@ -65,9 +67,16 @@ ATTR_1SIDE_SETPOINTS = [
 ATTR_1SIDE_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_1SIDE_SETPOINTS
 
 
-ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
-    "is_slack",
-    'slack_weight',
+# how a unit takes part in balancing the active power (see LSGrid.set_gen_can_join_slack):
+# whether it can join, its raw weight, whether it is held at a bound
+ATTR_SLACK_SETPOINTS = [
+    "can_join_slack",
+    "slack_weight",
+    "slack_status",
+]
+
+
+ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "voltage_regulator_on",
     "target_vm_pu",
     "target_p_mw",
@@ -81,24 +90,16 @@ ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
     # the PQ machines a caller flagged as pinned at a reactive limit (see
     # LSGrid.set_gen_can_be_pv): False unless set
     "can_be_pv",
-    # left out of the slack only because it sat at an active limit (see
-    # LSGrid.set_gen_can_participate_slack): 0 unless set
-    "can_participate_slack_weight",
-    # ... and how far beyond its limit (LSGrid.set_gen_can_participate_slack_overshoot): 0 unless set
-    "can_participate_slack_overshoot_mw",
     # the bus whose voltage it holds (its own unless remote, see LSGrid.set_gen_regulated_bus)
     "regulated_bus_id",
     # its reactive sharing key (NaN: none, see LSGrid.set_gen_reactive_key)
     "reactive_key",
 ]
-ATTR_GENS_DERIVED = [
-    # can_participate_slack_weight > 0
-    "can_participate_slack",
-]
+ATTR_GENS_DERIVED = []
 ATTR_GENS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_GENS_SETPOINTS + ATTR_GENS_DERIVED
 
 
-ATTR_SGENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
+ATTR_SGENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "min_p_mw",
     "max_p_mw",
     "target_p_mw",
@@ -109,27 +110,21 @@ ATTR_SGENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
 ATTR_SGENS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_SGENS_SETPOINTS
 
 
-ATTR_LOADS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
+ATTR_LOADS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "target_p_mw",
     "target_q_mvar",
 ]
 ATTR_LOADS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_LOADS_SETPOINTS
 
 
-ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
+ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "target_p_mw",
     "target_q_mvar",
-    "is_slack",
-    "slack_weight",
     # optional (NaN when the grid was never given any, see LSGrid.set_storage_p_limits),
     # and in the generator convention unlike `target_p_mw`: two NaN compare equal here,
     # so a grid without them is not reported as differing
     "min_p_mw",
     "max_p_mw",
-    # see LSGrid.set_storage_can_participate_slack: 0 unless set
-    "can_participate_slack_weight",
-    # see LSGrid.set_storage_can_participate_slack_overshoot: 0 unless set
-    "can_participate_slack_overshoot_mw",
     # its own voltage regulation (see LSGrid.set_storage_voltage_regulator_on)
     "voltage_regulator_on",
     "target_vm_pu",
@@ -137,7 +132,6 @@ ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
     "max_q_mvar",
 ]
 ATTR_STORAGES_DERIVED = [
-    "can_participate_slack",
     # a storage unit regulates its own bus, the only kind supported
     "regulated_bus_id",
 ]
@@ -624,8 +618,9 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
     is compared too, reported as ``stored_bus_id`` (``stored_bus1_id`` / ``stored_bus2_id``
     for a branch).
 
-    The grid-level settings (``ignore_status_global``, ``synch_status_both_side``, the
-    reference slack bus and, with ``what="all"``, ``setpoint_change_tol``) are reported under
+    The grid-level settings (``ignore_status_global``, ``synch_status_both_side``, the angle
+    reference and whether the user chose it, and, with ``what="all"``, ``setpoint_change_tol``)
+    are reported under
     ``grid_settings``, the number of substations, of busbars per substation and ``sn_mva``
     under ``grid_structure``, the bus voltage limits under ``buses`` (their two numbers, as
     ``size``, when the grids do not have the same number of buses: the limits are then not

@@ -112,10 +112,13 @@ class ScenarioSweep:
     def nb_thread(self):
         """Number of OS threads used to compute the steps (default: ``1``).
 
-        The steps are split into contiguous ranges, each solved by its own thread with its
-        own solver (and its own admittance-matrix copy, since a contingency edits it), writing
-        to disjoint rows of the result matrix: the results do **not** depend on the number of
-        threads. Values ``< 1`` are clamped to ``1``.
+        Each thread, with its own solver (and its own admittance-matrix copy, since a
+        contingency edits it), solves one step then takes the next one nobody has taken yet,
+        writing to disjoint rows of the result matrix. The results are equivalent (within the
+        solver's tolerance) whatever the number of threads, but not bit-identical: a thread's
+        solver keeps the pivot order of its last full factorization, which depends on the rows
+        that thread solved before, so two calls can differ in the last digits. Values ``< 1``
+        are clamped to ``1``.
 
         Must be set before ``compute()`` actually runs; it has no effect on a batch that has
         already been computed.
@@ -204,7 +207,7 @@ class ScenarioSweep:
         self.computer.handle_disconnected_grid = bool(val)
 
     @property
-    def redistribute_slack(self):
+    def prebalance_active_power(self):
         """Whether the active power a row loses (the generators its generator contingency
         disconnects, the elements of an island cut off with
         :attr:`handle_disconnected_grid`, and the imbalance its own :func:`modify_gen_p` /
@@ -222,15 +225,15 @@ class ScenarioSweep:
         the ``DistributedSlack`` loop shares the loss itself before the row's first solve, from
         the targets in force, and what is left afterwards from those same targets (the result is
         the whole imbalance shared at once), as OpenLoadFlow's security analysis does. Same name/semantics as
-        :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.redistribute_slack`.
+        :attr:`lightsim2grid.contingencyAnalysis.ContingencyAnalysis.prebalance_active_power`.
         """
-        return self.computer.redistribute_slack
+        return self.computer.prebalance_active_power
 
-    @redistribute_slack.setter
-    def redistribute_slack(self, val: bool):
+    @prebalance_active_power.setter
+    def prebalance_active_power(self, val: bool):
         if bool(val) != val:
-            raise ValueError("The `redistribute_slack` attribute must be a boolean.")
-        self.computer.redistribute_slack = bool(val)
+            raise ValueError("The `prebalance_active_power` attribute must be a boolean.")
+        self.computer.prebalance_active_power = bool(val)
 
     @property
     def compute_limit_violations(self):
@@ -590,9 +593,9 @@ class ScenarioSweep:
 
         An injection only: the step's own load (:func:`modify_load_p` /
         :func:`modify_load_q`, or the grid's) leaves its injection, and the distributed
-        slack makes up the balance (``redistribute_slack`` shares it OLF-like before the
+        slack makes up the balance (``prebalance_active_power`` shares it OLF-like before the
         solve). A step naming a load in both this mask and its topological action
-        (:func:`set_topo_actions`) is refused.
+        (:func:`set_topo_actions`) keeps it out: the contingency wins (see there).
         """
         mask = self._check_2d(mask, "mask").astype(dtype=bool, copy=False)
         if mask.shape[1] != self.grid2op_env.n_load:
@@ -736,7 +739,7 @@ class ScenarioSweep:
         gen_ids:
             The generators whose weight varies (ids, or names), one column each in ``weights``.
         weights: ``np.ndarray`` of float, shape ``(n_simul, len(gen_ids))``
-            Raw (un-normalised) weights, what ``LSGrid.add_gen_slackbus`` takes. ``0`` takes
+            Raw (un-normalised) weights, what ``LSGrid.set_gen_slack_weight`` takes. ``0`` takes
             the generator out of that step's slack, ``NaN`` keeps the grid's weight.
 
         Notes
@@ -744,15 +747,15 @@ class ScenarioSweep:
         A step solves, and reports its generators' active power and their limit violations, as
         the grid would with those weights: they are values of the Jacobian's slack column, so
         the whole sweep keeps a single symbolic factorization. A step that disconnects a
-        generator ignores its weight; a step leaving no participant puts the whole slack on the
-        reference bus.
+        generator ignores its weight; a step leaving no participant reports
+        ``ActivePowerUnbalanced``, as a one-off solve does.
 
         The buses that share the slack are the grid's, fixed for the batch. ``compute`` raises
         for a positive weight to a generator on a bus where no unit takes part in the grid's
-        slack: make it a participant of the grid's slack (``add_gen_slackbus``) and give it
+        slack: let a unit there join the grid's slack (``LSGrid.set_gen_can_join_slack``) and give it
         ``0`` in the steps where it should take no share. It also raises for a positive weight
         to a generator the step's topological action moves or reactivates. With
-        ``redistribute_slack`` the bounded pre-pass shares with the step's weights too. Under
+        ``prebalance_active_power`` the bounded pre-pass shares with the step's weights too. Under
         outer loops (``NROuter_*``) the DistributedSlack loop shares with them: only a generator
         that can take part in the grid's slack may get a positive weight in a step keeping it
         connected, and with
@@ -772,7 +775,7 @@ class ScenarioSweep:
 
     def set_storage_slack_weights(self, storage_ids, weights):
         """Per-step distributed-slack weights of some storage units: :func:`set_gen_slack_weights`
-        for the storage units (``LSGrid.add_storage_slackbus``).
+        for the storage units (``LSGrid.set_storage_slack_weight``).
 
         Parameters
         ----------
@@ -813,7 +816,8 @@ class ScenarioSweep:
         It leaves the step's injection and its share of the distributed slack; the last
         controller of a bus turns that bus PQ for the step. A step tripping one on a bus a
         control group holds is left out of the batch (``LimitViolationType.BATCH_UNSUPPORTED``),
-        and a step naming a unit in both this mask and its topological action is refused.
+        and a step naming a unit in both this mask and its topological action keeps it out: the
+        contingency wins (see :func:`set_topo_actions`).
         """
         self._set_element_mask("set_contingency_storages", mask, self.grid2op_env.backend._grid.get_storages(),
                                "storage units")
@@ -858,8 +862,10 @@ class ScenarioSweep:
         ``set_bus`` ``-1``), reconnections and moves between busbars (``set_bus`` to a
         busbar, ``set_line_status`` ``1``): a bus created or merged. A disconnection is
         played exactly as :func:`set_contingency_lines` / :func:`set_contingency_trafos`
-        / :func:`set_contingency_gens` do it, and :func:`compute` raises if a row names
-        an element in both a mask and its action.
+        / :func:`set_contingency_gens` do it. An element a row names in both a mask and
+        its action stays out, whatever the action says of it, and the rest of the action
+        applies: the contingency wins (a remedial action does not repair what the
+        contingency tripped).
 
         The whole sweep keeps running on one symbolic analysis: the solver labelling is
         built for the union of the buses the rows use, the admittance entries a row
@@ -922,10 +928,10 @@ class ScenarioSweep:
     def get_voltages(self):
         """Complex voltage, at each bus, for each simulation. Must be called after ``compute()``.
 
-        The angles are measured from one slack bus for the whole batch,
-        :func:`get_ref_slack_bus`, which need not be the one a one-off ``ac_pf`` takes: with a
-        distributed slack and nothing forced on the grid, a row may agree with ``ac_pf`` only
-        up to a rotation (see :func:`get_ref_slack_bus`).
+        The angles are measured from one bus for the whole batch, :func:`get_angle_ref_bus`,
+        which need not be the one a one-off ``ac_pf`` takes: when some row strands the grid's
+        angle reference and the user did not set one (``LSGrid.set_angle_ref_bus``), a row may
+        agree with ``ac_pf`` only up to a rotation (see :func:`get_angle_ref_bus`).
         """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute() has been successfully called")
@@ -1026,7 +1032,9 @@ class ScenarioSweep:
     def get_outer_results(self):
         """Per row of the last computation, what the outer loops did (a list of
         ``OuterRowResult``: status, iteration counts, and the targets, hvdc regimes, taps and
-        sections the loops settled on where they differ from the grid). Only when the batch
+        sections the loops settled on where they differ from the grid, with the units they held
+        at a reactive limit or a slack bound and the SVCs they switched on, as the statuses a
+        solve of the row's own grid publishes). Only when the batch
         runs outer loops -- the grid's algorithm is an ``NROuter_*`` one, kept by the batch --
         empty otherwise. A row its loops leave ``UNSTABLE`` or ``FAILED`` did not converge; its
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
@@ -1041,26 +1049,53 @@ class ScenarioSweep:
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
 
-    def get_ref_slack_bus(self):
-        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
-        reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid` or
-        topological actions (:func:`set_topo_actions`), the slack bus the fewest rows strand,
-        then the one with the largest slack weight, or else the grid's first slack bus. ``-1``
-        before a computation.
+    def get_active_power_balancing(self):
+        """Per row of the last computation, the active power balancing (MW, generator convention):
+        what the units that can join the slack absorbed, losses and set-point imbalance alike --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_balancing` for each row. NaN for a
+        row with no converged solution."""
+        return self.computer.get_active_power_balancing()
 
-        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
-        distributed slack and nothing forced, the two may differ: a row then agrees with
+    def get_active_power_mismatch(self):
+        """Per row of the last computation, the part of the active power balancing no unit could
+        take, left on the angle reference (MW, generator convention) --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch` for each row. Above
+        :attr:`max_active_power_mismatch_mw` the row converged but is
+        ``ErrorType.ActivePowerUnbalanced`` (see :func:`get_row_errors`). NaN for a row with no
+        converged solution."""
+        return self.computer.get_active_power_mismatch()
+
+    @property
+    def max_active_power_mismatch_mw(self):
+        """What the active power mismatch of a row may reach before the row is
+        ``ErrorType.ActivePowerUnbalanced`` (MW, finite and >= 0): the grid's own
+        (``LSGrid.set_max_active_power_mismatch_mw``) when this object was built."""
+        return self.computer.max_active_power_mismatch_mw
+
+    @max_active_power_mismatch_mw.setter
+    def max_active_power_mismatch_mw(self, value):
+        self.computer.max_active_power_mismatch_mw = float(value)
+
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its rows with: the
+        one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else, with
+        :attr:`handle_disconnected_grid` or topological actions (:func:`set_topo_actions`), the
+        bus the fewest rows strand, the grid's own angle reference among them if it is one, else
+        the grid's selection rule among them, or else the grid's angle reference. ``-1`` before a
+        computation.
+
+        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). When
+        some row strands it and the user did not set it, the two differ: a row then agrees with
         ``ac_pf`` up to a rotation (every angle shifted by the same amount; moduli, angle
-        differences and flows are the same). Force the reference on the grid before building
-        the sweep to compare the angles directly."""
-        return self.computer.get_ref_slack_bus()
+        differences and flows are the same). Set the reference on the grid
+        (``LSGrid.set_angle_ref_bus``) before building the sweep to compare the angles directly."""
+        return self.computer.get_angle_ref_bus()
 
-    def get_row_ref_slack_bus(self):
+    def get_row_angle_ref_bus(self):
         """Per row of the last computation, the bus (gridmodel id) its angles are measured
-        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        from: :func:`get_angle_ref_bus` for a row with a converged solution, ``-1`` for the
         others."""
-        return self.computer.get_row_ref_slack_bus()
+        return self.computer.get_row_angle_ref_bus()
 
     @staticmethod
     def _row_converged(limit_violations) -> bool:

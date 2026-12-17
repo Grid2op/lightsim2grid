@@ -21,41 +21,47 @@ namespace ls2g {
 namespace {
 
 // the units taking part in the slack, in the row the view shows: connected, in the solved
-// grid, with a "can participate" weight (the row's where it gives one, see
-// OuterGridView::gen_slack_weight). A unit on a bus the row strands (masked) is not in
-// the solved grid: what it would take never reaches the slack bus. Storage targets are in the
-// load convention, their P limits in the generator one.
+// grid, with a positive weight (the row's where it gives one, see
+// OuterGridView::gen_slack_weight) -- generators, storage units, loads and static generators,
+// in that order. A unit on a bus the row strands (masked) is not in the solved grid: what it
+// would take never reaches the slack bus. Their injections in the generator convention
+// (slack_redistribution::injection_sign), as their P limits.
 void collect_units(const OuterGridView & view,
                    std::vector<slack_redistribution::Participant> & units,
                    std::vector<int> & solver_bus)
 {
-    const GeneratorContainer & gens = view.grid().get_generators();
-    const StorageContainer & storages = view.grid().get_storages();
     const GlobalBusIdVect & to_me = view.id_solver_to_me();
-    auto add = [&](slack_redistribution::UnitKind kind, int el_id, int bus_solver, real_type weight,
-                   real_type injection_mw, real_type min_p, real_type max_p){
-        if(!(weight > 0.) || bus_solver < 0 || view.is_masked(bus_solver)) return;
-        slack_redistribution::Participant unit;
-        unit.kind = kind;
-        unit.el_id = el_id;
-        unit.bus = to_me[bus_solver].cast_int();
-        unit.injection_mw = injection_mw;
-        unit.weight = weight;
-        unit.min_p_mw = min_p;
-        unit.max_p_mw = max_p;
-        unit.in_slack = false;
-        units.push_back(unit);
-        solver_bus.push_back(bus_solver);
-    };
-    for(int el_id = 0; el_id < gens.nb(); ++el_id){
-        add(slack_redistribution::UnitKind::GENERATOR, el_id, view.gen_bus_solver(el_id),
-            view.gen_slack_weight(el_id), view.gen_target_p(el_id),
-            gens.get_min_p(el_id), gens.get_max_p(el_id));
+    for(const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds){
+        const int nb = view.nb_units(kind);
+        for(int el_id = 0; el_id < nb; ++el_id){
+            const real_type weight = view.unit_slack_weight(kind, el_id);
+            if(!(weight > 0.)) continue;
+            const int bus_solver = view.unit_bus_solver(kind, el_id);
+            if(bus_solver < 0 || view.is_masked(bus_solver)) continue;
+            slack_redistribution::Participant unit;
+            unit.kind = kind;
+            unit.el_id = el_id;
+            unit.bus = to_me[bus_solver].cast_int();
+            unit.injection_mw = slack_redistribution::injection_sign(kind) * view.unit_target_p(kind, el_id);
+            unit.weight = weight;
+            unit.min_p_mw = view.unit_min_p(kind, el_id);
+            unit.max_p_mw = view.unit_max_p(kind, el_id);
+            unit.in_slack = false;
+            units.push_back(unit);
+            solver_bus.push_back(bus_solver);
+        }
     }
-    for(int el_id = 0; el_id < storages.nb(); ++el_id){
-        add(slack_redistribution::UnitKind::STORAGE, el_id, view.storage_bus_solver(el_id),
-            view.storage_slack_weight(el_id), -view.storage_target_p(el_id),
-            storages.get_min_p(el_id), storages.get_max_p(el_id));
+}
+
+// how a decision on a unit is traced (OuterDecision::element_type)
+ViolationElementType element_type_of(slack_redistribution::UnitKind kind)
+{
+    using slack_redistribution::UnitKind;
+    switch(kind){
+        case UnitKind::GENERATOR: return ViolationElementType::GENERATOR;
+        case UnitKind::STORAGE: return ViolationElementType::STORAGE;
+        case UnitKind::LOAD: return ViolationElementType::LOAD;
+        default: return ViolationElementType::SGEN;
     }
 }
 
@@ -84,25 +90,32 @@ bool DistributedSlackLoop::_in_newton(const OuterContext & ctx)
 void DistributedSlackLoop::_declare(const OuterContext & ctx) const
 {
     if (ctx.controls == nullptr || !ctx.controls->supports_slack_share()) return;
-    // the bus every unit flagged "can participate" may share the slack from: its own in the
-    // grid, connected or not in the solve that declares, and the one this solve places it on.
-    // A batch declares once for all its rows: a row's own weights (OuterRowView::Units::
-    // slack_weight) may only re-weight these units, or take them out (ScenarioSweep refuses
-    // a positive weight to any other).
+    // the bus every unit that can join the slack may share it from: its own in the grid,
+    // connected or not in the solve that declares, and the one this solve places it on.
+    // `can_join_slack` alone, whatever the unit's weight: a weight is a value, whose change
+    // rebuilds nothing (tell_slack_weight_changed), so a unit that can join with a weight of 0
+    // holds its place for when it gets one. A batch declares once for all its rows: a row's
+    // own weights (OuterRowView::Units::slack_weight) may only re-weight these units, or take
+    // them out (ScenarioSweep refuses a positive weight to any other).
     const OuterGridView view = ctx.view();
-    const GeneratorContainer & gens = view.grid().get_generators();
-    const StorageContainer & storages = view.grid().get_storages();
     std::vector<int> buses;
     const auto add = [&buses](int bus){ if (bus >= 0) buses.push_back(bus); };
-    for (int el_id = 0; el_id < gens.nb(); ++el_id) {
-        if (!(gens.get_can_participate_slack_weight(el_id) > 0.)) continue;
-        add(view.bus_solver(gens.get_bus_id()(el_id).cast_int()));
-        add(view.gen_bus_solver(el_id));
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        const int nb = view.nb_units(kind);
+        for (int el_id = 0; el_id < nb; ++el_id) {
+            if (!view.unit_can_join(kind, el_id)) continue;
+            add(view.bus_solver(view.unit_bus_grid_base(kind, el_id)));
+            add(view.unit_bus_solver(kind, el_id));
+        }
     }
-    for (int el_id = 0; el_id < storages.nb(); ++el_id) {
-        if (!(storages.get_can_participate_slack_weight(el_id) > 0.)) continue;
-        add(view.bus_solver(storages.get_bus_id()(el_id).cast_int()));
-        add(view.storage_bus_solver(el_id));
+    // ... and the slots of the solve's own layout: a batch reserves one where a row places a
+    // unit that can join, off the bus the "n" solve that declares sees it on
+    // (LSGrid::build_solver_input's `slack_slots_me`). Elsewhere a subset of the above.
+    const SolverBusLayout & layout = view.grid().get_ac_layout();
+    const int nb_bus_solver = static_cast<int>(layout.id_solver_to_me.size());
+    for (std::size_t k = 1; k < layout.slack_bus_id_solver.size(); ++k) {
+        const int bus = layout.slack_bus_id_solver[k].cast_int();
+        if (bus < nb_bus_solver) add(bus);
     }
     ctx.controls->reserve_slack_share(buses);
 }
@@ -130,43 +143,60 @@ bool DistributedSlackLoop::_is_needed(const OuterContext & ctx) const
 
 void DistributedSlackLoop::_initialize(OuterContext & ctx)
 {
-    // the units the solve this one resumes from left out of the Newton's share (this object is
-    // that solve's loop, or a clone of it): they stay out, rather than being pushed past their
-    // bound again by the first solve. Matched by unit: a batch row may solve other units.
+    // the units the solve this one resumes from left at a bound (their slack status): they stay
+    // out of the Newton's share, rather than being pushed past their bound again by the first
+    // solve. Matched by unit: a batch row may solve other units.
     std::vector<ParkedUnit> was_parked;
-    if (ctx.resume) was_parked = parked_units();
+    if (ctx.resume && ctx.resumed != nullptr) _parked_in(*ctx.resumed, was_parked);
     _solve_units(ctx);
+    // every unit able to join the slack takes part, the ones on the slack bus included: run
+    // without a unit off it (run_without_participant), they are the ones that take the mismatch
     units_ = solve_units_;
     unit_solver_bus_ = solve_unit_bus_;
-    // run without a unit off the slack bus: no participant, its own units would only take what
-    // it already absorbs (and a slack unit keeps its flag: the grid cannot say it takes no part)
-    if (!_off_slack_bus(unit_solver_bus_, ctx.slack_bus)) {
-        units_.clear();
-        unit_solver_bus_.clear();
-    }
     sn_mva_ = ctx.grid->get_sn_mva();
     // a unit starts from its target in force: the one a solve resumed from left it at (a batch
     // row from its "n" solve, as OpenLoadFlow's contingencies start from the targetP of the
     // pre-contingency solve), the row's or the grid's otherwise
     if(ctx.injections != nullptr){
         const OuterGridView view = ctx.view();
-        for(auto & unit : units_){
-            unit.injection_mw = unit.kind == slack_redistribution::UnitKind::GENERATOR
-                ? ctx.injections->gen_target_p_in_force(view, unit.el_id)
-                : -ctx.injections->storage_target_p_in_force(view, unit.el_id);
-        }
+        for(auto & unit : units_) unit.injection_mw = ctx.injections->unit_injection_in_force(view, unit.kind, unit.el_id);
     }
     current_mw_.resize(units_.size());
     for(std::size_t k = 0; k < units_.size(); ++k) current_mw_[k] = units_[k].injection_mw;
     initial_mw_ = current_mw_;
     lost_p_saturated_.clear();
+    lost_p_shared_mw_ = 0.;
+    in_newton_ = _in_newton(ctx);
+    // the Newton shares on every unit; around a single-slack one, they share once the loop
+    // distributed something (the row's lost power, below, or a check) -- or from the start
+    // when this solve resumes from targets another one's sharing moved (a batch row from its
+    // "n" solve, a point given to set_outer_resume_point): its own mismatch is then below the
+    // threshold, but the units carry that share, and the ones it left at a bound are still at it
+    start_shared_ = in_newton_;
+    start_at_bound_.assign(units_.size(), 0);
+    if (!in_newton_ && ctx.injections != nullptr) {
+        const OuterGridView view = ctx.view();
+        for (std::size_t k = 0; k < units_.size(); ++k) {
+            const real_type input = slack_redistribution::injection_sign(units_[k].kind) *
+                                    view.unit_target_p(units_[k].kind, units_[k].el_id);
+            if (units_[k].injection_mw != input) start_shared_ = true;
+            for (const ParkedUnit & parked : was_parked) {
+                if (parked.kind != units_[k].kind || parked.el_id != units_[k].el_id) continue;
+                const real_type bound = _bound(k, parked.high);
+                if (!std::isnan(bound) && units_[k].injection_mw == bound) start_at_bound_[k] = parked.high ? 1 : -1;
+                break;
+            }
+        }
+    }
+    shared_ = start_shared_;
+    at_bound_ = start_at_bound_;
     _share_lost_p(ctx);
     // every unit takes its share in the Newton to start with, but those a resumed solve kept out,
     // and those the row's lost power put at a bound: where the losses grow with the contingency,
     // the first solve would push them past it
     parked_.assign(units_.size(), 0);
     parked_high_.assign(units_.size(), 0);
-    if (_in_newton(ctx)) {
+    if (in_newton_) {
         _keep_parked(ctx, was_parked);
         for (std::size_t k = 0; k < units_.size() && k < lost_p_saturated_.size(); ++k) {
             if (!lost_p_saturated_[k]) continue;
@@ -174,8 +204,40 @@ void DistributedSlackLoop::_initialize(OuterContext & ctx)
             parked_high_[k] = lost_p_high_ ? 1 : 0;
         }
         _set_newton_weights(ctx);
+        _bounds_from_parked();
     }
     _mark_solved();  // the first solve runs with these
+}
+
+void DistributedSlackLoop::_bounds_from_parked()
+{
+    at_bound_.assign(units_.size(), 0);
+    for (std::size_t k = 0; k < units_.size() && k < parked_.size() && k < parked_high_.size(); ++k) {
+        if (parked_[k]) at_bound_[k] = parked_high_[k] ? 1 : -1;
+    }
+}
+
+void DistributedSlackLoop::_bounds_from_distribution(const std::vector<char> & saturated, bool all_saturated,
+                                                     real_type remaining_mw)
+{
+    // distribute clamps a unit only on the side the mismatch pushes it to
+    const signed char side = remaining_mw > 0. ? 1 : -1;
+    at_bound_.assign(units_.size(), 0);
+    for (std::size_t k = 0; k < units_.size(); ++k) {
+        if (all_saturated || (k < saturated.size() && saturated[k])) at_bound_[k] = side;
+    }
+}
+
+void DistributedSlackLoop::_end_state(OuterEndState & out) const
+{
+    out.slack_bus_p_max_mismatch_mw = params_.slack_bus_p_max_mismatch_mw;
+    for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k) {
+        SlackStatus status = SlackStatus::SHARING;
+        if (at_bound_[k] > 0) status = SlackStatus::AT_UPPER_BOUND;
+        else if (at_bound_[k] < 0) status = SlackStatus::AT_LOWER_BOUND;
+        else if (!shared_) continue;  // the reference bus took it all: the solve's own reading
+        out.set_unit_slack(units_[k].kind, units_[k].el_id, status);
+    }
 }
 
 real_type DistributedSlackLoop::_bound(std::size_t k, bool high) const
@@ -191,6 +253,19 @@ real_type DistributedSlackLoop::_bound(std::size_t k, bool high) const
     return lo;
 }
 
+void DistributedSlackLoop::_parked_in(const OuterEndState & from, std::vector<ParkedUnit> & out)
+{
+    out.clear();
+    const auto add = [&out](const std::vector<int> & statuses, slack_redistribution::UnitKind kind) {
+        for (std::size_t k = 0; k < statuses.size(); ++k) {
+            const int status = statuses[k];
+            if (status == static_cast<int>(SlackStatus::AT_UPPER_BOUND)) out.push_back(ParkedUnit{kind, static_cast<int>(k), true});
+            else if (status == static_cast<int>(SlackStatus::AT_LOWER_BOUND)) out.push_back(ParkedUnit{kind, static_cast<int>(k), false});
+        }
+    };
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) add(from.unit_slack(kind), kind);
+}
+
 void DistributedSlackLoop::_keep_parked(OuterContext & ctx, const std::vector<ParkedUnit> & was_parked)
 {
     // At the bound it was parked at: a time series' step restarts its units from its own targets.
@@ -204,11 +279,7 @@ void DistributedSlackLoop::_keep_parked(OuterContext & ctx, const std::vector<Pa
             if (parked.kind != units_[k].kind || parked.el_id != units_[k].el_id) continue;
             const real_type bound = _bound(k, parked.high);
             if (std::isnan(bound)) break;
-            if (units_[k].kind == slack_redistribution::UnitKind::GENERATOR) {
-                state.move_gen_target_p(view, units_[k].el_id, unit_solver_bus_[k], bound);
-            } else {
-                state.move_storage_target_p(view, units_[k].el_id, unit_solver_bus_[k], -bound);
-            }
+            state.move_unit_injection(view, units_[k].kind, units_[k].el_id, unit_solver_bus_[k], bound);
             current_mw_[k] = bound;
             parked_[k] = 1;
             parked_high_[k] = parked.high ? 1 : 0;
@@ -222,9 +293,7 @@ void DistributedSlackLoop::_targets_in_force(const OuterContext & ctx, std::vect
     const OuterGridView view = ctx.view();
     out.resize(units_.size());
     for (std::size_t k = 0; k < units_.size(); ++k) {
-        out[k] = units_[k].kind == slack_redistribution::UnitKind::GENERATOR
-            ? ctx.injections->gen_target_p_in_force(view, units_[k].el_id)
-            : -ctx.injections->storage_target_p_in_force(view, units_[k].el_id);
+        out[k] = ctx.injections->unit_injection_in_force(view, units_[k].kind, units_[k].el_id);
     }
 }
 
@@ -247,25 +316,35 @@ real_type DistributedSlackLoop::lost_p_to_share_mw(const OuterGridView & view,
                                                    const std::vector<real_type> & resumed_gen_p,
                                                    const std::vector<real_type> & resumed_sto_p)
 {
+    static const std::vector<real_type> none;
+    return lost_p_to_share_mw(view, resumed_gen_p, resumed_sto_p, none, none);
+}
+
+real_type DistributedSlackLoop::lost_p_to_share_mw(const OuterGridView & view,
+                                                   const std::vector<real_type> & resumed_gen_p,
+                                                   const std::vector<real_type> & resumed_sto_p,
+                                                   const std::vector<real_type> & resumed_load_p,
+                                                   const std::vector<real_type> & resumed_sgen_p)
+{
+    using slack_redistribution::UnitKind;
     const OuterRowView * row = view.row();
     if(row == nullptr || std::isnan(row->lost_p_mw)) return std::numeric_limits<real_type>::quiet_NaN();
-    // a unit the row loses: off in the row, or on a bus it strands
-    const auto lost = [&view](bool on, int bus_solver){ return !on || view.is_masked(bus_solver); };
     real_type res = row->lost_p_mw;
-    // only a unit a solve moved has a resumed target: one in the solved grid
-    for(std::size_t g = 0; g < resumed_gen_p.size(); ++g){
-        const int gen_id = static_cast<int>(g);
-        if(std::isnan(resumed_gen_p[g]) || view.row_sets_gen_target_p(gen_id)) continue;
-        if(!lost(view.gen_on(gen_id), view.gen_bus_solver(gen_id))) continue;
-        res += resumed_gen_p[g] - view.gen_target_p(gen_id);
-    }
-    for(std::size_t s = 0; s < resumed_sto_p.size(); ++s){
-        const int storage_id = static_cast<int>(s);
-        if(std::isnan(resumed_sto_p[s]) || view.row_sets_storage_target_p(storage_id)) continue;
-        if(!lost(view.storage_on(storage_id), view.storage_bus_solver(storage_id))) continue;
-        // load convention: what it consumed more is generation lost less
-        res -= resumed_sto_p[s] - view.storage_target_p(storage_id);
-    }
+    // only a unit a solve moved has a resumed target: one in the solved grid. One the row loses
+    // (off in the row, or on a bus it strands) is lost at that target, not at its own
+    const auto add = [&view, &res](UnitKind kind, const std::vector<real_type> & resumed){
+        for(std::size_t k = 0; k < resumed.size(); ++k){
+            const int el_id = static_cast<int>(k);
+            if(std::isnan(resumed[k]) || view.row_sets_unit_target_p(kind, el_id)) continue;
+            if(view.unit_on(kind, el_id) && !view.is_masked(view.unit_bus_solver(kind, el_id))) continue;
+            // generator convention: what it injected more is generation lost more
+            res += slack_redistribution::injection_sign(kind) * (resumed[k] - view.unit_target_p(kind, el_id));
+        }
+    };
+    add(UnitKind::GENERATOR, resumed_gen_p);
+    add(UnitKind::STORAGE, resumed_sto_p);
+    add(UnitKind::LOAD, resumed_load_p);
+    add(UnitKind::SGEN, resumed_sgen_p);
     return res;
 }
 
@@ -275,8 +354,10 @@ void DistributedSlackLoop::_share_lost_p(OuterContext & ctx)
     const OuterGridView view = ctx.view();
     const OuterResumePoint * from = (ctx.row != nullptr && ctx.row->resume) ? ctx.row->resume_from : nullptr;
     static const std::vector<real_type> none;
-    const real_type lost = lost_p_to_share_mw(view, from != nullptr ? from->gen_target_p : none,
-                                              from != nullptr ? from->storage_target_p : none);
+    const real_type lost = lost_p_to_share_mw(view, from != nullptr ? from->state.gen_target_p : none,
+                                              from != nullptr ? from->state.storage_target_p : none,
+                                              from != nullptr ? from->state.load_target_p : none,
+                                              from != nullptr ? from->state.sgen_target_p : none);
     if(!(std::abs(lost) > params_.p_residue_eps_mw)) return;
 
     std::vector<real_type> new_mw;
@@ -284,19 +365,18 @@ void DistributedSlackLoop::_share_lost_p(OuterContext & ctx)
     // what cannot be shared (every unit at a bound) stays on the slack bus: the checks then
     // find it in the mismatch, as OpenLoadFlow's DistributedSlack loop does
     const slack_redistribution::Report report =
-        slack_redistribution::distribute(units_, lost, params_.p_residue_eps_mw, new_mw, saturated);
+        slack_redistribution::prebalance_active_power(units_, lost, params_.p_residue_eps_mw, new_mw, saturated);
     // every unit at a bound: distribute clears the flags, all are
     lost_p_saturated_ = report.all_saturated ? std::vector<char>(units_.size(), 1) : saturated;
     lost_p_high_ = lost > 0.;
+    shared_ = true;
+    _bounds_from_distribution(lost_p_saturated_, false, lost);
     OuterInjections & state = *ctx.injections;
     for(std::size_t k = 0; k < units_.size(); ++k){
-        if(units_[k].kind == slack_redistribution::UnitKind::GENERATOR){
-            state.move_gen_target_p(view, units_[k].el_id, unit_solver_bus_[k], new_mw[k]);
-        } else {
-            state.move_storage_target_p(view, units_[k].el_id, unit_solver_bus_[k], -new_mw[k]);
-        }
+        state.move_unit_injection(view, units_[k].kind, units_[k].el_id, unit_solver_bus_[k], new_mw[k]);
         // the base (units_[k].injection_mw) stays the targets the row started from: the checks
         // share the cumulative mismatch from there, as OpenLoadFlow resets to initialTargetP
+        lost_p_shared_mw_ += new_mw[k] - units_[k].injection_mw;
         current_mw_[k] = new_mw[k];
     }
     ctx.record("SHARE_LOST_P", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
@@ -363,7 +443,7 @@ OuterLoopStatus DistributedSlackLoop::_check(OuterContext & ctx)
 
     std::vector<real_type> new_mw;
     std::vector<char> saturated;
-    const slack_redistribution::Report report = slack_redistribution::distribute(
+    const slack_redistribution::Report report = slack_redistribution::prebalance_active_power(
         units_, remaining, params_.p_residue_eps_mw, new_mw, saturated);
     // with no unit at all, nothing was shared and everything is left
     const real_type residue = units_.empty() ? remaining : report.not_distributed_mw;
@@ -377,10 +457,17 @@ OuterLoopStatus DistributedSlackLoop::_check(OuterContext & ctx)
     const OuterGridView view = ctx.view();
     real_type moved = 0.;
     for(std::size_t k = 0; k < units_.size(); ++k){
-        moved += std::abs(units_[k].kind == slack_redistribution::UnitKind::GENERATOR
-            ? state.move_gen_target_p(view, units_[k].el_id, unit_solver_bus_[k], new_mw[k])
-            : state.move_storage_target_p(view, units_[k].el_id, unit_solver_bus_[k], -new_mw[k]));
+        moved += std::abs(state.move_unit_injection(view, units_[k].kind, units_[k].el_id, unit_solver_bus_[k], new_mw[k]));
         current_mw_[k] = new_mw[k];
+    }
+    // where the units are now: the targets are this distribution's whatever the re-solve; one
+    // that shared nothing (the cumulative mismatch is nothing) put them back where they started
+    if (report.nb_rounds == 0 && !report.all_saturated) {
+        shared_ = start_shared_;
+        at_bound_ = start_at_bound_;
+    } else {
+        shared_ = report.nb_rounds > 0 || start_shared_;
+        _bounds_from_distribution(saturated, report.all_saturated, remaining);
     }
     // OpenLoadFlow's PreviousStateInfo.moved, with its margin against rounding
     const bool unstable = moved > params_.moved_fraction * params_.p_residue_eps_mw;
@@ -405,10 +492,13 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
 
     std::vector<real_type> new_mw;
     std::vector<char> saturated;
-    const slack_redistribution::Report report = slack_redistribution::distribute(
+    const slack_redistribution::Report report = slack_redistribution::prebalance_active_power(
         units_, remaining, params_.p_residue_eps_mw, new_mw, saturated);
     // every unit at a bound: none of them shares any more, the reference bus takes the rest
     if (report.all_saturated) saturated.assign(units_.size(), 1);
+    // the side each unit parked now is at: the one the remainder pushed it to, but for a unit
+    // kept where it was parked (below)
+    std::vector<char> high(units_.size(), remaining > 0. ? 1 : 0);
     // nothing to share (|remaining| <= p_residue_eps_mw): distribute moved no unit and flagged
     // none, which does not mean a parked unit came back inside its bounds. One still at the
     // bound it was parked at stays out of the Newton's share, as below the threshold nothing
@@ -419,11 +509,21 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
         for (std::size_t k = 0; k < units_.size() && k < parked_.size(); ++k) {
             if (!parked_[k]) continue;
             const real_type bound = _bound(k, parked_high_[k] != 0);
-            if (!std::isnan(bound) && new_mw[k] == bound) saturated[k] = 1;
+            if (!std::isnan(bound) && new_mw[k] == bound) {
+                saturated[k] = 1;
+                // at that same bound, whatever the sign of a remainder too small to share
+                high[k] = parked_high_[k];
+            }
         }
     }
     const real_type residue = units_.empty() ? remaining : report.not_distributed_mw;
-    if (params_.fail_on_residue && std::abs(residue) > params_.p_residue_eps_mw) {
+    // a failure only where OpenLoadFlow shares at all: the mismatch its slack bus would hold at
+    // its first check above the threshold. That is what is to be shared from the initial targets,
+    // less what the share of a batch row's lost power moved before the first solve (OpenLoadFlow's
+    // security analysis shares it ahead of its load flow, and _check meets only the rest). Below
+    // it, what the units cannot take stays on the reference bus, as around a single-slack Newton
+    if (params_.fail_on_residue && std::abs(remaining - lost_p_shared_mw_) > params_.slack_bus_p_max_mismatch_mw &&
+        std::abs(residue) > params_.p_residue_eps_mw) {
         ctx.record("FAIL_RESIDUE", true, ViolationElementType::GRID, -1, LimitViolationType::SLACK_MISMATCH,
                    residue, params_.p_residue_eps_mw);
         return OuterLoopStatus::FAILED;
@@ -433,21 +533,18 @@ OuterLoopStatus DistributedSlackLoop::_check_in_newton(OuterContext & ctx)
     const OuterGridView view = ctx.view();
     real_type moved = 0.;
     for (std::size_t k = 0; k < units_.size(); ++k) {
-        const bool is_gen = units_[k].kind == slack_redistribution::UnitKind::GENERATOR;
         if (saturated[k] != parked_[k]) {
             // a unit at a bound leaves the Newton's share; one back inside its bounds rejoins it
             const real_type bound = new_mw[k];
-            ctx.record(saturated[k] ? "PARK" : "UNPARK", true,
-                       is_gen ? ViolationElementType::GENERATOR : ViolationElementType::STORAGE, units_[k].el_id,
+            ctx.record(saturated[k] ? "PARK" : "UNPARK", true, element_type_of(units_[k].kind), units_[k].el_id,
                        remaining > 0. ? LimitViolationType::HIGH_P : LimitViolationType::LOW_P, current_mw_[k], bound);
         }
-        moved += std::abs(is_gen
-            ? state.move_gen_target_p(view, units_[k].el_id, unit_solver_bus_[k], new_mw[k])
-            : state.move_storage_target_p(view, units_[k].el_id, unit_solver_bus_[k], -new_mw[k]));
+        moved += std::abs(state.move_unit_injection(view, units_[k].kind, units_[k].el_id, unit_solver_bus_[k], new_mw[k]));
         current_mw_[k] = new_mw[k];
     }
     parked_.assign(saturated.begin(), saturated.end());
-    parked_high_.assign(units_.size(), remaining > 0. ? 1 : 0);
+    parked_high_ = high;
+    _bounds_from_parked();
     _set_newton_weights(ctx);
     // OpenLoadFlow's PreviousStateInfo.moved, with its margin against rounding: the units moved
     // only when some unit was pushed past a bound, or came back
@@ -486,16 +583,26 @@ void DistributedSlackLoop::_adjoint_terms(OuterAdjointTerms & out) const
     // a unit parked at a bound sits there whatever its set-point (the Newton gives it no
     // share, and the sharing from the initial targets puts it back at the bound) -- unless
     // that "bound" is its own set-point: a unit already beyond a limit is never pulled back
-    // to it (slack_redistribution::distribute), it stays where its target puts it. Its own:
+    // to it (slack_redistribution::prebalance_active_power), it stays where its target puts it. Its own:
     // from before the row's lost-power share (initial_mw_, the same as injection_mw, which that
     // share does not move) -- a unit that share put at its bound is held there as well
     if (sn_mva_ > 0.) out.inv_sn = 1. / sn_mva_;
     // As the last Newton solve had them: a unit parked by a check that did not re-solve still
     // shared the slack in that solve.
+    // Generators, loads and static generators: the families whose target P is an input of the
+    // adjoint (a storage unit's is not).
+    using slack_redistribution::UnitKind;
     for (std::size_t k = 0; k < units_.size() && k < solved_parked_.size() && k < unit_solver_bus_.size(); ++k) {
-        if (!solved_parked_[k] || units_[k].kind != slack_redistribution::UnitKind::GENERATOR) continue;
+        if (!solved_parked_[k]) continue;
         if (k < solved_mw_.size() && k < initial_mw_.size() && solved_mw_[k] == initial_mw_[k]) continue;
-        out.fixed_p.emplace_back(units_[k].el_id, unit_solver_bus_[k]);
+        std::vector<std::pair<int, int> > * fixed = nullptr;
+        switch (units_[k].kind) {
+            case UnitKind::GENERATOR: fixed = &out.fixed_p; break;
+            case UnitKind::LOAD: fixed = &out.fixed_p_load; break;
+            case UnitKind::SGEN: fixed = &out.fixed_p_sgen; break;
+            default: break;
+        }
+        if (fixed != nullptr) fixed->emplace_back(units_[k].el_id, unit_solver_bus_[k]);
     }
 }
 

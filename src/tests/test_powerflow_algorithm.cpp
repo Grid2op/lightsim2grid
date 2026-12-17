@@ -33,10 +33,12 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "powerflow_algorithm/NRSystem.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -115,7 +117,7 @@ LSGrid make_radial_grid(int n_bus = 3)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0}, {1.02}, {2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -353,15 +355,14 @@ void check_system_invariants(const System & sys, int nb_bus)
 // The augmented dimension, derived from the topology alone -- the ledger
 // bookkeeping the components share. Base claims one theta unknown + one P
 // equation per pv/pq bus, one vm unknown + one Q equation per pq bus and per
-// slack bus that no local generator voltage-pins; VoltageControl adds one
-// column and one row per controller (N columns vs 1 + (N-1) rows per group);
-// MultiSlack, when present, adds one theta unknown per non-ref slack, one P
-// equation per slack and the slack_absorbed column.
+// PQ slack bus; with MultiSlack, also one theta unknown per non-ref slack and one
+// P equation per slack. VoltageControl adds one column and one row per controller
+// (N columns vs 1 + (N-1) rows per group); MultiSlack its slack_absorbed column.
 int expected_dim(const SolverInputs & in, const LSGrid & grid, int n_controllers, bool multi_slack)
 {
-    const int n_free_vm_slack = static_cast<int>(grid.get_free_vm_slack_solver_buses().size());
+    const int n_pq_slack = static_cast<int>(grid.get_pq_slack_solver_buses().size());
     int dim = static_cast<int>(in.pv.size()) + 2 * static_cast<int>(in.pq.size())
-              + n_free_vm_slack + n_controllers;
+              + n_pq_slack + n_controllers;
     if (multi_slack) dim += static_cast<int>(in.slack_ids.size());
     return dim;
 }
@@ -432,8 +433,8 @@ TEST_CASE("the NR system of a plain grid is square and consistent", "[NRSystem]"
         CHECK(sys.q_to_J_row()[slack] == -1);
         CHECK(sys.theta_to_J_col()[slack] == -1);
         CHECK(sys.vm_to_J_col()[slack] == -1);
-        // the slack generator pins its own bus, so no free-Vm slack bus
-        CHECK(grid.get_free_vm_slack_solver_buses().empty());
+        // the slack generator pins its own bus, so no PQ slack bus
+        CHECK(grid.get_pq_slack_solver_buses().empty());
     }
 }
 
@@ -492,7 +493,7 @@ TEST_CASE("a null grid pointer is a no-op for the grid-backed extensions", "[NRS
     // bit for bit.
     LSGrid grid = make_radial_grid();
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
-    REQUIRE(grid.get_free_vm_slack_solver_buses().empty());
+    REQUIRE(grid.get_pq_slack_solver_buses().empty());
 
     MultiSlackNRSystem with_grid;
     build_system(with_grid, in, &grid);
@@ -577,7 +578,7 @@ TEST_CASE("the masked rows stay the identity in a J rebuilt with another pattern
     // set before it still holds: the identity goes to the rows of the new pattern
     LSGrid grid = make_radial_skeleton(5);
     add_generators(grid, {0, 2}, {1.02, 1.01}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
     REQUIRE(in.pv.size() == 1);
@@ -695,8 +696,8 @@ TEST_CASE("MultiSlack borders the system with one column and one row per slack",
 {
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.7);
-    grid.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid, 0, 0.7);
+    ls2g_test::join_slack_gen(grid, 1, 0.3);
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
     REQUIRE(in.slack_ids.size() == 2);
 
@@ -750,8 +751,8 @@ LSGrid make_dist_slack_grid(int n_bus = 4)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.7);
-    grid.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid, 0, 0.7);
+    ls2g_test::join_slack_gen(grid, 1, 0.3);
     return grid;
 }
 
@@ -795,7 +796,7 @@ LSGrid make_single_slack_twin(int n_bus = 4)
 {
     LSGrid grid = make_radial_skeleton(n_bus);
     add_generators(grid, {0, 1}, {1.02, 1.02}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -940,20 +941,21 @@ TEST_CASE("the calibrated slack accounts for injections that are not in Sbus", "
 
 TEST_CASE("a PQ distributed-slack participant keeps a free Vm unknown", "[NRSystem][slack]")
 {
-    // A slack bus that no LOCAL generator voltage-pins needs a free Vm
+    // A slack bus that no unit on it voltage-pins (no regulating generator,
+    // storage unit or converter station) is PQ: it needs a free Vm
     // unknown + Q equation, exactly like an ordinary PQ bus. Base owns that
     // (not MultiSlack), so it must happen in the single-slack instantiation
     // too. Here the generator at bus 1 regulates bus 2 remotely, so it does
     // NOT pin bus 1, which is nonetheless a slack participant.
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1}, {1.02, 1.03}, {2000., 2000.});
-    grid.add_gen_slackbus(0, 0.5);
-    grid.add_gen_slackbus(1, 0.5);
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.set_gen_regulated_bus(1, 2);
     grid.tell_solver_need_reset();
 
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
-    const std::set<int> free_vm = grid.get_free_vm_slack_solver_buses();
+    const std::set<int> free_vm = grid.get_pq_slack_solver_buses();
     REQUIRE(free_vm.size() == 1);
     const int free_bus = *free_vm.begin();
 
@@ -981,7 +983,7 @@ TEST_CASE("VoltageControl borders the system squarely, group by group", "[NRSyst
     // columns against 1 voltage row + 1 sharing row.
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();
@@ -1186,7 +1188,7 @@ TEST_CASE("a droop end on the reference slack drops its dropped entries", "[NRSy
     const int p_slack = sys.p_to_J_row()[0];
     const int t_slack = sys.theta_to_J_col()[0];
     const int t_2 = sys.theta_to_J_col()[2];
-    // the reference slack owns a P equation (MultiSlack) but no theta unknown
+    // the reference slack owns a P equation (alpha closes the balance) but no theta unknown
     REQUIRE(p_slack >= 0);
     CHECK(t_slack == -1);
     REQUIRE(t_2 >= 0);
@@ -1303,8 +1305,8 @@ TEST_CASE("a grid exercising every NR extension at once stays consistent", "[NRS
     // VoltageControl and Hvdc all register into the same ledger, in that order.
     LSGrid grid = make_radial_skeleton(5);
     add_generators(grid, {0, 1, 2}, {1.02, 1.02, 1.03}, {2000., 2000., 800.});
-    grid.add_gen_slackbus(0, 0.6);
-    grid.add_gen_slackbus(1, 0.4);
+    ls2g_test::join_slack_gen(grid, 0, 0.6);
+    ls2g_test::join_slack_gen(grid, 1, 0.4);
     grid.set_gen_regulated_bus(2, 4);
     add_droop_hvdc(grid, /*bus_1=*/3, /*bus_2=*/4, /*p0=*/5., /*k=*/1.5);
     grid.tell_solver_need_reset();
@@ -1371,7 +1373,7 @@ TEST_CASE("the controllers' reactive outputs handed back survive a new setup", "
     // two generators remotely regulating bus 3: one group, two reactive-output unknowns
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();
@@ -1403,4 +1405,49 @@ TEST_CASE("the controllers' reactive outputs handed back survive a new setup", "
     // a vector of another size is ignored
     algo.system().set_controller_q(RealVect::Zero(3));
     CHECK((RealVect(algo.system().controller_q()) - q).cwiseAbs().maxCoeff() == 0.);
+}
+
+TEST_CASE("MultiSlack refuses a slack bus Base gave no P equation", "[NRSystem][slack]")
+{
+    // PR #343: MultiSlack registers no row of its own any more. With the
+    // active_power_balancing unknown, every slack bus's P equation is Base's, and Base
+    // gives them only when told set_balance_closed_by_alpha(true) -- which NRSystem does
+    // from its own composition, the one place the two are combined today. Composed any
+    // other way without that call, no slack bus had a P row, MultiSlack skipped them all
+    // in silence, alpha's column came out empty and the Jacobian singular: an error at
+    // factorization that names nothing. MultiSlack now refuses it, naming the call.
+    const int n_bus = 3;
+    IntVect slack_ids(2);
+    slack_ids << 0, 2;
+    RealVect weights = RealVect::Zero(n_bus);
+    weights(0) = 0.5;
+    weights(2) = 0.5;
+    const IntVect pv(0);
+    IntVect pq(1);
+    pq << 1;
+
+    SECTION("Base not told: refused") {
+        ls2g::Base base;   // balance_closed_by_alpha() defaults to false
+        base.init_topology(slack_ids, weights, pv, pq);
+        ls2g::NRLedger ledger;
+        ledger.reset(n_bus);
+        base.register_in(ledger);
+        ls2g::MultiSlack multi_slack;
+        multi_slack.init_topology(slack_ids, weights, pv, pq);
+        CHECK_THROWS_WITH(multi_slack.register_in(ledger),
+                          Catch::Matchers::ContainsSubstring("set_balance_closed_by_alpha"));
+    }
+    SECTION("Base told, as NRSystem does: every slack bus is weighted") {
+        ls2g::Base base;
+        base.set_balance_closed_by_alpha(true);
+        base.init_topology(slack_ids, weights, pv, pq);
+        ls2g::NRLedger ledger;
+        ledger.reset(n_bus);
+        base.register_in(ledger);
+        ls2g::MultiSlack multi_slack;
+        multi_slack.init_topology(slack_ids, weights, pv, pq);
+        CHECK_NOTHROW(multi_slack.register_in(ledger));
+        CHECK(ledger.p_row(0) >= 0);
+        CHECK(ledger.p_row(2) >= 0);
+    }
 }

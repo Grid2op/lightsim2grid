@@ -23,29 +23,30 @@ class LSGrid;
  * type PROPORTIONAL_TO_GENERATION_P_MAX), around a single-slack Newton.
  *
  * After a solve, the active power the slack bus absorbed (its mismatch) is shared on the
- * units taking part in the slack: every generator and storage unit with a "can participate
- * in the slack" weight (LSGrid::set_gen_can_participate_slack, the key OpenLoadFlow uses,
- * see _olf_rules.participation_weight), each bounded by its P limits (LSGrid::
- * set_gen_p_limits, OpenLoadFlow's target range) and never pushed across 0 MW. The sharing
+ * units taking part in the slack: every generator, storage unit, load and static generator
+ * that can join it with a positive weight (LSGrid::set_gen_can_join_slack and its siblings;
+ * OpenLoadFlow's participation key, see _olf_rules.participation_weight), each bounded by
+ * its P limits (LSGrid::set_gen_p_limits, OpenLoadFlow's target range; a load has none) and
+ * never pushed across 0 MW. The sharing
  * is OpenLoadFlow's: not incremental, every pass starts again from the units' initial
- * targets with the cumulative mismatch (slack_redistribution::distribute). The new targets
+ * targets with the cumulative mismatch (slack_redistribution::prebalance_active_power). The new targets
  * go into the algorithm's injection (OuterInjections::Sbus) and are published as the units' P.
  *
  * Trigger (detect): the mismatch above `Params::slack_bus_p_max_mismatch_mw` (SLACK_MISMATCH).
  *
- * Only on a grid with some unit OFF the slack bus flagged "can participate in the slack"
- * (is_needed, and the same rule in detection mode): a grid where no unit is flagged has no
- * distributed slack set up at all -- OpenLoadFlow with distributedSlack off, where the loop
- * does not exist -- and its single slack is kept on purpose. Units on the slack bus alone (a
- * slack unit keeps its flag, see SlackParticipation::set_can_participate) are the same case:
+ * Only on a grid with some unit OFF the slack bus that can join the slack (can_join_slack, a
+ * positive slack_weight; is_needed, and the same rule in detection mode): a grid where no unit
+ * can join has no distributed slack set up at all -- OpenLoadFlow with distributedSlack off,
+ * where the loop does not exist -- and its single slack is kept on purpose. Units on the slack
+ * bus alone are the same case:
  * they would only take what that bus already absorbs, the same solution, so the loop neither
  * runs nor fails on their limits -- such a unit past its active range is GenPCheck's LOW_P /
  * HIGH_P. `Params::run_without_participant` runs it on such a grid all the same, as OpenLoadFlow
- * does with distributedSlack on, with no participant at all (the slack bus' units are left out:
- * a slack unit keeps its flag, so the grid cannot tell whether OpenLoadFlow would count it). A
- * mismatch above the threshold is then all residue: FAILED with `fail_on_residue`.
+ * does with distributedSlack on: the units on the slack bus that can join are then the participants, and
+ * take the mismatch within their limits (#336). What they cannot take is residue: FAILED with
+ * `fail_on_residue`.
  * A batch row whose contingency loses active power (OuterRowView::lost_p_mw, a batch's
- * `redistribute_slack`) has it shared on the participants before its first solve, the same
+ * `prebalance_active_power`) has it shared on the participants before its first solve, the same
  * way: OpenLoadFlow's security analysis (its Default ContingencyActivePowerLossDistribution)
  * before its post-contingency load flow. Without it, the first solve puts the whole loss on the
  * slack bus. The initial targets stay the row's own: the checks share the cumulative mismatch,
@@ -89,9 +90,9 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
             real_type moved_fraction = 0.9;
             /// run (is_needed, and detection mode) even without a unit off the slack bus taking
             /// part: OpenLoadFlow with distributedSlack on, whose loop exists whatever the
-            /// participants. The slack bus' own units are then no participant (see the class
-            /// comment): with `fail_on_residue`, a mismatch above the threshold fails the solve at
-            /// the first check. Off (the default), such a grid keeps its single slack.
+            /// participants. The slack bus' own flagged units then take the mismatch within their
+            /// limits (see the class comment); with `fail_on_residue`, what they cannot take fails
+            /// the solve at the first check. Off (the default), such a grid keeps its single slack.
             bool run_without_participant = false;
         };
 
@@ -102,28 +103,40 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         /// What a row's DistributedSlack shares before its first solve (MW, generator
         /// convention), NaN when nothing is to be shared: the row's OuterRowView::lost_p_mw,
         /// counted at the units' row or grid targets, moved to the targets in force OpenLoadFlow
-        /// counts the lost units at -- the ones `resumed_gen_p` / `resumed_sto_p` (a resumed
-        /// solve's moved targets, MW, NaN untouched, storage units in the load convention; empty:
-        /// none) give the generators and storage units the row disconnects or strands, unless
-        /// the row sets their target itself.
+        /// counts the lost units at -- the ones `resumed_gen_p` / `resumed_sto_p` /
+        /// `resumed_load_p` / `resumed_sgen_p` (a resumed solve's moved targets, MW, NaN
+        /// untouched, storage units and loads in the load convention; empty: none) give the
+        /// units the row disconnects or strands, unless the row sets their target itself.
+        static real_type lost_p_to_share_mw(const OuterGridView & view,
+                                            const std::vector<real_type> & resumed_gen_p,
+                                            const std::vector<real_type> & resumed_sto_p,
+                                            const std::vector<real_type> & resumed_load_p,
+                                            const std::vector<real_type> & resumed_sgen_p);
+        /// the same, with no resumed load or static generator target
         static real_type lost_p_to_share_mw(const OuterGridView & view,
                                             const std::vector<real_type> & resumed_gen_p,
                                             const std::vector<real_type> & resumed_sto_p);
 
-        /// One unit the last solve left out of the Newton's share, at a bound (around a
-        /// distributed-slack Newton only): what a solve resuming from this loop's state parks
-        /// again (see _initialize).
+        /// One unit the last solve left at a bound: what a solve resuming from that one around a
+        /// distributed-slack Newton parks again, out of its share (see _initialize).
         struct ParkedUnit {
             slack_redistribution::UnitKind kind;
             int el_id;
             bool high;          ///< at its upper bound, else at its lower one
         };
-        /// read by _initialize on a resumed solve, and by an external batch solver resuming
-        /// rows from this loop's state (gpusim2grid's outer loops)
+        /// The units the last solve left at a bound, in both modes: the ones parked out of the
+        /// Newton's share around a distributed-slack Newton, the ones the sharing clamped around
+        /// a single-slack one. A solve resuming from that one reads them off the units' slack
+        /// statuses (OuterContext::resumed), not off this.
+        ///
+        /// Deprecated: kept for an external batch solver resuming rows from this loop's state
+        /// (gpusim2grid's outer loops). Read the units' `res_slack_status` instead
+        /// (AT_LOWER_BOUND / AT_UPPER_BOUND), or the algorithm's end state
+        /// (BaseAlgo::get_outer_end_state, `gen_slack`, `storage_slack`, `load_slack`, `sgen_slack`).
         std::vector<ParkedUnit> parked_units() const {
             std::vector<ParkedUnit> res;
-            for (std::size_t k = 0; k < units_.size() && k < parked_.size() && k < parked_high_.size(); ++k)
-                if (parked_[k]) res.push_back(ParkedUnit{units_[k].kind, units_[k].el_id, parked_high_[k] != 0});
+            for (std::size_t k = 0; k < units_.size() && k < at_bound_.size(); ++k)
+                if (at_bound_[k] != 0) res.push_back(ParkedUnit{units_[k].kind, units_[k].el_id, at_bound_[k] > 0});
             return res;
         }
 
@@ -139,6 +152,10 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         }
         AlgoConfig _get_params() const override;
         void _adjoint_terms(OuterAdjointTerms & out) const override;
+        /// each of its units: SHARING, or at the bound it sits at. Around a single-slack Newton,
+        /// only once the loop shared some mismatch, in this solve or in the one it resumed the
+        /// targets of: until then the reference bus took it all.
+        void _end_state(OuterEndState & out) const override;
 
     private:
         /// the mismatch of the slack bus (MW, > 0: the units must inject more), NaN without
@@ -165,9 +182,17 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         void _set_newton_weights(OuterContext & ctx) const;
         // what the next (or the last) Newton solve runs with: parked_ and current_mw_, now
         void _mark_solved() { solved_parked_ = parked_; solved_mw_ = current_mw_; }
-        /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::distribute has it
+        // around a distributed-slack Newton, the units at a bound are the parked ones
+        void _bounds_from_parked();
+        // the units a distribution clamped (`saturated`, every one when `all_saturated`), on the
+        // side `remaining_mw` pushed them to
+        void _bounds_from_distribution(const std::vector<char> & saturated, bool all_saturated,
+                                       real_type remaining_mw);
+        /// unit k's upper (`high`) or lower bound, MW, as slack_redistribution::prebalance_active_power has it
         /// (0 MW on the side of 0 its initial target is not on); NaN without one
         real_type _bound(std::size_t k, bool high) const;
+        /// the units `from` says a DistributedSlack loop left at a bound (its slack statuses)
+        static void _parked_in(const OuterEndState & from, std::vector<ParkedUnit> & out);
         /// park the units the solve this one resumes from parked, their targets moved to the
         /// bound they were parked at
         void _keep_parked(OuterContext & ctx, const std::vector<ParkedUnit> & was_parked);
@@ -195,9 +220,24 @@ class LS2G_API DistributedSlackLoop final : public BaseOuterLoop
         // re-solve changes parked_ for no solve
         std::vector<char> solved_parked_;
         std::vector<real_type> solved_mw_;
+        // in both modes, each unit at a bound: +1 its upper one, -1 its lower one, 0 inside them
+        // (around a distributed-slack Newton, parked_ and parked_high_ in one). What the loop
+        // reports (_end_state, parked_units)
+        std::vector<signed char> at_bound_;
+        // whether the units took a share of the mismatch in this solve: always around a
+        // distributed-slack Newton, once the loop shared some around a single-slack one
+        bool shared_ = false;
+        // where the units started in this solve: shared, and at a bound, when it resumes from
+        // targets another solve's sharing moved (around a single-slack Newton; see _initialize)
+        bool start_shared_ = false;
+        std::vector<signed char> start_at_bound_;
+        bool in_newton_ = false;  // the mode of the last initialize
         // the units the row's lost-power share (_share_lost_p) put at a bound, and on which side
         std::vector<char> lost_p_saturated_;
         bool lost_p_high_ = false;
+        // what that share moved the units by in total, MW (0 without one): the slack bus of a
+        // single-slack Newton no longer holds it at the first check
+        real_type lost_p_shared_mw_ = 0.;
         real_type sn_mva_ = 0.;  // the grid's, at the last initialize
 
         const Params params_;

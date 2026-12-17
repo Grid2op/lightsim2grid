@@ -308,7 +308,11 @@ class OneSideContainer : public GenericContainer
 
         void _reset_results() override final {
             reset_osc_results();
+            _reset_extra_results();
         }
+        // the results a leaf (or a mixin) adds to p, q, v and theta (a voltage source's status,
+        // ...), set back to what they read before any solve; no-op by default
+        virtual void _reset_extra_results() {}
 
     public:
 

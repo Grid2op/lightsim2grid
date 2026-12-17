@@ -6,9 +6,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-// LSGrid::set_dc_distribute_slack_on_can_participate: a DC powerflow distributing the imbalance
-// on the units flagged "can participate in the slack" rather than on the grid's own slack
-// participants (OpenLoadFlow's DC_VALUES start around a single-slack Newton). C++14 only.
+// The DC powerflow shares the imbalance on every unit that can join the slack, by weight, as
+// every other solve does (docs/dev_notes/slack_handling_refactor.md). C++14 only.
 
 #include <cmath>
 #include <tuple>
@@ -18,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -54,7 +54,7 @@ LSGrid make_grid()
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -73,72 +73,36 @@ RealVect gen_p(const LSGrid & grid)
 
 }  // namespace
 
-TEST_CASE("off by default: the DC keeps the grid's own slack", "[dc][slack]")
+TEST_CASE("the DC shares the imbalance on the units that can join, with their weights", "[dc][slack]")
 {
     LSGrid grid = make_grid();
-    RealVect w(3);
-    w << 1., 2., 3.;
-    grid.set_gen_can_participate_slack({true, true, true}, w);
-    CHECK_FALSE(grid.get_dc_distribute_slack_on_can_participate());
-    REQUIRE(dc(grid).size() == 4);
-    const RealVect p = gen_p(grid);
-    CHECK(p(0) == Approx(100.));  // the slack generator took the whole imbalance
-    CHECK(p(1) == Approx(40.));
-    CHECK(p(2) == Approx(60.));
-}
-
-TEST_CASE("on: the units flagged to share the slack do, with their weights", "[dc][slack]")
-{
-    // the reference: the same units as the grid's own distributed slack
-    LSGrid ref = make_grid();
-    ref.add_gen_slackbus(0, 1.);
-    ref.add_gen_slackbus(1, 2.);
-    ref.add_gen_slackbus(2, 3.);
-    const CplxVect V_ref = dc(ref);
-    REQUIRE(V_ref.size() == 4);
-
-    LSGrid grid = make_grid();
-    RealVect w(3);
-    w << 1., 2., 3.;
-    grid.set_gen_can_participate_slack({true, true, true}, w);
-    REQUIRE(dc(grid).size() == 4);  // a first solve with the option off
-    grid.set_dc_distribute_slack_on_can_participate(true);
+    ls2g_test::join_slack_gen(grid, 1, 2.);
+    ls2g_test::join_slack_gen(grid, 2, 3.);
     const CplxVect V = dc(grid);
     REQUIRE(V.size() == 4);
-    for (int i = 0; i < 4; ++i) CHECK(std::arg(V(i)) == Approx(std::arg(V_ref(i))).margin(1e-12));
     const RealVect p = gen_p(grid);
     CHECK(p(0) == Approx(50. + 50. / 6.));
     CHECK(p(1) == Approx(40. + 100. / 6.));
     CHECK(p(2) == Approx(60. + 150. / 6.));
+    // the angle reference stays where the slack unit made it, whoever shares
+    CHECK(grid.get_angle_ref_bus() == 0);
+    CHECK(std::arg(V(0)) == Approx(0.).margin(1e-15));
 
-    // new weights reach the next DC solve; the slack generator keeps its flag, with its slack
-    // weight, whatever the call says of it (SlackParticipation::set_can_participate)
-    w << 0., 1., 1.;
-    grid.set_gen_can_participate_slack({false, true, true}, w);
+    // new weights reach the next DC solve (values only)
+    grid.set_gen_slack_weight(1, 1.);
+    grid.set_gen_slack_weight(2, 1.);
     REQUIRE(dc(grid).size() == 4);
     const RealVect p2 = gen_p(grid);
     CHECK(p2(0) == Approx(50. + 50. / 3.));
     CHECK(p2(1) == Approx(40. + 50. / 3.));
     CHECK(p2(2) == Approx(60. + 50. / 3.));
-
-    // and switching it off brings the grid's own slack back
-    grid.set_dc_distribute_slack_on_can_participate(false);
-    REQUIRE(dc(grid).size() == 4);
-    CHECK(gen_p(grid)(0) == Approx(100.));
 }
 
-TEST_CASE("on, without any unit flagged: the grid's own slack", "[dc][slack]")
+TEST_CASE("with no other unit able to join: the slack unit alone", "[dc][slack]")
 {
     LSGrid grid = make_grid();
-    grid.set_dc_distribute_slack_on_can_participate(true);
     REQUIRE(dc(grid).size() == 4);
     CHECK(gen_p(grid)(0) == Approx(100.));
-}
-
-TEST_CASE("a copied grid keeps the option", "[dc][slack]")
-{
-    LSGrid grid = make_grid();
-    grid.set_dc_distribute_slack_on_can_participate(true);
-    LSGrid copy(grid);
-    CHECK(copy.get_dc_distribute_slack_on_can_participate());
+    CHECK(gen_p(grid)(1) == Approx(40.));
+    CHECK(gen_p(grid)(2) == Approx(60.));
 }

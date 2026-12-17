@@ -107,6 +107,26 @@ void SvcContainer::set_standby(const std::vector<bool> & standby,
     standby_high_vm_pu_ = high;
     standby_low_target_vm_pu_ = low_target;
     standby_high_target_vm_pu_ = high_target;
+    _keep_standby_status_in_step();
+}
+
+void SvcContainer::_keep_standby_status_in_step()
+{
+    // NO_STANDBY means "no automaton", whatever was solved since: an SVC put in standby
+    // reads IDLE until a solve switches it on, one taken out of it NO_STANDBY at once. The
+    // status a solve left on an SVC still in standby is kept, as its other results are.
+    const int nb_svc = nb();
+    if(res_standby_status_.size() != nb_svc){
+        _reset_svc_results();
+        return;
+    }
+    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
+        if(!standby_[svc_id]){
+            res_standby_status_(svc_id) = static_cast<int>(StandbyStatus::NO_STANDBY);
+        } else if(res_standby_status_(svc_id) == static_cast<int>(StandbyStatus::NO_STANDBY)){
+            res_standby_status_(svc_id) = static_cast<int>(StandbyStatus::IDLE);
+        }
+    }
 }
 
 void SvcContainer::set_b0(const Eigen::Ref<const RealVect> & b0_pu)
@@ -323,9 +343,24 @@ void SvcContainer::_compute_res_pq(
 {
     const int nb_svc = nb();
     if(res_q_b0_.size() != nb_svc) res_q_b0_ = RealVect::Zero(nb_svc);
+    // without the VoltageMonitoring loop, a standby SVC is never switched on (the outer loops
+    // report the ones they switched on). Its range is read at its own bus' voltage, and holds
+    // the b0 shunt's output as res_q does: the range of the reactive power it publishes. The
+    // ReactiveLimits loop and BusQCheck read the regulating part alone, b0 out of both sides,
+    // which gives the same verdicts.
+    _reset_svc_results();
     for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
         res_p_(svc_id) = 0.;  // an SVC has no active power
         res_q_b0_(svc_id) = 0.;
+        if(ac && status_[svc_id]){
+            const int bus_solver = id_grid_to_solver[bus_id_(svc_id).cast_int()].cast_int();
+            if(bus_solver != _deactivated_bus_id){
+                const real_type v2_sn = Vm(bus_solver) * Vm(bus_solver) * sn_mva;
+                const real_type b0 = b0_pu_.coeff(svc_id);
+                res_min_q_mvar_(svc_id) = (b_min_.coeff(svc_id) + b0) * v2_sn;
+                res_max_q_mvar_(svc_id) = (b_max_.coeff(svc_id) + b0) * v2_sn;
+            }
+        }
         if(!ac){
             res_q_(svc_id) = 0.;  // no reactive result in DC
             continue;
@@ -351,6 +386,24 @@ void SvcContainer::_compute_res_pq(
             res_q_(svc_id) = res_q_b0_(svc_id);
         }
     }
+}
+
+void SvcContainer::_reset_extra_results()
+{
+    VoltageSourceContainer<SvcContainer>::_reset_extra_results();
+    _reset_svc_results();
+}
+
+void SvcContainer::_reset_svc_results()
+{
+    const int nb_svc = nb();
+    if(res_standby_status_.size() != nb_svc) res_standby_status_.resize(nb_svc);
+    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
+        const bool standby = static_cast<std::size_t>(svc_id) < standby_.size() && standby_[svc_id];
+        res_standby_status_(svc_id) = static_cast<int>(standby ? StandbyStatus::IDLE : StandbyStatus::NO_STANDBY);
+    }
+    _reset_result(res_min_q_mvar_, nb_svc);
+    _reset_result(res_max_q_mvar_, nb_svc);
 }
 
 void SvcContainer::_on_deactivate(int svc_id, DualAlgoControl & solver_control)

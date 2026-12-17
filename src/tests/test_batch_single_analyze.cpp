@@ -49,6 +49,7 @@
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "light_env/topo_action.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::AlgorithmType;
 using ls2g::ContingencyAnalysis;
@@ -109,7 +110,7 @@ LSGrid make_grid(bool remote)
     gen_max_q << 1000., 1000.;
     gen_bus << 0, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     if(remote) grid.set_gen_regulated_bus(1, 3);
 
     // what a TopoAction needs: the substation of every element and the busbar count

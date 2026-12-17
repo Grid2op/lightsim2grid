@@ -104,7 +104,7 @@ elements of a single kind:
 
 A shunt leaves the admittance matrix (it is an admittance), a load and a generator the
 injection; a generator that was the last one regulating its bus turns that bus PQ for the
-contingency, and the distributed slack makes up what is lost (`redistribute_slack` shares it
+contingency, and the distributed slack makes up what is lost (`prebalance_active_power` shares it
 OpenLoadFlow-style before the solve). `run()` reports, for each contingency, the branches in
 `element_ids` and the rest in `shunt_ids` / `load_ids` / `gen_ids`. The C++ class
 :class:`lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP` takes ids
@@ -150,14 +150,15 @@ When this mode is enabled and a contingency splits the grid:
 - the **largest** connected component is solved as a regular powerflow;
 - the buses of the other component(s) are *masked*: their voltage is reported as ``0.`` (same
   convention as a skipped contingency) and they do not influence the solved component;
-- if a slack generator ends up in a masked component, its slack weight is set to 0 and the
-  remaining slack weights are rescaled so the slack power is shared only among the live slacks.
+- a unit of the slack that ends up in a masked component takes no share in that contingency
+  (its weight is 0 there), and the active power balancing is shared only among the units left
+  in the solved component.
 
 This is implemented **without re-triggering the symbolic factorization** of the linear solver
 (the Jacobian, resp. the DC matrix, sparsity pattern is left unchanged), so it stays compatible
-with the speed of the contingency analysis. To make it possible, the reference slack is chosen
+with the speed of the contingency analysis. To make it possible, the angle reference is chosen
 once, before the computation, so as to minimise the number of contingencies that still have to be
-skipped (those that would disconnect the chosen reference slack itself). See
+skipped (those that would disconnect the chosen reference itself). See
 :ref:`sa_reference_slack` for that choice, and for how the contingencies that strand it can still
 be solved.
 
@@ -174,29 +175,36 @@ cases the masked buses are reported as ``0.``.
 
 .. _sa_reference_slack:
 
-The reference slack
+The angle reference
 +++++++++++++++++++
 
-With ``handle_disconnected_grid``, every contingency is solved with **one** reference slack bus
-(the angle reference, ``theta = 0``), chosen once for the whole batch:
+With ``handle_disconnected_grid``, every contingency is solved with **one** angle reference
+(the bus with ``theta = 0``, see :ref:`slack_doc`), chosen once for the whole batch:
 
-- the one forced on the grid with ``LSGrid.set_reference_slack_bus``, if any (set it on the grid
+- the one forced on the grid with ``LSGrid.set_angle_ref_bus``, if any (set it on the grid
   *before* building the contingency analysis, which works on a copy). It is always kept, even if
   some contingencies strand it;
-- otherwise, among the slack buses, the one the fewest contingencies strand (then the largest
-  slack weight). ``ContingencyAnalysisCPP.pick_reference_slack()`` returns that choice before a
-  computation.
+- otherwise, among **every bus** of the grid, one the fewest contingencies strand: the grid's
+  own angle reference (``LSGrid.get_angle_ref_bus``) if it is one of them, else the one the
+  grid's rule picks among them (``LSGrid.choose_angle_ref_bus``). The bus need not hold a unit
+  that shares the slack, except with a single-slack algorithm (``NRSing_*``), where the
+  reference takes the whole balancing: there, the candidates are the grid's reference and the
+  buses of the units that can join. ``ContingencyAnalysisCPP.pick_angle_ref_bus()`` returns
+  that choice before a computation.
 
-A one-off ``ac_pf`` takes the forced bus too, or else the grid's first slack bus. With a
-distributed slack and nothing forced, the batch may therefore measure its angles from another
-bus than ``ac_pf``: its voltages then agree with ``ac_pf`` **up to a rotation** (every angle
-shifted by the same amount; moduli, angle differences and flows are the same). That is a valid
-solution, not an error; force the reference with ``LSGrid.set_reference_slack_bus`` to compare
-the angles directly. A ``ScenarioSweep`` follows the same rule, with ``handle_disconnected_grid``
-and with topological actions as well.
+A one-off ``ac_pf`` takes the grid's angle reference. The two differ only when nothing is forced
+and a contingency strands the grid's reference: the batch's voltages then agree with ``ac_pf``
+**up to a rotation** (every angle shifted by the same amount; moduli, angle differences and flows
+are the same). That is a valid solution, not an error; force the reference with
+``LSGrid.set_angle_ref_bus`` to compare the angles directly. A ``ScenarioSweep`` follows the
+same rule, with ``handle_disconnected_grid`` and with topological actions as well.
 
-``get_ref_slack_bus()`` gives the reference the last computation used (``run()`` puts it in
-``pre_contingency_result.ref_slack_bus``).
+Until version 1.4.0 the batch chose among the slack buses only, the largest slack weight first,
+and could therefore measure its angles from another bus than ``ac_pf`` with no contingency
+stranding anything.
+
+``get_angle_ref_bus()`` gives the reference the last computation used (``run()`` puts it in
+``pre_contingency_result.angle_ref_bus``).
 
 A contingency that strands this reference -- typically the line or the step-up transformer of
 the unit holding it -- is **not simulated** (``NOT_SIMULATED``). With
@@ -205,11 +213,11 @@ after the batch, one at a time, like the contingencies the batch does not suppor
 
 - its ``batch_unsupported_reason`` says that it strands the reference;
 - it is solved on its main component (``LSGrid.consider_only_main_component`` on a copy of the
-  grid), which gives the reference to another slack bus of the component, or, when none is left
-  there, to the bus it gives the slack (see :ref:`main_component`);
-- its angles are measured from that bus. ``get_row_ref_slack_bus()`` gives, per contingency, the
+  grid), which gives the reference to the bus the grid's rule chooses in that component
+  (``LSGrid.choose_angle_ref_bus``, see :ref:`main_component`);
+- its angles are measured from that bus. ``get_row_angle_ref_bus()`` gives, per contingency, the
   bus its angles are measured from (``-1`` when it has no converged solution), and ``run()``
-  puts it in each result's ``ref_slack_bus``.
+  puts it in each result's ``angle_ref_bus``.
 
 This holds whether the reference was forced on the grid or picked by the batch. The other
 contingencies the fallback solves keep the batch's reference.
@@ -223,27 +231,26 @@ batch's:
     security_analysis.batch_unsupported_fallback = True
     res = security_analysis.run()
 
-    ref = res.pre_contingency_result.ref_slack_bus
+    ref = res.pre_contingency_result.angle_ref_bus
     moved = [cont for cont in res.post_contingency_results
-             if cont.converged and cont.ref_slack_bus != ref]
+             if cont.converged and cont.angle_ref_bus != ref]
 
 **When the choice of the reference matters.** Moving the reference does two things:
 
 - it shifts every angle of the contingency by a constant. To compare its angles with the other
   contingencies', subtract on both sides the angle of a bus that stays in the main component of
   both;
-- it may move where the active power imbalance goes. With a distributed slack (several slack
-  buses in the Newton solve, an ``NROuterDist_*`` algorithm or the ``DistributedSlack`` outer
-  loop), the participants share it whatever the reference, and the voltage magnitudes, flows and
-  limit violations agree up to the slack mismatch tolerance.
+- with a single-slack algorithm (``NRSing_*``), it moves where the active power imbalance goes:
+  the new reference absorbs all of it, losses included, so the flows around it depend on that
+  choice. With a distributed slack (``NR_*``, an ``NROuterDist_*`` algorithm or the
+  ``DistributedSlack`` outer loop), the units that can join share it whatever the reference, and
+  the voltage magnitudes, flows and limit violations do not depend on it.
 
-With a **single slack bus** and no distributed slack, the new reference absorbs the whole active
-power imbalance of the contingency, losses included, so the flows around it depend on that
-choice. To impose your own reference on these contingencies, solve them again: on a copy of the
-grid, make the unit of your choice the slack (``LSGrid.add_gen_slackbus``, and
-``remove_gen_slackbus`` for the old one if it must not share the slack) or, if it is already a
-slack bus, force it with ``LSGrid.set_reference_slack_bus``; then run a new contingency analysis
-on these contingencies only. A reference none of them strands keeps every one of them in the
+To impose your own reference on these contingencies, solve them again: on a copy of the grid,
+set it with ``LSGrid.set_angle_ref_bus`` (and, with ``NRSing_*``, let a unit on that bus join
+the slack with a positive weight: ``LSGrid.set_gen_can_join_slack`` and
+``LSGrid.set_gen_slack_weight``, a unit joining with a weight of 0 taking no share); then run a
+new contingency analysis on these contingencies only. A reference none of them strands keeps every one of them in the
 batch.
 
 In DC, and on a ``ScenarioSweep`` (which has no fallback), a row that strands the reference is
@@ -272,15 +279,23 @@ greater than ``1`` to split the work:
 
     res_p, res_a, res_v = security_analysis.get_flows()
 
-Internally the contingency list is split into ``nb_thread`` contiguous ranges, and each range
-is solved by its own thread. To stay correct (and lock-free), every thread works on **its own**
-solver instance and **its own** copy of the admittance matrix, and writes to a distinct set of
-rows of the (shared) result matrix. As a consequence:
+Internally each thread solves one contingency, then takes the next one no other thread has
+taken yet (a shared counter), so a thread that draws expensive contingencies does not hold the
+others back. To stay correct, every thread works on **its own** solver instance and **its own**
+copy of the admittance matrix, and writes to its own rows of the (shared) result matrix. As a
+consequence:
 
-- the results do not depend on the number of threads: ``nb_thread`` changes the timing, not the
-  numbers. They match the sequential results up to the solver's convergence tolerance (each
-  thread keeps its own solver warm-start state, so the converged voltages agree to roughly
-  ``1e-13``, far below the powerflow tolerance);
+- the results are **equivalent, not bit-identical**, whatever the number of threads: they
+  agree with the sequential results within the solver's tolerance, but not to the last digit.
+  A thread's solver refactorizes with the pivot order of its last full factorization, which
+  depends on the contingencies that thread solved before -- and so on ``nb_thread`` and on the
+  timing of each call. Two calls, even with the same ``nb_thread``, can then differ in the last
+  digits, and a contingency at a near-tie can end one Newton iteration apart;
+- an exception raised while solving a contingency (or while setting up a thread's solver) fails
+  the whole batch: the other threads finish the contingency they are on and take no other, the
+  contingencies left unsolved read back as zeros, and ``compute`` raises that exception. A
+  contingency that merely does not converge is not an exception: it reads zeros and the batch
+  carries on;
 - it works for the AC (Newton-Raphson), DC and ``handle_disconnected_grid`` modes alike;
 - there is a small per-thread set-up cost (one extra solver "warm-up" and one admittance-matrix
   copy per additional thread), so the speed-up is sub-linear and most useful when there are many
@@ -308,7 +323,7 @@ root of the lightsim2grid repository:
 
 Results, made with:
 
-- date: 2026-12-03 20:05  CET
+- date: 2026-12-17 10:55  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -317,7 +332,7 @@ Results, made with:
 - pandas version: 2.3.3
 - pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -329,14 +344,14 @@ Results, made with:
 ===========  ===========  ===========  ========  ======================
   nb_thread    nb solved    time (ms)    pf / s  speed-up vs 1 thread
 ===========  ===========  ===========  ========  ======================
-          1          703      3398.56       207  1.00x
-          2          703      1974.7        356  1.72x
-          3          703      1566.69       449  2.17x
-          4          703      1321.2        532  2.57x
-          5          703      1121.36       627  3.03x
-          6          703      1008.22       697  3.37x
-          7          703       967.61       727  3.51x
-          8          703       995.85       706  3.41x
+          1          703      3396.99       207  1.00x
+          2          703      1966.03       358  1.73x
+          3          703      1418.56       496  2.39x
+          4          703      1162.61       605  2.92x
+          5          703      1010.34       696  3.36x
+          6          703       925.72       759  3.67x
+          7          703       886.05       793  3.83x
+          8          703       852.52       825  3.98x
 ===========  ===========  ===========  ========  ======================
 
 As documented above, speed-up is sub-linear (the per-thread set-up cost, plus the
@@ -481,9 +496,9 @@ the same results as the others -- voltages, flows, limit and physical violations
 Jacobian for the gradients, and keep their ``batch_unsupported_reason``, so the slower path stays visible.
 A contingency that splits the grid under ``handle_disconnected_grid`` is solved on its main
 component, as the batch does it (``LSGrid.consider_only_main_component`` on a copy of its own).
-The fallback also solves the contingencies that strand the batch's reference slack, with another
+The fallback also solves the contingencies that strand the batch's angle reference, with another
 reference: see :ref:`sa_reference_slack`. The other contingencies it solves keep the batch's
-reference. Without outer loops, ``redistribute_slack`` is not reproduced by a one-off solve: those
+reference. Without outer loops, ``prebalance_active_power`` is not reproduced by a one-off solve: those
 contingencies stay ``BATCH_UNSUPPORTED``.
 
 Violation checking is fully compatible with the ``handle_disconnected_grid`` and ``nb_thread``
@@ -681,6 +696,83 @@ it even when they change the injections.
     When comparing the results with pypowsybl, currents are in kA here and in A there, and sides are
     ``1`` / ``2`` here and ``ONE`` / ``TWO`` there.
 
+.. _ca_remedial_actions:
+
+Remedial actions (operator strategies)
+---------------------------------------
+
+A contingency can be followed by a **remedial action**, a topological action played after it:
+a line opened, elements moved between busbars, an element disconnected. One contingency with
+one remedial action is a **strategy**, pypowsybl's operator strategy:
+
+.. code-block:: python
+
+    import numpy as np
+    import grid2op
+    from lightsim2grid import LightSimBackend
+    from lightsim2grid.contingencyAnalysis import ContingencyAnalysis, StrategyCondition
+
+    env = grid2op.make("l2rpn_case14_sandbox", backend=LightSimBackend())
+    ca = ContingencyAnalysis(env, compute_limit_violations=True)
+    ca.add_single_contingency(3, name="line 3")
+    ca.add_single_contingency(5, name="line 5")
+
+    ca.set_remedial_actions([
+        env.action_space({"set_line_status": [(7, -1)]}),
+        env.action_space({"set_bus": {"lines_or_id": [(6, 2)], "lines_ex_id": [(1, 2)]}}),
+    ])
+    ca.add_strategy("line 3", 1)            # after the contingency named "line 3", action 1
+    ca.add_strategies([0, 1], [0, 0])       # contingency 0 and 1 (order added), action 0
+    ca.strategy_condition = StrategyCondition.ANY_VIOLATION   # optional, see below
+
+    res = ca.run()
+    for strat in res.operator_strategy_results:
+        print(strat.contingency_name, strat.action_id, strat.simulated, strat.converged,
+              strat.limit_violations)
+    mws, amps, vs = ca.get_strategy_flows()   # one row per strategy, NaN if not simulated
+
+A remedial action is a grid2op action (``set_bus`` and ``set_line_status``) or a
+:class:`lightsim2grid.lightEnv.TopoAction`; it plays what a
+:ref:`ScenarioSweep topological action <ss_contingency_wins>` plays. A contingency is named by
+its index in the order it was added, or by its name.
+
+``run`` (or ``compute_V``) solves the contingencies first, then every strategy in a **second
+batch**, a :class:`lightsim2grid.scenarioSweep.ScenarioSweep` built from the contingency
+analysis' settings (algorithm, threads, limits, ``handle_disconnected_grid``, ...) on one
+symbolic analysis: each of its rows is the strategy's contingency, as a mask, with the action
+on top. ``ca.get_strategy_sweep()`` gives it, for any result the strategy results do not
+carry.
+
+.. warning::
+
+    **The contingency wins.** An element the contingency trips stays out, whatever the action
+    says of it: an action reconnecting a line the contingency opens, moving a load it trips to
+    another busbar or disconnecting a generator it already took out leaves that element out,
+    and the rest of the action applies. A remedial action does not repair what the contingency
+    tripped. This is what OpenLoadFlow does too. See :ref:`the same rule in ScenarioSweep <ss_contingency_wins>`.
+
+**Warm start.** With ``strategy_warm_start`` (the default) a strategy starts from the solution
+of its contingency rather than from the batch's seed and, with an algorithm running
+:doc:`outer loops <outer_loops>`, resumes them from where its contingency's solve left them
+(the reactive limits switches, the slack shared, ...), as OpenLoadFlow's security analysis does.
+The solution is the one a cold start finds, reached in fewer iterations. A strategy whose
+contingency did not converge starts cold.
+
+**Condition.** ``strategy_condition`` decides which strategies are simulated:
+``StrategyCondition.ALWAYS`` (the default, pypowsybl's ``TrueCondition``) or
+``StrategyCondition.ANY_VIOLATION``, only those of a contingency that converged and left at
+least one limit violation (pypowsybl's ``AnyViolationCondition``), which needs
+``compute_limit_violations``. A strategy left out is reported with ``simulated`` False and a
+``skip_reason``.
+
+.. note::
+
+    Not supported: the DC algorithm, ``keep_jacobian``, and a contingency opening a branch at
+    one end only (its strategies are skipped, with a reason). A strategy's action is subject to
+    what ``ScenarioSweep.set_topo_actions`` refuses (see the warning in
+    :doc:`scenario_sweep`): such an action leaves its own strategy out, ``converged`` False with
+    a ``batch_unsupported_reason``, and the rest of the analysis runs.
+
 .. _sa_benchmarks:
 
 Benchmarks (Contingency Analysis)
@@ -688,7 +780,7 @@ Benchmarks (Contingency Analysis)
 
 Here are some benchmarks made with:
 
-- date: 2026-12-03 20:05  CET
+- date: 2026-12-17 10:55  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -696,8 +788,9 @@ Here are some benchmarks made with:
 - numpy version: 2.4.6
 - pandas version: 2.3.3
 - pandapower version: 3.5.4
+- pypowsybl version: 1.16.1
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -719,19 +812,19 @@ For this setting the outputs are:
 .. code-block:: bash
 
   For environment: l2rpn_neurips_2020_track2_small (177 n-1 simulated)
-  Total time spent in "computer" to solve everything: 6.7ms (26445 pf / s, 0.04 ms / pf)
-    - time to compute the coefficients to simulate line disconnection: 0.39ms
+  Total time spent in "computer" to solve everything: 7.1ms (24790 pf / s), 0.04 ms / pf)
+    - time to compute the coefficients to simulate line disconnection: 0.44ms
     - time to pre process Ybus: 0.03ms
-    - time to perform powerflows: 6.21ms (28523 pf / s, 0.04 ms / pf)
-  In addition, it took 0.44 ms to retrieve the current from the complex voltages (in total 24796.2 pf /s, 0.04 ms / pf)
+    - time to perform powerflows: 6.53ms (27108 pf / s, 0.04 ms / pf)
+  In addition, it took 0.46 ms to retrieve the current from the complex voltages (in total 23300.6 pf /s, 0.04 ms / pf)
 
   Comparison with raw grid2op timings
   It took grid2op (with lightsim2grid, using obs.simulate): 0.26s to perform the same computation
-    This is a 36.0 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and lightsim2grid)
-  It took grid2op (with pandapower, using obs.simulate): 11.65s to perform the same computation
-    This is a 1632.5 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and pandapower)
+    This is a 34.4 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and lightsim2grid)
+  It took grid2op (with pandapower, using obs.simulate): 11.43s to perform the same computation
+    This is a 1505.0 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and pandapower)
 
-  In this case then, the `ContingencyAnalysis` module is 36 times faster than raw grid2op (with obs.simulate and lightsim2grid) and 1633 times faster than raw grid2op (with obs.simulate and pandapower)
+  In this case then, the `ContingencyAnalysis` module is 34 times faster than raw grid2op (with obs.simulate and lightsim2grid) and 1505 times faster than raw grid2op (with obs.simulate and pandapower)
   All results match !
 
 

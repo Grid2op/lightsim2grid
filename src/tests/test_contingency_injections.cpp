@@ -26,6 +26,7 @@
 #include "Solvers.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/ShuntVoltageControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -80,8 +81,8 @@ LSGrid make_grid(bool distributed = false)
     gen_bus << 0, 2, 3;
     const std::vector<bool> regulates = {true, true, false};
     grid.init_generators_full(gen_p, gen_v, gen_q, regulates, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
-    if(distributed) grid.add_gen_slackbus(1, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
+    if(distributed) ls2g_test::join_slack_gen(grid, 1, 1.);
 
     RealVect shunt_p(2), shunt_q(2);
     shunt_p << 0.5, 1.;
@@ -354,14 +355,14 @@ TEST_CASE("ContingencyAnalysis and ScenarioSweep agree on the same trips, slack 
     const LSGrid grid = make_grid(true);
     ContingencyAnalysis ca(grid);
     ca.change_algorithm(AlgorithmType::NR_SparseLU);
-    ca.set_redistribute_slack(true);
+    ca.set_prebalance_active_power(true);
     ca.add_contingency({}, {1}, {1}, {});
     ca.add_contingency({}, {}, {}, {2});
     ca.compute(flat(grid), 30, TOL);
 
     ScenarioSweep sweep(grid);
     sweep.change_algorithm(AlgorithmType::NR_SparseLU);
-    sweep.set_redistribute_slack(true);
+    sweep.set_prebalance_active_power(true);
     BoolMat shunt_off = BoolMat::Constant(2, 2, false);
     BoolMat load_off = BoolMat::Constant(2, 2, false);
     BoolMat gen_off = BoolMat::Constant(2, 3, false);

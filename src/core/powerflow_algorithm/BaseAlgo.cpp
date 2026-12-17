@@ -281,6 +281,39 @@ bool BaseAlgo::_check_for_convergence(
     return res;
 }
 
+void BaseAlgo::retrieve_pv_pq_with_slack(const Eigen::Ref<const IntVect> & slack_ids,
+                                         const Eigen::Ref<const IntVect> & pv,
+                                         const Eigen::Ref<const IntVect> & pq,
+                                         Eigen::VectorXi & my_pv,
+                                         Eigen::VectorXi & my_pq) const
+{
+    if(lsgrid_ptr_ == nullptr || slack_ids.size() <= 1){
+        my_pv = retrieve_pv_with_slack(slack_ids, pv);
+        my_pq = pq;
+        return;
+    }
+    // read off the plan the grid built for this very solve (see Base::update_state)
+    const std::set<int> & pq_slack = lsgrid_ptr_->get_ac_voltage_control_plan().pq_slack_buses();
+    std::vector<int> other_pv, other_pq;
+    for(Eigen::Index k = 1; k < slack_ids.size(); ++k){
+        const int bus = slack_ids(k);
+        if(pq_slack.count(bus) > 0) other_pq.push_back(bus);
+        else other_pv.push_back(bus);
+    }
+    my_pv.resize(static_cast<Eigen::Index>(other_pv.size()) + pv.size());
+    for(std::size_t k = 0; k < other_pv.size(); ++k) my_pv(static_cast<Eigen::Index>(k)) = other_pv[k];
+    my_pv.tail(pv.size()) = pv;
+    my_pq.resize(pq.size() + static_cast<Eigen::Index>(other_pq.size()));
+    my_pq.head(pq.size()) = pq;
+    for(std::size_t k = 0; k < other_pq.size(); ++k) my_pq(pq.size() + static_cast<Eigen::Index>(k)) = other_pq[k];
+}
+
+bool BaseAlgo::slack_ref_vm_is_free(const Eigen::Ref<const IntVect> & slack_ids) const
+{
+    if(lsgrid_ptr_ == nullptr || slack_ids.size() == 0) return false;
+    return lsgrid_ptr_->get_ac_voltage_control_plan().pq_slack_buses().count(slack_ids(0)) > 0;
+}
+
 Eigen::VectorXi BaseAlgo::extract_slack_bus_id(
     const Eigen::Ref<const IntVect> & pv,
     const Eigen::Ref<const IntVect> & pq,

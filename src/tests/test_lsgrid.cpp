@@ -27,6 +27,7 @@
 #include "LSGrid.hpp"
 #include "case_exotic_elements.hpp"
 #include "test_helpers.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
@@ -82,7 +83,7 @@ LSGrid make_three_bus_grid(real_type r_pu = 0.01)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -514,8 +515,8 @@ TEST_CASE("HVDC links between two converter stations", "[LSGrid][hvdc]")
 TEST_CASE("distributed slack splits the mismatch by weight", "[LSGrid][slack]")
 {
     LSGrid grid = make_three_bus_grid_two_gens();
-    grid.add_gen_slackbus(0, 0.7);
-    grid.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid, 0, 0.7);
+    ls2g_test::join_slack_gen(grid, 1, 0.3);
 
     REQUIRE(solve_ac(grid).size() == 3);
     // both setpoints are 0 MW, so each gen's whole output is its slack share,
@@ -553,12 +554,12 @@ TEST_CASE("a storage unit takes its share of the distributed slack like a genera
     // same grid, same elements: only who holds bus 1's share (0.3) differs
     LSGrid grid_sto = make_three_bus_grid_two_gens();
     add_idle_storage_on_bus1(grid_sto);
-    grid_sto.add_gen_slackbus(0, 0.7);
-    grid_sto.add_storage_slackbus(0, 0.3);
+    ls2g_test::join_slack_gen(grid_sto, 0, 0.7);
+    ls2g_test::join_slack_storage(grid_sto, 0, 0.3);
     LSGrid grid_gen = make_three_bus_grid_two_gens();
     add_idle_storage_on_bus1(grid_gen);
-    grid_gen.add_gen_slackbus(0, 0.7);
-    grid_gen.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid_gen, 0, 0.7);
+    ls2g_test::join_slack_gen(grid_gen, 1, 0.3);
 
     for(const bool ac : {true, false}){
         CAPTURE(ac);
@@ -582,13 +583,13 @@ TEST_CASE("a generator and a storage unit on one bus split its share by weight",
 {
     LSGrid grid_mix = make_three_bus_grid_two_gens();
     add_idle_storage_on_bus1(grid_mix);
-    grid_mix.add_gen_slackbus(0, 0.7);
-    grid_mix.add_gen_slackbus(1, 0.15);
-    grid_mix.add_storage_slackbus(0, 0.15);
+    ls2g_test::join_slack_gen(grid_mix, 0, 0.7);
+    ls2g_test::join_slack_gen(grid_mix, 1, 0.15);
+    ls2g_test::join_slack_storage(grid_mix, 0, 0.15);
     LSGrid grid_gen = make_three_bus_grid_two_gens();
     add_idle_storage_on_bus1(grid_gen);
-    grid_gen.add_gen_slackbus(0, 0.7);
-    grid_gen.add_gen_slackbus(1, 0.3);
+    ls2g_test::join_slack_gen(grid_gen, 0, 0.7);
+    ls2g_test::join_slack_gen(grid_gen, 1, 0.3);
 
     for(const bool ac : {true, false}){
         CAPTURE(ac);
@@ -610,20 +611,26 @@ TEST_CASE("the slack can rest on storage units alone", "[LSGrid][slack][storage]
 {
     LSGrid grid = make_three_bus_grid_two_gens();
     add_idle_storage_on_bus1(grid);
-    grid.add_storage_slackbus(0, 1.);
+    ls2g_test::join_slack_storage(grid, 0, 1.);
     CHECK_NOTHROW(grid.check_grid());
     REQUIRE(solve_ac(grid).size() == 3);
     CHECK(-std::get<0>(grid.get_storages_res())(0) > 50.);  // the load and the losses
 
-    SECTION("but a connected participant is needed") {
+    SECTION("without a connected one, the solve reports what nothing took") {
+        // the angle reference needs no unit: check_grid accepts the grid, the solve converges
+        // and reports the balancing left on the reference
         grid.deactivate_storage(0);
-        CHECK_THROWS_WITH(grid.check_grid(), ContainsSubstring("none of the slack participants is connected"));
+        CHECK_NOTHROW(grid.check_grid());
+        REQUIRE(solve_ac(grid).size() == 3);
+        CHECK(grid.get_algo().get_error() == ls2g::ErrorType::ActivePowerUnbalanced);
+        CHECK(grid.get_active_power_mismatch() > 50.);
+        CHECK(grid.get_active_power_balancing() == grid.get_active_power_mismatch());
     }
     SECTION("invalid storage slack declarations") {
-        CHECK_THROWS_AS(grid.add_storage_slackbus(1, 1.), std::runtime_error);
-        CHECK_THROWS_AS(grid.add_storage_slackbus(-1, 1.), std::runtime_error);
-        CHECK_THROWS_AS(grid.add_storage_slackbus(0, 0.), std::runtime_error);
-        CHECK_THROWS_AS(grid.remove_storage_slackbus(1), std::runtime_error);
+        CHECK_THROWS_AS(grid.set_storage_can_join_slack(1, true), std::out_of_range);
+        CHECK_THROWS_AS(grid.set_storage_can_join_slack(-1, true), std::out_of_range);
+        CHECK_THROWS_AS(grid.set_storage_slack_weight(1, 1.), std::out_of_range);
+        CHECK_THROWS_AS(grid.set_storage_slack_weight(0, -1.), std::runtime_error);
     }
 }
 
@@ -632,7 +639,7 @@ TEST_CASE("remote voltage control pins the regulated bus", "[LSGrid][vctrl]")
     // the PV generator at bus 1 (target 1.04 pu) regulates bus 2 instead of
     // its own bus (bordered VoltageControl extension, AC NR only)
     LSGrid grid = make_three_bus_grid_two_gens(1.04);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 2);
     grid.tell_solver_need_reset();
 
@@ -658,7 +665,7 @@ TEST_CASE("a local and a remote voltage controller on one bus is unfeasible", "[
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 1;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(2, 2);
     grid.tell_solver_need_reset();
 
@@ -723,7 +730,7 @@ TEST_CASE("transformers: tap ratio and phase shifter", "[LSGrid][trafo]")
         Eigen::VectorXi gen_bus(1);
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         return grid;
     };
 
@@ -786,9 +793,9 @@ TEST_CASE("documented error paths", "[LSGrid]")
                         std::runtime_error);
     }
     SECTION("slack registration validates the generator id and weight") {
-        CHECK_THROWS_AS(grid.add_gen_slackbus(12, 1.), std::runtime_error);
-        CHECK_THROWS_AS(grid.add_gen_slackbus(-1, 1.), std::runtime_error);
-        CHECK_THROWS_AS(grid.add_gen_slackbus(0, 0.), std::runtime_error);
+        CHECK_THROWS_AS(grid.set_gen_can_join_slack(12, true), std::out_of_range);
+        CHECK_THROWS_AS(grid.set_gen_can_join_slack(-1, true), std::out_of_range);
+        CHECK_THROWS_AS(grid.set_gen_slack_weight(0, -1.), std::runtime_error);
     }
     SECTION("element setters validate the element id") {
         CHECK_THROWS_AS(grid.change_p_load(3, 10.), std::out_of_range);

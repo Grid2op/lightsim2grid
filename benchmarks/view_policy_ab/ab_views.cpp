@@ -56,7 +56,9 @@ std::unique_ptr<LSGrid> make_grid(int n_bus)
     for (int g = 0; g < n_gen; ++g) gen_bus(g) = 5 * g;
     grid->init_generators(RealVect::Constant(n_gen, 5.), RealVect::Constant(n_gen, 1.02),
                           RealVect::Constant(n_gen, -1000.), RealVect::Constant(n_gen, 1000.), gen_bus);
-    grid->add_gen_slackbus(0, 1.);
+    grid->set_gen_can_join_slack(0, true);
+    grid->set_gen_slack_weight(0, 1.);
+    grid->adopt_angle_ref_bus(0);
     const CplxVect V = grid->ac_pf(CplxVect::Constant(n_bus, {1., 0.}), 30, 1e-8);
     if (V.size() != n_bus) throw std::runtime_error("make_grid: the powerflow did not converge");
     return grid;

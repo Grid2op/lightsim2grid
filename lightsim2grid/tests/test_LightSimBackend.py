@@ -293,11 +293,13 @@ class TestBackendArgument(unittest.TestCase):
             env = grid2op.make("l2rpn_case14_sandbox",
                                test=True,
                                backend=LightSimBackend())
-        if AlgorithmType.NRSing_KLU in env.backend.available_solvers:
+        # NR_* even with a single slack unit: NRSing_* would put the balancing on the angle
+        # reference, which does not follow the unit when an action moves it
+        if AlgorithmType.NR_KLU in env.backend.available_solvers:
             # in the test KLU is not available on windows
-            correct_type = AlgorithmType.NRSing_KLU
+            correct_type = AlgorithmType.NR_KLU
         else:
-            correct_type = AlgorithmType.NRSing_SparseLU
+            correct_type = AlgorithmType.NR_SparseLU
             
         assert env.backend._grid.get_algo_type() == correct_type
         assert env.backend.max_it == 10

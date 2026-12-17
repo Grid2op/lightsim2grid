@@ -51,9 +51,11 @@ Where the algorithm prefix is:
    * - Prefix
      - Meaning
    * - ``NR_``
-     - Newton-Raphson with **distributed (multi-) slack**
+     - Newton-Raphson with **distributed slack**: the active power balancing shared by weight
+       between the units that can join it (see :ref:`slack_doc`)
    * - ``NRSing_``
-     - Newton-Raphson with **single slack** (slightly faster when only one slack bus exists)
+     - Newton-Raphson with **single slack**: all of the active power balancing on the angle
+       reference bus
    * - ``NROuter_``
      - Newton-Raphson with single slack **and OpenLoadFlow's outer loops** (string-only, not an
        :class:`~lightsim2grid.algorithm.AlgorithmType` value, see below and :ref:`outer_loops`)

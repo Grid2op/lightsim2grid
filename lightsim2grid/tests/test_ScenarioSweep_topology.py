@@ -32,6 +32,7 @@ from lightsim2grid import LightSimBackend
 from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.scenarioSweep import ScenarioSweep, ScenarioSweepCPP, LimitViolationType, ViolationElementType
 from lightsim2grid.lightEnv import TopoAction, ElementType, topo_action_from_grid2op
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage, set_gens_can_join, set_storages_can_join
 
 
 class _TopoSweepBase(unittest.TestCase):
@@ -101,7 +102,10 @@ class _TopoSweepBase(unittest.TestCase):
         sweep.modify_load_p(self.load_p[:nb_rows])
         sweep.modify_load_q(self.load_q[:nb_rows])
         for name, val in kwargs.items():
-            getattr(sweep, name)(val)
+            if callable(getattr(sweep, name)):
+                getattr(sweep, name)(val)
+            else:
+                setattr(sweep, name, val)  # a property (handle_disconnected_grid)
         sweep.set_topo_actions(self._topo(actions))
         sweep.nb_thread = nb_thread
         sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
@@ -204,20 +208,41 @@ class TestScenarioSweepTopology(_TopoSweepBase):
                 self._assert_row_matches(sweep, row, both[row])
         self.assertEqual(list(sweep.get_row_disconnected_branches(0)), [3, 5])
 
-    def test_mask_and_action_on_the_same_element_refused(self):
+    def test_mask_and_action_on_the_same_element_contingency_wins(self):
+        """a row whose mask and action name the same element: the contingency wins, the
+        element stays out and the rest of the action applies (refused until 1.4.0)"""
         # generator 2 is on in every base grid these tests use (generator 1 is not)
-        actions = [self._act({"set_line_status": [(3, -1)]}),
-                   self._act({"set_bus": {"generators_id": [(2, -1)]}})]
+        actions = [self._act({"set_line_status": [(3, -1), (5, -1)]}),
+                   self._act({"set_bus": {"generators_id": [(2, -1)]}, "set_line_status": [(7, -1)]})]
         line_mask = np.zeros((2, self.n_line), dtype=bool)
         line_mask[0, 3] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_lines=line_mask)
-        self.assertIn("row 0", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_lines=line_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, actions[0])
+        self._assert_row_matches(sweep, 1, actions[1])
+        self.assertEqual(list(sweep.get_row_disconnected_branches(0)), [3, 5])
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[1, 2] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_gens=gen_mask)
-        self.assertIn("row 1", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_gens=gen_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, actions[0])
+        self._assert_row_matches(sweep, 1, actions[1])
+
+    def test_mask_wins_over_a_reconnection(self):
+        """the action puts back a line the row's mask takes out: the line stays out"""
+        grid = copy.deepcopy(self.grid)
+        grid.deactivate_powerline(3)
+        actions = [self._act({"set_line_status": [(3, 1), (5, -1)]}),
+                   self._act({"set_line_status": [(3, 1)]})]
+        line_mask = np.zeros((2, self.n_line), dtype=bool)
+        line_mask[0, 3] = True
+        sweep = self._sweep(actions, grid=grid, set_contingency_lines=line_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        # row 0: line 3 stays off, line 5 goes; row 1 (no mask): line 3 is back
+        self._assert_row_matches(sweep, 0, self._act({"set_line_status": [(5, -1)]}), grid=grid)
+        self._assert_row_matches(sweep, 1, actions[1], grid=grid)
+        self.assertEqual(sweep.compute_flows()[0, 3], 0.)
+        self.assertNotEqual(sweep.compute_flows()[1, 3], 0.)
 
     def test_no_op_reconnection_is_a_plain_row(self):
         sweep = self._sweep([self._act({"set_line_status": [(3, 1)]})])
@@ -255,13 +280,22 @@ class TestScenarioSweepTopology(_TopoSweepBase):
             with self.subTest(row=row):
                 self._assert_row_matches(sweep, row, action, grid=grid)
 
-    def test_slack_generator_move_refused(self):
+    def test_slack_generator_moved(self):
+        """a generator sharing the slack, moved with a line to the other busbar of its
+        substation: it takes its share there (a slot reserved for it, refused until 1.4.0)"""
         slack = [g for g in range(self.n_gen) if self.grid.get_generators()[g].is_slack]
         self.assertTrue(slack)
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep([self._act(), self._act({"set_bus": {"generators_id": [(slack[0], 2)]}})])
-        self.assertIn("slack", str(cm.exception))
-        self.assertIn("row 1", str(cm.exception))
+        sub = int(self.env.gen_to_subid[slack[0]])
+        at_sub = self.env.action_space.get_obj_connect_to(substation_id=sub)
+        self.assertGreater(len(at_sub["lines_or_id"]), 1)
+        actions = [self._act(),
+                   self._act({"set_bus": {"generators_id": [(slack[0], 2)],
+                                          "lines_or_id": [(int(at_sub["lines_or_id"][0]), 2)]}})]
+        sweep = self._sweep(actions)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
 
     def test_invalid_action_refused_when_set(self):
         cls = type(self.env)
@@ -423,17 +457,16 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
         return self._act({"set_bus": {"generators_id": [(self.gen_off, 1)]}})
 
     # the stage 1 tests run again on this base grid (inherited); on top of them:
-    def test_mask_on_a_reactivated_generator_refused(self):
+    def test_mask_on_a_reactivated_generator_contingency_wins(self):
         """set_contingency_gens takes the generator out of a row whose action puts it back:
-        the two contradict each other, refused as for a generator on in the base grid"""
+        the contingency wins, the generator stays off (refused until 1.4.0)"""
         actions = [self._reco(), self._act()]
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[0, self.gen_off] = True
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep(actions, set_contingency_gens=gen_mask)
-        self.assertIn("row 0", str(cm.exception))
-        self.assertIn(f"generator {self.gen_off}", str(cm.exception))
-        self.assertIn("set_contingency_gens", str(cm.exception))
+        sweep = self._sweep(actions, set_contingency_gens=gen_mask)
+        self.assertEqual(sweep.get_status(), 1)
+        self._assert_row_matches(sweep, 0, self._act())
+        self.assertNotAlmostEqual(abs(sweep.get_voltages()[0][self.bus_off]), self.vm_set, places=3)
         # the mask alone on a generator off in the base grid changes nothing
         gen_mask[0, self.gen_off] = False
         gen_mask[1, self.gen_off] = True
@@ -486,11 +519,15 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
         self.assertTrue(slack)
         grid = copy.deepcopy(self.env.backend._grid)
         # the base grid keeps its slack: a second slack participant is added, then taken out
-        grid.add_gen_slackbus(self.gen_off, 0.5)
+        join_slack_gen(grid, self.gen_off, 0.5)
         grid.deactivate_gen(self.gen_off)
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep([self._reco()], grid=grid)
-        self.assertIn("slack", str(cm.exception))
+        # reactivated, it takes its share (refused until 1.4.0)
+        actions = [self._reco(), self._act()]
+        sweep = self._sweep(actions, grid=grid)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
         # keep_jacobian is not wired for it (the physical checks are, see
         # TestScenarioSweepTopologyPhysical)
         for name in ("keep_jacobian",):
@@ -926,55 +963,93 @@ class TestScenarioSweepTopologyRowResults(_TopoSweepBase):
 
 
 class TestScenarioSweepTopologyAngleReference(_TopoSweepBase):
-    """issue #326: with a distributed slack, topological actions let the sweep pick its own
-    angle reference (as handle_disconnected_grid does), which need not be the grid's first
-    slack bus that a one-off ac_pf takes. The rows then agree with ac_pf up to a rotation,
-    which is fine; LSGrid.set_reference_slack_bus aligns the two. Pins what the docs say
-    (scenario_sweep.rst, "The angle reference"). The second participant (generator 1) comes
-    first in the slack list with the smaller weight, so that the two choices differ."""
+    """issue #326: with topological actions, the sweep picks the bus its angles are measured
+    from among every bus, the one the fewest rows strand, the grid's own angle reference
+    first (SLACK REFACTOR, step 3). A one-off ac_pf takes the grid's angle reference: the two
+    agree unless a row strands it, and then the rows agree with ac_pf up to a rotation, which
+    is fine; LSGrid.set_angle_ref_bus aligns the two. Pins what the docs say
+    (scenario_sweep.rst, "The angle reference"). Generator 1 shares the slack too, so that the
+    slack is distributed."""
     def setUp(self):
         super().setUp()
         self.grid = copy.deepcopy(self.grid)
         self.grid.change_algorithm(AlgorithmType.NR_KLU)
-        self.grid.add_gen_slackbus(1, 0.5)
+        self.grid_ref = self.grid.get_angle_ref_bus()
+        join_slack_gen(self.grid, 1, 2.)
         open_line = TopoAction()
         open_line.add_element(ElementType.line_or, 3, -1)
         open_line.add_element(ElementType.line_ex, 3, -1)
         self.actions = [TopoAction(), open_line]
+        # the lines of the grid's reference bus, all open: the row strands it (and the
+        # generator on it)
+        isolate = TopoAction()
+        nb_lines = 0
+        for line_id, line in enumerate(self.grid.get_lines()):
+            if self.grid_ref in (line.bus1_id, line.bus2_id):
+                isolate.add_element(ElementType.line_or, line_id, -1)
+                isolate.add_element(ElementType.line_ex, line_id, -1)
+                nb_lines += 1
+        self.assertGreater(nb_lines, 0)
+        self.isolate = isolate
 
-    def test_rows_agree_up_to_a_rotation(self):
+    def test_rows_match_ac_pf(self):
+        """no row strands the grid's reference: the sweep keeps it"""
         sweep = self._sweep(self.actions, change_algorithm=AlgorithmType.NR_KLU)
         self.assertEqual(sweep.get_status(), 1)
-        ref_bus = sweep.get_ref_slack_bus()
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_row_stranding_it_without_handle_disconnected_grid(self):
+        """that row is NOT_SIMULATED whatever the reference: it does not move it"""
+        sweep = self._sweep(self.actions + [self.isolate], change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
+        self.assertFalse(sweep.converged_mask()[2])
+        for row, action in enumerate(self.actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_rows_agree_up_to_a_rotation(self):
+        """a row strands the grid's reference: the sweep measures its angles from another bus"""
+        actions = self.actions + [self.isolate]
+        sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU, handle_disconnected_grid=True)
+        self.assertEqual(sweep.get_status(), 1)
+        ref_bus = sweep.get_angle_ref_bus()
+        # not vacuous: the sweep and ac_pf do measure their angles from different buses here
+        self.assertNotEqual(ref_bus, self.grid_ref)
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
                 ref_V, ref_flows, ref_grid = self._reference(row, action)
                 buses = np.asarray(ref_grid.id_ac_solver_to_me(), dtype=int)
                 got = sweep.get_voltages()[row]
-                self.assertAlmostEqual(np.angle(got[ref_bus]), 0., delta=1e-12)
+                # the reference keeps the angle it starts from
+                self.assertAlmostEqual(np.angle(got[ref_bus]), np.angle(self.Vinit[ref_bus]), delta=1e-12)
                 np.testing.assert_allclose(np.abs(got[buses]), np.abs(ref_V[buses]), rtol=0., atol=1e-8)
                 np.testing.assert_allclose(np.angle(got[buses]) - np.angle(got[ref_bus]),
                                            np.angle(ref_V[buses]) - np.angle(ref_V[ref_bus]), rtol=0., atol=1e-8)
                 np.testing.assert_allclose(sweep.compute_flows()[row], ref_flows, rtol=1e-6, atol=1e-8)
-        # not vacuous: the sweep and ac_pf do measure their angles from different buses here
         ref_V, _, _ = self._reference(0, self.actions[0])
-        self.assertGreater(abs(np.angle(ref_V[ref_bus])), 1e-6)
+        self.assertGreater(abs(np.angle(ref_V[ref_bus]) - np.angle(self.Vinit[ref_bus])), 1e-6)
+        # the row stranding the grid's reference is solved, on the main component
+        self.assertTrue(sweep.converged_mask()[2])
 
     def test_forced_reference_aligns_the_angles(self):
+        """forced on the grid, the reference is kept: the row stranding it is NOT_SIMULATED"""
         grid = copy.deepcopy(self.grid)
-        unforced = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
-        grid.set_reference_slack_bus(self.bus_of_gen[1])
-        sweep = self._sweep(self.actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
-        self.assertEqual(sweep.get_status(), 1)
-        self.assertEqual(sweep.get_ref_slack_bus(), self.bus_of_gen[1])
-        self.assertNotEqual(unforced.get_ref_slack_bus(), self.bus_of_gen[1])
+        grid.set_angle_ref_bus(self.grid_ref)
+        actions = self.actions + [self.isolate]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU,
+                            handle_disconnected_grid=True)
+        self.assertEqual(sweep.get_angle_ref_bus(), self.grid_ref)
+        self.assertFalse(sweep.converged_mask()[2])
         for row, action in enumerate(self.actions):
             with self.subTest(row=row):
                 self._assert_row_matches(sweep, row, action, grid=grid)
 
 
 class _RedistributeSlackBase(_TopoSweepBase):
-    """``redistribute_slack`` with topological actions: the slack pre-pass shares what the
+    """``prebalance_active_power`` with topological actions: the slack pre-pass shares what the
     row really loses, read off the row's own placement -- a generator moved still
     injects, a load the action disconnects (or leaves alone on a busbar, an island the
     handle_disconnected_grid mode masks) is gone, the
@@ -990,7 +1065,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
     def _two_slack_units(self, grid, tight):
         """generator 5 (the slack of case14) and `tight`, which can only move 2 MW: every
         row losing power saturates it"""
-        grid.add_gen_slackbus(tight, 1.)
+        join_slack_gen(grid, tight, 1.)
         target = grid.get_generators()[tight].target_p_mw
         min_p = np.full(self.n_gen, -np.inf)
         max_p = np.full(self.n_gen, np.inf)
@@ -1002,7 +1077,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
         sweep = ScenarioSweepCPP(grid)
         sweep.change_algorithm(AlgorithmType.NR_KLU)
         sweep.set_topo_actions(self._topo(actions))
-        sweep.redistribute_slack = redistribute
+        sweep.prebalance_active_power = redistribute
         sweep.handle_disconnected_grid = handle_disconnected_grid
         sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
         return sweep
@@ -1013,7 +1088,7 @@ class _RedistributeSlackBase(_TopoSweepBase):
         topo.check_validity(ref)
         topo.apply_to_gridmodel(ref)
         if lost_mw != 0.:
-            report = ref.redistribute_active_power(lost_mw)
+            report = ref.prebalance_active_power(lost_mw)
             self.assertGreater(report.nb_saturated, 0, "the tight unit should saturate")
         V = ref.ac_pf(1.0 * self.Vinit, self.max_it, self.tol)
         self.assertGreater(V.shape[0], 0, "the one-off reference diverged")
@@ -1080,7 +1155,7 @@ class TestScenarioSweepTopologyRedistributeSlack(_RedistributeSlackBase):
         self._assert_rows(grid, sweep, [(actions[0], -p_gen1), (actions[1], 0.)])
 
     def test_moved_participant_takes_its_share_where_it_lands(self):
-        # generator 0 only "can participate in the slack", with a tight range: moved with a
+        # generator 0 can join the slack too, with a tight range: moved with a
         # line in a row that loses a load, it takes its share on busbar 2
         grid = self.grid
         self._two_slack_units(grid, tight=1)
@@ -1090,14 +1165,105 @@ class TestScenarioSweepTopologyRedistributeSlack(_RedistributeSlackBase):
         min_p[0] = target[0] - 1.
         max_p[0] = target[0] + 1.
         grid.set_gen_p_limits(min_p, max_p)
-        grid.set_gen_can_participate_slack([g == 0 for g in range(self.n_gen)],
-                                           np.array([1. if g == 0 else 0. for g in range(self.n_gen)]))
+        set_gens_can_join(grid, [g == 0 for g in range(self.n_gen)],
+                          np.array([1. if g == 0 else 0. for g in range(self.n_gen)]), keep=[1])
         p_load2 = grid.get_loads()[2].target_p_mw
         actions = [self._act({"set_bus": {"generators_id": [(0, 2)], "lines_or_id": [(4, 2)],
                                           "loads_id": [(2, -1)]}})]
         sweep = self._sweep_redistribute(grid, actions)
         self.assertEqual(sweep.get_status(), 1)
         self._assert_rows(grid, sweep, [(actions[0], -p_load2)])
+        self.assertGreater(p_load2, 0.)
+
+
+class TestScenarioSweepTopologyLoadInSlack(_TopoSweepBase):
+    """PR #351 (slack refactor, step 2b): a load that can join shares in the Newton. A row whose
+    action disconnected it kept its share on its base bus, where nothing took it any more, and
+    a row moving it to another busbar kept it there too, the load consuming elsewhere: both rows
+    solved another grid than the one-off powerflow. A disconnected one now leaves the row's
+    weights, as a generator of the slack does; a moved one shares on the bus the row gives it
+    (slack refactor, step 3: a slot reserved there for the batch)."""
+    LOAD = 2
+
+    def setUp(self):
+        super().setUp()
+        self.grid = copy.deepcopy(self.grid)
+        self.grid.change_algorithm(AlgorithmType.NR_KLU)
+        self.grid.set_load_can_join_slack(self.LOAD, True)
+        self.grid.set_load_slack_weight(self.LOAD, 1.)
+        self.assertTrue(self.grid.get_loads()[self.LOAD].is_slack)
+
+    def test_disconnected_load_leaves_the_slack(self):
+        actions = [self._act(), self._act({"set_bus": {"loads_id": [(self.LOAD, -1)]}})]
+        sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+
+    def test_moved_load_shares_where_it_lands(self):
+        at_sub = self.env.action_space.get_obj_connect_to(substation_id=int(self.env.load_to_subid[self.LOAD]))
+        self.assertGreater(len(at_sub["lines_or_id"]), 0)
+        actions = [self._act(),
+                   self._act({"set_bus": {"loads_id": [(self.LOAD, 2)],
+                                          "lines_or_id": [(int(at_sub["lines_or_id"][0]), 2)]}}),
+                   self._act()]
+        sweep = self._sweep(actions, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action)
+        # not vacuous: the load's share moves the answer (its weight off, the same row differs)
+        grid = copy.deepcopy(self.grid)
+        grid.set_load_slack_weight(self.LOAD, 0.)
+        off = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertGreater(np.max(np.abs(off.get_voltages()[1] - sweep.get_voltages()[1])), 1e-6)
+
+    def test_reactivated_load_shares(self):
+        grid = copy.deepcopy(self.grid)
+        grid.deactivate_load(self.LOAD)
+        action = TopoAction()
+        action.add_element(ElementType.load, self.LOAD, 1)
+        actions = [TopoAction(), action]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, act in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, act, grid=grid)
+
+
+class TestScenarioSweepTopologyMovedSlackUnitOuter(_TopoSweepBase):
+    """a generator sharing the slack, moved with a line by a row, under the outer loops: the
+    DistributedSlack loop shares on it where the row puts it. With NROuterDist_* it does so
+    inside the Newton, on the slot the batch reserved there (slack refactor, step 3)."""
+    def _check(self, algo):
+        from lightsim2grid.algorithm import DistributedSlack
+        grid = copy.deepcopy(self.grid)
+        grid.change_algorithm(algo)
+        grid.clear_outer_loops()
+        grid.add_outer_loop(DistributedSlack())
+        grid.set_gen_p_limits(np.zeros(self.n_gen), np.full(self.n_gen, 300.))
+        join_slack_gen(grid, 1, 1.)
+        slack = [g for g in range(self.n_gen) if grid.get_generators()[g].is_slack]
+        moved = [g for g in slack if g != 1][0]
+        at_sub = self.env.action_space.get_obj_connect_to(substation_id=int(self.env.gen_to_subid[moved]))
+        actions = [self._act(),
+                   self._act({"set_bus": {"generators_id": [(moved, 2)],
+                                          "lines_or_id": [(int(at_sub["lines_or_id"][0]), 2)]}})]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=algo, compute_gen_results=True)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(algo=algo, row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
+                _, _, ref_grid = self._reference(row, action, grid)
+                np.testing.assert_allclose(np.asarray(sweep.get_gen_results()[row])[:, 0],
+                                           [g.res_p_mw for g in ref_grid.get_generators()], rtol=0., atol=1e-6)
+
+    def test_nr_outer(self):
+        self._check("NROuter_KLU")
+
+    def test_nr_outer_dist(self):
+        self._check("NROuterDist_KLU")
 
 
 class TestScenarioSweepTopologyRedistributeSlackStorage(_RedistributeSlackBase):
@@ -1129,21 +1295,22 @@ class TestScenarioSweepTopologyRedistributeSlackStorage(_RedistributeSlackBase):
         self._assert_rows(grid, sweep, [(off, -10.), (off, -10.), (actions[2], 0.)])
 
     def test_moved_participant_takes_its_share_where_it_lands(self):
-        # storage 0 only "can participate in the slack", 1 MW of room each way, moved with a
+        # storage 0 can join the slack, 1 MW of room each way, moved with a
         # line in a row that loses a load
         grid = self.grid
         self._two_slack_units(grid, tight=1)
         n_storage = len(grid.get_storages())
         grid.set_storage_p_limits(np.array([-1.] + [np.nan] * (n_storage - 1)),
                                   np.array([1.] + [np.nan] * (n_storage - 1)))
-        grid.set_storage_can_participate_slack([s == 0 for s in range(n_storage)],
-                                               np.array([1. if s == 0 else 0. for s in range(n_storage)]))
+        set_storages_can_join(grid, [s == 0 for s in range(n_storage)],
+                              np.array([1. if s == 0 else 0. for s in range(n_storage)]))
         p_load2 = grid.get_loads()[2].target_p_mw
         actions = [self._topo_act((ElementType.storage, 0, 2), (ElementType.line_or, 7, 2),
                                   (ElementType.load, 2, -1))]
         sweep = self._sweep_redistribute(grid, actions)
         self.assertEqual(sweep.get_status(), 1)
         self._assert_rows(grid, sweep, [(actions[0], -p_load2)])
+        self.assertGreater(p_load2, 0.)
 
 
 class TestScenarioSweepTopologyStorage(_TopoSweepBase):
@@ -1245,7 +1412,7 @@ class TestScenarioSweepTopologyStorage(_TopoSweepBase):
     def _storage_in_the_slack(self):
         grid = copy.deepcopy(self.grid)
         grid.change_algorithm(AlgorithmType.NR_KLU)
-        grid.add_storage_slackbus(0, 1.)
+        join_slack_storage(grid, 0, 1.)
         grid.change_p_storage(0, 10.)
         return grid
 
@@ -1259,16 +1426,17 @@ class TestScenarioSweepTopologyStorage(_TopoSweepBase):
             with self.subTest(row=row):
                 self._assert_row_matches(sweep, row, action, grid=grid)
 
-    def test_storage_in_the_slack_move_refused(self):
-        """moved, it would take its share on another bus: the slack set would change with the
-        row, refused as for a generator"""
+    def test_storage_in_the_slack_moved(self):
+        """moved, it takes its share on the bus the row gives it, as a generator (refused
+        until 1.4.0)"""
         grid = self._storage_in_the_slack()
         moved = self._topo_act((ElementType.storage, 0, 2), (ElementType.line_or, 7, 2))
-        with self.assertRaises(RuntimeError) as cm:
-            self._sweep([TopoAction(), moved], grid=grid, change_algorithm=AlgorithmType.NR_KLU)
-        self.assertIn("row 1", str(cm.exception))
-        self.assertIn("storage unit 0", str(cm.exception))
-        self.assertIn("slack", str(cm.exception))
+        actions = [TopoAction(), moved]
+        sweep = self._sweep(actions, grid=grid, change_algorithm=AlgorithmType.NR_KLU)
+        self.assertEqual(sweep.get_status(), 1)
+        for row, action in enumerate(actions):
+            with self.subTest(row=row):
+                self._assert_row_matches(sweep, row, action, grid=grid)
 
 
 class TestScenarioSweepTopologyPhysical(unittest.TestCase):

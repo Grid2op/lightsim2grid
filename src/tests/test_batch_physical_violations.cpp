@@ -36,6 +36,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -137,7 +138,7 @@ LSGrid make_grid(const std::vector<GenSpec> & gens, bool meshed = false,
     // (identical to init_generators when every machine regulates with a zero setpoint)
     grid.init_generators_full(gen_p, gen_v, gen_q, gen_vreg, gen_min_q, gen_max_q, gen_bus);
     if (any_flag) grid.set_gen_can_be_pv(gen_can_be_pv);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     for (int k = 0; k < nb_gen; ++k) {
         if (gens[k].regulated_bus >= 0) grid.set_gen_regulated_bus(k, gens[k].regulated_bus);
     }
@@ -203,7 +204,7 @@ LSGrid make_svc_grid_asym(real_type b_min_pu, real_type b_max_pu)
     reg_bus << SVC_BUS;
     svc_bus << SVC_BUS;
     grid.init_svcs(mode, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -253,7 +254,7 @@ LSGrid make_droop_grid(real_type pmax_1to2, real_type pmax_2to1,
     gen_max_q << WIDE_Q;
     gen_bus << off;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi bus1(1), bus2(1);
     const int hvdc_end_a = off + GEN_BUS;        // 1 (+ the spare offset)
@@ -315,8 +316,8 @@ LSGrid make_slack_grid(real_type w0, real_type w1, bool meshed = false)
 {
     std::vector<GenSpec> gens{slack_gen(), GenSpec{GEN_BUS, V_SET, 10., -WIDE_Q, WIDE_Q, -1}};
     LSGrid grid = make_grid(gens, meshed);
-    grid.add_gen_slackbus(0, w0);
-    grid.add_gen_slackbus(1, w1);
+    ls2g_test::join_slack_gen(grid, 0, w0);
+    ls2g_test::join_slack_gen(grid, 1, w1);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -369,8 +370,8 @@ LSGrid make_storage_slack_grid(real_type w_gen, real_type w_sto,
     grid.init_storages_full(sto_p, sto_q, std::vector<bool>{true}, sto_vm, sto_min_q,
                             sto_max_q, sto_bus);
     // make_grid already gave generator 0 the whole slack: re-weight it and share
-    grid.add_gen_slackbus(0, w_gen);
-    grid.add_storage_slackbus(0, w_sto);
+    ls2g_test::join_slack_gen(grid, 0, w_gen);
+    ls2g_test::join_slack_storage(grid, 0, w_sto);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -1626,7 +1627,7 @@ TEST_CASE("a storage unit the distributed slack pushes past its limits is report
     SECTION("a unit that takes no share is never reported")
     {
         LSGrid grid = make_storage_slack_grid(1., 1.);
-        grid.remove_storage_slackbus(0);
+        ls2g_test::leave_slack_storage(grid, 0);
         set_storage_p_limits(grid, NO_LIMIT, 1.);
         grid.change_algorithm(AlgorithmType::NR_SparseLU);
         TimeSeries ts(grid);
@@ -2064,7 +2065,7 @@ LSGrid make_standby_svc_grid(real_type low_pu, real_type high_pu, bool flagged =
         high << high_pu;
         grid.set_svc_standby(std::vector<bool>{true}, low, high);
     }
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -2207,7 +2208,7 @@ LSGrid make_frozen_svc_grid(real_type target_vm, bool flagged = true)
     grid.init_svcs(modes, vm, q_set, slope, bmin, bmax, reg_bus, svc_bus);
     grid.set_svc_names({"frozen"});
     if (flagged) grid.set_svc_can_be_pv(std::vector<bool>{true});
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     return grid;
 }

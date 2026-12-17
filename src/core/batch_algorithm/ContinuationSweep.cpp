@@ -233,6 +233,9 @@ void ContinuationSweep::compute(const Eigen::Ref<const CplxVect> & Vinit,
     // ---- point 0: the base case ------------------------------------------------
     CplxVect V_last = _algo.get_V();
     real_type lam = 0.;
+    // the result matrix is sized, not zeroed (see _size_result_buffers): a point writes
+    // only the solver buses, the others (disconnected) must read zero
+    _voltages.raw().row(0).setZero();
     _voltages.raw().row(0)(active_layout().id_solver_to_me.as_eigen()) = V_last.array();
     _lam(0) = 0.;
     _nb_points = 1;
@@ -356,6 +359,7 @@ void ContinuationSweep::compute(const Eigen::Ref<const CplxVect> & Vinit,
 
         lam = lam_pred;
         V_last = V_corr;
+        _voltages.raw().row(_nb_points).setZero();
         _voltages.raw().row(_nb_points)(active_layout().id_solver_to_me.as_eigen()) = V_last.array();
         _lam(_nb_points) = lam;
         ++_nb_points;

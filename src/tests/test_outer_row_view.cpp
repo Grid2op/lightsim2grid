@@ -21,6 +21,7 @@
 #include "powerflow_algorithm/outer_loop/BaseOuterLoop.hpp"
 #include "powerflow_algorithm/outer_loop/DistributedSlackLoop.hpp"
 #include "powerflow_algorithm/outer_loop/OuterRowView.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -65,10 +66,8 @@ LSGrid make_grid(const std::vector<real_type> & weights)
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
-    RealVect w(3);
-    for (int i = 0; i < 3; ++i) w(i) = weights[i];
-    grid.set_gen_can_participate_slack({weights[0] > 0., weights[1] > 0., weights[2] > 0.}, w);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
+    for (int i = 0; i < 3; ++i) if (weights[i] > 0.) ls2g_test::join_slack_gen(grid, i, weights[i]);
     grid.set_gen_p_limits(RealVect::Zero(3), RealVect::Constant(3, 1000.));
     grid.change_algorithm("NRSing_SparseLU");
     return grid;

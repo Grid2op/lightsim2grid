@@ -17,6 +17,7 @@ import warnings
 import numpy as np
 
 from lightsim2grid.network import LSGrid, init_from_pandapower
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 DEFAULT_TOL = 1e-7
 SMALL = 5e-8  # below the default tolerance
@@ -110,16 +111,16 @@ class TestSetpointChangeTol(unittest.TestCase):
                 setter(grid, new)
                 self.assertEqual(getter(grid), new)
         weight = grid.get_generators()[0].slack_weight
-        grid.add_gen_slackbus(0, np.nextafter(weight, np.inf))
+        join_slack_gen(grid, 0, np.nextafter(weight, np.inf))
         self.assertEqual(grid.get_generators()[0].slack_weight, np.nextafter(weight, np.inf))
 
     def test_slack_weight(self):
         grid = _case14()
         weight = grid.get_generators()[0].slack_weight
-        grid.add_gen_slackbus(0, weight + SMALL)
+        join_slack_gen(grid, 0, weight + SMALL)
         self.assertEqual(grid.get_generators()[0].slack_weight, weight)
         grid.set_setpoint_change_tol(0.)
-        grid.add_gen_slackbus(0, weight + SMALL)
+        join_slack_gen(grid, 0, weight + SMALL)
         self.assertEqual(grid.get_generators()[0].slack_weight, weight + SMALL)
 
     def test_nan_always_counts(self):
@@ -158,11 +159,6 @@ class TestSetpointChangeTol(unittest.TestCase):
             old = other.get_loads()[0].target_p_mw
             other.change_p_load(0, old + SMALL)
             self.assertEqual(other.get_loads()[0].target_p_mw, old + SMALL)
-
-    def test_binary_format_22_reads_the_default(self):
-        from test_binary_serialization import FIXTURE_PATH_22
-        grid = LSGrid.load_binary(FIXTURE_PATH_22)
-        self.assertEqual(grid.get_setpoint_change_tol(), DEFAULT_TOL)
 
     def test_compared(self):
         from lightsim2grid.network.compare_lsgrid import compare_network_input

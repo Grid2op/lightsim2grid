@@ -511,5 +511,11 @@ class _SweepSolver:
     def gen_p_indirect_grad(self, lam):
         return np.asarray(self._sweep.gen_p_indirect_grad(lam))
 
+    def load_p_indirect_grad(self, lam):
+        return np.asarray(self._sweep.load_p_indirect_grad(lam))
+
+    def sgen_p_indirect_grad(self, lam):
+        return np.asarray(self._sweep.sgen_p_indirect_grad(lam))
+
     def gen_v_share(self):
         return np.asarray(self._sweep.get_gen_v_share_rows())

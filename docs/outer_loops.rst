@@ -86,10 +86,10 @@ OpenLoadFlow's.
      - What it reads on the grid
    * - :class:`DistributedSlack`
      - yes (1st)
-     - Shares the active power the slack bus absorbed on the units that take part in the slack,
-       proportionally to their weight, each one kept within its ``[min_p, max_p]``.
-     - ``set_gen_can_participate_slack``, ``set_storage_can_participate_slack``,
-       ``set_gen_p_limits``, ``set_storage_p_limits``
+     - Shares the active power the angle reference absorbed on the units that can join the slack,
+       proportionally to their weight, each one kept within its ``[min_p, max_p]`` (see :ref:`slack_doc`).
+     - ``set_gen_can_join_slack``, ``set_gen_slack_weight`` (and their siblings for storage units,
+       loads and static generators), ``set_gen_p_limits``, ``set_storage_p_limits``
    * - :class:`HvdcAcEmulationLimits`
      - yes (2nd)
      - Saturates an angle-droop ("AC emulation") hvdc line at its maximum power in each direction,
@@ -131,10 +131,10 @@ and loops written in Python.
 ``DistributedSlack``
 ~~~~~~~~~~~~~~~~~~~~
 
-After a solve, the active power mismatch absorbed by the (single) slack bus is compared to
+After a solve, the active power mismatch absorbed by the angle reference is compared to
 ``slack_bus_p_max_mismatch_mw``. Above it, the *cumulative* mismatch is shared again on the units
-flagged "can participate in the slack", from their initial targets, proportionally to their
-participation weight, each unit clamped to its active limits and never across 0 MW. A unit that
+that can join the slack, from their initial targets, proportionally to their
+``slack_weight``, each unit clamped to its active limits and never across 0 MW. A unit that
 reaches a bound leaves the sharing for this solve. The loop reports ``FAILED`` when a residual remains and
 ``fail_on_residue`` is ``True``.
 
@@ -150,22 +150,22 @@ reaches a bound leaves the sharing for this solve. The loop reports ``FAILED`` w
 - ``p_residue_eps_mw``: what is left to share below it counts as nothing.
 - ``moved_fraction``: a unit counts as moved when it moved by more than this fraction of
   ``p_residue_eps_mw``.
-- ``run_without_participant``: run the loop even when no unit off the slack bus takes part, as
-  OpenLoadFlow does with ``distributedSlack`` on. The units of the slack bus then count as no
-  participant (a slack generator always keeps its flag), so with ``fail_on_residue`` a mismatch
-  above ``slack_bus_p_max_mismatch_mw`` fails the solve at the first check.
+- ``run_without_participant``: run the loop even when no unit off the angle reference can join
+  the slack, as OpenLoadFlow does with ``distributedSlack`` on. The units of the reference bus that
+  can join then take the mismatch, within their limits; when they cannot (or there is none),
+  ``fail_on_residue`` fails the solve at the first check, as OpenLoadFlow does when it finds no
+  participant.
 
-Unless ``run_without_participant`` is set, the loop only exists on a grid where at least one unit is flagged "can participate in the slack".
-On a grid with none, the single slack generator absorbs everything, as OpenLoadFlow does with its
-``distributedSlack`` parameter off. The moved targets are published in the results (generator and
+Unless ``run_without_participant`` is set, the loop only exists on a grid where at least one unit
+off the angle reference can join the slack. On a grid with none, the reference bus absorbs
+everything, as OpenLoadFlow does with its ``distributedSlack`` parameter off. The moved targets are published in the results (generator and
 storage ``P``), and in the batch results (``OuterRowResult.gen_target_p``).
 
 .. note::
 
     OpenLoadFlow's default ``DC_VALUES`` starting point already shares the imbalance on the
-    participating units. To start from the same angles, use
-    ``grid.set_dc_distribute_slack_on_can_participate(True)`` before ``dc_pf``, and give the
-    ``ac_pf`` the angles of that ``dc_pf``.
+    participating units, and so does ``dc_pf`` (on the units that can join the slack, by
+    weight). To start from the same angles, give the ``ac_pf`` the angles of a ``dc_pf``.
 
 ``HvdcAcEmulationLimits``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -382,10 +382,13 @@ The defaults are OpenLoadFlow's own source defaults. ``init_from_pypowsybl`` set
 installed OpenLoadFlow. They are kept by a copy, a pickle and ``save_binary``.
 
 ``resume_outer_state`` (property of an ``NROuter_*`` algorithm, off by default) is **not** one of
-them: with it, a solve starts its loops from where the last converged solve left them (buses
-frozen PQ, controllers held, standby SVCs switched on, hvdc regimes, taps, sections), instead of from
-the grid. Use it for a sequence of ``ac_pf`` calls following each other (a time series). It is
-not OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSeries``.
+them: with it, a solve starts its loops from where the last converged solve left the elements they
+act on, instead of from the grid: the units held at a reactive limit or parked at a slack bound,
+the standby SVCs switched on, the hvdc regimes, the taps and sections -- the statuses that solve
+published (see :ref:`outer-loops-end-state`), read unit by unit, so a unit moved to another bus in
+between is held again there. A loop that did not take part in that solve left nothing to resume.
+Use it for a sequence of ``ac_pf`` calls following each other (a time series). It is not
+OpenLoadFlow's. The batch classes do the same on their own for a ``TimeSeries``.
 
 .. code-block:: python
 
@@ -407,8 +410,9 @@ Resuming from a point
 ~~~~~~~~~~~~~~~~~~~~~
 
 ``get_outer_resume_point()`` returns where the outer loops of the last converged ``ac_pf`` ended:
-their states, the taps and sections they settled on, the active targets they moved and the
-voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
+the statuses they left the elements in (``gen_voltage_control_status``, ``gen_slack_status``,
+``svc_standby_status``, ``hvdc_status``, ...; the published ones, by element id), the taps and
+sections they settled on, the active targets they moved and the voltages. ``set_outer_resume_point(point)`` starts the **next** ``ac_pf`` from it, as a batch row
 seeded from its "n" solve (``init_from_n_powerflow``) starts from that solve. The point is used by
 that one solve and then cleared, even if it raises; an AC algorithm without outer loops selected in
 between drops it, and ``dc_pf`` leaves it for the next ``ac_pf``. It is immutable, so it can be kept
@@ -490,9 +494,10 @@ docstrings for the exact conventions):
 
    * - Setter
      - What it provides
-   * - ``set_gen_can_participate_slack``, ``set_storage_can_participate_slack``, ``..._overshoot``
-     - the units that share the slack, with their weight (the overshoot: how far beyond its limit a
-       unit sat in a reference solve)
+   * - ``set_gen_can_join_slack``, ``set_gen_slack_weight``, ``set_gen_slack_status`` (and their siblings for the
+       storage units, loads and static generators)
+     - the units that share the slack, with their weight, and those held at an active limit
+       they sat at in a reference solve
    * - ``set_gen_p_limits``, ``set_storage_p_limits``
      - active power limits (optional, never enforced by an algorithm that runs no loop)
    * - ``set_gen_capability_curves``, ``gen_limits_at``
@@ -514,8 +519,6 @@ docstrings for the exact conventions):
    * - ``set_hold_frozen_regulators``, ``set_keep_vinit_at_group_controlled_buses``
      - options on the voltage-control groups: hold a regulator frozen at a limit in its group (it can then be released by
        rewriting values), and keep the starting magnitude at the buses a group regulates instead of setting it to the set-point
-   * - ``set_dc_distribute_slack_on_can_participate``
-     - makes ``dc_pf`` share the imbalance like the ``DistributedSlack`` loop (for the starting angles)
 
 The converters of :mod:`lightsim2grid.network` fill what their source provides (for pandapower, see
 :ref:`outer-loops-pandapower`).
@@ -541,6 +544,31 @@ the loops chose. The tap positions and the section counts are *results*
 (``TrafoInfo.res_ratio_tap_position`` / ``res_phase_tap_position``, ``ShuntInfo.res_section_count``): the
 inputs of the grid are never rewritten, as pypowsybl's ``solved_tap_position`` / ``solved_section_count``.
 
+.. _outer-loops-end-state:
+
+What the loops leave behind
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The status fields of the elements (see "Where a solve left them" in :doc:`network`) say where the loops left each
+unit, on top of what the inner Newton-Raphson did:
+
+- ``ReactiveLimits``: every unit of a bus it switched to PQ, and each controller of a voltage-control group it
+  held, reads ``AT_MIN_Q`` or ``AT_MAX_Q`` (``res_voltage_control_status``). In the robust mode, a remote
+  generator it switched to its target reactive power reads ``AT_TARGET_Q``.
+- ``DistributedSlack``: the units it shared the mismatch on read ``SHARING`` and those it left at a bound
+  ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND`` (``res_slack_status``). A bound keeps the sign a unit starts with:
+  a producing unit stopped at 0 MW reads ``AT_LOWER_BOUND``. ``NROuter_*`` and ``NROuterDist_*`` end with the same
+  statuses. Around ``NROuter_*``, a solve whose mismatch stayed below ``slack_bus_p_max_mismatch_mw`` shared
+  nothing: the units of the reference bus took it, and they alone read ``SHARING`` -- unless it resumed from
+  targets a sharing moved (``set_outer_resume_point``, a batch row), which its units still carry. So it is without that loop,
+  ``NROuterDist_*`` included: its Newton shares on the units the loop hands it, and on the reference bus otherwise.
+- ``VoltageMonitoring``: an SVC it switched on reads ``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``
+  (``res_standby_status``) and ``REGULATING``, or ``AT_MIN_Q`` / ``AT_MAX_Q`` if ``ReactiveLimits`` then held it.
+
+A loop dropped from the solve, having nothing to do on the grid, reports nothing: the statuses are then those
+of the Newton-Raphson. A solve that fails resets them, with every other result. A batch row lists the same
+statuses in its ``OuterRowResult``, where they say more than the row's input (see :ref:`batch_outer_loops`).
+
 ``get_physical_violations`` reports what the grid's loops *would* do after a solve by an algorithm that did
 not run them: see :doc:`physical_violations`.
 
@@ -551,7 +579,7 @@ In the batch classes
 each row when their algorithm is an ``NROuter_*`` one, with one symbolic analysis per thread, and
 ``get_outer_results()`` returns an ``OuterRowResult`` per row. See :ref:`batch_outer_loops` for the details
 (a ``TimeSeries`` row resumes from the previous one, a row seeded with ``init_from_n_powerflow`` from the
-"n" solve's loops, ``redistribute_slack`` with the loops, contingencies on shunts, loads and generators).
+"n" solve's loops, ``prebalance_active_power`` with the loops, contingencies on shunts, loads and generators).
 
 .. _outer-loops-pypowsybl:
 
@@ -705,16 +733,15 @@ is moved to. It differs from pandapower in the following:
 - **The step the controller ends on.** As for the taps, ``ShuntVoltageControl`` picks the closest section while the
   controller stops at the first step within its band: both end within the band, not always on the same step.
 
-On a single-slack pandapower grid (one ``slack=True`` generator or one ext_grid) no unit off the slack bus can
-participate, so ``DistributedSlack`` has nothing to do and the slack bus takes all of the imbalance. The backend
+On a single-slack pandapower grid (one ``slack=True`` generator or one ext_grid) no unit off the angle reference can
+join the slack, so ``DistributedSlack`` has nothing to do and the slack bus takes all of the imbalance. The backend
 warns about it when it runs an ``NROuter_*`` algorithm.
 
 .. warning::
 
-    A generator flagged "can participate in the slack" without being a slack participant joins the (Newton) slack
-    as soon as its set-point is changed within its active limits (``change_p_gen``, which grid2op calls at each
-    step). With ``slack_weight_can_participate=True``, the other algorithms therefore end up distributing the slack
-    on these generators as well. This is why the option is off by default.
+    A generator that can join the slack shares the slack the Newton itself distributes, too. With
+    ``slack_weight_can_participate=True``, the other algorithms (``NR_*``, the default of the backend) therefore
+    distribute the slack on these generators as well. This is why the option is off by default.
 
 Performance and the linear solver
 ---------------------------------

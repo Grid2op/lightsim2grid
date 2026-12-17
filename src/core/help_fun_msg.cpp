@@ -146,7 +146,11 @@ const std::string DocSolver::reset = R"mydelimiter(
     (or any of the `pv`, or `pq` or `ref` indices vector are changed).
 )mydelimiter";
 const std::string DocSolver::converged = R"mydelimiter(
-    Returns whether or not the solver has converged or not.
+    Whether the last solve ended without any error (:func:`get_error` is ``ErrorType.NoError``).
+
+    A solve flagged ``ErrorType.ActivePowerUnbalanced`` converged -- its voltages are a solution,
+    only the balance of the grid's elements is not met -- but reads ``False`` here: check
+    :func:`get_error` to tell it from a solve that failed.
 )mydelimiter";
 
 const std::string DocSolver::compute_pf = R"mydelimiter(
@@ -852,7 +856,7 @@ const std::string DocSolver::NROuterDist = R"mydelimiter(
     The ``NROuter_*`` algorithms around a distributed-slack Newton (the ``NROuterDist_*``
     family: ``NROuterDist_SparseLU``, ``NROuterDist_KLU``, ...): the same outer loops and the
     same driver, but the Newton shares the active power imbalance itself, inside its Jacobian,
-    on the units flagged "can participate in the slack" (by weight, without bounds).
+    on the units able to join the slack (by weight, without bounds).
 
     The ``DistributedSlack`` loop then only steps in for the units this sharing pushes past a
     limit -- above ``max_p``, below ``min_p`` or across 0 MW --: it sets them at that limit and
@@ -882,13 +886,18 @@ const std::string DocSolver::OuterLoopDriverParams = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocSolver::OuterResumePoint = R"mydelimiter(
-    Where the outer loops of a converged solve ended -- their states, the taps and sections
-    they settled on, the active targets they moved, the voltages -- for another solve to start
-    from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
+    Where the outer loops of a converged solve ended -- the statuses they left the elements in,
+    the taps and sections they settled on, the active targets they moved, the voltages -- for
+    another solve to start from. Built by :func:`LSGrid.get_outer_resume_point` and handed back to
     :func:`LSGrid.set_outer_resume_point`.
 
-    Read-only and immutable: a copy is the same object. It cannot be pickled, as it holds the
-    loops' internal state.
+    Plain data, by element id but for the voltages: the statuses are the ones the solve published
+    (``gen_voltage_control_status`` holds what ``res_voltage_control_status`` reads, as an int,
+    -1 where no loop set one). A loop resuming from it re-applies them to its units: ReactiveLimits
+    holds again a unit held at a limit, DistributedSlack parks again a unit at a bound,
+    VoltageMonitoring switches its SVCs back on, AcHvdcAcEmulationLimits restores the regimes.
+
+    Read-only and immutable: a copy is the same object. It cannot be pickled.
 
 )mydelimiter";
 
@@ -936,8 +945,8 @@ const std::string DocSolver::DistributedSlackLoop = R"mydelimiter(
     around the single-slack Newton of the NROuter_* algorithms.
 
     After a solve, the active power the slack bus absorbed beyond its target is shared on the
-    units taking part in the slack: every generator and storage unit with a "can participate
-    in the slack" weight (``LSGrid.set_gen_can_participate_slack``, which
+    units taking part in the slack: every generator and storage unit that can join it, with its
+    slack weight (``LSGrid.set_gen_can_join_slack`` / ``LSGrid.set_gen_slack_weight``, which
     ``init_from_pypowsybl(olf_rules=True)`` fills with OpenLoadFlow's key), each bounded by
     its active power limits and never pushed across 0 MW. As OpenLoadFlow, every pass shares
     the cumulative mismatch again from the units' initial targets. The units' new targets are
@@ -952,8 +961,10 @@ const std::string DocSolver::DistributedSlackLoop = R"mydelimiter(
     ``p_residue_eps_mw`` (what is left to share below it is nothing), ``moved_fraction``
     (the units moved when they moved by more than this fraction of ``p_residue_eps_mw``) and
     ``run_without_participant`` (run even when no unit off the slack bus takes part, as
-    OpenLoadFlow does with ``distributedSlack`` on; with ``fail_on_residue`` the solve then fails
-    when the slack mismatch is above the threshold. Off by default: such a grid keeps its single
+    OpenLoadFlow does with ``distributedSlack`` on: the flagged units of the slack bus then take
+    the mismatch, within their limits, and with ``fail_on_residue`` the solve fails when they
+    cannot. A unit of the slack always carries the flag, so it takes the mismatch even where the
+    caller flagged no unit, where OpenLoadFlow fails. Off by default: such a grid keeps its single
     slack).
 
 )mydelimiter";
@@ -1901,6 +1912,182 @@ const std::string DocIterator::has_res = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocIterator::res_voltage_control_status = R"mydelimiter(
+    Where the last solve left the voltage control of this element, a
+    :class:`lightsim2grid.elements.VoltageControlStatus`. Read off the solve, not off the input:
+    ``REGULATING`` means the solve did hold a voltage with it, so an element whose input regulates
+    reads ``NOT_REGULATING`` when it is disconnected, outside the solved grid or left out of the
+    voltage-control plan. A DC solve holds no voltage: ``NOT_REGULATING`` for every element.
+
+    ``AT_MIN_Q``, ``AT_MAX_Q`` and ``AT_TARGET_Q`` are for a unit the ``ReactiveLimits`` outer loop
+    froze at a reactive limit (or, in the robust mode, at its target Q): every unit of a bus it
+    switched to PQ, each controller of a voltage-control group it held. An SVC the
+    ``VoltageMonitoring`` outer loop switched on reads ``REGULATING``, unless held at a limit too.
+    ``NOT_REGULATING`` before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::res_slack_status = R"mydelimiter(
+    Whether the last solve gave this unit a share of the active power balancing, a
+    :class:`lightsim2grid.elements.SlackStatus`. ``SHARING`` for the units the solve shared it on:
+    the units of :attr:`is_slack` by their weights for an algorithm that distributes the slack
+    (``NR_*``, the fast-decoupled ones, the DC), the ones of the buses left without an active
+    power equation otherwise (the angle reference for ``NRSing_*``, every bus of the units that
+    can join with :func:`lightsim2grid.network.LSGrid.set_fixed_phasor_slack`). ``NO_SHARE`` for
+    every other unit, and before any solve.
+
+    With the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``), its units read
+    ``SHARING``, or ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for the ones it left at a bound.
+    Around ``NROuter_*`` only once it shared some mismatch, or resumed from targets a sharing moved
+    (``set_outer_resume_point``, a batch row): below its threshold, the reference bus took it all.
+    Without that loop, both share on the reference bus alone.
+
+    A connected unit of the solved grid held at a bound (its input :attr:`slack_status`) that
+    took no share reads that bound.
+
+)mydelimiter";
+
+const std::string DocIterator::res_standby_status = R"mydelimiter(
+    Where the last solve left the standby automaton of this SVC, a
+    :class:`lightsim2grid.elements.StandbyStatus`: ``NO_STANDBY`` without one, ``IDLE`` for an SVC
+    in standby that was not switched on (always, without the ``VoltageMonitoring`` outer loop),
+    ``ON_AT_LOW_SETPOINT`` / ``ON_AT_HIGH_SETPOINT`` for one that loop switched on.
+
+    Independent of ``res_voltage_control_status``: an SVC switched on can then be held at a
+    reactive limit, which the two fields say together.
+
+)mydelimiter";
+
+const std::string DocIterator::gen_res_min_q_mvar = R"mydelimiter(
+    The lower reactive limit (MVAr) the last AC solve held this generator to: its capability curve
+    (``LSGrid.set_gen_capability_curves``) at the target active power an outer loop moved it to,
+    its ``min_q_mvar`` otherwise -- the limits the ``ReactiveLimits`` outer loop reads. NaN when it
+    is disconnected or outside the solved grid, after a DC solve, and before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::gen_res_max_q_mvar = R"mydelimiter(
+    The upper reactive limit (MVAr) the last AC solve held this generator to, see
+    ``res_min_q_mvar``.
+
+)mydelimiter";
+
+const std::string DocIterator::svc_res_min_q_mvar = R"mydelimiter(
+    The lower end of this SVC's reactive range at the last AC solve (MVAr, generator convention):
+    ``b_min + b0`` times the square of its own bus' solved voltage. It holds the output of the
+    fixed susceptance ``b0`` (``LSGrid.set_svc_b0``), as ``res_q_mvar`` does, so that
+    ``res_min_q_mvar <= res_q_mvar <= res_max_q_mvar`` for an SVC within its range. The
+    ``ReactiveLimits`` outer loop and the physical check (``LSGrid.get_physical_violations``)
+    read the regulating part alone, ``b0`` left out of the reactive power and of the range: the
+    same verdicts. NaN when it is disconnected or outside the solved grid, after a DC solve, and
+    before any solve.
+
+)mydelimiter";
+
+const std::string DocIterator::svc_res_max_q_mvar = R"mydelimiter(
+    The upper end of this SVC's reactive range at the last AC solve (MVAr), ``b_max + b0`` times
+    the square of its own bus' solved voltage, see ``res_min_q_mvar``.
+
+)mydelimiter";
+
+const std::string DocIterator::res_status_droop = R"mydelimiter(
+    The regime the last solve published this hvdc line's flows in, the value of a
+    :class:`lightsim2grid.elements.HvdcDroopStatus`. For a line whose angle droop is in force,
+    the encoding of ``status_droop`` (0 linear, +1 saturated at ``pmax_1to2_mw``, -1 saturated at
+    ``pmax_2to1_mw``): the one an outer loop (``HvdcAcEmulationLimits``) chose where it chose
+    one, ``status_droop`` otherwise. ``NO_DROOP`` (2) for a line whose angle droop set no flow --
+    droop off (``ac_emulation_frozen`` says when an outer loop baked it), half-open, or
+    disconnected --, whose flows are its fixed set-point, whatever its ``status_droop`` says.
+    Kept an integer, as ``status_droop`` is, so that the two compare as they are.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_voltage_control_status = R"mydelimiter(
+    The ``res_voltage_control_status`` of every element, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.VoltageControlStatus`): compare with
+    ``int(VoltageControlStatus.REGULATING)``, for example. A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_voltage_control_status_side_1 = R"mydelimiter(
+    The ``res_voltage_control_status`` of each line's side 1 converter station, as a numpy integer
+    vector (the values of :class:`lightsim2grid.elements.VoltageControlStatus`). A view, refreshed
+    by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_voltage_control_status_side_2 = R"mydelimiter(
+    The ``res_voltage_control_status`` of each line's side 2 converter station, see
+    ``get_res_voltage_control_status_side_1``.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_slack_status = R"mydelimiter(
+    The ``res_slack_status`` of every element, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.SlackStatus`). A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_standby_status = R"mydelimiter(
+    The ``res_standby_status`` of every SVC, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.StandbyStatus`). A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_min_q_mvar = R"mydelimiter(
+    The ``res_min_q_mvar`` of every element (MVAr, NaN where there is none). A view, refreshed by
+    each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_max_q_mvar = R"mydelimiter(
+    The ``res_max_q_mvar`` of every element (MVAr, NaN where there is none). A view, refreshed by
+    each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::get_res_status_droop = R"mydelimiter(
+    The ``res_status_droop`` of every hvdc line, as a numpy integer vector (the values of
+    :class:`lightsim2grid.elements.HvdcDroopStatus`). A view, refreshed by each solve.
+
+)mydelimiter";
+
+const std::string DocIterator::VoltageControlStatus = R"mydelimiter(
+    Where a solve left the voltage control of one voltage source (a generator, a storage unit, a
+    converter station, an SVC): the ``res_voltage_control_status`` of its ``Info``.
+    ``AT_MIN_Q``, ``AT_MAX_Q`` and ``AT_TARGET_Q`` come from the ``ReactiveLimits`` outer loop.
+
+)mydelimiter";
+
+const std::string DocIterator::SlackStatus = R"mydelimiter(
+    Whether a solve gave one generator or storage unit a share of the active imbalance: the
+    ``res_slack_status`` of its ``Info``. The ``DistributedSlack`` outer loop keeps the sign a unit
+    starts with, so 0 MW is a bound too: a producing unit stopped at 0 MW reads
+    ``AT_LOWER_BOUND``, a consuming one ``AT_UPPER_BOUND``. Whether the bound a unit sits at is its
+    own limit or 0 is read off its active power.
+
+    It is also an input, the ``slack_status`` of a generator, storage unit, load or static
+    generator: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` hold the unit at that bound of its active
+    range (see :attr:`lightsim2grid.elements.GenInfo.slack_status`), ``NO_SHARE`` and ``SHARING``
+    both mean "not held".
+
+)mydelimiter";
+
+const std::string DocIterator::HvdcDroopStatus = R"mydelimiter(
+    The regime a solve published one hvdc line's flows in: the ``res_status_droop`` of its
+    ``HvdcLineInfo``. ``LINEAR``, ``SATURATED_1TO2`` and ``SATURATED_2TO1`` keep the integers of the
+    input ``status_droop`` (0, +1, -1); ``NO_DROOP`` is for a line whose angle droop is not in
+    force, which publishes its fixed set-point.
+
+)mydelimiter";
+
+const std::string DocIterator::StandbyStatus = R"mydelimiter(
+    Where a solve left the standby automaton of one SVC: the ``res_standby_status`` of its
+    ``SvcInfo``. ``ON_AT_LOW_SETPOINT`` and ``ON_AT_HIGH_SETPOINT`` come from the
+    ``VoltageMonitoring`` outer loop.
+
+)mydelimiter";
+
 const std::string DocIterator::GeneratorContainer = R"mydelimiter(
     This class allows to iterate through the generators of the :class:`lightsim2grid.network.LSGrid` easily, as if they were
     in a python list.
@@ -1970,31 +2157,32 @@ const std::string DocIterator::GenInfo = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::is_slack = R"mydelimiter(
-    Tells whether or not this generator paticipated to the distributed slack bus.
+    Whether this unit takes a share of the active power balancing: it :attr:`can_join_slack`,
+    with a positive :attr:`slack_weight`, and it is not held at a bound (:attr:`slack_status`).
+    Wherever it sits: its bus stays an ordinary PV / PQ bus, and the angle reference
+    (:func:`lightsim2grid.network.LSGrid.get_angle_ref_bus`) needs no such unit on it.
 
-    .. note:: 
-        Depending on the solver used, it is possible that a generator we asked to participate to the distributed slack bus
-        do not participate to it (for example if there is a more than one generator where `is_slack` is ``True`` but the model used
-        to computed the powerflow do not support distributed slack buses - **eg** :class:`lightsim2grid.algorithm.NRSing_SparseLU`)
+    .. note::
+        An algorithm that distributes the slack (``NR_*``, the fast-decoupled ones, the DC)
+        shares the balancing on every such unit, by weight. ``NRSing_*`` puts it all on the
+        angle reference: only the units of that bus share it (see :attr:`res_slack_status`),
+        and with none there it is left as
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch`.
 
-        This is why we recommend to use the (slower) but more accurate :class:`lightsim2grid.algorithm.NR_SparseLU` or
-        :class:`lightsim2grid.algorithm.NR_KLU` for example.
-
-    Read-only here, together with :attr:`slack_weight`. To make this generator participate (or
-    stop participating) in the distributed slack, call
-    :func:`lightsim2grid.network.LSGrid.add_gen_slackbus` /
-    :func:`lightsim2grid.network.LSGrid.remove_gen_slackbus`.
+    Read-only.
 
 )mydelimiter";
 
 const std::string DocIterator::slack_weight = R"mydelimiter(
-    For each generators, gives the participation (for the distributed slack) of this particular generator.
+    The raw weight with which this unit takes a share of the active imbalance when it
+    :attr:`can_join_slack`: finite and ``>= 0``, kept when it cannot join (so switching that back
+    loses nothing).
 
     .. note::
         Weights do not scale to one for this variable thus this number has no meaning by itself and should be compared with the others.
 
-    Read-only here, see :attr:`is_slack` for how to change it (the weight is set together with
-    slack participation, via :func:`lightsim2grid.network.LSGrid.add_gen_slackbus`).
+    Read-only here: see :func:`lightsim2grid.network.LSGrid.set_gen_slack_weight` (and the
+    equivalent setter of each family).
 
 )mydelimiter";
 
@@ -2279,39 +2467,85 @@ const std::string DocIterator::svc_standby = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocIterator::can_participate_slack = R"mydelimiter(
-    Whether this unit (a generator or a storage unit) can be in the distributed slack. Every
-    slack participant is; so is a unit that left the slack because it saturated at an active
-    limit (:func:`lightsim2grid.network.LSGrid.redistribute_active_power`), and one an outer loop
-    left out of the slack ONLY because it sat at an active limit in the reference solve (see
-    :func:`lightsim2grid.network.LSGrid.set_gen_can_participate_slack` /
-    :func:`lightsim2grid.network.LSGrid.set_storage_can_participate_slack`, filled by
-    ``init_from_pypowsybl(can_participate_slack=...)`` from what ``bake_outer_loops`` capped).
-    Removing a unit from the slack by hand clears it.
+const std::string DocIterator::can_join_slack = R"mydelimiter(
+    Whether this unit's :attr:`slack_weight` may be non-zero: whether it can take a share of the
+    active power balancing. A property of the problem: written by the caller only (a loader, or
+    :func:`lightsim2grid.network.LSGrid.set_gen_can_join_slack` and the equivalent setter of each
+    family). Nothing a solve, an outer loop or another setter does changes it.
 
-    While such a unit is out of the slack, the Newton solve does not read it: the bounded
-    redistribution pre-pass counts it as a participant, with
-    :attr:`can_participate_slack_weight`, within its ``[min_p, max_p]`` -- so it only moves away
-    from the limit it sits at -- and it goes back into the slack, with that weight, as soon as it
-    is reconnected or its set-point is moved off its limits.
+    Generators, storage units, loads and static generators carry it. A connected unit that can
+    join, with a positive weight and not held at a bound (:attr:`is_slack`), takes its share in
+    the Newton-Raphson solve, the redistribution pre-pass and the ``DistributedSlack`` outer
+    loop alike. One with a weight of ``0`` takes none.
 
 )mydelimiter";
 
-const std::string DocIterator::can_participate_slack_weight = R"mydelimiter(
-    The weight with which this unit takes part in the redistribution pre-pass when
-    :attr:`can_participate_slack` (same scale as the slack weights), ``0`` otherwise.
+const std::string DocIterator::slack_status = R"mydelimiter(
+    Whether this unit is held at a bound of its active range, a
+    :class:`lightsim2grid.elements.SlackStatus`: ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` for a unit
+    the redistribution pre-pass saturated there
+    (:func:`lightsim2grid.network.LSGrid.prebalance_active_power`), one
+    :func:`lightsim2grid.network.LSGrid.cap_slack_at_active_limits` capped, or one OpenLoadFlow
+    capped (``init_from_pypowsybl(slack_held_at_limit=...)``); ``NO_SHARE`` otherwise.
+
+    A held unit takes no share in the Newton-Raphson solve; the redistribution pre-pass still
+    counts it, within its limits, so it only moves away from that bound. It is released when its
+    set-point is moved strictly inside its active range and off 0 MW, a bound the pre-pass never
+    makes a unit cross (``change_p_gen``, a reconnection), or by
+    :func:`lightsim2grid.network.LSGrid.set_gen_slack_status` (and the equivalent setter of each
+    family).
 
 )mydelimiter";
 
-const std::string DocIterator::can_participate_slack_overshoot_mw = R"mydelimiter(
-    When :attr:`can_participate_slack`: how far beyond the limit it sits at this unit was in the
-    reference solve, in MW (``0`` by default), signed: positive above its upper limit, negative
-    below its lower one. The redistribution pre-pass only moves it away
-    from that limit once the common shift of the distribution has used it up, as OpenLoadFlow,
-    which shares the slack from the raw set-points, does (see
-    :func:`lightsim2grid.network.LSGrid.set_gen_can_participate_slack_overshoot`).
+const std::string DocLSGrid::set_can_join_slack = R"mydelimiter(
+    Set whether one unit can take a share of the active imbalance (see
+    :attr:`lightsim2grid.elements.GenInfo.can_join_slack`). Its weight is kept either way.
+
+    Parameters
+    ----------
+    {id}: ``int``
+        The id of the unit in its family.
+    value: ``bool``
+        Whether it can join.
 
 )mydelimiter";
+
+const std::string DocLSGrid::set_slack_weight = R"mydelimiter(
+    Set the raw slack weight of one unit (see :attr:`lightsim2grid.elements.GenInfo.slack_weight`),
+    whether it can join or not.
+
+    Parameters
+    ----------
+    {id}: ``int``
+        The id of the unit in its family.
+    weight: ``float``
+        A finite number ``>= 0`` (anything else raises).
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_slack_status = R"mydelimiter(
+    Hold one unit at a bound of its active range, or release it (see
+    :attr:`lightsim2grid.elements.GenInfo.slack_status`).
+
+    Parameters
+    ----------
+    {id}: ``int``
+        The id of the unit in its family.
+    status: :class:`lightsim2grid.elements.SlackStatus`
+        ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND`` hold it there, ``NO_SHARE`` or ``SHARING`` release
+        it.
+
+)mydelimiter";
+
+std::string DocLSGrid::with_id_name(const std::string & doc, const std::string & id_name){
+    const std::string placeholder = "{id}";
+    std::string res = doc;
+    for(std::size_t pos = res.find(placeholder); pos != std::string::npos;
+        pos = res.find(placeholder, pos + id_name.size())){
+        res.replace(pos, placeholder.size(), id_name);
+    }
+    return res;
+}
 
 const std::string DocIterator::svc_can_be_pv = R"mydelimiter(
     Whether this SVC, when it does not regulate a voltage (:attr:`regulation_mode` is
@@ -4147,26 +4381,109 @@ const std::string DocLSGrid::turnedoff_pv = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocLSGrid::set_reference_slack_bus = R"mydelimiter(
-    Force a (gridmodel) bus to be the angle reference among the slack buses (reordered to
-    ``slack_ids[0]``) without changing the slack set / weights; ``-1`` clears it. Any other
-    id outside the buses of the grid raises.
+const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
+    Make a bus (gridmodel id) the angle reference: the one bus whose voltage angle is fixed
+    (``slack_ids[0]`` for the algorithms). It is a pure gauge -- flows depend on angle
+    differences only -- and needs no unit on it: the active power balancing is shared by the
+    units that can join it (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`), wherever
+    they are.
 
-    It is kept by :func:`copy`, hence by the batch algorithms built from this grid, which use
-    it as the reference of the whole batch. Without it, a batch with ``handle_disconnected_grid``
-    or topological actions picks its own reference (see their ``get_ref_slack_bus``), so its
-    angles can differ from those of an ``ac_pf`` by a rotation: forcing it aligns the two.
-    With ``handle_disconnected_grid``, the
-    contingencies that strand it are skipped (``NOT_SIMULATED``), or, on a
-    ``ContingencyAnalysis`` with ``batch_unsupported_fallback`` (AC), solved one at a time with
-    another reference (see ``get_row_ref_slack_bus``). Set it before building the batch object (it
-    works on a copy of the grid); ``ContingencyAnalysis.pick_reference_slack`` suggests one.
-    Kept by a pickle and by :func:`save_binary` as well.
+    Any bus of the grid is accepted (another id raises); a bus that is disconnected at the next
+    solve is replaced by the rule (:func:`choose_angle_ref_bus`), which forgets the user's
+    choice. Kept otherwise: nothing else moves it, neither a unit joining or leaving the
+    balancing, a weight nor a set-point.
+
+    Kept by :func:`copy`, a pickle and :func:`save_binary`, hence by the batch algorithms built
+    from this grid, which use it as the reference of the whole batch. Without a user's choice, a
+    batch with ``handle_disconnected_grid`` or topological actions picks its own reference (see
+    their ``get_angle_ref_bus``), so its angles can differ from those of an ``ac_pf`` by a
+    rotation: setting it aligns the two. Set it before building the batch object (it works on a
+    copy of the grid); ``ContingencyAnalysis.pick_angle_ref_bus`` suggests one.
 
 )mydelimiter";
 
-const std::string DocLSGrid::get_reference_slack_bus = R"mydelimiter(
-    Forced angle-reference slack bus (gridmodel id), or ``-1`` if none.
+const std::string DocLSGrid::adopt_angle_ref_bus = R"mydelimiter(
+    Make a bus (gridmodel id) the angle reference as the rule's choice, not the user's
+    (:func:`get_angle_ref_bus_by_user` is then ``False``): it is kept while its bus is
+    connected, and when it leaves the grid it is re-chosen by the rule
+    (:func:`choose_angle_ref_bus`), exactly as with :func:`set_angle_ref_bus`. What differs is
+    what reads the user's choice: a batch built from the grid picks its own reference when the
+    grid has none of the user's.
+
+    This is what the grid loaders use: the reference bus of the source file (pandapower's
+    ``ext_grid``, the MATPOWER / PowerModels reference bus) is where the angle is measured
+    from, not a choice the user made.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_bus = R"mydelimiter(
+    The bus (gridmodel id) holding the angle reference (see :func:`set_angle_ref_bus`), the
+    user's choice or the rule's (:func:`get_angle_ref_bus_by_user`). ``-1`` while none was
+    chosen yet: the next solve applies the rule.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_bus_by_user = R"mydelimiter(
+    Whether :func:`get_angle_ref_bus` is the user's choice (:func:`set_angle_ref_bus`) or the
+    rule's (:func:`choose_angle_ref_bus`).
+
+)mydelimiter";
+
+const std::string DocLSGrid::choose_angle_ref_bus = R"mydelimiter(
+    Apply the selection rule of the angle reference now and keep its choice, as the rule's (the
+    user's choice, if any, is forgotten). Returns the bus (gridmodel id).
+
+    Among the connected buses of the main component (the largest), deterministically: the
+    highest nominal voltage; then the most meshed one (the most powerline / transformer ends
+    connected to it, as OpenLoadFlow's ``MostMeshedSlackBusSelector``); then the largest total
+    ``max_p`` of the connected generators on it; then the lowest bus id.
+
+    The next solve applies the same rule by itself when no reference was chosen yet, or when the
+    bus holding it left the grid.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_fixed_phasor_slack = R"mydelimiter(
+    Opt-in (``False`` by default), read by ``NRSing_*`` only: every bus of the units that can
+    join the active power balancing is a fixed phasor (fixed magnitude and angle), as several
+    pandapower ``ext_grid`` or infinite buses are. Each extra fixed angle removes an active power
+    equation, and the free active power of those buses closes the balance between them.
+
+    Without it, ``NRSing_*`` fixes the angle of :func:`get_angle_ref_bus` alone, that bus takes
+    the whole balancing, and the other buses of units that can join are ordinary PV / PQ buses.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_active_power_balancing = R"mydelimiter(
+    The active power balancing of the last converged solve (MW, generator convention): what the
+    units that joined it absorbed in total, the losses and the set-point imbalance alike, the
+    part no unit could take (:func:`get_active_power_mismatch`) included. ``NaN`` before any
+    solve, and after a solve that did not converge.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_active_power_mismatch = R"mydelimiter(
+    The part of the active power balancing of the last converged solve that no unit could take
+    (MW, generator convention): power the grid model cannot account for, left on the angle
+    reference with no unit to publish it. It is not ``0`` when no unit that can join the
+    balancing (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`, with a positive weight
+    and not held at a bound) sits on a bus that had to take a share of it: with ``NRSing_*``,
+    the angle reference without such a unit; with an algorithm that distributes the slack, the
+    angle reference when no unit could take any share at all.
+
+    Above :func:`get_max_active_power_mismatch_mw` in magnitude, the solve converged but reports
+    ``ErrorType.ActivePowerUnbalanced``: its voltages are a valid solution, the balance of the
+    grid's elements is not. With a ``DistributedSlack`` outer loop (``NROuter_*``), what is left
+    on the reference within the loop's own tolerance (its ``slack_bus_p_max_mismatch_mw``) is
+    accepted, as OpenLoadFlow does: what it left there after sharing, or a mismatch it found within
+    that tolerance and did not share. ``NaN`` before any solve, and after a solve that did not
+    converge.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_max_active_power_mismatch_mw = R"mydelimiter(
+    What the magnitude of :func:`get_active_power_mismatch` may reach (MW, finite and ``>= 0``,
+    ``0`` by default) before a converged solve reports ``ErrorType.ActivePowerUnbalanced``.
 
 )mydelimiter";
 
@@ -4179,6 +4496,9 @@ const std::string DocLSGrid::set_ignore_status_global = R"mydelimiter(
 const std::string DocLSGrid::set_synch_status_both_side = R"mydelimiter(
     Synchronize the status of each side of a powerline / transformer: if you disconnect one side,
     the other side is also disconnected. Default: ``True``.
+
+    With ``False``, a branch can be connected at one side only ("half-open"): it stays globally
+    connected as long as one of its sides is, whatever order the sides were switched in.
 
 )mydelimiter";
 
@@ -4420,9 +4740,48 @@ const std::string DocLSGrid::solve_JT = R"mydelimiter(
     held at a limit, a tap moved), each decision held: see :ref:`differentiable`. The
     multipliers of its identity rows (a bus pinned PV) are 0.
 
+    The algorithm's own linear solver serves it: the symbolic analysis of the forward solve,
+    one numeric refactorization at the converged voltages, made by the first call and kept
+    until the next powerflow (or change of algorithm, of its configuration), and one
+    transposed solve per row of ``xbar``. A linear solver without a transposed solve (NICSLU,
+    CKTSO) has a KLU (or SparseLU) solver analyzed and factorized at every call instead.
+
     lambda is the gradient with respect to the per-unit bus injections: a load's active power
     gradient is ``-lambda[get_p_row_of_bus()[bus]] / sn_mva``, a generator's
     ``+lambda[...] / sn_mva`` plus :func:`LSGrid.gen_p_indirect_grad`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::sensitivities_JT = R"mydelimiter(
+    The derivatives of ``k`` outputs of the last AC powerflow with respect to every
+    generator's target active power and voltage set-point, all at once.
+
+    Parameters
+    ----------
+    grad_V: ``numpy.ndarray``, complex, ``(k_v, nb_bus)``
+        One output per row: its derivative with respect to the voltage of each grid bus,
+        ``dL/dRe(V) + 1j * dL/dIm(V)``. May have no row.
+    xbar: ``numpy.ndarray``, ``(k_x, dim_J)``, optional
+        More outputs, each given directly as a cotangent in the Jacobian's columns, as
+        :func:`LSGrid.solve_JT` takes it (the unit vector at
+        :func:`LSGrid.get_slack_col_solver` gives the response of the distributed slack).
+
+    Returns
+    -------
+    d_gen_p: ``numpy.ndarray``, ``(k_v + k_x, nb_gen)``
+        Derivative of each output with respect to each generator's target active power,
+        per MW.
+    d_gen_v: ``numpy.ndarray``, ``(k_v + k_x, nb_gen)``
+        Derivative with respect to each generator's voltage set-point, per pu. Generators
+        sharing a set-point each carry their :func:`LSGrid.get_gen_v_share` of it: the
+        derivative with respect to that set-point is their sum. The rows of ``xbar`` have no
+        direct term (the set-point's own effect on the magnitude it fixes).
+
+    The rows of ``grad_V`` come first, then those of ``xbar``. Every right-hand side is
+    solved in one block, out of the same factorization as :func:`LSGrid.solve_JT`. This is
+    what :func:`LSGrid.solve_JT`, :func:`LSGrid.gen_p_indirect_grad`,
+    :func:`LSGrid.gen_v_indirect_grad` and the direct half of the ``gen_v`` gradient give,
+    row by row.
 
 )mydelimiter";
 
@@ -4444,6 +4803,26 @@ const std::string DocLSGrid::gen_p_indirect_grad = R"mydelimiter(
     its capability curve (the slope of that limit), a unit the distributed slack of
     ``NROuterDist_*`` holds at a bound (its set-point moves nothing). ``lambda_`` is what
     :func:`LSGrid.solve_JT` returned.
+
+)mydelimiter";
+
+const std::string DocLSGrid::load_p_indirect_grad = R"mydelimiter(
+    What the ``load_p`` gradient of the last AC powerflow owes beyond
+    ``-lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per load: zero but for a load the
+    distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves nothing).
+    ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.4.0
+
+)mydelimiter";
+
+const std::string DocLSGrid::sgen_p_indirect_grad = R"mydelimiter(
+    What the ``sgen_p`` gradient of the last AC powerflow owes beyond
+    ``lambda[get_p_row_of_bus()[bus]] / sn_mva``, one entry per static generator: zero but for
+    one the distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves
+    nothing). ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
+
+    .. versionadded:: 1.4.0
 
 )mydelimiter";
 
@@ -4594,8 +4973,10 @@ const std::string DocLSGrid::update_slack_weights = R"mydelimiter(
     Recompute the distributed-slack weight of every generator, restricted to the ones for which
     ``could_be_slack`` is ``True`` (a boolean array, one entry per generator): each such
     generator's weight becomes proportional to its ``abs(target_p_mw)`` (or, if every candidate's
-    ``target_p_mw`` is ``0.``, an equal split among them). Every other generator stops
-    participating in the slack.
+    ``target_p_mw`` is ``0.``, an equal split among them), and it can join the slack
+    (:func:`set_gen_can_join_slack`), released if it was held at a bound. Every other generator
+    can no longer join, its ``slack_weight`` kept. Only what changes raises a flag: called again
+    with the same generators and set-points, it rebuilds nothing.
 
     .. seealso::
         :func:`update_slack_weights_by_id`, the same but taking a list of generator ids instead
@@ -4606,19 +4987,6 @@ const std::string DocLSGrid::update_slack_weights = R"mydelimiter(
 const std::string DocLSGrid::update_slack_weights_by_id = R"mydelimiter(
     Same as :func:`update_slack_weights`, but ``slack_ids`` is a list of candidate generator ids
     instead of a per-generator boolean mask.
-
-)mydelimiter";
-
-const std::string DocLSGrid::assign_slack_to_most_connected = R"mydelimiter(
-    Pick a new slack bus automatically: among the buses where the units able to hold the slack
-    (generators, and storage units discharging) produce some active power, the one with the most
-    powerline / transformer ends connected to it. Every such unit of that bus producing power
-    takes part in the slack, weighted by its share of the bus' production.
-
-    Clears every existing slack assignment first, so the slack ends up on that one bus.
-
-    Returns ``(bus_id, gen_id)`` (gridmodel ids): the bus picked, and its generator producing the
-    most (``-1`` when only storage units are on it).
 
 )mydelimiter";
 
@@ -4633,40 +5001,33 @@ const std::string DocLSGrid::consider_only_main_component = R"mydelimiter(
     power), and only the out-of-component one is opened -- see
     :class:`lightsim2grid.elements.HvdcLineContainer`.
 
-    The generators and storage units of the (distributed) slack whose bus is outside the main
-    component are disconnected with the rest of their island: they stay in the slack but take no
-    share of it while disconnected, so that the slack is only distributed on the main component,
-    and take their share again once reconnected (:func:`reactivate_gen`, :func:`update_topo`,
-    ...). A reference slack bus forced with :func:`set_reference_slack_bus` that is outside the
-    main component is cleared. When no slack is left in the main component, it is given one as
-    :func:`assign_slack_to_most_connected` does, the buses compared on their nominal voltage
-    first (OpenLoadFlow's most meshed bus is among the highest nominal voltage ones): a strong bus
-    absorbs what the islanding took out. That replaces the whole slack, the stranded units
-    included: work on a copy (:func:`copy`) if the original slack is needed afterwards.
+    The units that can join the slack whose bus is outside the main component are disconnected
+    with the rest of their island: they keep
+    :attr:`~lightsim2grid.elements.GenInfo.can_join_slack` and their weight but take no share
+    while disconnected, so that the slack is only distributed on the main component, and take
+    their share again once reconnected (:func:`reactivate_gen`, :func:`update_topo`, ...). No unit
+    is made to join: when none is left in the main component, the next solve reports what nothing
+    took (:func:`get_active_power_mismatch`). An angle reference (:func:`get_angle_ref_bus`) outside
+    the main component is replaced by the rule's choice in it (:func:`choose_angle_ref_bus`), the
+    user's choice forgotten.
 
-    With ``redistribute_slack`` (default ``True``), the active power the islanding takes out --
+    With ``prebalance_active_power`` (default ``True``), the active power the islanding takes out --
     the set-points of the stranded generators and static generators, minus the stranded loads,
     storage units and shunts, plus the stranded HVDC converter stations (a rectifier leaving with
     its island takes its consumption out of the balance; the line keeps its in-main-component
     converter injecting) -- is then shared on the remaining units of the distributed slack as
     OpenLoadFlow's ``DistributedSlack`` outer loop would, with their ``[min_p, max_p]`` bounds
-    and without crossing 0 MW: see :func:`redistribute_active_power`. Without limits (:func:`set_gen_p_limits` /
+    and without crossing 0 MW: see :func:`prebalance_active_power`. Without limits (:func:`set_gen_p_limits` /
     :func:`set_storage_p_limits` never called) nothing saturates and the converged state is the
     same as without the redistribution, only the set-points move. Pass ``False`` to keep the
     set-points untouched (the grid2op backend and ``init_from_pypowsybl`` do).
 
     Returns a :class:`SlackRedistributionReport`: ``mismatch_mw`` is the power lost (even when
-    ``redistribute_slack`` is ``False``), the other fields say what was done with it.
-    ``ref_slack_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
-    and ``ref_slack_moved`` is ``True`` when that is no longer the bus it took before the call:
-    the island cut the reference off, and another slack bus of the main component, or the bus
-    given the slack above, now holds it. The angles of the next solve are then measured from
-    that bus, and with a single slack bus it also absorbs the active power imbalance.
-
-    Requires at least one slack bus to already be defined (see
-    :func:`assign_slack_to_most_connected`); raises otherwise. Also raises, leaving the grid
-    unchanged, when no slack is left in the main component and no connected generator nor storage
-    unit is in it to take one.
+    ``prebalance_active_power`` is ``False``), the other fields say what was done with it.
+    ``angle_ref_bus`` is the bus (gridmodel id) the next AC solve takes as the angle reference,
+    and ``angle_ref_moved`` is ``True`` when that is no longer the bus it took before the call:
+    the island cut the reference off, and the rule chose another bus of the main component. The
+    angles of the next solve are then measured from that bus.
 
 )mydelimiter";
 
@@ -4674,7 +5035,7 @@ const std::string DocLSGrid::cap_slack_at_active_limits = R"mydelimiter(
     OpenLoadFlow's distributed-slack rule applied to the solved state of this grid: a unit of the
     distributed slack (generator or storage unit) that the last :func:`ac_pf` pushed past its
     ``[min_p, max_p]`` by more than ``tol_mw`` -- a ``LOW_P`` / ``HIGH_P`` record of
-    :func:`get_physical_violations` -- leaves the slack at that limit, and the grid is solved again
+    :func:`get_physical_violations` -- is held at that limit, and the grid is solved again
     (``max_iter``, ``tol`` -- in MVA, as for :func:`ac_pf` -- starting from its current voltages),
     until no unit is pushed out
     (``max_rounds``).
@@ -4686,11 +5047,11 @@ const std::string DocLSGrid::cap_slack_at_active_limits = R"mydelimiter(
     (its losses are not exactly OpenLoadFlow's): its base case then reports them, and so does
     nearly every contingency of a batch run on it.
 
-    A capped unit gets its set-point at the limit (generator convention) and is flagged as
-    :func:`set_gen_can_participate_slack` (resp. :func:`set_storage_can_participate_slack`) does,
-    with its slack weight: out of the Newton solve's slack, still counted by the bounded
-    redistribution pre-pass (the batch algorithms' ``redistribute_slack``) within its range, so a
-    contingency that needs less generation moves it away from its limit, as OpenLoadFlow would.
+    A capped unit gets its set-point at the limit (generator convention) and is held there (its
+    ``slack_status`` reads ``AT_LOWER_BOUND`` / ``AT_UPPER_BOUND``, see :func:`set_gen_slack_status`):
+    out of the Newton solve's slack, still counted by the bounded redistribution pre-pass (the
+    batch algorithms' ``prebalance_active_power``) within its range, so a contingency that needs less
+    generation moves it away from its limit, as OpenLoadFlow would.
     When no unit would be left in the slack, nothing is capped (OpenLoadFlow then keeps them all).
     A capped unit may hold the angle reference: the reference then moves to another participant,
     whose angle stays where the current voltages put it.
@@ -4746,7 +5107,10 @@ const std::string DocLSGrid::get_physical_violations = R"mydelimiter(
       limit, in MW; AC and DC);
     - a generator or storage unit of the distributed slack whose share of the imbalance lands it
       past its ``[min_p, max_p]`` (:func:`set_gen_p_limits` / :func:`set_storage_p_limits`;
-      ``LOW_P`` / ``HIGH_P``).
+      ``LOW_P`` / ``HIGH_P``);
+    - a powerflow flagged ``ErrorType.ActivePowerUnbalanced``: one ``ACTIVE_POWER_UNBALANCED``
+      entry on the ``GRID``, first, ``value`` :func:`get_active_power_mismatch` and ``limit``
+      :func:`get_max_active_power_mismatch_mw` (AC and DC).
 
     Nothing is enforced: the solution is what it is, this only reports it. ``tol_mva`` is the
     absolute slack (MW / MVAr) on every power comparison, ``tol_vm_pu`` the one (pu) on the
@@ -4781,46 +5145,48 @@ const std::string DocLSGrid::get_violations = R"mydelimiter(
     limit is never reported. Returns a list of ``LimitViolation``; if the last powerflow did not
     converge, the list holds the batch algorithms' own sentinel: one ``GRID`` entry saying why
     (``DIVERGENCE``, ``UNREALISTIC_STATE``, ``OUTER_LOOP_FAILED`` or ``SOLVER_FAILED``), followed
-    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. Raises if no powerflow of that kind has run. See :func:`get_physical_violations` for
-    the limits the solution cannot physically meet.
+    for ``UNREALISTIC_STATE`` by one ``BUS`` entry per bus outside the realistic band. A
+    powerflow flagged ``ErrorType.ActivePowerUnbalanced`` converged: its solution is checked as
+    any other, after one ``ACTIVE_POWER_UNBALANCED`` entry on the ``GRID`` (``value`` its
+    :func:`get_active_power_mismatch`, ``limit`` the threshold). Raises if no powerflow of
+    that kind has run. See :func:`get_physical_violations` for the limits the solution cannot
+    physically meet.
 
 )mydelimiter";
 
-const std::string DocLSGrid::redistribute_active_power = R"mydelimiter(
-    Share ``mismatch_mw`` (positive: the units must inject more) on the generators and storage
-    units of the distributed slack as OpenLoadFlow's ``DistributedSlack`` outer loop does
-    (``GenerationActivePowerDistributionStep``): proportionally to their slack weight, each unit's
-    injection clamped to its ``[min_p, max_p]`` (:func:`set_gen_p_limits` /
-    :func:`set_storage_p_limits`, unbounded when unset), a clamped unit leaving the pool and what
-    it could not take being shared again on the others, until everything is placed.
+const std::string DocLSGrid::prebalance_active_power = R"mydelimiter(
+    Share ``mismatch_mw`` (positive: the units must inject more) on every unit that can join the
+    slack (:attr:`~lightsim2grid.elements.GenInfo.can_join_slack`) with a positive weight --
+    generators, storage units, loads and static generators -- as OpenLoadFlow's
+    ``DistributedSlack`` outer loop does (``GenerationActivePowerDistributionStep``):
+    proportionally to their slack weight, each unit's injection clamped to its ``[min_p, max_p]``
+    (:func:`set_gen_p_limits` / :func:`set_storage_p_limits` / :func:`set_sgen_limits`, unbounded
+    when unset; a load has none), a clamped unit leaving the pool and what it could not take being
+    shared again on the others, until everything is placed. The batch algorithms' option
+    ``prebalance_active_power`` and the ``DistributedSlack`` outer loop share the same way.
 
     As OpenLoadFlow, a unit never changes the sign of its injection: whatever its limits, a unit
     injecting (``target_p > 0`` in generator convention, a discharging storage unit included)
     stops at 0 MW when the mismatch is negative, a unit drawing (a charging storage unit, a
-    pumping machine) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no share of
-    a negative mismatch.
+    pumping machine, a load) stops at 0 MW when it is positive. A unit exactly at 0 MW takes no
+    share of a negative mismatch. A load thus sheds its consumption down to 0 MW and no further.
 
-    The new set-points are written in the grid (``change_p_gen`` / ``change_p_storage``), and the
-    units that reached a bound are removed from the distributed slack
-    (:func:`remove_gen_slackbus` / :func:`remove_storage_slackbus`), so that the next powerflow
-    only shares what is left (the change in the losses) on the units that can still move. If
-    every unit of the distributed slack reaches a bound, all of them stay in the slack (a
-    powerflow needs one), even when a unit only flagged with
-    :func:`set_gen_can_participate_slack` / :func:`set_storage_can_participate_slack` still
-    has room (it takes the rest of the mismatch, but the powerflow does not distribute on it),
-    and the report says how much could not be placed.
+    The units held at a bound take part too, within their limits: a held unit only moves away
+    from the bound it is held at.
 
-    A generator or storage unit leaving the slack this way keeps its ``can_participate_slack``
-    flag: it goes back into the slack when its set-point is moved off that limit
-    (:func:`change_p_gen` / :func:`change_p_storage`) or when it is reconnected off it. When the
-    FIRST slack generator leaves the slack, the angle reference moves to the next one (a constant
-    angle shift, the magnitudes are unchanged).
+    The new set-points are written in the grid, and the units that reached a bound are held there
+    (their ``slack_status`` reads ``AT_UPPER_BOUND`` for a positive mismatch, ``AT_LOWER_BOUND``
+    for a negative one, in generator convention whatever the unit: a load shed to 0 MW is held at
+    its upper bound; see :func:`set_gen_slack_status`), so that the next powerflow only shares
+    what is left (the change in the losses) on the units that can still move. If every unit
+    sharing in the powerflow reaches a bound, none is held, and the report says how much could
+    not be placed.
 
-    A unit flagged with an overshoot (``can_participate_slack_overshoot_mw``, what the reference
-    solve left it beyond its limit) keeps what this call did not use up of it: the next call
-    starts from there, so that two calls in a row end where one call sharing their sum would. A
-    call never makes an overshoot: a unit it saturates leaves its limit at once on a mismatch
-    of the other sign. A unit back in the slack has none.
+    A held unit is released when its set-point is moved strictly inside its active range and off
+    0 MW, a bound this redistribution never makes a unit cross (:func:`change_p_gen`,
+    :func:`change_p_storage`, :func:`change_p_load`, :func:`change_p_sgen`), or when it is
+    reconnected there. A held unit does not move the angle reference (:func:`get_angle_ref_bus`),
+    which needs no unit on its bus.
 
     Returns a :class:`SlackRedistributionReport` (``mismatch_mw``, ``nb_participants``,
     ``nb_saturated``, ``nb_rounds``, ``not_distributed_mw``, ``all_saturated``).
@@ -5174,17 +5540,21 @@ const std::string DocLSGrid::J_description = R"mydelimiter(
     - `J22` = dS_dVm[array([pq]).T, pq].imag (= imaginary part of dS / dVm for all pq buses)
 
     .. note::
-        A slack bus that is NOT locally pinned by its own directly-connected voltage-regulating
-        generator (a PQ distributed-slack participant, or a slack bus regulated only remotely / by
-        an SVC -- see the ``VoltageControl`` extension below) also gets a free vm unknown and a Q
-        equation added by ``Base``, exactly like an ordinary pq bus. This is NOT restricted to "all
-        but the first ref bus": it depends on how each individual slack bus is actually voltage-pinned.
+        A slack bus is PV or PQ by the same rule as any other bus: PV when a unit on it pins its
+        magnitude (a voltage-regulating generator, storage unit or hvdc converter station), PQ
+        otherwise (a non-regulating distributed-slack participant, or a slack bus regulated only
+        remotely / by an SVC -- see the ``VoltageControl`` extension below). A PQ slack bus gets a
+        vm unknown and a Q equation from ``Base``, exactly like an ordinary pq bus.
 
-    **MultiSlack** (distributed-slack solvers only, ie ``NR_*``, not ``NRSing_*``): for every slack
-    bus it adds one P-equation row (including the reference bus'); for every slack bus OTHER than
-    the reference, it additionally adds a theta unknown column. On top of that, it adds exactly ONE
-    extra column, shared by the whole system, for the "slack_absorbed" unknown (the distributed
-    slack's total absorbed mismatch) -- not one extra row/column pair per slack bus.
+    With ``MultiSlack``, ``Base`` also gives every slack bus other than the reference a theta
+    unknown and a P equation, as to any pv / pq bus, and keeps the reference's P equation: only the
+    reference's angle is fixed. Without it (``NRSing_*``), every slack bus has a fixed angle and no
+    P equation.
+
+    **MultiSlack** (distributed-slack solvers only, ie ``NR_*``, not ``NRSing_*``): it adds exactly
+    ONE column, shared by the whole system, for the "slack_absorbed" unknown (the distributed
+    slack's total absorbed mismatch), with one entry in the P row of each bus taking a share. It
+    adds no row and no bus unknown of its own.
 
     **VoltageControl** (always present; covers both a generator remotely regulating another bus'
     voltage and an SVC in voltage-control mode): controllers sharing the same regulated bus are
@@ -5194,12 +5564,12 @@ const std::string DocLSGrid::J_description = R"mydelimiter(
 
     **Hvdc** (always present, angle-droop / "AC emulation" hvdc lines only): claims no row or column
     of its own; it only adds extra dP/dtheta terms into the P-mismatch rows / theta columns that
-    ``Base``/``MultiSlack`` already registered for the two buses of each droop-controlled hvdc line.
+    ``Base`` already registered for the two buses of each droop-controlled hvdc line.
 
     .. note::
         the notation `pvpq` above means "the concatenation of the pv vector and the pq vector".
-        Slack buses (participating in the distributed slack or not) are NOT part of `pvpq`: they are
-        registered by ``Base``/``MultiSlack`` as described above, independently of it.
+        Slack buses are NOT part of those vectors: ``Base`` registers them as described above,
+        independently of them.
 
     .. note::
         All notation here are notation for the solver. You should use `gridmodel.get_pq_solver()` and
@@ -6623,9 +6993,10 @@ const std::string DocLSGrid::get_resume_outer_state = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::get_outer_resume_point = R"mydelimiter(
-    Where the outer loops of the last converged :func:`ac_pf` ended: their states (buses frozen
-    PQ, controllers held, standby SVCs switched on, hvdc regimes), the taps and sections they
-    settled on, the active targets they moved (a distributed slack) and the voltages. Hand it to
+    Where the outer loops of the last converged :func:`ac_pf` ended: the statuses they left the
+    elements in (units held at a reactive limit or parked at a slack bound, standby SVCs switched
+    on, hvdc regimes), the taps and sections they settled on, the active targets they moved (a
+    distributed slack) and the voltages. Hand it to
     :func:`set_outer_resume_point`, on this grid or on a copy of it, to start a later solve
     from there.
 
@@ -6745,7 +7116,7 @@ const std::string DocLSGrid::get_uniform_voltage_start = R"mydelimiter(
 
 const std::string DocLSGrid::set_setpoint_change_tol = R"mydelimiter(
     The smallest change the set-point setters act on (``change_p_load``, ``change_v_gen``,
-    ``change_ratio_trafo``, the weight of ``add_gen_slackbus``, ...). A new value closer than
+    ``change_ratio_trafo``, ``set_gen_slack_weight``, ...). A new value closer than
     this to the stored one is ignored: it is not written, and nothing is recomputed for it.
 
     The default (``1e-7``) keeps a caller that sends every set-point at every step, as grid2op
@@ -7012,59 +7383,22 @@ const std::string DocLSGrid::tell_solver_need_reset = R"mydelimiter(
 // slack designation
 // ---------------------------------------------------------------------------
 
-const std::string DocLSGrid::add_gen_slackbus = R"mydelimiter(
-    Make generator ``gen_id`` participate in the distributed slack, with the given (strictly
-    positive) weight -- see :attr:`~lightsim2grid.elements.GenInfo.is_slack` /
-    :attr:`~lightsim2grid.elements.GenInfo.slack_weight`. Calling it again on the same generator
-    updates its weight. Raises for an invalid ``gen_id`` or a non-positive weight.
-
-)mydelimiter";
-
-const std::string DocLSGrid::remove_gen_slackbus = R"mydelimiter(
-    Remove generator ``gen_id`` from the distributed slack (the opposite of
-    :func:`add_gen_slackbus`) -- see :attr:`~lightsim2grid.elements.GenInfo.is_slack`.
-
-)mydelimiter";
-
-const std::string DocLSGrid::add_storage_slackbus = R"mydelimiter(
-    Make storage unit ``storage_id`` participate in the distributed slack, with the given
-    (strictly positive) weight -- see :attr:`~lightsim2grid.elements.StorageInfo.is_slack` /
-    :attr:`~lightsim2grid.elements.StorageInfo.slack_weight`. Calling it again on the same unit
-    updates its weight. Raises for an invalid ``storage_id`` or a non-positive weight.
-
-    Storage units and generators share one distributed slack: a bus' weight is the sum of the
-    weights of every participant on it, whatever its kind, and the share it absorbs is split
-    back onto them in proportion to their weight (OpenLoadFlow distributes the slack on
-    batteries with the same rule as on generators).
-
-)mydelimiter";
-
-const std::string DocLSGrid::remove_storage_slackbus = R"mydelimiter(
-    Remove storage unit ``storage_id`` from the distributed slack (the opposite of
-    :func:`add_storage_slackbus`) -- see :attr:`~lightsim2grid.elements.StorageInfo.is_slack`.
-
-)mydelimiter";
-
 const std::string DocIterator::storage_is_slack = R"mydelimiter(
-    Tells whether or not this storage unit participates to the distributed slack (like a
-    generator, see :attr:`~lightsim2grid.elements.GenInfo.is_slack`). The share it absorbs is
-    part of its active power result, in the load convention.
-
-    Read-only here, together with :attr:`slack_weight`. To make this unit participate (or
-    stop participating) in the distributed slack, call
-    :func:`lightsim2grid.network.LSGrid.add_storage_slackbus` /
-    :func:`lightsim2grid.network.LSGrid.remove_storage_slackbus`.
+    Whether this storage unit takes a share of the active power balancing, as for a generator
+    (see :attr:`~lightsim2grid.elements.GenInfo.is_slack`). The share it absorbs is part of its
+    active power result, in the load convention.
 
 )mydelimiter";
 
 const std::string DocIterator::storage_slack_weight = R"mydelimiter(
-    The participation of this storage unit to the distributed slack.
+    The raw slack weight of this storage unit (see
+    :attr:`~lightsim2grid.elements.GenInfo.slack_weight`).
 
     .. note::
         Weights do not sum to one: this number has no meaning by itself and should be compared
         with the weights of the other participants, generators included.
 
-    Read-only here, see :attr:`is_slack` for how to change it.
+    Read-only here, see :func:`lightsim2grid.network.LSGrid.set_storage_slack_weight`.
 
 )mydelimiter";
 
@@ -7301,7 +7635,9 @@ const std::string DocLSGrid::deactivate_gen = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
-    Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`.
+    Reconnect generator ``gen_id``, the opposite of :func:`deactivate_gen`. A generator held at a
+    bound of its active range is released when its setpoint stands strictly within it (see
+    :func:`change_p_gen`).
 
     Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
     and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
@@ -7352,7 +7688,8 @@ const std::string DocLSGrid::deactivate_storage = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::reactivate_storage = R"mydelimiter(
-    Reconnect storage unit ``storage_id``, the opposite of :func:`deactivate_storage`.
+    Reconnect storage unit ``storage_id``, the opposite of :func:`deactivate_storage`. One held
+    at a bound of its active range is released when its setpoint stands strictly within it.
 
 )mydelimiter";
 
@@ -7381,6 +7718,18 @@ const std::string DocLSGrid::change_p_load = R"mydelimiter(
     :attr:`~lightsim2grid.elements.LoadInfo.target_p_mw`). Never throws, even on a disconnected
     load (the grid2op action pipeline may apply changes to disconnected elements).
 
+    A load held at a bound (0 MW, where :func:`prebalance_active_power` sheds it, see
+    :func:`set_load_slack_status`) is released when its setpoint is no longer 0 MW.
+    :func:`change_p_load_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_load_keep_slack = R"mydelimiter(
+    Change load ``load_id``'s active power setpoint as :func:`change_p_load` does, and leave it
+    held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.4.0
+
 )mydelimiter";
 
 const std::string DocLSGrid::change_q_load = R"mydelimiter(
@@ -7395,17 +7744,15 @@ const std::string DocLSGrid::change_p_gen = R"mydelimiter(
     :attr:`~lightsim2grid.elements.GenInfo.target_p_mw`), see :func:`change_p_load` for the
     "never throws" note.
 
-    A generator flagged "can participate in the slack" that is not a slack participant becomes
-    one when its setpoint stands within its active limits (see
-    :func:`set_gen_can_participate_slack`). :func:`change_p_gen_keep_slack` changes the
-    setpoint alone.
+    A generator held at a bound of its active range (its ``slack_status``, see
+    :func:`set_gen_slack_status`) is released when its setpoint stands strictly within its active
+    limits. :func:`change_p_gen_keep_slack` changes the setpoint alone.
 
 )mydelimiter";
 
 const std::string DocLSGrid::change_p_gen_keep_slack = R"mydelimiter(
     Change generator ``gen_id``'s active power setpoint as :func:`change_p_gen` does, and
-    leave the slack participants as they are: a generator flagged "can participate in the
-    slack" stays out of it. For a caller that changes an injection and must keep solving the
+    leave the units held at a bound as they are: a held generator stays held. For a caller that changes an injection and must keep solving the
     same system, as :class:`lightsim2grid.differentiable.GridPowerFlow` does.
 
     .. versionadded:: 1.3.1
@@ -7442,6 +7789,18 @@ const std::string DocLSGrid::change_p_sgen = R"mydelimiter(
     :attr:`~lightsim2grid.elements.SGenInfo.target_p_mw`), see :func:`change_p_load` for the
     "never throws" note.
 
+    A static generator held at a bound of its active range (see :func:`set_sgen_slack_status`)
+    is released when its setpoint stands strictly within its active limits, off 0 MW.
+    :func:`change_p_sgen_keep_slack` changes the setpoint alone.
+
+)mydelimiter";
+
+const std::string DocLSGrid::change_p_sgen_keep_slack = R"mydelimiter(
+    Change static generator ``sgen_id``'s active power setpoint as :func:`change_p_sgen` does,
+    and leave it held if it is: see :func:`change_p_gen_keep_slack`.
+
+    .. versionadded:: 1.4.0
+
 )mydelimiter";
 
 const std::string DocLSGrid::change_q_sgen = R"mydelimiter(
@@ -7454,7 +7813,8 @@ const std::string DocLSGrid::change_q_sgen = R"mydelimiter(
 const std::string DocLSGrid::change_p_storage = R"mydelimiter(
     Change storage unit ``storage_id``'s active power setpoint (sets
     :attr:`~lightsim2grid.elements.StorageInfo.target_p_mw`), see :func:`change_p_load` for the
-    "never throws" note.
+    "never throws" note. One held at a bound of its active range is released when its setpoint
+    stands strictly within it (see :func:`change_p_gen`).
 
 )mydelimiter";
 
@@ -8113,44 +8473,42 @@ const std::string DocTimeSeries::converged_mask = R"mydelimiter(
 
 )mydelimiter";
 
-const std::string DocTimeSeries::get_ref_slack_bus = R"mydelimiter(
-    The slack bus (gridmodel id) the last `compute()` solved its rows with, the angle
-    reference of their voltages: the one forced on the grid
-    (``LSGrid.set_reference_slack_bus``), or else, with ``handle_disconnected_grid`` or (on a
-    ``ScenarioSweep``) topological actions, the slack bus the fewest rows strand, then the one
-    with the largest slack weight (``pick_reference_slack``), or else the grid's first slack
-    bus. ``-1`` before a `compute()`. See `get_row_ref_slack_bus()` for the rows solved with
-    another one.
+const std::string DocTimeSeries::get_angle_ref_bus = R"mydelimiter(
+    The angle reference (gridmodel bus id) the last `compute()` solved its rows with: the one
+    the user set on the grid (``LSGrid.set_angle_ref_bus``), or else, with
+    ``handle_disconnected_grid`` or (on a ``ScenarioSweep``) topological actions, the bus the
+    fewest rows strand, the grid's own angle reference among them if it is one, else the grid's
+    selection rule among them (``pick_angle_ref_bus``), or else the grid's angle reference.
+    ``-1`` before a `compute()`. See `get_row_angle_ref_bus()` for the rows solved with another
+    one.
 
-    A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
-    distributed slack and nothing forced, the batch may therefore measure its angles from
-    another bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted
-    by the same amount); moduli, angle differences and flows are the same. To compare the
-    angles directly, force the reference with ``LSGrid.set_reference_slack_bus`` before
-    building the batch object (it works on a copy of the grid).
+    A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). When
+    some row strands it and the user did not set it, the batch measures its angles from another
+    bus: its voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by the
+    same amount); moduli, angle differences and flows are the same. To compare the angles
+    directly, set the reference with ``LSGrid.set_angle_ref_bus`` before building the batch
+    object (it works on a copy of the grid).
 
 )mydelimiter";
 
-const std::string DocTimeSeries::get_row_ref_slack_bus = R"mydelimiter(
+const std::string DocTimeSeries::get_row_angle_ref_bus = R"mydelimiter(
     Per row of the last `compute()`, as a list[int] in the row order of `converged_mask()`:
     the bus (gridmodel id) that row's angles are measured from, ``-1`` for a row with no
     converged solution.
 
-    Every row the batch solves reads `get_ref_slack_bus()`. Only a contingency the
+    Every row the batch solves reads `get_angle_ref_bus()`. Only a contingency the
     ``ContingencyAnalysis`` fallback solves (``batch_unsupported_fallback``) can read
-    another bus: one that strands the batch's reference slack is solved on its main
-    component, where ``LSGrid.consider_only_main_component`` gives the reference to another
-    slack bus, or, when no slack bus is left there, to the bus it gives the slack. So the rows
-    where ``get_row_ref_slack_bus()[i] not in (-1, get_ref_slack_bus())`` are the ones solved
+    another bus: one that strands the batch's angle reference is solved on its main
+    component, where ``LSGrid.consider_only_main_component`` moves the angle reference by the
+    grid's selection rule (``LSGrid.choose_angle_ref_bus``). So the rows
+    where ``get_row_angle_ref_bus()[i] not in (-1, get_angle_ref_bus())`` are the ones solved
     with another reference.
 
     On such a row the angles are measured from another bus: shift them by the angle of a bus
-    live in both rows to compare them with the other rows. With a single slack bus (no
-    distributed slack in the Newton solve, no ``DistributedSlack`` outer loop), the new
-    reference also takes the whole active power imbalance, the losses included, so the flows
+    live in both rows to compare them with the other rows. Under ``NRSing_*`` the angle
+    reference also takes the whole active power balancing, the losses included, so the flows
     near it depend on that choice. When that matters, solve those contingencies again with a
-    reference of your choice: on a copy of the grid, set it with
-    ``LSGrid.set_reference_slack_bus`` (the bus must be a slack bus: ``add_gen_slackbus``),
+    reference of your choice: on a copy of the grid, set it with ``LSGrid.set_angle_ref_bus``,
     then run a new contingency analysis on these contingencies only, or ``ac_pf`` with the
     contingency applied and ``consider_only_main_component``.
 
@@ -8313,9 +8671,17 @@ const std::string DocTimeSeries::nb_thread = R"mydelimiter(
     Number of OS threads used to compute the steps (default ``1``).
 
     With ``nb_thread == 1`` the behaviour is the legacy sequential one. With
-    ``nb_thread > 1`` the steps are split into contiguous ranges, each solved by its own
-    thread (each with its own solver), writing to disjoint rows of the result matrix: the
-    results do NOT depend on the number of threads. Values ``< 1`` are clamped to ``1``.
+    ``nb_thread > 1`` each thread (each with its own solver) solves one step, then takes the
+    next one nobody has taken yet, writing to disjoint rows of the result matrix: a thread
+    drawing expensive steps does not hold the others back. Each step starts from the same
+    state, so the results are equivalent (within the solver's tolerance) whatever the
+    number of threads, but not bit-identical: a thread's solver keeps the pivot order of its
+    last full factorization, which depends on the steps that thread solved before, and so on
+    the number of threads and on the timing of each call. Two calls can differ in the last
+    digits, and a step at a near-tie may end one iteration apart. An exception in one step
+    (or in setting up a thread's solver) fails the whole batch: the other threads take no new
+    step, the steps left unsolved read zeros, and ``compute`` raises it (a step that does not
+    converge is not an exception). Values ``< 1`` are clamped to ``1``.
 
     .. warning::
         This is only available on :class:`lightsim2grid.injectionSweep.InjectionSweepCPP`
@@ -8651,7 +9017,7 @@ const std::string DocContingencyAnalysis::add_contingency = R"mydelimiter(
       (``LimitViolationType.BATCH_UNSUPPORTED``). The bus a regulating station was the last to hold turns PQ for the
       contingency, as for a generator.
 
-    What the contingency loses is made up by the distributed slack (``redistribute_slack`` shares it OLF-like before
+    What the contingency loses is made up by the distributed slack (``prebalance_active_power`` shares it OLF-like before
     the solve), and a bus it strands is handled as a branch contingency strands one (``handle_disconnected_grid``).
 
     Parameters
@@ -8924,6 +9290,10 @@ const std::string DocContingencyAnalysis::LimitViolationType = R"mydelimiter(
       voltage, ``limit`` the bound crossed, in kV).
     - ``OUTER_LOOP_FAILED``: an outer loop declared the solve failed.
     - ``SOLVER_FAILED``: the linear solver failed (eg a singular Jacobian).
+    - ``ACTIVE_POWER_UNBALANCED``: the row converged, but part of its active power balancing
+      went to buses where no unit could take it (the angle reference when no unit able to join
+      the slack is left), above ``max_active_power_mismatch_mw``. ``value`` the mismatch (MW),
+      ``limit`` the threshold. Its voltages are kept: they are a solution.
 
 )mydelimiter";
 

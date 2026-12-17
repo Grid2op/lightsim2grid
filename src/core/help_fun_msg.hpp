@@ -168,6 +168,27 @@ struct LS2G_API DocIterator
     static const std::string target_vm_pu;
     static const std::string target_q_mvar;
     static const std::string has_res;
+    // where the last solve left an element an outer loop can act on (see ResultStatus.hpp)
+    static const std::string res_voltage_control_status;
+    static const std::string res_slack_status;
+    static const std::string res_standby_status;
+    static const std::string gen_res_min_q_mvar;
+    static const std::string gen_res_max_q_mvar;
+    static const std::string svc_res_min_q_mvar;
+    static const std::string svc_res_max_q_mvar;
+    static const std::string res_status_droop;
+    static const std::string get_res_voltage_control_status;
+    static const std::string get_res_voltage_control_status_side_1;
+    static const std::string get_res_voltage_control_status_side_2;
+    static const std::string get_res_slack_status;
+    static const std::string get_res_standby_status;
+    static const std::string get_res_min_q_mvar;
+    static const std::string get_res_max_q_mvar;
+    static const std::string get_res_status_droop;
+    static const std::string VoltageControlStatus;
+    static const std::string SlackStatus;
+    static const std::string StandbyStatus;
+    static const std::string HvdcDroopStatus;
     static const std::string res_p_mw;
     static const std::string res_q_mvar;
     static const std::string res_theta_deg;
@@ -217,9 +238,8 @@ struct LS2G_API DocIterator
     static const std::string svc_regulated_bus_id;
     static const std::string svc_standby;
     static const std::string svc_can_be_pv;
-    static const std::string can_participate_slack;
-    static const std::string can_participate_slack_weight;
-    static const std::string can_participate_slack_overshoot_mw;
+    static const std::string can_join_slack;
+    static const std::string slack_status;
     static const std::string svc_standby_low_vm_pu;
     static const std::string svc_standby_high_vm_pu;
     static const std::string svc_standby_low_target_vm_pu;
@@ -469,8 +489,15 @@ struct LS2G_API DocLSGrid
     // slack / pv-pq bookkeeping
     static const std::string turnedoff_no_pv;
     static const std::string turnedoff_pv;
-    static const std::string set_reference_slack_bus;
-    static const std::string get_reference_slack_bus;
+    static const std::string set_angle_ref_bus;
+    static const std::string adopt_angle_ref_bus;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_angle_ref_bus_by_user;
+    static const std::string choose_angle_ref_bus;
+    static const std::string set_fixed_phasor_slack;
+    static const std::string get_active_power_balancing;
+    static const std::string get_active_power_mismatch;
+    static const std::string set_max_active_power_mismatch_mw;
     static const std::string set_ignore_status_global;
     static const std::string set_synch_status_both_side;
 
@@ -521,8 +548,11 @@ struct LS2G_API DocLSGrid
     static const std::string get_p_row_of_bus;
     static const std::string get_q_row_of_bus;
     static const std::string solve_JT;
+    static const std::string sensitivities_JT;
     static const std::string gen_v_indirect_grad;
     static const std::string gen_p_indirect_grad;
+    static const std::string load_p_indirect_grad;
+    static const std::string sgen_p_indirect_grad;
     static const std::string get_gen_v_target_bus;
     static const std::string get_gen_v_share;
     static const std::string get_outer_trafo_admittances;
@@ -549,9 +579,8 @@ struct LS2G_API DocLSGrid
     static const std::string get_turnedoff_gen_pv;
     static const std::string update_slack_weights;
     static const std::string update_slack_weights_by_id;
-    static const std::string assign_slack_to_most_connected;
     static const std::string consider_only_main_component;
-    static const std::string redistribute_active_power;
+    static const std::string prebalance_active_power;
     static const std::string get_physical_violations;
     static const std::string cap_slack_at_active_limits;
     static const std::string get_violations;
@@ -686,10 +715,14 @@ struct LS2G_API DocLSGrid
     static const std::string prevent_cache_reuse;
 
     // slack designation
-    static const std::string add_gen_slackbus;
-    static const std::string remove_gen_slackbus;
-    static const std::string add_storage_slackbus;
-    static const std::string remove_storage_slackbus;
+    // how a unit takes part in balancing the active power (one doc per quantity, shared by the
+    // generators, storage units, loads and static generators): bind them through
+    // `with_id_name`, which names their `{id}` parameter as the binding does (gen_id, ...)
+    static const std::string set_can_join_slack;
+    static const std::string set_slack_weight;
+    static const std::string set_slack_status;
+    /// `doc` with each `{id}` replaced by `id_name`
+    static std::string with_id_name(const std::string & doc, const std::string & id_name);
 
     // substation names (bulk)
     static const std::string set_substation_names;
@@ -748,6 +781,8 @@ struct LS2G_API DocLSGrid
     static const std::string change_q_load;
     static const std::string change_p_gen;
     static const std::string change_p_gen_keep_slack;
+    static const std::string change_p_load_keep_slack;
+    static const std::string change_p_sgen_keep_slack;
     static const std::string change_v_gen;
     static const std::string change_p_shunt;
     static const std::string change_q_shunt;
@@ -860,8 +895,8 @@ struct LS2G_API DocTimeSeries
     static const std::string nb_solved;
     static const std::string nb_converged;
     static const std::string converged_mask;
-    static const std::string get_ref_slack_bus;
-    static const std::string get_row_ref_slack_bus;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_row_angle_ref_bus;
     static const std::string get_status;
 
     static const std::string compute_Vs;

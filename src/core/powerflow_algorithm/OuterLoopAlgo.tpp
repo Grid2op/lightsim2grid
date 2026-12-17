@@ -18,12 +18,26 @@ bool OuterLoopAlgo<Inner>::compute_pf(
         int                              max_iter,
         real_type                        tol)
 {
+    // the solve this one resumes from: a row's (a batch's "n" solve, a point given to
+    // LSGrid::set_outer_resume_point), or this algorithm's own last one -- whose end state is
+    // read now, before this solve resets the controls and the injections that hold it
+    const OuterResumePoint * from = (row_ != nullptr && row_->resume) ? row_->resume_from : nullptr;
+    if (from != nullptr) _check_loop_names(*from);
+    const bool resume_own = from == nullptr && has_carry_ &&
+                            (row_ != nullptr ? row_->resume : params_.resume_outer_state);
+    if (resume_own) get_outer_end_state(own_state_);
+    const OuterEndState * resumed = from != nullptr ? &from->state : (resume_own ? &own_state_ : nullptr);
+
     // what changed since the last solve is told to this object (LSGrid, the batches)
     inner_.algo().tell_solver_control(_solver_control);
     if (!inner_.begin()) {
         err_ = inner_.algo().get_error();
         return false;
     }
+    // From here on this solve resets what the end state is read off (the loops' statuses, the
+    // moved targets, the controls, V): one that does not reach its end -- a setup failure, an
+    // exception -- leaves nothing to resume from. A converged one says so again at its end.
+    has_carry_ = false;
 
     reset_timer();
     err_ = ErrorType::NoError;
@@ -33,6 +47,7 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     unrealistic_ = false;
     solve_cache_.reset();  // a new solve: a new view (the row, its grid)
     in_last_solve_.assign(loops_.size(), 0);
+    for (auto & ids : newton_unshared_) ids.clear();
 
     // the loops edit these, never the grid's
     Sbus_init_ = Sbus;
@@ -42,16 +57,21 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     // ... and Ybus, whose values the phase shifters patch (see BranchControl)
     _copy_ybus(Ybus);
 
-    // a row resuming from another solve (a batch's "n" one) starts from that solve's loops
-    const OuterResumePoint * from = (row_ != nullptr && row_->resume) ? row_->resume_from : nullptr;
-    if (from != nullptr) _take_loops(*from);
+    // a row resuming from another solve (a batch's "n" one) starts from that solve's voltages
+    if (from != nullptr) {
+        V_ = from->V;
+        Va_ = from->Va;
+        Vm_ = from->Vm;
+    }
 
     // OpenLoadFlow's Newton has one slack bus, the reference (slack_ids(0)): sharing the
     // imbalance is the DistributedSlack loop's job. Any other slack bus of the grid keeps
     // its P equation, as a PV bus -- Base gives it a Vm unknown and a Q equation as well
-    // when no local regulator pins it (free_vm_slack_buses). Left as slack buses, they
+    // when the voltage-control plan has it PQ (pq_slack_buses). Left as slack buses, they
     // would take whatever P closes the balance, and a target the loop moves onto one of
-    // their units would change nothing.
+    // their units would change nothing. NRSing_*'s default layout does the same (Base, "the
+    // reference alone is a fixed phasor"); handing the Newton the reference alone keeps the
+    // fixed-phasor opt-in (LSGrid::set_fixed_phasor_slack), NRSing_*'s only, out of the loops.
     slack_ref_ = slack_ids.head(std::min<Eigen::Index>(slack_ids.size(), 1));
     const Eigen::Index nb_other_slack = slack_ids.size() - slack_ref_.size();
     pv_with_slack_.resize(pv.size() + nb_other_slack);
@@ -86,23 +106,27 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     injections_.Sbus_target = &Sbus_target_;
     injections_.gen_target_p.clear();
     injections_.storage_target_p.clear();
+    injections_.load_target_p.clear();
+    injections_.sgen_target_p.clear();
     injections_.unsolved_q_mvar = 0.;
     inner_.controls().reset_states();
     // a resumed solve (a time series' next step, a batch row from its "n" solve) starts from
-    // where that solve left the loops; any other from the grid
-    const bool resume = from != nullptr ||
-                        (has_carry_ && (row_ != nullptr ? row_->resume : params_.resume_outer_state));
+    // where that solve left the elements its loops act on; any other from the grid
+    const bool resume = resumed != nullptr;
     // the voltages of the solve resumed from, on this solve's buses: the same labelling for
     // a batch row, not for a whole grid whose topology changed since that solve
-    if (resume) _relabel_carried_voltages(V);
+    if (resume) _relabel_voltages(from != nullptr ? from->bus_grid : last_bus_grid_, V);
+    // the targets its loops moved: a point's only, a solve resuming its own last one shares
+    // the slack again from the units' own targets (see LSGrid::set_resume_outer_state)
     if (from != nullptr) _take_targets(*from);
-    if (resume) _apply_carried_positions();
+    if (resume) _apply_positions(*resumed);
 
     // OpenLoadFlow's isNeeded filter, then initialize, both before the first solve
     std::vector<BaseOuterLoop *> active;
     {
         OuterContext ctx = _context();
         ctx.resume = resume;
+        ctx.resumed = resumed;
         if (!resume) {
             ctx.V = nullptr;  // nothing solved yet (resuming: the previous solve's)
             ctx.Va = nullptr;
@@ -228,30 +252,28 @@ bool OuterLoopAlgo<Inner>::compute_pf(
     stats_.unrealistic_state = unrealistic_;
 
     bool res = solver_ok && stats_.status == OuterLoopStatus::STABLE;
-    // what the next solve may resume from
+    _record_newton_unshared();
+    // what the next solve may resume from: the end state is read off the loops and the
+    // controls when it is needed, what depends on the row now (it is the caller's for this
+    // solve only)
     has_carry_ = res;
     if (res) {
-        inner_.phase_tap(carried_phase_tap_);
-        inner_.ratio_tap(carried_ratio_tap_);
-        inner_.shunt_sections(carried_sections_);
-        carried_bus_grid_.clear();
-        carried_gen_input_p_.clear();
-        carried_storage_input_p_.clear();
+        last_bus_grid_.clear();
+        for (auto & inputs : last_input_p_) inputs.clear();
         if (lsgrid_ptr_ != nullptr) {
             const OuterGridView view(*lsgrid_ptr_, row_);
             const GlobalBusIdVect & to_me = view.id_solver_to_me();
-            carried_bus_grid_.reserve(to_me.size());
-            for (std::size_t b = 0; b < to_me.size(); ++b) carried_bus_grid_.push_back(to_me[b].cast_int());
-            // the input of each unit a loop moved: read now, the row is the caller's for this
-            // solve only
+            last_bus_grid_.reserve(to_me.size());
+            for (std::size_t b = 0; b < to_me.size(); ++b) last_bus_grid_.push_back(to_me[b].cast_int());
+            // the input of each unit a loop moved
             const real_type nan = std::numeric_limits<real_type>::quiet_NaN();
-            carried_gen_input_p_.assign(injections_.gen_target_p.size(), nan);
-            for (std::size_t g = 0; g < injections_.gen_target_p.size(); ++g) {
-                if (!std::isnan(injections_.gen_target_p[g])) carried_gen_input_p_[g] = view.gen_target_p(static_cast<int>(g));
-            }
-            carried_storage_input_p_.assign(injections_.storage_target_p.size(), nan);
-            for (std::size_t s = 0; s < injections_.storage_target_p.size(); ++s) {
-                if (!std::isnan(injections_.storage_target_p[s])) carried_storage_input_p_[s] = view.storage_target_p(static_cast<int>(s));
+            for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+                const std::vector<real_type> & moved = injections_.unit_target_p(kind);
+                std::vector<real_type> & inputs = last_input_p_[static_cast<int>(kind)];
+                inputs.assign(moved.size(), nan);
+                for (std::size_t k = 0; k < moved.size(); ++k) {
+                    if (!std::isnan(moved[k])) inputs[k] = view.unit_target_p(kind, static_cast<int>(k));
+                }
             }
         }
     }
@@ -288,7 +310,7 @@ bool OuterLoopAlgo<Inner>::_solve(int max_iter, real_type tol, bool & need_init,
     // into the algorithm's (a bus held at a limit) is its units' output, which the results
     // and the physical checks read off this residual. Overwritten by the next solve's copy.
     // The active part is not touched: the targets a loop moved are published as such
-    // (get_outer_target_p).
+    // (get_outer_end_state).
     if (mis_bus_.size() == Sbus_.size() && Sbus_target_.size() == Sbus_.size()) {
         for (Eigen::Index b = 0; b < Sbus_.size(); ++b) {
             const real_type dq = std::imag(Sbus_(b)) - std::imag(Sbus_target_(b));
@@ -335,20 +357,38 @@ void OuterLoopAlgo<Inner>::_fold_slack_share()
             const real_type q_before = std::imag(Sbus_(unit.bus_solver));
             // generation convention; slack_absorbed < 0 when the units produce more
             const real_type mw = -sa * sn_mva * unit.weight / total;
-            if (unit.kind == slack_redistribution::UnitKind::GENERATOR) {
-                injections_.move_gen_target_p(view, unit.el_id, unit.bus_solver,
-                                              injections_.gen_target_p_in_force(view, unit.el_id) + mw);
-            } else {
-                // load convention
-                injections_.move_storage_target_p(view, unit.el_id, unit.bus_solver,
-                                                  injections_.storage_target_p_in_force(view, unit.el_id) - mw);
-            }
+            injections_.move_unit_injection(view, unit.kind, unit.el_id, unit.bus_solver,
+                                            injections_.unit_injection_in_force(view, unit.kind, unit.el_id) + mw);
             injections_.unsolved_q_mvar += std::abs(std::imag(Sbus_(unit.bus_solver)) - q_before) * sn_mva;
         }
     } else {
         // the reference bus took it all (weight 1): what is left on it, as a single slack leaves it
         const int ref = inner_.reference_bus();
         if (ref >= 0 && ref < mis_bus_.size()) mis_bus_(ref) -= cplx_type(sa, 0.);
+    }
+}
+
+template<class Inner>
+void OuterLoopAlgo<Inner>::_record_newton_unshared()
+{
+    // A distributed-slack Newton (NROuterDist_*) shares on the units a loop handed it
+    // (SlackShareControl), on the reference bus alone when none did (no DistributedSlack loop in
+    // the solve, see NROuterInner::_reserve): the units elsewhere took no share, whatever
+    // weight they carry. Read here, while the row this solve ran on is the caller's. A unit
+    // held at a bound is left out: it takes no share whatever the Newton does, and its
+    // status is that bound (SlackParticipation::fill_status), not NO_SHARE.
+    for (auto & ids : newton_unshared_) ids.clear();
+    if (!DISTRIBUTES_SLACK || lsgrid_ptr_ == nullptr) return;
+    const SlackShareControl * share = inner_.controls().slack_share();
+    if (share != nullptr && share->total_weight() > 0.) return;
+    const OuterGridView view(*lsgrid_ptr_, row_);
+    const int ref = inner_.reference_bus();
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        const int nb = view.nb_units(kind);
+        for (int el_id = 0; el_id < nb; ++el_id) {
+            if (view.unit_bus_solver(kind, el_id) == ref || view.unit_held(kind, el_id)) continue;
+            newton_unshared_[static_cast<int>(kind)].push_back(el_id);
+        }
     }
 }
 
@@ -382,19 +422,19 @@ void OuterLoopAlgo<Inner>::_declare()
 }
 
 template<class Inner>
-void OuterLoopAlgo<Inner>::_apply_carried_positions()
+void OuterLoopAlgo<Inner>::_apply_positions(const OuterEndState & from)
 {
     OuterControls & controls = inner_.controls();
     const int none = std::numeric_limits<int>::min();
-    auto carried = [none](const std::vector<int> & v, int id) {
+    auto position = [none](const std::vector<int> & v, int id) {
         return (id >= 0 && static_cast<std::size_t>(id) < v.size()) ? v[static_cast<std::size_t>(id)] : none;
     };
     for (const auto & ts : controls.phase_shifters()) {
-        const int pos = carried(carried_phase_tap_, ts.first);
+        const int pos = position(from.phase_tap, ts.first);
         if (pos != none) ts.second->move_tap(pos);
     }
     for (const auto & tr : controls.ratio_taps()) {
-        const int pos = carried(carried_ratio_tap_, tr.first);
+        const int pos = position(from.ratio_tap, tr.first);
         if (pos != none) tr.second->move_tap(pos);
     }
     for (const auto & g : controls.shunt_groups()) {
@@ -402,27 +442,27 @@ void OuterLoopAlgo<Inner>::_apply_carried_positions()
             ShuntSectionControl * shunt = controls.shunt_controller(g.controller_buses[c]);
             if (shunt == nullptr) continue;
             std::vector<int> counts;
-            for (int s : g.shunts[c]) counts.push_back(carried(carried_sections_, s));
+            for (int s : g.shunts[c]) counts.push_back(position(from.shunt_sections, s));
             if (std::find(counts.begin(), counts.end(), none) == counts.end()) shunt->set_sections(counts);
         }
     }
 }
 
 template<class Inner>
-void OuterLoopAlgo<Inner>::_relabel_carried_voltages(const Eigen::Ref<const CplxVect> & V)
+void OuterLoopAlgo<Inner>::_relabel_voltages(const std::vector<int> & bus_grid, const Eigen::Ref<const CplxVect> & V)
 {
     if (lsgrid_ptr_ == nullptr) return;
     const GlobalBusIdVect & to_me = OuterGridView(*lsgrid_ptr_, row_).id_solver_to_me();
     const std::size_t n = to_me.size();
-    bool same = n == carried_bus_grid_.size() && static_cast<Eigen::Index>(n) == V_.size();
-    for (std::size_t b = 0; same && b < n; ++b) same = to_me[b].cast_int() == carried_bus_grid_[b];
+    bool same = n == bus_grid.size() && static_cast<Eigen::Index>(n) == V_.size();
+    for (std::size_t b = 0; same && b < n; ++b) same = to_me[b].cast_int() == bus_grid[b];
     if (same) return;
     // the solver bus each grid bus had there (-1: none)
     int nb_grid_bus = 0;
-    for (int g : carried_bus_grid_) nb_grid_bus = std::max(nb_grid_bus, g + 1);
+    for (int g : bus_grid) nb_grid_bus = std::max(nb_grid_bus, g + 1);
     std::vector<Eigen::Index> carried_of(static_cast<std::size_t>(nb_grid_bus), -1);
-    for (std::size_t b = 0; b < carried_bus_grid_.size() && static_cast<Eigen::Index>(b) < V_.size(); ++b) {
-        const int g = carried_bus_grid_[b];
+    for (std::size_t b = 0; b < bus_grid.size() && static_cast<Eigen::Index>(b) < V_.size(); ++b) {
+        const int g = bus_grid[b];
         if (g >= 0 && static_cast<std::size_t>(g) < carried_of.size()) carried_of[static_cast<std::size_t>(g)] = static_cast<Eigen::Index>(b);
     }
     CplxVect relabelled = V;
@@ -438,47 +478,60 @@ void OuterLoopAlgo<Inner>::_relabel_carried_voltages(const Eigen::Ref<const Cplx
 }
 
 template<class Inner>
+void OuterLoopAlgo<Inner>::get_outer_end_state(OuterEndState & out) const
+{
+    out.clear();
+    // what the algorithm holds: the injections the loops edited, the controls they acted through
+    out.gen_target_p = injections_.gen_target_p;
+    out.storage_target_p = injections_.storage_target_p;
+    out.load_target_p = injections_.load_target_p;
+    out.sgen_target_p = injections_.sgen_target_p;
+    out.hvdc_status = inner_.controls().hvdc_regimes();
+    inner_.phase_tap(out.phase_tap);
+    inner_.ratio_tap(out.ratio_tap);
+    inner_.shunt_sections(out.shunt_sections);
+    // ... and what each loop reports, element by element: only the loops that took part in the
+    // last solve, a loop left out still holding an earlier solve's state
+    if (lsgrid_ptr_ == nullptr) return;
+    out.size_for(*lsgrid_ptr_);
+    // the Newton's own sharing, where it is not the weights' (see _record_newton_unshared)
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        for (int el_id : newton_unshared_[static_cast<int>(kind)]) out.set_unit_slack(kind, el_id, SlackStatus::NO_SHARE);
+    }
+    for (std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k) {
+        if (in_last_solve_[k]) loops_[k]->end_state(out);
+    }
+}
+
+template<class Inner>
 std::shared_ptr<const OuterResumePoint> OuterLoopAlgo<Inner>::get_outer_resume_point() const
 {
     if (!has_carry_) return nullptr;
     auto point = std::make_shared<OuterResumePoint>();
-    point->loops.reserve(loops_.size());
-    for (const auto & loop : loops_) point->loops.push_back(std::shared_ptr<const BaseOuterLoop>(loop->clone()));
-    point->phase_tap = carried_phase_tap_;
-    point->ratio_tap = carried_ratio_tap_;
-    point->sections = carried_sections_;
-    point->gen_target_p = injections_.gen_target_p;
-    point->storage_target_p = injections_.storage_target_p;
-    point->gen_input_p = carried_gen_input_p_;
-    point->storage_input_p = carried_storage_input_p_;
+    point->loop_names.reserve(loops_.size());
+    for (const auto & loop : loops_) point->loop_names.push_back(loop->name());
+    get_outer_end_state(point->state);
+    point->gen_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::GENERATOR)];
+    point->storage_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::STORAGE)];
+    point->load_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::LOAD)];
+    point->sgen_input_p = last_input_p_[static_cast<int>(slack_redistribution::UnitKind::SGEN)];
     point->V = V_;
     point->Va = Va_;
     point->Vm = Vm_;
-    point->bus_grid = carried_bus_grid_;
+    point->bus_grid = last_bus_grid_;
     return point;
 }
 
 template<class Inner>
-void OuterLoopAlgo<Inner>::_take_loops(const OuterResumePoint & from)
+void OuterLoopAlgo<Inner>::_check_loop_names(const OuterResumePoint & from) const
 {
     // the same loops, in the same order: the point was taken on an algorithm given the same
     // list (the batch's, see set_outer_loops)
-    bool same = from.loops.size() == loops_.size();
-    for (std::size_t k = 0; same && k < loops_.size(); ++k) same = from.loops[k]->name() == loops_[k]->name();
+    bool same = from.loop_names.size() == loops_.size();
+    for (std::size_t k = 0; same && k < loops_.size(); ++k) same = from.loop_names[k] == loops_[k]->name();
     if (!same) {
         throw std::runtime_error("OuterLoopAlgo: the solve to resume from ran other outer loops than this one.");
     }
-    // a clone: a loop's state is per solve, and the point is shared by every worker. A loop
-    // re-binds what it holds of the controls in initialize(), so a clone taken on another
-    // algorithm is fine
-    for (std::size_t k = 0; k < loops_.size(); ++k) loops_[k] = from.loops[k]->clone();
-    carried_phase_tap_ = from.phase_tap;
-    carried_ratio_tap_ = from.ratio_tap;
-    carried_sections_ = from.sections;
-    carried_bus_grid_ = from.bus_grid;
-    V_ = from.V;
-    Va_ = from.Va;
-    Vm_ = from.Vm;
 }
 
 template<class Inner>
@@ -492,19 +545,17 @@ void OuterLoopAlgo<Inner>::_take_targets(const OuterResumePoint & from)
     const auto same_input = [](const std::vector<real_type> & inputs, std::size_t id, real_type now) {
         return id < inputs.size() && inputs[id] == now;  // NaN: none recorded, never the same
     };
-    for (std::size_t g = 0; g < from.gen_target_p.size(); ++g) {
-        const int gen_id = static_cast<int>(g);
-        if (std::isnan(from.gen_target_p[g]) || view.row_sets_gen_target_p(gen_id)) continue;
-        if (!same_input(from.gen_input_p, g, view.gen_target_p(gen_id))) continue;
-        const int bus = view.gen_bus_solver(gen_id);
-        if (bus >= 0) injections_.move_gen_target_p(view, gen_id, bus, from.gen_target_p[g]);
-    }
-    for (std::size_t s = 0; s < from.storage_target_p.size(); ++s) {
-        const int storage_id = static_cast<int>(s);
-        if (std::isnan(from.storage_target_p[s]) || view.row_sets_storage_target_p(storage_id)) continue;
-        if (!same_input(from.storage_input_p, s, view.storage_target_p(storage_id))) continue;
-        const int bus = view.storage_bus_solver(storage_id);
-        if (bus >= 0) injections_.move_storage_target_p(view, storage_id, bus, from.storage_target_p[s]);
+    for (const slack_redistribution::UnitKind kind : slack_redistribution::all_unit_kinds) {
+        const std::vector<real_type> & target_p = from.state.unit_target_p(kind);
+        const std::vector<real_type> & inputs = from.unit_input_p(kind);
+        const real_type sign = slack_redistribution::injection_sign(kind);
+        for (std::size_t k = 0; k < target_p.size(); ++k) {
+            const int el_id = static_cast<int>(k);
+            if (std::isnan(target_p[k]) || view.row_sets_unit_target_p(kind, el_id)) continue;
+            if (!same_input(inputs, k, view.unit_target_p(kind, el_id))) continue;
+            const int bus = view.unit_bus_solver(kind, el_id);
+            if (bus >= 0) injections_.move_unit_injection(view, kind, el_id, bus, sign * target_p[k]);
+        }
     }
 }
 
@@ -536,7 +587,7 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
     for(std::size_t k = 0; k < loops_.size() && k < in_last_solve_.size(); ++k){
         if(in_last_solve_[k]) loops_[k]->adjoint_terms(terms);
     }
-    if(terms.q_slopes.empty() && terms.fixed_p.empty()) return;
+    if(terms.empty()) return;
     const IntVect p_row = inner_.algo().get_p_to_J_row_python();
     const IntVect q_row = inner_.algo().get_q_to_J_row_python();
     const auto row_of = [](const IntVect & map, int bus) { return bus >= 0 && bus < map.size() ? map(bus) : -1; };
@@ -545,6 +596,16 @@ void OuterLoopAlgo<Inner>::get_adjoint_solve_info(const std::vector<int> & vm_bu
         fixed.push_back(unit.first);
         const int row = row_of(p_row, unit.second);
         if(row >= 0) out.gen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
+    }
+    // a parked load or static generator: its P row back off its own gradient, with the sign it
+    // enters its bus with (a load draws its P)
+    for(const auto & unit : terms.fixed_p_load){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.load_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, terms.inv_sn});
+    }
+    for(const auto & unit : terms.fixed_p_sgen){
+        const int row = row_of(p_row, unit.second);
+        if(row >= 0) out.sgen_p_terms.push_back(AdjointSolveInfo::GenPTerm{unit.first, row, -terms.inv_sn});
     }
     for(const OuterQSlope & slope : terms.q_slopes){
         // a unit whose P is held does not move its limit either

@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "batch_algorithm/YbusPolicy.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -91,7 +92,7 @@ LSGrid make_remote_gen_grid()
     gen_bus << 0, 1;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.tell_solver_need_reset();
     return grid;
@@ -161,7 +162,7 @@ LSGrid make_plain_slack_grid()
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -264,7 +265,7 @@ LSGrid make_ring_grid()
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 }  // namespace

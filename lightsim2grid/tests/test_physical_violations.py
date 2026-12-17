@@ -28,6 +28,7 @@ from lightsim2grid.lightsim2grid_cpp import (TimeSeriesCPP, ContingencyAnalysisC
                                              ViolationCategory, ViolationElementType,
                                              LimitViolationType, violation_category)
 from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage, leave_slack_gen, leave_slack_storage
 
 
 def _case14_tight_q(max_q_mvar=5.):
@@ -236,7 +237,7 @@ class TestSvcCapabilityFromPython(unittest.TestCase):
         grid.init_loads(np.array([40.]), np.array([30.]), np.array([1]))
         grid.init_generators(np.array([0.]), np.array([1.02]), np.array([-1000.]),
                              np.array([1000.]), np.array([0]))
-        grid.add_gen_slackbus(0, 1.)
+        join_slack_gen(grid, 0, 1.)
         # a voltage-mode SVC holding the load bus, with a susceptance range too small for it
         grid.init_svcs([int(SvcContainer.RegulationMode.VOLTAGE)], np.array([1.05]), np.array([0.]),
                        np.array([0.]), np.array([-b_max]), np.array([b_max]),
@@ -334,7 +335,7 @@ class TestHvdcPFromPython(unittest.TestCase):
         grid.init_loads(np.array([80.]), np.array([60.]), np.array([3]))
         grid.init_generators(np.array([0.]), np.array([1.02]), np.array([-1e3]),
                              np.array([1e3]), np.array([0]))
-        grid.add_gen_slackbus(0, 1.)
+        join_slack_gen(grid, 0, 1.)
         one = np.ones(1)
         # bus 1 -> bus 3, no converter or dc-line losses, so the flow leaving side 1 is
         # exactly p0 + k.(theta1 - theta3). NB: the slope argument is MW per DEGREE.
@@ -435,8 +436,8 @@ class TestGenPFromPython(unittest.TestCase):
         grid.init_loads(np.array([80.]), np.array([60.]), np.array([3]))
         grid.init_generators(np.array([0., 10.]), np.array([1.02, 1.05]),
                              np.full(2, -1e3), np.full(2, 1e3), np.array([0, 1]))
-        grid.add_gen_slackbus(0, w0)
-        grid.add_gen_slackbus(1, w1)
+        join_slack_gen(grid, 0, w0)
+        join_slack_gen(grid, 1, w1)
         grid.tell_solver_need_reset()
         return grid
 
@@ -519,7 +520,7 @@ class TestGenPFromPython(unittest.TestCase):
         # it keeps its target exactly, so a violation there is an input error rather than
         # something the solve produced
         grid = self._slack_grid()
-        grid.remove_gen_slackbus(1)
+        leave_slack_gen(grid, 1)
         grid.set_gen_p_limits(np.full(2, np.nan), np.array([np.nan, 1.]))
         assert len(self._one_row(grid).get_physical_violations()[0]) == 0
 
@@ -562,7 +563,7 @@ class TestGenPFromPython(unittest.TestCase):
 
 class TestStoragePFromPython(unittest.TestCase):
     """the same check on a STORAGE unit: batteries take a share of the distributed slack
-    under the same rule as the generators (`add_storage_slackbus`), so their converged
+    under the same rule as the generators (`set_storage_can_join_slack`), so their converged
     active power leaves `min_p_mw` / `max_p_mw` in exactly the same way.
 
     The one thing that differs is the convention. A storage unit's setpoints and results
@@ -589,8 +590,8 @@ class TestStoragePFromPython(unittest.TestCase):
         grid.init_storages_full(np.array([target_p_mw]), np.array([0.]), [True],
                                 np.array([1.05]), np.array([-1e3]), np.array([1e3]),
                                 np.array([1], dtype=np.int32))
-        grid.add_gen_slackbus(0, w_gen)
-        grid.add_storage_slackbus(0, w_sto)
+        join_slack_gen(grid, 0, w_gen)
+        join_slack_storage(grid, 0, w_sto)
         grid.tell_solver_need_reset()
         return grid
 
@@ -657,7 +658,7 @@ class TestStoragePFromPython(unittest.TestCase):
 
     def test_a_non_participant_is_never_reported(self):
         grid = self._slack_grid()
-        grid.remove_storage_slackbus(0)
+        leave_slack_storage(grid, 0)
         grid.set_storage_p_limits(np.array([np.nan]), np.array([1.]))
         assert len(self._one_row(grid)) == 0
 
@@ -723,7 +724,7 @@ class TestGenPvReleaseFromPython(unittest.TestCase):
         grid.set_gen_names(["slack", "pinned"])
         if flagged:
             grid.set_gen_can_be_pv(np.array([False, True]))
-        grid.add_gen_slackbus(0, 1.)
+        join_slack_gen(grid, 0, 1.)
         grid.tell_solver_need_reset()
         return grid
 
@@ -835,7 +836,7 @@ class TestGenPvReleaseFromPython(unittest.TestCase):
         grid.set_gen_names(["slack", "pinned"])
         grid.set_gen_regulated_bus(1, 1)
         grid.set_gen_can_be_pv(np.array([False, True]))
-        grid.add_gen_slackbus(0, 1.)
+        join_slack_gen(grid, 0, 1.)
         grid.tell_solver_need_reset()
         return grid
 

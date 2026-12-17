@@ -322,7 +322,7 @@ class LS2G_API BaseAlgo : public BaseConstants
          * `slack_weights` it is handed (a distributed slack)? A single-slack one
          * (NRSing_*, Gauss-Seidel) leaves it all on the reference bus whatever the
          * weights say, so a caller that moves set-points by those weights -- the batch
-         * algorithms' `redistribute_slack` -- would describe a state it did not solve.
+         * algorithms' `prebalance_active_power` -- would describe a state it did not solve.
          * Defaults to false, the conservative answer for a plugin that does not say.
          */
         virtual bool distributes_slack() const noexcept { return DISTRIBUTES_SLACK; }
@@ -350,6 +350,8 @@ class LS2G_API BaseAlgo : public BaseConstants
             return nr_iter_;
         }
 
+        // no error at all: false for ActivePowerUnbalanced too, a solve that converged (its
+        // voltages are a solution) with the balance unmet -- read get_error() to tell them apart
         bool converged() const{
             return err_ == ErrorType::NoError;
         }
@@ -518,6 +520,23 @@ class LS2G_API BaseAlgo : public BaseConstants
             out.clear();
         }
 
+        // The transposed solve of an adjoint (LSGrid::solve_JT) out of this algorithm's own
+        // linear solver. The forward solve analyzed get_J()'s sparsity pattern already, and
+        // refresh_J_at_solution changes its values only, so a numeric refactorization is all
+        // that is missing -- rather than the fresh analyze + factorize of a separate solver.
+        //
+        // refactorize_J_at_solution refactorizes on get_J() as it stands (call it after
+        // refresh_J_at_solution). It returns false when the algorithm cannot then solve the
+        // transposed system (no Jacobian, or a linear solver without a transposed solve) or
+        // when the refactorization failed: the caller then solves with a solver of its own.
+        // solve_J_transpose solves J^T X = B in place out of that factorization, one
+        // right-hand side per column of B (in one block where the linear solver can, see
+        // CAN_SOLVE_MAT), and returns false on failure. Neither is meaningful unless the
+        // first returned true. The defaults decline, which is right for any algorithm that
+        // does not override both.
+        virtual bool refactorize_J_at_solution() { return false; }
+        virtual bool solve_J_transpose(Eigen::Ref<RealMat> /*B*/) { return false; }
+
         // Tells the algorithm whether a stranded-controller Jacobian slot (see
         // VoltageControl::declare_feature_entries in NRSystem.hpp) is worth reserving
         // for THIS run: only ContingencyAnalysis/ScenarioSweep's handle_disconnected_grid
@@ -662,24 +681,12 @@ class LS2G_API BaseAlgo : public BaseConstants
         virtual void set_outer_row_view(const OuterRowView * /*row*/) {}
         // what the last solve's outer loops did; empty for an algorithm without them
         virtual OuterLoopStats get_outer_loop_stats() const { return OuterLoopStats{}; }
-        // the active power targets (MW) the last solve's outer loops set, per generator and
-        // per storage unit (load convention), NaN where unchanged; empty when none did
-        virtual void get_outer_target_p(std::vector<real_type> & gen_p_mw,
-                                        std::vector<real_type> & storage_p_mw) const {
-            gen_p_mw.clear();
-            storage_p_mw.clear();
-        }
-        // the droop regime the last solve's outer loops set per hvdc line (grid id,
-        // HvdcRegimeControl::KEEP where they kept the grid's), empty when none did
-        virtual void get_outer_hvdc_status(std::vector<int> & status) const { status.clear(); }
-        /// the phase tap position the outer loops left each transformer at (grid id,
-        /// INT_MIN where they kept the grid's; empty: none)
-        virtual void get_outer_phase_tap(std::vector<int> & positions) const { positions.clear(); }
-        /// the same for the ratio tap changers
-        virtual void get_outer_ratio_tap(std::vector<int> & positions) const { positions.clear(); }
-        /// the section count the outer loops left each shunt at (grid id, INT_MIN where they kept
-        /// the grid's; empty: none)
-        virtual void get_outer_shunt_sections(std::vector<int> & counts) const { counts.clear(); }
+        /// where the last solve's outer loops left the elements they act on (see OuterEndState):
+        /// the active targets they moved, the hvdc regimes, the tap positions and section counts
+        /// they settled on, and the statuses the loops report (a unit held at a reactive limit
+        /// or parked at a bound, an SVC switched on). Read after a converged solve, by the
+        /// results and the batches; everything empty without outer loops.
+        virtual void get_outer_end_state(OuterEndState & out) const { out.clear(); }
         /// where the last solve's outer loops ended, for other solves to resume from (see
         /// OuterRowView::resume_from); null when it did not converge, or without outer loops
         virtual std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const { return nullptr; }
@@ -761,6 +768,29 @@ class LS2G_API BaseAlgo : public BaseConstants
                 return pv;
             }
         }
+
+        /**
+         * retrieve_pv_with_slack, for an algorithm that solves voltage magnitudes: the other
+         * slack buses the grid's voltage-control plan has PQ (VoltageControlPlan::pq_slack_buses:
+         * a load, a static generator or a unit not regulating that can join the active power
+         * balancing, on a bus nothing pins) go to `my_pq` (`pq` plus them) instead of `my_pv`, as
+         * the Newton-Raphson's `Base` treats them. Without a grid (an algorithm driven on its
+         * own) every other slack bus is PV, as retrieve_pv_with_slack has it.
+         */
+        void retrieve_pv_pq_with_slack(const Eigen::Ref<const IntVect> & slack_ids,
+                                       const Eigen::Ref<const IntVect> & pv,
+                                       const Eigen::Ref<const IntVect> & pq,
+                                       Eigen::VectorXi & my_pv,
+                                       Eigen::VectorXi & my_pq) const;
+
+        /**
+         * For an algorithm that fixes the phasor of the reference (slack_ids(0)): whether the
+         * grid's voltage-control plan leaves its magnitude free (VoltageControlPlan::
+         * pq_slack_buses: no unit regulating there, as on a bus chosen as a pure angle
+         * reference). Its angle stays fixed, and its magnitude is then an unknown with a
+         * reactive power equation, as the Newton-Raphson's `Base` has it. False without a grid.
+         */
+        bool slack_ref_vm_is_free(const Eigen::Ref<const IntVect> & slack_ids) const;
 
         /**
         When there are multiple slacks, add the other "slack buses" in the PV buses indexes

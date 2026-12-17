@@ -42,6 +42,10 @@ more, nor how an input that is not a right-hand side enters a row. That is this:
   d(its specified injection)/d(target P)); a unit whose set-point reaches nothing (the
   distributed slack holds it at a bound), which takes its P row back off (`coeff`
   -1 / sn_mva).
+- `load_p_terms` / `sgen_p_terms`: the same for the load_p / sgen_p gradient, keyed by
+  load / static generator id (`gen_id`): a unit the distributed slack holds at a bound
+  takes its P row back off (`coeff` +1 / sn_mva for a load, which draws its P from its
+  bus; -1 / sn_mva for a static generator).
 **/
 struct AdjointSolveInfo
 {
@@ -60,6 +64,8 @@ struct AdjointSolveInfo
     std::vector<real_type> vm_col_val;
 
     std::vector<GenPTerm> gen_p_terms;
+    std::vector<GenPTerm> load_p_terms;   // GenPTerm::gen_id is the load's id
+    std::vector<GenPTerm> sgen_p_terms;   // ... the static generator's
 
     void clear() {
         pinned_buses.clear();
@@ -69,6 +75,8 @@ struct AdjointSolveInfo
         vm_col_row.clear();
         vm_col_val.clear();
         gen_p_terms.clear();
+        load_p_terms.clear();
+        sgen_p_terms.clear();
     }
 };
 

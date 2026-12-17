@@ -100,7 +100,7 @@ add_executable(lightsim2grid_unit_tests
     test_phase_control_loop.cpp
     test_transformer_voltage_control_loop.cpp
     test_shunt_voltage_control_loop.cpp
-    test_dc_slack_on_can_participate.cpp
+    test_dc_slack_weights.cpp
     test_bus_element_count.cpp
     test_kcl_from_results.cpp
     test_solve_transpose.cpp
@@ -110,11 +110,13 @@ add_executable(lightsim2grid_unit_tests
     test_base_case_reuse.cpp
     test_grid_delta.cpp
     test_slack_redistribution.cpp
+    test_slack_participation.cpp
     test_outer_row_view.cpp
     test_outer_adjoint.cpp
     test_branch_pi_model.cpp
     test_scenario_sweep_branch_params.cpp
     test_scenario_sweep_slack_weights.cpp
+    test_batch_worker_failure.cpp
 )
 target_link_libraries(lightsim2grid_unit_tests PRIVATE lightsim2grid_core Catch2::Catch2WithMain)
 

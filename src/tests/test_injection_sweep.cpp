@@ -26,6 +26,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -76,7 +77,7 @@ LSGrid make_grid()
     qmax << 1000., 1000.;
     b << 0, 1;
     g.init_generators_full(p, v, q, std::vector<bool>{true, true}, qmin, qmax, b);
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     return g;
 }
 

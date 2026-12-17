@@ -22,8 +22,8 @@ copyright = '2019, RTE France'
 author = 'Benjamin DONNOT'
 
 # The full version, including alpha/beta/rc tags
-release = "1.3.2"
-version = '1.3'
+release = "1.4.0"
+version = '1.4'
 
 # -- General configuration ---------------------------------------------------
 

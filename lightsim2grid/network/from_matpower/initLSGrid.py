@@ -50,6 +50,10 @@ def init(source: Union[str, "os.PathLike", dict],
     Cases for which conversion is not possible include, but are not limited to:
 
     - `mpc.gencost` and `mpc.areas` are ignored (not needed for a powerflow)
+    - MATPOWER has no storage unit. The `mpc.storage` table PowerModels.jl adds to the
+      format is read: the bus, the active and reactive setpoints (MW / MVAr, positive
+      when the unit charges) and the status. Its other columns have no counterpart
+      in lightsim2grid's storage model and are not read.
     - matpower's `.m` files require the optional `matpowercaseframes` package,
       `.mat` files require the optional `scipy` package.
 
@@ -76,8 +80,8 @@ def init(source: Union[str, "os.PathLike", dict],
         The initialized network
 
     """
-    bus, gen, branch, dcline, baseMVA = load_matpower_data(source)
-    _aux_check_legit(bus, gen, branch, dcline)
+    bus, gen, branch, dcline, storage, baseMVA = load_matpower_data(source)
+    _aux_check_legit(bus, gen, branch, dcline, storage)
 
-    network = mpc_to_powermodels(bus, gen, branch, dcline, baseMVA)
+    network = mpc_to_powermodels(bus, gen, branch, dcline, storage, baseMVA)
     return _init_from_powermodels(network, n_busbar_per_sub=n_busbar_per_sub)

@@ -32,6 +32,7 @@
 #include "AlgorithmRegistry.hpp"
 #include "AlgorithmTypeNames.hpp"  // name_to_algo_type
 #include "powerflow_algorithm/BaseAlgo.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::LSGrid;
 using ls2g::CplxVect;
@@ -79,7 +80,7 @@ LSGrid make_valid_grid()
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 
@@ -98,12 +99,10 @@ std::vector<int>& load_bus_id(LSGrid::StateRes & st)
 {
     return std::get<1>(std::get<0>(std::get<0>(std::get<LSGrid::LOAD_ID>(st))));
 }
-// GEN_ID -> GeneratorContainer::StateRes = tuple<OSC_PQ::StateRes, bool,
-//   voltage_reg, vm_pu, min_q, max_q, [6] slack_bus, [7] slack_weight,
-//   [8] regulated_bus_id>
+// GEN_ID -> GeneratorContainer::StateRes, indexed by GeneratorContainer::StateResIdx
 std::vector<real_type>& gen_slack_weight(LSGrid::StateRes & st)
 {
-    return std::get<7>(std::get<LSGrid::GEN_ID>(st));
+    return std::get<ls2g::GeneratorContainer::StateResIdx::SLACK_WEIGHT>(std::get<LSGrid::GEN_ID>(st));
 }
 // AC_ALGO_CONFIG_ID -> tuple<int_params, real_params> (an AlgoConfig)
 // int_params  = {scaling_policy, refactor_policy, ls_max_iter, refactor_every_n, constrained_ordering}
@@ -118,7 +117,7 @@ std::vector<double>& ac_algo_real_params(LSGrid::StateRes & st)
 }
 std::vector<int>& gen_regulated_bus(LSGrid::StateRes & st)
 {
-    return std::get<8>(std::get<LSGrid::GEN_ID>(st));
+    return std::get<ls2g::GeneratorContainer::StateResIdx::REGULATED_BUS_ID>(std::get<LSGrid::GEN_ID>(st));
 }
 // SUBSTATION_ID -> SubstationContainer::StateRes = tuple<[0] n_sub,
 //   [1] nmax_busbar_per_sub, [2] sub_vn_kv, [3] bus_vn_kv, [4] sub_names,
@@ -310,15 +309,19 @@ TEST_CASE("check_grid rejects a connected element sitting on the -1 (disconnecte
     CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
 }
 
-TEST_CASE("check_grid rejects a slack generator with a non-positive weight", "[check_grid]")
+TEST_CASE("check_grid rejects a negative slack weight, not a zero one", "[check_grid]")
 {
     LSGrid grid = make_valid_grid();
     LSGrid::StateRes st = grid.get_state();
     REQUIRE(gen_slack_weight(st).size() == 1);
-    gen_slack_weight(st)[0] = 0.;  // gen 0 is the (only) slack
-
+    // gen 0 is the (only) slack: with a weight of 0 it takes no share, a valid input
+    gen_slack_weight(st)[0] = 0.;
     LSGrid restored;
-    CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
+    CHECK_NOTHROW(restored.set_state(st));
+
+    gen_slack_weight(st)[0] = -1.;
+    LSGrid restored_neg;
+    CHECK_THROWS_AS(restored_neg.set_state(st), std::runtime_error);
 }
 
 TEST_CASE("check_grid rejects an out-of-range remote-regulated bus id", "[check_grid]")

@@ -22,9 +22,11 @@
 #include "Utils.hpp"
 #include "TaggedIdVec.hpp"
 #include "AlgoConfig.hpp"
+#include "element_container/ResultStatus.hpp"
 #include "batch_algorithm/LimitViolation.hpp"
 #include "batch_algorithm/BusQPlan.hpp"
 #include "OuterControls.hpp"
+#include "OuterEndState.hpp"
 #include "OuterRowView.hpp"
 #include "OuterLoopDriver.hpp"
 
@@ -66,11 +68,14 @@ struct LS2G_API OuterInjections
     CplxVect * Sbus = nullptr;
     const CplxVect * Sbus_init = nullptr;
     CplxVect * Sbus_target = nullptr;
-    /// the active power target (MW) a loop set for each generator / storage unit, NaN where
-    /// it kept the grid's; empty until a loop sizes it. Storage units in the load convention,
-    /// as the grid stores them. Published by LSGrid::compute_results.
+    /// the active power target (MW) a loop set for each generator / storage unit / load /
+    /// static generator, NaN where it kept the grid's; empty until a loop sizes it. Storage
+    /// units and loads in the load convention, as the grid stores them. Published by
+    /// LSGrid::compute_results.
     std::vector<real_type> gen_target_p;
     std::vector<real_type> storage_target_p;
+    std::vector<real_type> load_target_p;
+    std::vector<real_type> sgen_target_p;
     /// how much reactive injection the targets moved that no solve saw yet, MVar: a
     /// distributed-slack Newton's share moved into the targets after the solve (see
     /// OuterLoopAlgo::_fold_slack_share) took the target Q of a unit that does not regulate
@@ -81,6 +86,10 @@ struct LS2G_API OuterInjections
     /// otherwise (storage units in the load convention)
     real_type gen_target_p_in_force(const OuterGridView & view, int gen_id) const;
     real_type storage_target_p_in_force(const OuterGridView & view, int storage_id) const;
+    real_type load_target_p_in_force(const OuterGridView & view, int load_id) const;
+    real_type sgen_target_p_in_force(const OuterGridView & view, int sgen_id) const;
+    /// the injection in force of a unit of any family that can join, MW, generator convention
+    real_type unit_injection_in_force(const OuterGridView & view, slack_redistribution::UnitKind kind, int el_id) const;
 
     /// move the unit's active target to `mw`, and its injection at solver bus `bus_solver`
     /// with it -- for a generator that does not regulate, its reactive target too, which
@@ -89,6 +98,15 @@ struct LS2G_API OuterInjections
     /// (generator convention for both).
     real_type move_gen_target_p(const OuterGridView & view, int gen_id, int bus_solver, real_type mw);
     real_type move_storage_target_p(const OuterGridView & view, int storage_id, int bus_solver, real_type mw);
+    /// load convention, as move_storage_target_p
+    real_type move_load_target_p(const OuterGridView & view, int load_id, int bus_solver, real_type mw);
+    real_type move_sgen_target_p(const OuterGridView & view, int sgen_id, int bus_solver, real_type mw);
+    /// move the injection of a unit of any family to `injection_mw` (generator convention,
+    /// whatever the family's own): the matching move_*_target_p. Returns how much it moved, MW.
+    real_type move_unit_injection(const OuterGridView & view, slack_redistribution::UnitKind kind, int el_id,
+                                  int bus_solver, real_type injection_mw);
+    /// the targets a loop set for a family (see gen_target_p)
+    const std::vector<real_type> & unit_target_p(slack_redistribution::UnitKind kind) const;
 
     private:
         void _add_injection(int bus_solver, const cplx_type & ds);
@@ -207,10 +225,14 @@ struct OuterContext
     /// labelling, its stranded buses -- (null: the grid as it is, solved in its AC labelling).
     /// Read the per-row element state through view(), never off `grid` directly.
     const OuterRowView * row = nullptr;
-    /// initialize() only: start from the state the previous solve left this loop in (see
-    /// OuterLoopDriverParams::resume_outer_state) -- re-apply its switches to the new solve --
-    /// rather than from the grid's. V / Va / Vm are then the previous solve's.
+    /// initialize() only: this solve resumes from another one (see
+    /// OuterLoopDriverParams::resume_outer_state and OuterRowView::resume_from) -- each loop
+    /// re-applies, from `resumed`, what that solve left the elements it acts on in -- rather than
+    /// starting from the grid's. V / Va / Vm are then that solve's, on this solve's buses.
     bool resume = false;
+    /// with `resume`: where that solve's loops left the elements, by element id (never null
+    /// then). The loops that did not take part in it left nothing there.
+    const OuterEndState * resumed = nullptr;
     /// how many times THIS loop was unstable so far in the solve (OpenLoadFlow's
     /// `context.getIteration()`: 0 means it has not changed anything yet)
     int iteration = 0;
@@ -309,15 +331,20 @@ struct OuterQSlope
  * - `q_slopes`: the units whose reactive output follows their target P (OuterQSlope);
  * - `fixed_p`: the generators whose target P reaches nothing, a unit the distributed slack
  *   holds at a bound whatever its set-point: (generator id, solver bus), and the pu per MW
- *   of its P row (1 / sn_mva) the adjoint takes back off its gradient.
+ *   of its P row (1 / sn_mva) the adjoint takes back off its gradient;
+ * - `fixed_p_load` / `fixed_p_sgen`: the same for the loads and static generators (load /
+ *   static generator id, solver bus).
  */
 struct OuterAdjointTerms
 {
     std::vector<OuterQSlope> q_slopes;
     std::vector<std::pair<int, int> > fixed_p;
+    std::vector<std::pair<int, int> > fixed_p_load;
+    std::vector<std::pair<int, int> > fixed_p_sgen;
     real_type inv_sn = 0.;
 
-    void clear() { q_slopes.clear(); fixed_p.clear(); inv_sn = 0.; }
+    void clear() { q_slopes.clear(); fixed_p.clear(); fixed_p_load.clear(); fixed_p_sgen.clear(); inv_sn = 0.; }
+    bool empty() const { return q_slopes.empty() && fixed_p.empty() && fixed_p_load.empty() && fixed_p_sgen.empty(); }
 };
 
 /**
@@ -374,6 +401,11 @@ class LS2G_API BaseOuterLoop
         /// reaches the solve (see OuterAdjointTerms); read after a solve, for its adjoint
         void adjoint_terms(OuterAdjointTerms & out) const { _adjoint_terms(out); }
 
+        /// writes in `out` the statuses this loop left the elements it acts on in, at the end
+        /// of the last solve it took part in (see OuterEndState): read off its own state, after
+        /// that solve. The algorithm asks only the loops that took part in it.
+        void end_state(OuterEndState & out) const { _end_state(out); }
+
         /// the loop's parameters, flattened like an AlgoConfig (what tells two loop lists
         /// apart). A loop's parameters are set at construction and never change afterwards.
         AlgoConfig get_params() const { return _get_params(); }
@@ -391,6 +423,7 @@ class LS2G_API BaseOuterLoop
         virtual std::unique_ptr<BaseOuterLoop> _clone() const = 0;
         virtual AlgoConfig _get_params() const { return AlgoConfig(); }
         virtual void _adjoint_terms(OuterAdjointTerms & /*out*/) const {}
+        virtual void _end_state(OuterEndState & /*out*/) const {}
 };
 
 }  // namespace ls2g

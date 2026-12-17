@@ -20,6 +20,7 @@ from pandapower.control import DiscreteTapControl, ContinuousTapControl
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.algorithm import DistributedSlack, TransformerVoltageControl, ShuntVoltageControl
 from lightsim2grid.algorithm._outer_loop_checks import distributed_slack_is_idle, warn_if_distributed_slack_idle
+from lightsim2grid.tests._slack_helpers import join_weight
 
 try:
     from pandapower.control import DiscreteShuntController
@@ -260,7 +261,7 @@ class TestSlackParticipation(unittest.TestCase):
     def test_default_single_slack_is_idle(self):
         """pandapower 2: only the slack=True generator participates, the loop has nothing to do"""
         grid = _convert(_slack_net(), pp_orig_file="pandapower_v2")
-        self.assertFalse(grid.get_generators()[1].can_participate_slack)
+        self.assertFalse(join_weight(grid.get_generators()[1]) > 0.)
         grid.change_algorithm("NROuter_SparseLU")
         self.assertTrue(distributed_slack_is_idle(grid))
         with warnings.catch_warnings(record=True) as w:
@@ -289,21 +290,27 @@ class TestSlackParticipation(unittest.TestCase):
             with self.subTest(orig=orig):
                 grid = _convert(_slack_net(), pp_orig_file=orig, slack_weight_can_participate=True)
                 gen = grid.get_generators()[1]
-                self.assertTrue(gen.can_participate_slack)
-                self.assertAlmostEqual(gen.can_participate_slack_weight, 3.)
+                self.assertTrue(join_weight(gen) > 0.)
+                self.assertAlmostEqual(join_weight(gen), 3.)
                 grid.change_algorithm("NROuter_SparseLU")
                 self.assertFalse(distributed_slack_is_idle(grid))
                 np.testing.assert_allclose(self._solve(grid), ref, atol=1e-3, rtol=0.)
 
-    def test_option_off_keeps_newton_slack(self):
-        """the option does not change the slack the Newton itself distributes"""
+    def test_option_shares_in_the_newton(self):
+        """the units the option flags share the slack the Newton itself distributes (since
+        step 2b of the slack refactor): NR_* alone dispatches as pandapower's distributed
+        slack, with pandapower 2 too, where the option used to leave the Newton's slack alone"""
+        net = _slack_net()
+        _runpp(net, distributed_slack=True)
+        ref = net.res_gen["p_mw"].to_numpy()
         for orig in PP_ORIG_FILES:
             with self.subTest(orig=orig):
-                ref = _convert(_slack_net(), pp_orig_file=orig)
                 grid = _convert(_slack_net(), pp_orig_file=orig, slack_weight_can_participate=True)
-                np.testing.assert_array_equal([el.is_slack for el in grid.get_generators()],
-                                              [el.is_slack for el in ref.get_generators()])
-                np.testing.assert_allclose(_vm(grid), _vm(ref), atol=1e-12, rtol=0.)
+                self.assertEqual([el.is_slack for el in grid.get_generators()], [True, True])
+                grid.change_algorithm("NR_SparseLU")
+                _vm(grid)
+                np.testing.assert_allclose([el.res_p_mw for el in grid.get_generators()], ref,
+                                           atol=1e-6, rtol=0.)
 
 
 class TestBackend(unittest.TestCase):

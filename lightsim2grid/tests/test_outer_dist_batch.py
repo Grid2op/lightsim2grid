@@ -21,6 +21,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import test_outer_batch as tob  # noqa: E402
+from lightsim2grid.algorithm import OuterLoopStatus  # noqa: E402
+from lightsim2grid.tests._slack_helpers import set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuterDist_KLU  # noqa: F401
@@ -182,7 +184,7 @@ class TestDistResumeKeepsTheParkedUnits(_Dist, unittest.TestCase):
 
 
 class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
-    """a contingency row that loses a unit (redistribute_slack): the units the share of the lost
+    """a contingency row that loses a unit (prebalance_active_power): the units the share of the lost
     power puts at a bound, before the row's first solve, are out of the Newton's share from the
     start. On a feeder that loses the unit next to its load the losses rise, the Newton would push
     them past that bound, and the loop would re-solve to cap them."""
@@ -212,7 +214,7 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
         max_p = np.full(nb_gen, 300.)
         max_p[self.UNIT_C] = self.C_MAX_P
         grid.set_gen_p_limits(np.zeros(nb_gen), max_p)
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [True] * nb_gen, np.full(nb_gen, 300.))
         grid.clear_outer_loops()
         grid.add_outer_loop(DistributedSlack())
         grid.change_algorithm(DIST)
@@ -227,7 +229,7 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
         ca = tob.ContingencyAnalysisCPP(base)
         ca.handle_disconnected_grid = True
         ca.init_from_n_powerflow = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_contingency_gen([self.UNIT_B])
         ca.change_algorithm(DIST)
         ca.compute_gen_results = True
@@ -245,6 +247,81 @@ class TestDistLostPowerParksTheUnitsItSaturates(unittest.TestCase):
         self.assertGreater(shares.sum() + (self.C_MAX_P - p_n[self.UNIT_C]), p_n[self.UNIT_B])
 
 
+class TestDistLostPowerResidueBelowTheThreshold(unittest.TestCase):
+    """PR #339: a contingency row (prebalance_active_power) whose lost power the units can take all but
+    a part. OpenLoadFlow's DistributedSlack loop, and NROuter_*'s, compare what the slack bus holds
+    AFTER the share of the lost power with slack_bus_p_max_mismatch_mw: below it nothing more is
+    shared, the slack bus keeps the residue and the row converges. NROuterDist_* compared the
+    whole imbalance from the row's initial targets, the share of the lost power included, and
+    failed the row (FAIL_RESIDUE) as soon as the units could not take all of it."""
+
+    # case14's bus 14 (13 here): a load fed by two lines only, lost with them
+    LEAF_BUS = 13
+    THRESHOLD_MW = 5.
+
+    def _ca(self, algo, short_mw):
+        """the contingency islanding the leaf bus, rows started from the "n" solve, the units'
+        min_p set so that together they can follow the lost load down all but `short_mw`"""
+        import warnings
+        import pandapower.networks as pn
+        from lightsim2grid.network import init_from_pandapower
+        from lightsim2grid.algorithm import DistributedSlack
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(pn.case14())
+        # the slack unit's target at what it produces: the "n" case leaves nothing to share, and
+        # its units stay at their targets
+        self.assertGreater(grid.ac_pf(tob._v0(grid), tob.MAX_IT, tob.TOL).size, 0)
+        slack = [gen.id for gen in grid.get_generators() if gen.is_slack][0]
+        grid.change_p_gen(slack, grid.get_generators()[slack].res_p_mw)
+        nb_gen = len(grid.get_generators())
+        max_p = np.full(nb_gen, 300.)
+        grid.set_gen_p_limits(np.zeros(nb_gen), max_p)
+        set_gens_can_join(grid, [True] * nb_gen, max_p)
+        grid.clear_outer_loops()
+        grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=self.THRESHOLD_MW, fail_on_residue=True))
+        grid.change_algorithm(algo)
+        self.assertGreater(grid.ac_pf(tob._v0(grid), tob.MAX_IT, tob.TOL).size, 0)
+        p_n = np.array([gen.target_p_mw for gen in grid.get_generators()])
+        np.testing.assert_allclose(grid.get_gen_res()[0], p_n, rtol=0., atol=1e-6)
+        lost_mw = sum(el.target_p_mw for el in grid.get_loads() if el.bus_id == self.LEAF_BUS)
+        # in proportion to the "n" dispatch: no bound below 0 MW, which a unit never crosses
+        min_p = p_n - (lost_mw - short_mw) * p_n / p_n.sum()
+        grid.set_gen_p_limits(min_p, max_p)
+        ca = tob.ContingencyAnalysisCPP(grid)
+        ca.handle_disconnected_grid = True
+        ca.init_from_n_powerflow = True
+        ca.prebalance_active_power = True
+        ca.add_nk([el.id for el in grid.get_lines() if self.LEAF_BUS in (el.bus1_id, el.bus2_id)])
+        ca.change_algorithm(algo)
+        ca.compute_gen_results = True
+        ca.compute(tob._v0(grid), tob.MAX_IT, tob.TOL)
+        return ca, min_p
+
+    def test_below_the_threshold_the_slack_bus_keeps_it(self):
+        # short of a fraction of the threshold, the change in the losses included
+        for algo in (tob.OUTER, DIST):
+            with self.subTest(algo=algo):
+                ca, min_p = self._ca(algo, short_mw=0.2 * self.THRESHOLD_MW)
+                res = ca.get_outer_results()[0]
+                self.assertTrue(res.converged)
+                self.assertEqual(res.status, OuterLoopStatus.STABLE)
+                self.assertNotIn("DistributedSlack/FAIL_RESIDUE", dict(res.decisions_taken))
+                # every unit's target at the bound the lost power put it at (the slack unit's P
+                # adds the residue its bus keeps)
+                target = dict((int(gen_id), p) for gen_id, p in np.asarray(res.gen_target_p))
+                np.testing.assert_allclose([target[g] for g in range(min_p.size)], min_p, rtol=0., atol=1e-6)
+
+    def test_above_the_threshold_the_row_fails(self):
+        for algo in (tob.OUTER, DIST):
+            with self.subTest(algo=algo):
+                ca, _ = self._ca(algo, short_mw=2. * self.THRESHOLD_MW)
+                res = ca.get_outer_results()[0]
+                self.assertFalse(res.converged)
+                self.assertEqual(res.status, OuterLoopStatus.FAILED)
+                self.assertEqual(res.failed_loop, "DistributedSlack")
+
+
 class TestDistAdjointOfALoopLeftOut(_Dist, unittest.TestCase):
     """the adjoint of a solve reads the loops that took part in it: a loop left out of a solve
     (OpenLoadFlow's isNeeded said no) is not initialized, and still holds what an earlier solve
@@ -254,7 +331,7 @@ class TestDistAdjointOfALoopLeftOut(_Dist, unittest.TestCase):
 
     def _only_the_slack_unit_participates(self, grid):
         nb_gen = len(grid.get_generators())
-        grid.set_gen_can_participate_slack([g == self.SLACK_GEN for g in range(nb_gen)], np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [g == self.SLACK_GEN for g in range(nb_gen)], np.full(nb_gen, 300.))
 
     def test_gen_p_terms_of_a_loop_left_out(self):
         grid = self._grid()

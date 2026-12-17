@@ -14,10 +14,10 @@ deactivates it. Its (now disconnected) bus used to be listed as a slack bus, and
 share, as in OpenLoadFlow, which only distributes the slack on the main component, and it
 stays in the slack: reconnecting it gives it its share back.
 
-With ``redistribute_slack=True`` (the default) it also shares the power the islanding took
+With ``prebalance_active_power=True`` (the default) it also shares the power the islanding took
 out on the remaining slack units as OpenLoadFlow's ``DistributedSlack`` outer loop does,
 with their ``[min_p, max_p]`` bounds and without crossing 0 MW
-(``redistribute_active_power``): the tests below check it against a plain Python
+(``prebalance_active_power``): the tests below check it against a plain Python
 re-implementation of that loop.
 """
 
@@ -26,6 +26,10 @@ import warnings
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
+
+from lightsim2grid.lightsim2grid_cpp import SlackStatus
+from lightsim2grid.algorithm import ErrorType
+from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen, join_slack_storage, join_weight, leave_slack_gen, set_gens_can_join, user_angle_ref_bus
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -77,7 +81,7 @@ class TestMainComponentSlack(unittest.TestCase):
             self.model = init_from_pandapower(self.net)
         # distributed slack on every generator
         for gen in self.model.get_generators():
-            self.model.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.model, gen.id, 1.)
         self.leaf_gen = [gen.id for gen in self.model.get_generators() if gen.bus_id == _LEAF_BUS]
         assert len(self.leaf_gen) == 1
         self.n_gen = len(self.model.get_generators())
@@ -122,51 +126,42 @@ class TestMainComponentSlack(unittest.TestCase):
         # the leaf generator is the only slack: islanding it must not keep the leaf alone
         for gen in self.model.get_generators():
             if gen.id != self.leaf_gen[0]:
-                self.model.remove_gen_slackbus(gen.id)
+                leave_slack_gen(self.model, gen.id)
+        self.model.adopt_angle_ref_bus(_LEAF_BUS)   # the angle reference on its bus, the rule's
         self._isolate_leaf()
         report = self.model.consider_only_main_component(False)
         gens = self.model.get_generators()
         self.assertFalse(gens[self.leaf_gen[0]].connected)
         self.assertEqual(sum(gen.connected for gen in gens), self.n_gen - 1)
-        # the main component got a slack of its own
-        self.assertEqual(sum(gen.is_slack for gen in gens if gen.connected), 1)
-        new_slack_bus = [gen.bus_id for gen in gens if gen.connected and gen.is_slack][0]
-        # ... which holds the angle reference now, and the report says so
-        self.assertTrue(report.ref_slack_moved)
-        self.assertEqual(report.ref_slack_bus, new_slack_bus)
+        # no unit of the main component is made to join the slack: the angle reference moves
+        # there by the rule, and the report says so
+        self.assertEqual(sum(gen.is_slack for gen in gens if gen.connected), 0)
+        self.assertTrue(report.angle_ref_moved)
+        self.assertEqual(report.angle_ref_bus, self.model.get_angle_ref_bus())
+        self.assertFalse(self.model.get_angle_ref_bus_by_user())
+        self.assertEqual(report.angle_ref_bus, self.model.copy().choose_angle_ref_bus())
         V = self._ac_pf()
         self.assertGreater(V.shape[0], 0)
-        self.assertEqual(int(self.model.get_slack_ids()[0]), report.ref_slack_bus)
+        # nothing takes the balancing: the solve converges and reports it
+        self.assertEqual(self.model.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(self.model.get_active_power_mismatch()), 1.)
+        self.assertEqual(int(self.model.get_slack_ids()[0]), report.angle_ref_bus)
         # every bus but the leaf solved
         to_solver = np.asarray(self.model.id_me_to_ac_solver())
         self.assertLess(to_solver[_LEAF_BUS], 0)
         self.assertEqual(int((to_solver >= 0).sum()), self.net.bus.shape[0] - 1)
 
-    def test_most_connected_slack_on_a_storage_unit(self):
-        # no generator produces: the slack goes to the bus of a discharging storage unit
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore")
-            net = pn.case14()
-            pp.create_storage(net, bus=3, p_mw=-30., max_e_mwh=100.)  # load convention: discharging
-            model = init_from_pandapower(net)
-        for gen in model.get_generators():
-            model.change_p_gen(gen.id, 0.)
-        bus_id, _ = model.assign_slack_to_most_connected()
-        self.assertEqual(bus_id, 3)
-        self.assertTrue(model.get_storages()[0].is_slack)
-        self.assertFalse(any(gen.is_slack for gen in model.get_generators()))
-
     def test_stranded_forced_reference_is_cleared(self):
-        self.model.set_reference_slack_bus(_LEAF_BUS)
+        self.model.set_angle_ref_bus(_LEAF_BUS)
         self._isolate_leaf()
         report = self.model.consider_only_main_component()
-        self.assertEqual(self.model.get_reference_slack_bus(), -1)
-        # another slack bus of the main component holds the reference: the report says which
-        self.assertTrue(report.ref_slack_moved)
-        self.assertNotEqual(report.ref_slack_bus, _LEAF_BUS)
+        self.assertEqual(user_angle_ref_bus(self.model), -1)
+        # the grid's rule picks the reference in the main component: the report says which
+        self.assertTrue(report.angle_ref_moved)
+        self.assertNotEqual(report.angle_ref_bus, _LEAF_BUS)
         V = self._ac_pf()
         self.assertGreater(V.shape[0], 0)
-        self.assertEqual(int(self.model.get_slack_ids()[0]), report.ref_slack_bus)
+        self.assertEqual(int(self.model.get_slack_ids()[0]), report.angle_ref_bus)
 
     def test_reference_out_of_range_is_refused(self):
         # consider_only_main_component indexes its per-bus flags with the reference: an id
@@ -174,21 +169,21 @@ class TestMainComponentSlack(unittest.TestCase):
         nb_bus = self.model.total_bus()
         for bad in (nb_bus, nb_bus + 10_000, -2):
             with self.assertRaises(RuntimeError):
-                self.model.set_reference_slack_bus(bad)
-            self.assertEqual(self.model.get_reference_slack_bus(), -1)
-        self.model.set_reference_slack_bus(nb_bus - 1)
-        self.model.set_reference_slack_bus(-1)
-        self.assertEqual(self.model.get_reference_slack_bus(), -1)
+                self.model.set_angle_ref_bus(bad)
+            self.assertEqual(user_angle_ref_bus(self.model), -1)
+        self.model.set_angle_ref_bus(nb_bus - 1)
+        forget_user_angle_ref_bus(self.model)
+        self.assertEqual(user_angle_ref_bus(self.model), -1)
 
     def test_nothing_stranded_unchanged(self):
-        self.model.set_reference_slack_bus(_LEAF_BUS)
+        self.model.set_angle_ref_bus(_LEAF_BUS)
         nb_slack = sum(gen.is_slack for gen in self.model.get_generators())
         targets = self._targets()
         report = self.model.consider_only_main_component()
         self.assertEqual(sum(gen.is_slack for gen in self.model.get_generators()), nb_slack)
-        self.assertEqual(self.model.get_reference_slack_bus(), _LEAF_BUS)
-        self.assertEqual(report.ref_slack_bus, _LEAF_BUS)
-        self.assertFalse(report.ref_slack_moved)
+        self.assertEqual(user_angle_ref_bus(self.model), _LEAF_BUS)
+        self.assertEqual(report.angle_ref_bus, _LEAF_BUS)
+        self.assertFalse(report.angle_ref_moved)
         # nothing lost: nothing redistributed
         self.assertEqual(report.mismatch_mw, 0.)
         self.assertEqual(report.nb_rounds, 0)
@@ -304,17 +299,17 @@ class TestMainComponentSlack(unittest.TestCase):
         assert ref != _LEAF_BUS
         self._isolate_leaf()
         report = self.model.consider_only_main_component()
-        self.assertEqual(report.ref_slack_bus, ref)
-        self.assertFalse(report.ref_slack_moved)
+        self.assertEqual(report.angle_ref_bus, ref)
+        self.assertFalse(report.angle_ref_moved)
 
-    def test_redistribute_active_power_standalone(self):
+    def test_prebalance_active_power_standalone(self):
         # no islanding at all: share 30 MW then -25 MW on the slack units, with limits
         targets = self._targets()
         rng = np.random.default_rng(0)
         weights = rng.uniform(0.5, 2., self.n_gen)
         for g in range(self.n_gen):
-            self.model.remove_gen_slackbus(g)
-            self.model.add_gen_slackbus(g, float(weights[g]))
+            leave_slack_gen(self.model, g)
+            join_slack_gen(self.model, g, float(weights[g]))
         max_p = targets + rng.uniform(2., 12., self.n_gen)
         min_p = targets - rng.uniform(2., 12., self.n_gen)
         max_p[1] = np.nan  # unbounded above
@@ -323,7 +318,7 @@ class TestMainComponentSlack(unittest.TestCase):
         max_p[2] = targets[2] + 1.5
         self.model.set_gen_p_limits(min_p, max_p)
 
-        report = self.model.redistribute_active_power(30.)
+        report = self.model.prebalance_active_power(30.)
         exp, sat, remaining = olf_distribute(targets, weights, min_p, max_p, 30.)
         self.assertAlmostEqual(report.mismatch_mw, 30.)
         self.assertEqual(report.nb_participants, self.n_gen)
@@ -334,12 +329,12 @@ class TestMainComponentSlack(unittest.TestCase):
         self.assertGreater(int(sat.sum()), 0, "this test wants at least one saturation")
 
         # second call, the other way: the saturated units are out of the slack, but they
-        # can still participate (can_participate_slack): the pre-pass moves them down, away
+        # can still join the slack (can_join_slack): the pre-pass moves them down, away
         # from their max_p, as OLF lets a capped unit take a share of a mismatch of the
         # other sign. Its own moves do not bring them back into the slack.
         still_in = ~sat
         targets2 = self._targets()
-        report2 = self.model.redistribute_active_power(-25.)
+        report2 = self.model.prebalance_active_power(-25.)
         exp2, sat2, remaining2 = olf_distribute(targets2, weights, min_p, max_p, -25.)
         self.assertEqual(report2.nb_participants, self.n_gen)
         np.testing.assert_allclose(self._targets(), exp2, atol=1e-9)
@@ -360,7 +355,7 @@ class TestMainComponentSlack(unittest.TestCase):
         max_p[small] = 100.
         self.model.set_gen_p_limits(min_p, max_p)
         mismatch = -(targets[small] * self.n_gen + 10.)  # its equal share would take it below 0
-        report = self.model.redistribute_active_power(mismatch)
+        report = self.model.prebalance_active_power(mismatch)
         new = self._targets()
         self.assertAlmostEqual(new[small], 0., places=9)
         self.assertFalse(self._slack_flags()[small], "stopped at 0 MW, the unit leaves the slack")
@@ -383,14 +378,14 @@ class TestMainComponentSlack(unittest.TestCase):
             if len(model.get_storages()) == 0:
                 self.skipTest("this pandapower converter has no storage unit")
             for gen in model.get_generators():
-                model.add_gen_slackbus(gen.id, 1.)
-            model.add_storage_slackbus(0, 1.)
+                join_slack_gen(model, gen.id, 1.)
+            join_slack_storage(model, 0, 1.)
             n_gen = len(model.get_generators())
             model.set_gen_p_limits(np.full(n_gen, -1e4), np.full(n_gen, 1e4))
             model.set_storage_p_limits(np.array([-20.]), np.array([20.]))
             gen_targets = np.array([g.target_p_mw for g in model.get_generators()])
             inj_sto = -model.get_storages()[0].target_p_mw  # generator convention
-            report = model.redistribute_active_power(mismatch)
+            report = model.prebalance_active_power(mismatch)
             sto = model.get_storages()[0]
             self.assertAlmostEqual(sto.target_p_mw, 0., places=9, msg=f"storage at {p_mw} MW, mismatch {mismatch}")
             self.assertFalse(sto.is_slack)
@@ -404,7 +399,7 @@ class TestMainComponentSlack(unittest.TestCase):
             V = model.ac_pf(np.ones(net.bus.shape[0], dtype=np.complex128), 30, 1e-10)
             self.assertGreater(V.shape[0], 0)
 
-    def test_redistribute_active_power_with_storage(self):
+    def test_prebalance_active_power_with_storage(self):
         # a battery takes part in the slack like a generator, in generator convention:
         # its target_p is in load convention, its limits in generator convention
         with warnings.catch_warnings():
@@ -415,8 +410,8 @@ class TestMainComponentSlack(unittest.TestCase):
         if len(model.get_storages()) == 0:
             self.skipTest("this pandapower converter has no storage unit")
         for gen in model.get_generators():
-            model.add_gen_slackbus(gen.id, 1.)
-        model.add_storage_slackbus(0, 1.)
+            join_slack_gen(model, gen.id, 1.)
+        join_slack_storage(model, 0, 1.)
         n_gen = len(model.get_generators())
         sto = model.get_storages()[0]
         inj_sto = -sto.target_p_mw  # 5 MW injected
@@ -425,7 +420,7 @@ class TestMainComponentSlack(unittest.TestCase):
         model.set_storage_p_limits(np.array([-20.]), np.array([8.]))
         gen_targets = np.array([g.target_p_mw for g in model.get_generators()])
 
-        report = model.redistribute_active_power(50.)
+        report = model.prebalance_active_power(50.)
         inj = np.concatenate((gen_targets, [inj_sto]))
         exp, sat, remaining = olf_distribute(inj, np.ones(n_gen + 1),
                                              np.concatenate((np.full(n_gen, -1e4), [-20.])),
@@ -443,9 +438,10 @@ class TestMainComponentSlack(unittest.TestCase):
 
 
 class TestMainComponentWithoutUnit(unittest.TestCase):
-    """The main component is the largest one, slack or not. When it holds no generator nor
-    storage unit, nothing in it can take the slack and consider_only_main_component refuses:
-    it must do so before cutting anything off, so the grid is still the caller's."""
+    """The main component is the largest one, slack or not, and the angle reference needs no
+    unit: consider_only_main_component keeps it even when it holds no generator nor storage
+    unit, and moves the reference there by the rule. Nothing there holds a voltage: the solve
+    fails."""
 
     def setUp(self):
         # buses 0-1 (the slack, a load) and 2-3-4-5 (loads only), joined by the line 1-2
@@ -470,33 +466,37 @@ class TestMainComponentWithoutUnit(unittest.TestCase):
         m = self.model
         return ([g.connected for g in m.get_generators()], [g.is_slack for g in m.get_generators()],
                 [ld.connected for ld in m.get_loads()], [(li.connected1, li.connected2) for li in m.get_lines()],
-                m.get_reference_slack_bus())
+                user_angle_ref_bus(m))
 
-    def test_refused_before_anything_is_cut_off(self):
+    def test_kept_without_any_unit(self):
         self.model.deactivate_powerline(self.tie[0])
-        before = self._snapshot()
-        with self.assertRaises(RuntimeError):
-            self.model.consider_only_main_component(False)
-        self.assertEqual(self._snapshot(), before, "the grid changed although the call was refused")
-        # still usable: reconnect the tie line and solve
-        self.model.reactivate_powerline(self.tie[0])
+        report = self.model.consider_only_main_component(False)
+        self.assertTrue(report.angle_ref_moved)
+        # every bus is at the same voltage level: the most meshed of the main component (bus 3
+        # and bus 4 have two lines each), then the lowest id
+        self.assertEqual(self.model.get_angle_ref_bus(), 3)
+        self.assertEqual(report.angle_ref_bus, 3)
+        self.assertFalse(self.model.get_angle_ref_bus_by_user())
+        self.assertFalse(self.model.get_generators()[0].connected)
+        self.assertEqual([ld.connected for ld in self.model.get_loads()], [False, True, True, True, True])
         V = self.model.ac_pf(np.ones(self.net.bus.shape[0], dtype=np.complex128), 30, 1e-10)
-        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(V.shape[0], 0)
 
 
 class TestSlackRejoin(unittest.TestCase):
     """The slack a grid solves with must not drift away from the one it was given. A slack
     unit stranded by ``consider_only_main_component`` stays in the slack and takes its share
-    again once reconnected (what the grid2op backend does every step). A unit that can be in
-    the slack (``can_participate_slack``) but is out of it because it sat at one of its
-    active limits comes back when its set-point moves off that limit."""
+    again once reconnected (what the grid2op backend does every step). A unit held at one of
+    its active limits (``slack_status``) is released when its set-point moves strictly
+    inside its range: a slack unit is then back in the slack; a unit that can only join
+    stays out of it (moving a set-point never tags a unit)."""
     def setUp(self):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
             self.net = pn.case14()
             self.model = init_from_pandapower(self.net)
         for gen in self.model.get_generators():
-            self.model.add_gen_slackbus(gen.id, 1.)
+            join_slack_gen(self.model, gen.id, 1.)
         gens = self.model.get_generators()
         self.leaf_gen = [gen.id for gen in gens if gen.bus_id == _LEAF_BUS][0]
         # a generator in the main component, producing something
@@ -521,8 +521,8 @@ class TestSlackRejoin(unittest.TestCase):
 
     def test_every_slack_unit_can_participate(self):
         for gen in self.model.get_generators():
-            self.assertTrue(gen.can_participate_slack)
-            self.assertEqual(gen.can_participate_slack_weight, 1.)
+            self.assertTrue(join_weight(gen) > 0.)
+            self.assertEqual(join_weight(gen), 1.)
 
     def test_stranded_unit_takes_its_share_again_when_reconnected(self):
         # the leaf generator sits at 0 MW, on its min_p: stranded, it must come back as it
@@ -548,11 +548,11 @@ class TestSlackRejoin(unittest.TestCase):
         max_p = np.full(self.n_gen, 1e4)
         max_p[self.other] = target + 2.
         self.model.set_gen_p_limits(np.full(self.n_gen, -1e4), max_p)
-        self.model.redistribute_active_power(30.)
+        self.model.prebalance_active_power(30.)
         gen = self._gen(self.other)
         self.assertAlmostEqual(gen.target_p_mw, target + 2., places=9)
         self.assertFalse(gen.is_slack)
-        self.assertTrue(gen.can_participate_slack)
+        self.assertTrue(join_weight(gen) > 0.)
         self.model.change_p_gen(self.other, target + 2.)   # still on its limit
         self.assertFalse(self._gen(self.other).is_slack)
         self.model.change_p_gen(self.other, target - 5.)   # off it
@@ -560,27 +560,33 @@ class TestSlackRejoin(unittest.TestCase):
         self.assertEqual(self._gen(self.other).slack_weight, 1.)
         self._ac_pf()
 
-    def test_capped_unit_joins_when_moved_off_its_limit(self):
-        # what the bake does to a unit OLF capped at its max_p: out of the slack, flagged
+    def test_capped_unit_released_when_moved_off_its_limit(self):
+        # what the bake does to a unit OLF capped at its max_p: out of the slack, able to
+        # join it, held at that limit
         target = self._gen(self.other).target_p_mw
-        self.model.remove_gen_slackbus(self.other)
+        leave_slack_gen(self.model, self.other)
         flags = np.zeros(self.n_gen, dtype=bool)
         flags[self.other] = True
-        self.model.set_gen_can_participate_slack(flags, np.where(flags, 0.5, 0.))
+        set_gens_can_join(self.model, flags, np.where(flags, 0.5, 0.),
+                          keep=[g for g in range(self.n_gen) if g != self.other])
+        self.model.set_gen_slack_status(self.other, SlackStatus.AT_UPPER_BOUND)
         max_p = np.full(self.n_gen, 1e4)
         max_p[self.other] = target
         self.model.set_gen_p_limits(np.full(self.n_gen, -1e4), max_p)
-        self.assertTrue(self._gen(self.leaf_gen).can_participate_slack, "the slack units keep their flag")
+        self.assertTrue(join_weight(self._gen(self.leaf_gen)) > 0., "the slack units keep their flag")
         self.model.change_p_gen(self.other, target)
-        self.assertFalse(self._gen(self.other).is_slack)
+        self.assertEqual(self._gen(self.other).slack_status, SlackStatus.AT_UPPER_BOUND)
         self.model.change_p_gen(self.other, target - 5.)
-        self.assertTrue(self._gen(self.other).is_slack)
-        self.assertEqual(self._gen(self.other).slack_weight, 0.5)
+        gen = self._gen(self.other)
+        self.assertEqual(gen.slack_status, SlackStatus.NO_SHARE)
+        self.assertTrue(gen.is_slack)    # released: it can join with a positive weight, it shares
+        self.assertTrue(gen.can_join_slack)
+        self.assertEqual(gen.slack_weight, 0.5)
 
     def test_explicitly_removed_unit_stays_out(self):
         target = self._gen(self.other).target_p_mw
-        self.model.remove_gen_slackbus(self.other)
-        self.assertFalse(self._gen(self.other).can_participate_slack)
+        leave_slack_gen(self.model, self.other)
+        self.assertFalse(join_weight(self._gen(self.other)) > 0.)
         self.model.change_p_gen(self.other, target - 5.)
         self.model.deactivate_gen(self.other)
         self.model.reactivate_gen(self.other)
@@ -595,17 +601,17 @@ class TestSlackRejoin(unittest.TestCase):
         if len(model.get_storages()) == 0:
             self.skipTest("this pandapower converter has no storage unit")
         for gen in model.get_generators():
-            model.add_gen_slackbus(gen.id, 1.)
-        model.add_storage_slackbus(0, 1.)
+            join_slack_gen(model, gen.id, 1.)
+        join_slack_storage(model, 0, 1.)
         n_gen = len(model.get_generators())
         model.set_gen_p_limits(np.full(n_gen, -1e4), np.full(n_gen, 1e4))
         # generator convention: injecting 5 MW, can inject up to 7
         model.set_storage_p_limits(np.array([-20.]), np.array([7.]))
-        model.redistribute_active_power(40.)
+        model.prebalance_active_power(40.)
         sto = model.get_storages()[0]
         self.assertAlmostEqual(sto.target_p_mw, -7., places=9)
         self.assertFalse(sto.is_slack)
-        self.assertTrue(sto.can_participate_slack)
+        self.assertTrue(join_weight(sto) > 0.)
         model.change_p_storage(0, -7.)     # load convention: still injecting its max
         self.assertFalse(model.get_storages()[0].is_slack)
         model.change_p_storage(0, -3.)
@@ -615,6 +621,47 @@ class TestSlackRejoin(unittest.TestCase):
         model.reactivate_storage(0)
         self.assertTrue(model.get_storages()[0].is_slack)
 
+
+
+class TestBranchlessGrid(unittest.TestCase):
+    """PR #351 review: the main component was the largest by its number of buses, an empty bus
+    counting as a component of one, and a tie went to the component reached first. On a grid
+    with no branch every component has one bus, so the main one was the empty busbar 1 of the
+    substation when everything sat on busbar 2: ``choose_angle_ref_bus`` found "no bus
+    connected", and ``consider_only_main_component`` (the reference on that empty busbar)
+    disconnected every element before raising. A component is now as large as its connected
+    buses: an empty bus counts for none."""
+
+    @staticmethod
+    def _grid():
+        """one substation with two busbars: busbar 1 empty, a slack generator and a load on
+        busbar 2"""
+        net = pp.create_empty_network()
+        pp.create_bus(net, vn_kv=20.)
+        bus = pp.create_bus(net, vn_kv=20.)
+        pp.create_ext_grid(net, bus, vm_pu=1.0)
+        pp.create_load(net, bus, p_mw=1., q_mvar=0.2)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net, n_sub=1, n_busbar_per_sub=2)
+        assert [el.bus_id for el in grid.get_generators()] == [1]
+        assert [el.bus_id for el in grid.get_loads()] == [1]
+        return grid
+
+    def test_choose_angle_ref_bus(self):
+        grid = self._grid()
+        self.assertEqual(grid.choose_angle_ref_bus(), 1)
+        self.assertFalse(grid.get_angle_ref_bus_by_user())
+
+    def test_consider_only_main_component(self):
+        grid = self._grid()
+        grid.set_angle_ref_bus(0)   # the empty busbar: the rule chooses again
+        grid.consider_only_main_component()
+        self.assertTrue(grid.get_generators()[0].connected)
+        self.assertTrue(grid.get_loads()[0].connected)
+        self.assertEqual(grid.get_angle_ref_bus(), 1)
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 10, 1e-8)
+        self.assertGreater(V.size, 0)
 
 
 class TestSlackRejoinBackend(unittest.TestCase):
@@ -640,7 +687,9 @@ class TestSlackRejoinBackend(unittest.TestCase):
             grid = env.backend._grid
             for gen in grid.get_generators():
                 if not gen.is_slack:
-                    grid.add_gen_slackbus(gen.id, 1.)
+                    join_slack_gen(grid, gen.id, 1.)
+            # the backend solves with NR_*, which shares on every unit that can join
+            self.assertNotIn("NRSing", grid.get_algo_type().name)
 
             _, _, done, info = env.step(env.action_space({"set_line_status": [(leaf_line, -1)]}))
             self.assertFalse(done, info["exception"])
@@ -657,6 +706,45 @@ class TestSlackRejoinBackend(unittest.TestCase):
             self.assertTrue(gen.is_slack)
             self.assertEqual(gen.slack_weight, 1.)
             self.assertGreater(abs(gen.res_p_mw - gen.target_p_mw), 1e-3, "it takes a share of the slack again")
+        finally:
+            env.close()
+
+
+class TestStrandedSlackBackend(unittest.TestCase):
+    """PR #351 (slack refactor, step 2b): consider_only_main_component no longer gives the main
+    component a unit to take the active power balancing. When a step cuts off the only unit that
+    can take it, the solve converges flagged ErrorType.ActivePowerUnbalanced, and the backend
+    returned its flows as a success: grid2op went on with a grid whose production no longer
+    met the load and the losses. The step must fail instead, as a powerflow that did not
+    balance the active power."""
+    def test_stranded_slack_unit_fails_the_step(self):
+        import grid2op
+        from lightsim2grid import LightSimBackend
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            env = grid2op.make("l2rpn_case14_sandbox", test=True, allow_detachment=True,
+                               backend=LightSimBackend(automatically_disconnect=True))
+        try:
+            param = env.parameters
+            param.MAX_LINE_STATUS_CHANGED = 99
+            param.NO_OVERFLOW_DISCONNECTION = True
+            env.change_parameters(param)
+            env.reset(seed=0, options={"time serie id": 0})
+            grid = env.backend._grid
+            slack = [gen.id for gen in grid.get_generators() if gen.can_join_slack]
+            self.assertEqual(len(slack), 1, "this test wants a single unit that can take the balancing")
+            sub = int(env.gen_to_subid[slack[0]])
+            lines = np.nonzero((env.line_or_to_subid == sub) | (env.line_ex_to_subid == sub))[0]
+
+            # a step that keeps a unit able to take the balancing goes through
+            _, _, done, info = env.step(env.action_space({}))
+            self.assertFalse(done, info["exception"])
+
+            # cutting off the substation of the only one strands it
+            _, _, done, info = env.step(env.action_space({"set_line_status": [(int(l), -1) for l in lines]}))
+            self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+            self.assertTrue(done, "a powerflow that does not balance the active power is no success")
+            self.assertTrue(any("ActivePowerUnbalanced" in str(exc) for exc in info["exception"]), info["exception"])
         finally:
             env.close()
 

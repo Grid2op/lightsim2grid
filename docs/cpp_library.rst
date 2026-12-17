@@ -198,7 +198,7 @@ powerflow -- no input file, no python:
         load_bus << 2;
         grid.init_loads(load_p, load_q, load_bus);
 
-        // a generator at bus 0 (1.02 pu), registered as the slack
+        // a generator at bus 0 (1.02 pu), the only unit of the slack, and bus 0 the angle reference
         ls2g::RealVect gen_p(1), gen_v(1), min_q(1), max_q(1);
         gen_p << 0.;
         gen_v << 1.02;
@@ -207,7 +207,9 @@ powerflow -- no input file, no python:
         Eigen::VectorXi gen_bus(1);
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        grid.set_gen_can_join_slack(0, true);
+        grid.set_gen_slack_weight(0, 1.);
+        grid.set_angle_ref_bus(0);
 
         // Newton-Raphson with Eigen SparseLU (the default, KLU not needed)
         const ls2g::CplxVect Vinit =

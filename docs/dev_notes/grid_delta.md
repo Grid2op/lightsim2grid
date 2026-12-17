@@ -34,10 +34,10 @@ Uses:
 | lossy values (fp32, bf16) | later; each section of the file carries a one-byte value type from the start (f64 only for now) |
 | results | never in the delta (`res_p` and the like) |
 | disconnected elements | their setpoints are in the delta, and so is the bus they keep while disconnected: `apply(g1, d)` must equal `g2` even after a later reconnection |
-| bus key | the busbar within the element's substation (`LocalBusId`); a bus that is not the element's own (a regulated bus, the reference slack bus) as (substation, busbar) |
+| bus key | the busbar within the element's substation (`LocalBusId`); a bus that is not the element's own (a regulated bus, the angle reference) as (substation, busbar) |
 | grids without substation ids | not supported: the diff raises. The converters are fixed first (prerequisite PR) |
 | structure vs delta | see "Field inventory": structure is ids, names, substations, topology positions, r/x/h and admittances, nominal voltages, HVDC r and losses, converter type and losses. Everything else is in the delta, limits, bake flags and control modes included |
-| slack | in the delta: `is_slack` and `slack_weight` of generators and storage units, and the reference slack bus chosen by the user. A future batch may ignore them |
+| slack | in the delta: `is_slack` and `slack_weight` of generators and storage units, and the angle reference with whether the user chose it. A future batch may ignore them |
 | line-status flags | `ignore_status_global` and `synch_status_both_side` are stored in the delta, both grids' values. `apply` raises when the target grid's flags differ from `g1`'s |
 | status vs busbar | reconnecting an element uses `g2`'s busbar, whether or not the topology part is applied. With the status part off and the topology part on, a disconnected element stays disconnected but gets `g2`'s busbar for a later reconnection |
 | partial application | one switch per (element kind, field), all on by default, plus group names; implemented as a filter that returns a new delta |
@@ -268,10 +268,10 @@ fields with the tolerance, "out" fields are neither: the diff ignores them.
 | kind | structure | delta |
 |---|---|---|
 | substation | id, name, max busbars, nominal voltage | -- |
-| load | id, name, substation, topology position | status, busbar, target p, target q |
-| generator | id, name, substation, topology position, capability curve | status, busbar, target p, target vm, voltage regulator on, regulated bus, min / max q, min / max p, is slack, slack weight, can be pv, can participate slack weight / overshoot, reactive range max, raw target q |
-| static generator | id, name, substation, topology position | status, busbar, target p, target q, min / max p, min / max q |
-| storage unit | id, name, substation, topology position | status, busbar, target p, target q, target vm, voltage regulator on, min / max p, min / max q, is slack, slack weight, can participate slack weight / overshoot |
+| load | id, name, substation, topology position | status, busbar, target p, target q, can join slack, slack weight, slack status |
+| generator | id, name, substation, topology position, capability curve | status, busbar, target p, target vm, voltage regulator on, regulated bus, min / max q, min / max p, is slack, can join slack, slack weight, slack status, can be pv, reactive range max, raw target q |
+| static generator | id, name, substation, topology position | status, busbar, target p, target q, min / max p, min / max q, can join slack, slack weight, slack status |
+| storage unit | id, name, substation, topology position | status, busbar, target p, target q, target vm, voltage regulator on, min / max p, min / max q, is slack, can join slack, slack weight, slack status |
 | shunt | id, name, substation, topology position, section table | status, busbar, target p, target q, section count, section regulation |
 | SVC | id, name, substation, topology position | status, busbar, regulation mode, target vm, target q, slope, b min / b max, b0, regulated bus, standby flags, thresholds and targets, can be pv |
 | line | id, name, substations, topology positions, r, x, h1, h2, admittances | global status, status of each end, busbar of each end, current limits |

@@ -75,9 +75,32 @@ whose voltage row lost its set-point). `vm_col` is the solve's bus -> magnitude 
 real_type share_in_solve(const GenVLayout & layout, const AdjointSolveInfo & info,
                          const IntVect & vm_col, Eigen::Index g);
 
+/** Where one solve's gen_v gradient is read for each generator, which does not depend on
+lambda: worked out once per solve, it serves every lambda of that solve.
+
+- `share`: share_in_solve, 0 where the set-point reaches nothing;
+- `vm_col_pos`: the position of its target bus in AdjointSolveInfo::vm_col_bus, -1 if none;
+- `group_row`: the J row of its group's voltage constraint, -1 if none.
+**/
+struct GenVSolveMap
+{
+    RealVect share;
+    IntVect vm_col_pos;
+    IntVect group_row;
+};
+
+/** The GenVSolveMap of one solve. `vm_col` is the solve's bus -> magnitude column,
+`group_v_row` the J row of each group's voltage constraint. */
+GenVSolveMap gen_v_solve_map(const GenVLayout & layout, const AdjointSolveInfo & info,
+                             const IntVect & vm_col, const IntVect & group_v_row);
+
 /** The indirect half of one solve's gen_v gradient, -lambda^T dF/dv per generator, already
-weighted by share_in_solve (the caller weights the direct half the same way). `group_v_row`
-is the J row of each group's voltage constraint. `out` has one entry per generator. */
+weighted by share_in_solve (the caller weights the direct half the same way), read through
+the solve's GenVSolveMap. `out` has one entry per generator. */
+void gen_v_indirect(const GenVSolveMap & map, const AdjointSolveInfo & info,
+                    const real_type * lambda, real_type * out);
+
+/** The same, for a solve whose lambda is read once: builds its GenVSolveMap on the way. */
 void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
                     const IntVect & vm_col, const IntVect & group_v_row,
                     const real_type * lambda, real_type * out);
@@ -86,6 +109,11 @@ void gen_v_indirect(const GenVLayout & layout, const AdjointSolveInfo & info,
 gen_p_terms): the units whose reactive output follows their target P, the ones whose target
 reaches nothing. Added to `out`, one entry per generator. */
 void gen_p_indirect(const AdjointSolveInfo & info, const real_type * lambda, real_type * out, Eigen::Index nb_gen);
+
+/** The same for the load_p / sgen_p gradients (AdjointSolveInfo::load_p_terms /
+sgen_p_terms): `out` has one entry per element of the family. */
+void p_terms_indirect(const std::vector<AdjointSolveInfo::GenPTerm> & terms, const real_type * lambda,
+                      real_type * out, Eigen::Index nb_el);
 
 /** A solver-bus-keyed map re-keyed on grid buses, -1 where the bus is not solved. */
 IntVect bus_map_to_grid(const SolverBusLayout & layout, const IntVect & solver_keyed);

@@ -37,6 +37,7 @@ with warnings.catch_warnings():
 from lightsim2grid import AlgorithmType
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.continuationPowerflow import ContinuationPowerFlow, run_cpf
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -240,7 +241,7 @@ class TestContinuationPowerFlow(unittest.TestCase):
 
         def solve(scale):
             grid = _case14()
-            grid.add_gen_slackbus(1, 0.5)  # a second participant -> distributed slack
+            join_slack_gen(grid, 1, 0.5)  # a second participant -> distributed slack
             if scale:
                 grid.change_p_gen(slack_id, 2.0 * self.base_gen_p[slack_id])
             return grid.ac_pf(self.v_init, 30, 1e-11)
@@ -497,32 +498,36 @@ class TestContinuationPowerFlowMultiSlack(unittest.TestCase):
 
 class TestContinuationRefSlackBus(unittest.TestCase):
     """issue #326: the continuation gives the bus its angles are measured from (the grid's
-    first slack bus, or the one forced on the grid), as the batch classes do."""
+    angle reference, the rule's or the one forced on the grid), as the batch classes do."""
     def setUp(self):
         self.grid = _case14()
         self.grid.change_algorithm(AlgorithmType.NR_SparseLU)
-        # a second participant, listed before the grid's slack: the first slack bus is its bus
-        self.grid.add_gen_slackbus(1, 0.5)
+        # a second participant, listed before the grid's slack: the angle reference stays where
+        # it was (SLACK REFACTOR, step 2b), it no longer follows the first slack unit
+        self.ref_before = self.grid.get_angle_ref_bus()
+        join_slack_gen(self.grid, 1, 0.5)
         self.v_init = np.full(self.grid.total_bus(), 1.04, dtype=complex)
 
     def _check(self, grid, expected_ref):
         cpf = ContinuationPowerFlow(grid)
-        self.assertEqual(cpf.get_ref_slack_bus(), -1)
+        self.assertEqual(cpf.get_angle_ref_bus(), -1)
         res = cpf.run(loading_factor=1.5, stop_at_lam=1.0)
         self.assertTrue(res.success, res.msg)
-        self.assertEqual(res.ref_slack_bus, expected_ref)
-        self.assertEqual(cpf.get_ref_slack_bus(), expected_ref)
+        self.assertEqual(res.angle_ref_bus, expected_ref)
+        self.assertEqual(cpf.get_angle_ref_bus(), expected_ref)
         np.testing.assert_allclose(np.angle(res.V[:, expected_ref]), 0., atol=1e-12)
         # the base point is the grid's own ac_pf, angles included
         V_ref = grid.copy().ac_pf(self.v_init, 30, 1e-10)
         np.testing.assert_allclose(res.V[0], V_ref, atol=1e-8)
 
-    def test_first_slack_bus(self):
-        self._check(self.grid, self.grid.get_generators()[1].bus_id)
+    def test_angle_reference(self):
+        self.assertNotEqual(self.ref_before, self.grid.get_generators()[1].bus_id)
+        self.assertEqual(self.grid.get_angle_ref_bus(), self.ref_before)
+        self._check(self.grid, self.ref_before)
 
     def test_forced_reference(self):
         slack_gen = [el for el in self.grid.get_generators() if el.is_slack and el.id != 1][0]
-        self.grid.set_reference_slack_bus(slack_gen.bus_id)
+        self.grid.set_angle_ref_bus(slack_gen.bus_id)
         self._check(self.grid, slack_gen.bus_id)
 
 

@@ -23,6 +23,7 @@
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "light_env/topo_action.hpp"
 #include "batch_algorithm/LimitViolation.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -87,7 +88,7 @@ LSGrid make_grid(real_type q_lim = 1000.)
     gen_bus << 0, 2, 3;
     const std::vector<bool> regulates = {true, true, false};
     grid.init_generators_full(gen_p, gen_v, gen_q, regulates, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.deactivate_gen(2);
 
     // what a TopoAction needs: the substation of every element and the busbar count
@@ -187,7 +188,7 @@ TEST_CASE("a row's disconnections through a TopoAction match a one-off powerflow
     REQUIRE(amps(0, 3) != 0.);
 }
 
-TEST_CASE("an action and a mask on one row: both apply, the same element twice is refused",
+TEST_CASE("an action and a mask on one row: both apply, the contingency wins on a shared element",
           "[batch][scenario_sweep][topo]")
 {
     LSGrid grid = make_grid();
@@ -209,10 +210,32 @@ TEST_CASE("an action and a mask on one row: both apply, the same element twice i
     require_row_matches(sweep, 1, grid, actions[1]);
     REQUIRE(sweep.get_row_disconnected_branches(0) == std::vector<int>{3});
 
-    // line 3 both masked and in the action of row 1
+    // line 3 both masked and in the action of row 1: out once, the contingency wins
     line_mask(1, 3) = true;
     sweep.set_contingency_lines(line_mask);
-    REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+    sweep.compute(flat_start(grid), 30, 1e-10);
+    REQUIRE(sweep.get_status() == 1);
+    require_row_matches(sweep, 1, grid, actions[1]);
+    REQUIRE(sweep.get_row_disconnected_branches(1) == std::vector<int>{3});
+
+    // an action reconnecting a line the row's mask takes out: the line stays out
+    LSGrid grid_off = make_grid();
+    grid_off.deactivate_powerline(3);
+    std::vector<TopoAction> reco(2);
+    reco[0].set_line_status(3, 1);
+    reco[0].add_element(ElementType::load, 0, -1);
+    reco[1].set_line_status(3, 1);
+    BoolMat mask_reco = BoolMat::Constant(2, 4, false);
+    mask_reco(0, 3) = true;
+    ScenarioSweep sweep_reco(grid_off);
+    sweep_reco.set_contingency_lines(mask_reco);
+    sweep_reco.set_topo_actions(reco);
+    sweep_reco.compute(flat_start(grid_off), 30, 1e-10);
+    REQUIRE(sweep_reco.get_status() == 1);
+    TopoAction load_only;
+    load_only.add_element(ElementType::load, 0, -1);
+    require_row_matches(sweep_reco, 0, grid_off, load_only);
+    require_row_matches(sweep_reco, 1, grid_off, reco[1]);
 }
 
 TEST_CASE("what this version refuses: moves, reconnections, DC, invalid actions",
@@ -220,12 +243,16 @@ TEST_CASE("what this version refuses: moves, reconnections, DC, invalid actions"
 {
     LSGrid grid = make_grid();
 
-    SECTION("moving the slack generator is refused at compute") {
+    SECTION("moving the slack generator alone to another busbar strands it: NOT_SIMULATED") {
+        // (a row may move a unit that can join since the slack refactor's step 3a: it
+        // shares where it lands, see test_ScenarioSweep_topology.py)
         std::vector<TopoAction> actions(2);
         actions[1].add_element(ElementType::gen, 0, 2);
         ScenarioSweep sweep(grid);
         sweep.set_topo_actions(actions);
-        REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+        sweep.compute(flat_start(grid), 30, 1e-10);
+        REQUIRE(sweep.converged_mask()[0]);
+        REQUIRE_FALSE(sweep.converged_mask()[1]);
     }
     SECTION("a no-op reconnection of a connected line is a plain row") {
         std::vector<TopoAction> actions(1);
@@ -315,15 +342,18 @@ TEST_CASE("a base-off generator reactivated on its bus: PQ -> PV at constant spa
         // the injection really reached the row: bus 3 is not where it is without it
         REQUIRE(std::abs(sweep.get_voltages()(0, 3) - sweep.get_voltages()(1, 3)) > 1e-4);
     }
-    SECTION("refused: a slack participant") {
+    SECTION("a slack participant: it takes its share again (refused until the slack refactor's step 3a)") {
         LSGrid grid = make_grid();
-        grid.add_gen_slackbus(1, 0.5);
+        ls2g_test::join_slack_gen(grid, 1, 0.5);
         grid.deactivate_gen(1);
-        std::vector<TopoAction> actions(1);
+        std::vector<TopoAction> actions(2);
         actions[0].add_element(ElementType::gen, 1, 1);
         ScenarioSweep sweep(grid);
         sweep.set_topo_actions(actions);
-        REQUIRE_THROWS_AS(sweep.compute(flat_start(grid), 30, 1e-10), std::runtime_error);
+        sweep.compute(flat_start(grid), 30, 1e-10);
+        REQUIRE(sweep.get_status() == 1);
+        for(int row = 0; row < 2; ++row) require_row_matches(sweep, row, grid, actions[static_cast<size_t>(row)]);
+        REQUIRE(sweep.get_linear_solver_stats().nb_analyze == 1);
     }
 }
 
@@ -549,7 +579,7 @@ LSGrid make_q_share_grid()
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 2, 1;
     grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
 

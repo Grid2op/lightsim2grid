@@ -180,11 +180,10 @@ class LS2G_API ContinuationSweep final : public BaseBatchSolverSynch
         real_type get_lam_max() const {return _nb_points > 0 ? _lam(_nb_points - 1) : static_cast<real_type>(0.);}
         // how many times a corrector failed and the step had to be reduced.
         int nb_retries() const {return _nb_retries;}
-        // The slack bus (gridmodel id) every traced point's angles are measured from: the one
-        // forced on the grid (LSGrid::set_reference_slack_bus), or else the grid's first
-        // slack bus -- the one a one-off ac_pf takes. -1 when no point was traced (before a
-        // compute(), or a diverged base case).
-        int get_ref_slack_bus() const {
+        // The bus (gridmodel id) every traced point's angles are measured from: the grid's
+        // angle reference (LSGrid::get_angle_ref_bus) -- the one a one-off ac_pf takes. -1
+        // when no point was traced (before a compute(), or a diverged base case).
+        int get_angle_ref_bus() const {
             if(_nb_points == 0) return -1;
             const SolverBusLayout & layout = active_layout();
             return layout.slack_bus_id_me.size() == 0 ? -1 : layout.slack_bus_id_me[0].cast_int();

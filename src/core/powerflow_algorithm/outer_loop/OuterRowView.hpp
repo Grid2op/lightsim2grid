@@ -12,42 +12,59 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "Utils.hpp"
 #include "TaggedIdVec.hpp"
+#include "OuterEndState.hpp"
+#include "element_container/SlackRedistribution.hpp"
+
+// feature test for code built against this header (eg gpusim2grid): an OuterResumePoint holds
+// the loops' end state by element (`state`, `loop_names`), no longer clones of the loops
+#define LS2G_HAS_OUTER_RESUME_POINT_STATE 1
 
 namespace ls2g {
 
 class LSGrid;
-class BaseOuterLoop;
 struct SolverBusLayout;
 
 /**
  * A solve's outer loops as they ended, for other solves to resume from: a batch's "n" solve,
  * which every row seeded from it starts from (see BaseAlgo::get_outer_resume_point and
- * OuterRowView::resume_from). Immutable once built, and shared read-only by every worker of
- * the batch, each of which takes clones of its loops.
+ * OuterRowView::resume_from), or a whole-grid solve's (LSGrid::set_outer_resume_point). Plain
+ * data, keyed by element id but for the voltages; immutable once built, and shared read-only by
+ * every worker of the batch.
  */
 struct OuterResumePoint
 {
-    /// a clone of each loop, in the algorithm's order, with the state the solve left it in
-    /// (the buses it froze, the SVCs it switched on, the hvdc regimes, ...)
-    std::vector<std::shared_ptr<const BaseOuterLoop> > loops;
-    /// the positions the loops settled on, by element id, INT_MIN where none handled it
-    std::vector<int> phase_tap;
-    std::vector<int> ratio_tap;
-    std::vector<int> sections;
-    /// the active targets a loop moved, MW, NaN elsewhere (OuterInjections' convention)
-    std::vector<real_type> gen_target_p;
-    std::vector<real_type> storage_target_p;
-    /// the input each of those units had in that solve (the row's target, the grid's
-    /// otherwise), MW, NaN where no loop moved it: a solve resuming from this one keeps a moved
-    /// target only for a unit whose input is still that one. A changed input is the caller's
-    /// (a redispatch made since), and it wins, as it does in OpenLoadFlow's network cache.
+    /// the names of the loops of that solve, in their order: a solve resuming from it runs the
+    /// same list
+    std::vector<std::string> loop_names;
+    /// where its loops left the elements -- the units held at a reactive limit or parked at a
+    /// slack bound, the SVCs switched on, the hvdc regimes, the positions they settled on
+    /// (INT_MIN where none handled one) and the active targets they moved (NaN elsewhere): what
+    /// each loop of a resuming solve starts from (OuterContext::resumed)
+    OuterEndState state;
+    /// the input each unit of state.gen_target_p / storage_target_p / load_target_p /
+    /// sgen_target_p had in that solve (the row's target, the grid's otherwise), MW, NaN where
+    /// no loop moved it: a solve resuming from this one keeps a moved target only for a unit
+    /// whose input is still that one. A changed input is the caller's (a redispatch made
+    /// since), and it wins, as it does in OpenLoadFlow's network cache.
     std::vector<real_type> gen_input_p;
     std::vector<real_type> storage_input_p;
+    std::vector<real_type> load_input_p;
+    std::vector<real_type> sgen_input_p;
+    /// the input of a family (one of the above)
+    const std::vector<real_type> & unit_input_p(slack_redistribution::UnitKind kind) const {
+        switch (kind) {
+            case slack_redistribution::UnitKind::GENERATOR: return gen_input_p;
+            case slack_redistribution::UnitKind::STORAGE: return storage_input_p;
+            case slack_redistribution::UnitKind::LOAD: return load_input_p;
+            default: return sgen_input_p;
+        }
+    }
     /// the solve's voltages, solver numbering: what a resuming loop reads of the solve before
     CplxVect V;
     RealVect Va;
@@ -89,7 +106,7 @@ struct OuterRowView
     /// the active power the row's contingency takes out of the balance (MW, generator
     /// convention: lost generation minus lost load), at the units' row or grid targets: the
     /// DistributedSlack loop shares it on its participants before the first solve, as
-    /// OpenLoadFlow's security analysis does (a batch's `redistribute_slack`). NaN: nothing to
+    /// OpenLoadFlow's security analysis does (a batch's `prebalance_active_power`). NaN: nothing to
     /// share.
     real_type lost_p_mw = std::numeric_limits<real_type>::quiet_NaN();
     /// detection only: the pi blocks (y11, y12, y21, y22, pu) of the transformers the solve's
@@ -139,6 +156,7 @@ struct OuterRowView
     Units gens;
     Units storages;
     Units loads;
+    Units sgens;
     Branches lines;
     Branches trafos;
     /// 1: this row disconnects that hvdc line (empty: none does)
@@ -148,6 +166,7 @@ struct OuterRowView
         gens.clear();
         storages.clear();
         loads.clear();
+        sgens.clear();
         lines.clear();
         trafos.clear();
         hvdc_off.clear();
@@ -156,7 +175,9 @@ struct OuterRowView
     /// where a loop kept the unit's) over this row's: the state that solve ended in, which a
     /// detection after it reads (a unit's reactive limits follow its target P)
     void take_moved_targets(const std::vector<real_type> & gen_target_p,
-                            const std::vector<real_type> & storage_target_p);
+                            const std::vector<real_type> & storage_target_p,
+                            const std::vector<real_type> & load_target_p = std::vector<real_type>(),
+                            const std::vector<real_type> & sgen_target_p = std::vector<real_type>());
 };
 
 /**
@@ -219,7 +240,38 @@ class LS2G_API OuterGridView
         // ----- loads (load convention) --------------------------------------------------
         bool load_on(int load_id) const;
         int load_bus_solver(int load_id) const;
+        real_type load_target_p(int load_id) const;
+        bool row_sets_load_target_p(int load_id) const;
         real_type load_target_q(int load_id) const;
+        /// see gen_slack_weight (a row gives a load no weight of its own)
+        real_type load_slack_weight(int load_id) const;
+
+        // ----- static generators --------------------------------------------------------
+        bool sgen_on(int sgen_id) const;
+        int sgen_bus_solver(int sgen_id) const;
+        real_type sgen_target_p(int sgen_id) const;
+        bool row_sets_sgen_target_p(int sgen_id) const;
+        /// see gen_slack_weight (a row gives a static generator no weight of its own)
+        real_type sgen_slack_weight(int sgen_id) const;
+
+        // ----- a unit that can join the slack, whatever its family ----------------------
+        // (the DistributedSlack loop's: slack_redistribution::UnitKind, target in the family's
+        // own convention, see slack_redistribution::injection_sign)
+        int nb_units(slack_redistribution::UnitKind kind) const;
+        bool unit_on(slack_redistribution::UnitKind kind, int el_id) const;
+        int unit_bus_solver(slack_redistribution::UnitKind kind, int el_id) const;
+        real_type unit_target_p(slack_redistribution::UnitKind kind, int el_id) const;
+        bool row_sets_unit_target_p(slack_redistribution::UnitKind kind, int el_id) const;
+        real_type unit_slack_weight(slack_redistribution::UnitKind kind, int el_id) const;
+        /// its active range (MW, generator convention, NaN: no bound)
+        real_type unit_min_p(slack_redistribution::UnitKind kind, int el_id) const;
+        real_type unit_max_p(slack_redistribution::UnitKind kind, int el_id) const;
+        /// whether it can join (structural: its bus has a slot whatever its weight)
+        bool unit_can_join(slack_redistribution::UnitKind kind, int el_id) const;
+        /// whether the grid holds it at a bound of its active range (SlackParticipation::is_held)
+        bool unit_held(slack_redistribution::UnitKind kind, int el_id) const;
+        /// its bus in the grid (it may be off)
+        int unit_bus_grid_base(slack_redistribution::UnitKind kind, int el_id) const;
 
         // ----- branches -----------------------------------------------------------------
         /// whether the branch is closed at both ends in this row, and then the solver buses

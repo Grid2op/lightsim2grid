@@ -45,11 +45,12 @@ class LS2G_API SparseLULinearSolver final
         // NB not const, unlike solve(): Eigen's SparseLU::transpose() is a non-const
         // member (it hands the view a pointer to the solver it must reuse).
         ErrorType solve_transpose(Eigen::Ref<RealVect> b);
+        ErrorType solve_transpose_mat(Eigen::Ref<RealMat> B);  // J^T X = B, every column at once
         ErrorType reset(){
             return ErrorType::NoError;
         }
 
-        // can this linear solver solve problem where RHS is a matrix
+        // can this linear solver solve a block of right-hand sides at once (solve_transpose_mat)
         static constexpr bool CAN_SOLVE_MAT = true;
 
         // can this linear solver solve J^T x = b out of the factorization of J

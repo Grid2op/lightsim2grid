@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""Storage units taking part in the distributed slack (``add_storage_slackbus``), as
+"""Storage units taking part in the distributed slack (``set_storage_can_join_slack``), as
 OpenLoadFlow distributes it on batteries.
 
 The oracle for the C++ side is a generator: a storage unit carrying a slack weight must
@@ -26,6 +26,8 @@ import warnings
 import numpy as np
 
 from lightsim2grid.network import LSGrid
+from lightsim2grid.algorithm import ErrorType
+from lightsim2grid.tests._slack_helpers import join_slack_storage, leave_slack_gen, leave_slack_storage
 
 try:
     import pypowsybl as pypo
@@ -100,10 +102,11 @@ class TestStorageSlack(unittest.TestCase):
     def test_share_equals_a_generator_share_on_the_same_bus(self):
         for ac in (True, False):
             with self.subTest(ac=ac):
-                # gen weights normalised to (0.5, 0.5), the storage adds 0.25 raw: 0.4 / 0.4 / 0.2
+                # raw weights (1, 1) for the generators, the storage adds 0.25: the same bus
+                # weights as the generators (1, 1, 0.25)
                 grid_sto = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
-                grid_sto.add_storage_slackbus(0, 0.25)
-                grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.5})
+                join_slack_storage(grid_sto, 0, 0.25)
+                grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.25})
                 sto = grid_sto.get_storages()[0]
                 self.assertTrue(sto.is_slack)
                 self.assertAlmostEqual(sto.slack_weight, 0.25)
@@ -126,10 +129,10 @@ class TestStorageSlack(unittest.TestCase):
     def test_split_between_a_generator_and_a_storage_unit_on_one_bus(self):
         for ac in (True, False):
             with self.subTest(ac=ac):
-                # raw (1, 1, 0.25) / 2.25 for the generators and 0.25 / 2.25 for the storage:
-                # bus B3 carries 0.5 / 2.25, the same bus weights as (1, 1, 0.5) / 2.5
+                # raw (1, 1, 0.25) for the generators and 0.25 for the storage: bus B3 carries
+                # 0.5, the same bus weights as (1, 1, 0.5)
                 grid_mix = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.25})
-                grid_mix.add_storage_slackbus(0, 0.25 / 2.25)
+                join_slack_storage(grid_mix, 0, 0.25)
                 grid_gen = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1., "B3-G": 0.5})
                 np.testing.assert_allclose(_solve(grid_mix, ac), _solve(grid_gen, ac), atol=1e-8, rtol=0)
 
@@ -142,7 +145,7 @@ class TestStorageSlack(unittest.TestCase):
 
     def test_disconnecting_a_storage_participant_reweights_the_slack(self):
         grid = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
-        grid.add_storage_slackbus(0, 0.25)
+        join_slack_storage(grid, 0, 0.25)
         V_on = _solve(grid)
         gen_p_on = grid.get_gen_res()[0].copy()
 
@@ -160,8 +163,8 @@ class TestStorageSlack(unittest.TestCase):
 
     def test_storage_as_the_only_participant(self):
         grid = _grid(self.net, gen_slack_id={"B1-G": 1.})
-        grid.remove_gen_slackbus(_gen_id(grid, "B1-G"))
-        grid.add_storage_slackbus(0, 1.)
+        leave_slack_gen(grid, _gen_id(grid, "B1-G"))
+        join_slack_storage(grid, 0, 1.)
         grid.check_grid()
         _solve(grid)
         gens = grid.get_generators()
@@ -169,29 +172,33 @@ class TestStorageSlack(unittest.TestCase):
         np.testing.assert_allclose(grid.get_gen_res()[0], [g.target_p_mw for g in gens], atol=1e-6, rtol=0)
         self.assertGreater(abs(grid.get_storages_res()[0][0] + BAT_P), 1.)
 
-        # and a grid whose only participant is disconnected is refused
+        # with its only participant disconnected, nothing takes the balancing: the grid is
+        # accepted (the angle reference needs no unit) and the solve reports it
         grid.deactivate_storage(0)
-        with self.assertRaises(RuntimeError):
-            grid.check_grid()
+        grid.check_grid()
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, 1e-8)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        self.assertGreater(abs(grid.get_active_power_mismatch()), 1.)
 
-    def test_remove_storage_slackbus(self):
+    def test_storage_leaves_the_slack(self):
         grid = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
         V_ref = _solve(grid)
-        grid.add_storage_slackbus(0, 0.25)
+        join_slack_storage(grid, 0, 0.25)
         _solve(grid)
-        grid.remove_storage_slackbus(0)
+        leave_slack_storage(grid, 0)
         self.assertFalse(grid.get_storages()[0].is_slack)
         np.testing.assert_allclose(_solve(grid), V_ref, atol=1e-8, rtol=0)
         self.assertAlmostEqual(grid.get_storages_res()[0][0], -BAT_P, delta=1e-8)
 
-        with self.assertRaises(RuntimeError):
-            grid.add_storage_slackbus(1, 1.)
-        with self.assertRaises(RuntimeError):
-            grid.add_storage_slackbus(0, 0.)
+        with self.assertRaises(IndexError):    # no such storage unit
+            grid.set_storage_can_join_slack(1, True)
+        with self.assertRaises(RuntimeError):  # a negative weight
+            grid.set_storage_slack_weight(0, -1.)
 
     def test_state_round_trips(self):
         grid = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
-        grid.add_storage_slackbus(0, 0.25)
+        join_slack_storage(grid, 0, 0.25)
         V = _solve(grid)
 
         grid_pickle = pickle.loads(pickle.dumps(grid))
@@ -212,7 +219,7 @@ class TestStorageSlack(unittest.TestCase):
         the storage participant included (LSGrid::get_slack_weights_solver_without)."""
         from lightsim2grid.scenarioSweep import ScenarioSweepCPP
         grid = _grid(self.net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
-        grid.add_storage_slackbus(0, 0.25)
+        join_slack_storage(grid, 0, 0.25)
         V0 = _solve(grid)
         b2 = _gen_id(grid, "B2-G")
         gen_mask = np.zeros((2, len(grid.get_generators())), dtype=bool)
@@ -232,10 +239,10 @@ class TestStorageSlack(unittest.TestCase):
 
     def test_slack_bus_held_by_a_regulating_storage_keeps_its_voltage(self):
         """A slack bus whose magnitude a battery holds is Vm-fixed (VoltageControlPlan::
-        build_free_vm_slack): it used to get a free Vm, the setpoint being ignored."""
+        build_pv_pq): it used to get a free Vm, the setpoint being ignored."""
         net = _network(bus="B4", regulating=True, target_v_pu=1.03)
         grid = _grid(net, gen_slack_id={"B1-G": 1., "B2-G": 1.})
-        grid.add_storage_slackbus(0, 0.25)
+        join_slack_storage(grid, 0, 0.25)
         V = _solve(grid)
         sto = grid.get_storages()[0]
         self.assertTrue(sto.voltage_regulator_on)
@@ -322,10 +329,10 @@ class TestStorageSlackOpenLoadFlow(unittest.TestCase):
                 self.assertAlmostEqual(grid_default.get_storages()[0].slack_weight / b1.slack_weight,
                                        300. / 9999., places=9)
 
-    def test_fallback_slack_on_a_battery_flags_no_generator(self):
-        """No generator takes part in the default distributed slack (all at 0 MW): the slack
-        falls back to the most connected producing bus, the battery's, which holds it alone.
-        No generator is then reported as the slack one."""
+    def test_battery_alone_flags_no_generator(self):
+        """No generator takes part in the default distributed slack (all at 0 MW): the battery,
+        which OpenLoadFlow's rule keeps, takes it alone. No generator is then reported as the
+        slack one."""
         net = _network(bus="B4")
         gens = net.get_generators()
         net.update_generators(id=list(gens.index), target_p=[0.] * len(gens))

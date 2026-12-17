@@ -6,7 +6,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-// slack_redistribution::distribute is OpenLoadFlow's GenerationActivePowerDistributionStep:
+// slack_redistribution::prebalance_active_power is OpenLoadFlow's GenerationActivePowerDistributionStep:
 // share a mismatch by weight, clamp each unit to [min_p, max_p], a clamped unit leaves the
 // pool and what it could not take is shared again. Pure function: tested on its own.
 
@@ -19,12 +19,13 @@
 
 #include "element_container/SlackRedistribution.hpp"
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::real_type;
 using ls2g::slack_redistribution::Participant;
 using ls2g::slack_redistribution::Report;
 using ls2g::slack_redistribution::UnitKind;
-using ls2g::slack_redistribution::distribute;
+using ls2g::slack_redistribution::prebalance_active_power;
 using ls2g::slack_redistribution::default_eps_mw;
 
 namespace {
@@ -51,11 +52,11 @@ real_type total(const std::vector<real_type> & v){
 
 }  // namespace
 
-TEST_CASE("distribute: no bound, shares by weight in one round", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: no bound, shares by weight in one round", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 10., 1., NaN, NaN), unit(1, 20., 3., NaN, NaN)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 40., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 40., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_rounds == 1);
     REQUIRE(rep.nb_saturated == 0);
     REQUIRE_FALSE(rep.all_saturated);
@@ -64,13 +65,13 @@ TEST_CASE("distribute: no bound, shares by weight in one round", "[slack_redistr
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
 }
 
-TEST_CASE("distribute: a saturated unit leaves the pool, the rest is shared again", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a saturated unit leaves the pool, the rest is shared again", "[slack_redistribution]"){
     // equal weights, 40 MW to place: 10 each, but unit 1 can only take 3 and unit 2 only 5
     std::vector<Participant> units = {unit(0, 0., 1., NaN, NaN), unit(1, 0., 1., NaN, 3.),
                                       unit(2, 0., 1., NaN, 5.), unit(3, 0., 1., NaN, NaN)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 40., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 40., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_saturated == 2);
     REQUIRE_FALSE(rep.all_saturated);
     CHECK(sat[1] == 1);
@@ -85,32 +86,49 @@ TEST_CASE("distribute: a saturated unit leaves the pool, the rest is shared agai
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
 }
 
-TEST_CASE("distribute: a negative mismatch clamps at min_p", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a negative mismatch clamps at min_p", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 10., 1., 8., NaN), unit(1, 10., 1., NaN, NaN)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, -10., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, -10., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_saturated == 1);
     CHECK(sat[0] == 1);
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(8., 1e-12));
     CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(2., 1e-12));
 }
 
-TEST_CASE("distribute: a unit already beyond its bound is never moved back", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a unit already beyond its bound is never moved back", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 12., 1., NaN, 10.), unit(1, 0., 1., NaN, NaN)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    distribute(units, 4., default_eps_mw, new_inj, sat);
+    prebalance_active_power(units, 4., default_eps_mw, new_inj, sat);
     CHECK(sat[0] == 1);
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(12., 1e-12));  // not clamped DOWN to 10
     CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(4., 1e-12));
 }
 
-TEST_CASE("distribute: every unit saturated keeps them all in the slack", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a load is unbounded but stops at 0 MW", "[slack_redistribution]"){
+    // step 3b of the slack refactor: loads join the pre-pass. In the generator convention a
+    // load drawing 5 MW injects -5 MW; with no P limit, only the sign rule bounds it
+    Participant load = unit(0, -5., 1., NaN, NaN);
+    load.kind = UnitKind::LOAD;
+    std::vector<Participant> units = {load, unit(1, 0., 1., NaN, NaN)};
+    REQUIRE(ls2g::slack_redistribution::injection_sign(UnitKind::LOAD) == -1.);
+    std::vector<real_type> new_inj;
+    std::vector<char> sat;
+    const Report rep = prebalance_active_power(units, 20., default_eps_mw, new_inj, sat);
+    CHECK(sat[0] == 1);
+    CHECK(rep.nb_saturated == 1);
+    CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(0., 1e-12));   // shed to 0 MW, not beyond
+    CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(15., 1e-12));  // the rest
+    CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
+}
+
+TEST_CASE("prebalance_active_power: every unit saturated keeps them all in the slack", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 0., 1., NaN, 1.), unit(1, 0., 1., NaN, 2.)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 10., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 10., default_eps_mw, new_inj, sat);
     REQUIRE(rep.all_saturated);
     CHECK(rep.nb_saturated == 2);
     CHECK(sat[0] == 0);  // cleared: nobody leaves the slack
@@ -120,14 +138,14 @@ TEST_CASE("distribute: every unit saturated keeps them all in the slack", "[slac
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(7., 1e-12));
 }
 
-TEST_CASE("distribute: every slack unit saturated keeps them in the slack, a flagged unit still moving", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: every slack unit saturated keeps them in the slack, a flagged unit still moving", "[slack_redistribution]"){
     // unit 0 is the only slack unit and can take 2 MW; unit 1 is only flagged "can
     // participate": it takes the rest, but the solve cannot distribute on it
     std::vector<Participant> units = {unit(0, 30., 1., 0., 32.), unit(1, 40., 1., 0., 100.)};
     units[1].in_slack = false;
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 10., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 10., default_eps_mw, new_inj, sat);
     REQUIRE(rep.all_saturated);
     CHECK(sat[0] == 0);  // cleared: the slack is not left empty
     CHECK(sat[1] == 0);
@@ -136,134 +154,31 @@ TEST_CASE("distribute: every slack unit saturated keeps them in the slack, a fla
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
     SECTION("a second slack unit with room: the saturated one leaves the slack as usual"){
         units.push_back(unit(2, 20., 1., 0., 100.));
-        const Report rep2 = distribute(units, 10., default_eps_mw, new_inj, sat);
+        const Report rep2 = prebalance_active_power(units, 10., default_eps_mw, new_inj, sat);
         REQUIRE_FALSE(rep2.all_saturated);
         CHECK(sat[0] == 1);
         CHECK(sat[2] == 0);
     }
 }
 
-TEST_CASE("distribute with an overshoot: every slack unit saturated keeps them in the slack", "[slack_redistribution]"){
-    // the same as above, but the flagged unit carries an overshoot (it sat at its min_p,
-    // 5 MW below it): the bisection path has to keep the slack from being emptied too
-    std::vector<Participant> units = {unit(0, 30., 1., 0., 32.), unit(1, 40., 1., 40., 100.)};
-    units[1].in_slack = false;
-    units[1].overshoot_mw = -5.;
-    std::vector<real_type> new_inj;
-    std::vector<char> sat;
-    const Report rep = distribute(units, 10., default_eps_mw, new_inj, sat);
-    REQUIRE(rep.all_saturated);
-    CHECK(sat[0] == 0);  // cleared: the slack is not left empty
-    CHECK(sat[1] == 0);
-    CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(32., 1e-6));
-    CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(48., 1e-6));
-    CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-6));
-    SECTION("a second slack unit with room: the saturated one leaves the slack as usual"){
-        units.push_back(unit(2, 20., 1., 0., 100.));
-        const Report rep2 = distribute(units, 10., default_eps_mw, new_inj, sat);
-        REQUIRE_FALSE(rep2.all_saturated);
-        CHECK(sat[0] == 1);
-        CHECK(sat[2] == 0);
-    }
-}
-
-TEST_CASE("distribute: no weight to share on, the whole mismatch is not distributed", "[slack_redistribution]"){
-    // both paths agree: nothing moved, so nothing was distributed
+TEST_CASE("prebalance_active_power: no weight to share on, the whole mismatch is not distributed", "[slack_redistribution]"){
+    // nothing moved, so nothing was distributed
     std::vector<Participant> units = {unit(0, 30., 0., 0., 100.), unit(1, 40., 0., 0., 40.)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    SECTION("round-based path"){
-        const Report rep = distribute(units, -10., default_eps_mw, new_inj, sat);
-        CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(30., 1e-12));
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(40., 1e-12));
-        CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(-10., 1e-12));
-    }
-    SECTION("overshoot path"){
-        units[1].in_slack = false;
-        units[1].overshoot_mw = 5.;
-        const Report rep = distribute(units, -10., default_eps_mw, new_inj, sat);
-        CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(30., 1e-12));
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(40., 1e-12));
-        CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(-10., 1e-12));
-    }
+    const Report rep = prebalance_active_power(units, -10., default_eps_mw, new_inj, sat);
+    CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(30., 1e-12));
+    CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(40., 1e-12));
+    CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(-10., 1e-12));
 }
 
-TEST_CASE("distribute: the overshoot left is what the shift did not use up", "[slack_redistribution]"){
-    // unit 1 sat 25 MW beyond its max_p in the reference solve: carried into the next
-    // distribution, what is left of it makes sharing d1 then d2 end where sharing d1 + d2 at
-    // once does. A distribution never makes an overshoot of its own.
-    std::vector<real_type> new_inj, left;
-    std::vector<char> sat;
-    std::vector<Participant> units = {unit(0, 30., 1., 0., 500.), unit(1, 40., 1., 0., 40.)};
-    units[1].in_slack = false;
-    units[1].overshoot_mw = 25.;
-    SECTION("used up in part, then in full"){
-        // -20: shift -40, unit 1 stays at 40 with 5 MW left
-        distribute(units, -20., default_eps_mw, new_inj, sat, &left);
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(40., 1e-6));
-        CHECK_THAT(left[1], Catch::Matchers::WithinAbs(5., 1e-6));
-        CHECK_THAT(left[0], Catch::Matchers::WithinAbs(0., 1e-12));
-        // -30: shift -55 > 50, unit 1 leaves its max_p: nothing left
-        distribute(units, -30., default_eps_mw, new_inj, sat, &left);
-        CHECK(new_inj[1] < 40.);
-        CHECK_THAT(left[1], Catch::Matchers::WithinAbs(0., 1e-12));
-    }
-    SECTION("chained then at once, both signs"){
-        for(const real_type d2 : {-10., -25., 5.}){
-            std::vector<Participant> chained = units;
-            distribute(chained, -20., default_eps_mw, new_inj, sat, &left);
-            for(std::size_t k = 0; k < chained.size(); ++k){
-                chained[k].injection_mw = new_inj[k];
-                chained[k].overshoot_mw = left[k];
-            }
-            distribute(chained, d2, default_eps_mw, new_inj, sat, &left);
-            const std::vector<real_type> chained_inj = new_inj;
-            distribute(units, -20. + d2, default_eps_mw, new_inj, sat, &left);
-            CHECK_THAT(chained_inj[0], Catch::Matchers::WithinAbs(new_inj[0], 1e-6));
-            CHECK_THAT(chained_inj[1], Catch::Matchers::WithinAbs(new_inj[1], 1e-6));
-        }
-    }
-    SECTION("a unit a distribution saturates carries nothing"){
-        std::vector<Participant> plain = {unit(0, 30., 1., 0., 500.), unit(1, 30., 1., 0., 40.)};
-        distribute(plain, 30., default_eps_mw, new_inj, sat, &left);
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(40., 1e-12));
-        CHECK_THAT(left[1], Catch::Matchers::WithinAbs(0., 1e-12));
-    }
-}
-
-TEST_CASE("distribute with an overshoot: a drawing unit capped at 0 MW keeps its side", "[slack_redistribution]"){
-    // a charging storage unit (range [-50, 50]) a positive mismatch pushed up to 0 MW, 5 MW
-    // beyond it: the overshoot is above 0 MW (> 0), and 0 MW stays its UPPER bound
-    std::vector<Participant> units = {unit(0, 30., 1., NaN, NaN), unit(1, 0., 1., -50., 50.)};
-    units[1].kind = UnitKind::STORAGE;
-    units[1].in_slack = false;
-    units[1].overshoot_mw = 5.;
-    std::vector<real_type> new_inj;
-    std::vector<char> sat;
-    SECTION("pushed down: it moves once the shift used up its overshoot"){
-        // equal weights, shift -25: the slack unit gives 12.5, the storage unit 5 - 12.5
-        const Report rep = distribute(units, -20., default_eps_mw, new_inj, sat);
-        REQUIRE_FALSE(rep.all_saturated);
-        CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(17.5, 1e-6));
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(-7.5, 1e-6));
-        CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-6));
-    }
-    SECTION("pushed up: it stays at 0 MW, never crossing it"){
-        const Report rep = distribute(units, 10., default_eps_mw, new_inj, sat);
-        CHECK(sat[1] == 1);
-        CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(0., 1e-6));
-        CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(40., 1e-6));
-        CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-6));
-    }
-}
-
-TEST_CASE("distribute: a unit injecting never crosses 0 MW on the way down", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a unit injecting never crosses 0 MW on the way down", "[slack_redistribution]"){
     // unit 1 has min_p < 0 < max_p: its share (-10) would take it to -8, OLF stops it at 0
     // and the rest goes to unit 0
     std::vector<Participant> units = {unit(0, 30., 1., NaN, NaN), unit(1, 2., 1., -50., 50.)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, -20., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, -20., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_rounds == 2);
     REQUIRE(rep.nb_saturated == 1);
     REQUIRE_FALSE(rep.all_saturated);
@@ -275,13 +190,13 @@ TEST_CASE("distribute: a unit injecting never crosses 0 MW on the way down", "[s
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
 }
 
-TEST_CASE("distribute: a unit drawing power never crosses 0 MW on the way up", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a unit drawing power never crosses 0 MW on the way up", "[slack_redistribution]"){
     // a charging storage unit (injection -5, range [-50, 50]): a positive mismatch stops it at 0
     std::vector<Participant> units = {unit(0, 30., 1., NaN, NaN), unit(1, -5., 1., -50., 50.)};
     units[1].kind = UnitKind::STORAGE;
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 20., default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 20., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_rounds == 2);
     REQUIRE(rep.nb_saturated == 1);
     CHECK(sat[1] == 1);
@@ -290,45 +205,45 @@ TEST_CASE("distribute: a unit drawing power never crosses 0 MW on the way up", "
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(0., 1e-12));
 }
 
-TEST_CASE("distribute: a unit moves freely on its own side of 0 MW", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a unit moves freely on its own side of 0 MW", "[slack_redistribution]"){
     // drawing 5 MW, pushed down: only its own min_p bounds it
     std::vector<Participant> units = {unit(0, -5., 1., -50., 50.)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    Report rep = distribute(units, -20., default_eps_mw, new_inj, sat);
+    Report rep = prebalance_active_power(units, -20., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_saturated == 0);
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(-25., 1e-12));
     // ... and its min_p still holds
-    rep = distribute(units, -60., default_eps_mw, new_inj, sat);
+    rep = prebalance_active_power(units, -60., default_eps_mw, new_inj, sat);
     REQUIRE(rep.all_saturated);
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(-50., 1e-12));
     CHECK_THAT(rep.not_distributed_mw, Catch::Matchers::WithinAbs(-15., 1e-12));
 }
 
-TEST_CASE("distribute: a unit at exactly 0 MW only moves up", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: a unit at exactly 0 MW only moves up", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 30., 1., NaN, NaN), unit(1, 0., 1., -50., 50.)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    Report rep = distribute(units, -10., default_eps_mw, new_inj, sat);
+    Report rep = prebalance_active_power(units, -10., default_eps_mw, new_inj, sat);
     CHECK(sat[1] == 1);
     CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(0., 1e-12));
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(20., 1e-12));
-    rep = distribute(units, 10., default_eps_mw, new_inj, sat);
+    rep = prebalance_active_power(units, 10., default_eps_mw, new_inj, sat);
     REQUIRE(rep.nb_saturated == 0);
     CHECK_THAT(new_inj[1], Catch::Matchers::WithinAbs(5., 1e-12));
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(35., 1e-12));
 }
 
-TEST_CASE("distribute: nothing to share is a no-op", "[slack_redistribution]"){
+TEST_CASE("prebalance_active_power: nothing to share is a no-op", "[slack_redistribution]"){
     std::vector<Participant> units = {unit(0, 5., 1., NaN, NaN)};
     std::vector<real_type> new_inj;
     std::vector<char> sat;
-    const Report rep = distribute(units, 1e-9, default_eps_mw, new_inj, sat);
+    const Report rep = prebalance_active_power(units, 1e-9, default_eps_mw, new_inj, sat);
     CHECK(rep.nb_rounds == 0);
     CHECK(rep.nb_participants == 1);
     CHECK_THAT(new_inj[0], Catch::Matchers::WithinAbs(5., 1e-12));
     std::vector<Participant> nobody;
-    const Report rep2 = distribute(nobody, 100., default_eps_mw, new_inj, sat);
+    const Report rep2 = prebalance_active_power(nobody, 100., default_eps_mw, new_inj, sat);
     CHECK(rep2.nb_rounds == 0);
     CHECK(new_inj.empty());
 }
@@ -367,20 +282,16 @@ ls2g::LSGrid make_capped_grid(bool flagged)
     gen_bus << 0, 2;
     grid.init_generators_full(gen_p, gen_v, gen_q, std::vector<bool>{true, true}, min_q, max_q, gen_bus);
     grid.set_gen_p_limits(min_p, max_p);
-    grid.add_gen_slackbus(0, 0.5);
-    if(flagged){
-        ls2g::RealVect w(2);
-        w << 0., 0.5;
-        grid.set_gen_can_participate_slack(std::vector<bool>{false, true}, w);
-    }
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    if(flagged) ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.tell_solver_need_reset();
     return grid;
 }
 
 }  // namespace
 
-TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from its limit", "[slack_redistribution]"){
-    SECTION("flagged: it takes half of what the island takes out, and stays out of the slack"){
+TEST_CASE("a unit that can join takes a pre-pass share away from its limit", "[slack_redistribution]"){
+    SECTION("flagged: it takes half of what the island takes out, and shares in the Newton"){
         ls2g::LSGrid grid = make_capped_grid(true);
         grid.deactivate_powerline(3);
         const Report rep = grid.consider_only_main_component(true);
@@ -389,7 +300,7 @@ TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from
         CHECK_THAT(grid.get_gen_target_p()(0), Catch::Matchers::WithinAbs(20., 1e-9));
         CHECK_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(30., 1e-9));
         CHECK(grid.get_generators().is_slack(0));
-        CHECK_FALSE(grid.get_generators().is_slack(1));
+        CHECK(grid.get_generators().is_slack(1));   // it can join with a positive weight
     }
     SECTION("not flagged: the slack unit takes it all"){
         ls2g::LSGrid grid = make_capped_grid(false);
@@ -402,18 +313,50 @@ TEST_CASE("a unit flagged can_participate_slack takes a pre-pass share away from
     SECTION("the flag is kept by a copy"){
         ls2g::LSGrid grid = make_capped_grid(true);
         const ls2g::LSGrid other = grid.copy();
-        CHECK(other.get_generators().get_can_participate_slack(1));
-        CHECK_THAT(other.get_generators().get_can_participate_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
+        CHECK(other.get_generators().get_can_join_slack(1));
+        CHECK_THAT(other.get_generators().get_join_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
     }
 }
 
-TEST_CASE("a unit that can participate rejoins the slack when moved off its limit", "[slack_redistribution]"){
+TEST_CASE("moving a unit that can join changes nothing of its part in the slack", "[slack_redistribution]"){
+    // the rejoin rule is gone: whether a unit shares no longer depends on which set-points were
+    // changed before, and a set-point is no slack change
     ls2g::LSGrid grid = make_capped_grid(true);
-    CHECK(grid.get_generators().get_can_participate_slack(0));   // a slack unit carries the flag
+    REQUIRE(grid.get_generators().is_slack(1));
+    grid.ac_pf(ls2g::CplxVect::Constant(5, ls2g::cplx_type(1., 0.)), 20, 1e-8);
+    grid.change_p_gen(1, 35.);
+    CHECK(grid.get_generators().is_slack(1));
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_weight_changed());
+    CHECK(grid.get_generators().get_can_join_slack(1));
+    CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
+}
+
+namespace {
+
+// make_capped_grid(true), gen 1 a slack unit held at its max_p (as the bake leaves a unit
+// OpenLoadFlow capped there)
+ls2g::LSGrid make_held_grid()
+{
+    ls2g::LSGrid grid = make_capped_grid(true);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
+    grid.set_gen_slack_status(1, ls2g::SlackStatus::AT_UPPER_BOUND);
+    grid.tell_solver_need_reset();
+    return grid;
+}
+
+}  // namespace
+
+TEST_CASE("a held unit is released when moved strictly inside its range", "[slack_redistribution]"){
+    ls2g::LSGrid grid = make_held_grid();
+    CHECK_FALSE(grid.get_generators().is_slack(1));
+    CHECK(grid.get_generators().is_slack_held(1));
     grid.change_p_gen(1, 40.);                                   // still at its max_p
+    CHECK(grid.get_generators().is_slack_held(1));
     CHECK_FALSE(grid.get_generators().is_slack(1));
     grid.change_p_gen(1, 35.);
     REQUIRE(grid.get_generators().is_slack(1));
+    CHECK(grid.get_generators().get_slack_status(1) == ls2g::SlackStatus::NO_SHARE);
     CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(0.5, 1e-15));
     SECTION("stranded: it stays in the slack, and takes no share until reconnected"){
         grid.deactivate_powerline(1);   // bus 2 (gen 1) and bus 3 cut off
@@ -430,11 +373,68 @@ TEST_CASE("a unit that can participate rejoins the slack when moved off its limi
         CHECK(std::abs(std::get<0>(grid.get_gen_res())(1) - 35.) > 1e-3);   // its share again
     }
     SECTION("removed by hand: it stays out"){
-        grid.remove_gen_slackbus(1);
-        CHECK_FALSE(grid.get_generators().get_can_participate_slack(1));
+        ls2g_test::leave_slack_gen(grid, 1);
+        CHECK_FALSE(grid.get_generators().get_can_join_slack(1));
         grid.change_p_gen(1, 30.);
         CHECK_FALSE(grid.get_generators().is_slack(1));
     }
+}
+
+TEST_CASE("a held unit is released by its reconnection, not by a move while disconnected", "[slack_redistribution]"){
+    ls2g::LSGrid grid = make_held_grid();
+    grid.deactivate_gen(1);
+    grid.change_p_gen(1, 35.);
+    CHECK(grid.get_generators().is_slack_held(1));   // disconnected: kept held
+    grid.reactivate_gen(1);
+    CHECK_FALSE(grid.get_generators().is_slack_held(1));
+    CHECK(grid.get_generators().is_slack(1));
+    SECTION("reconnected on its bound: still held"){
+        ls2g::LSGrid other = make_held_grid();
+        other.deactivate_gen(1);
+        other.reactivate_gen(1);
+        CHECK(other.get_generators().is_slack_held(1));
+    }
+}
+
+TEST_CASE("a unit the pre-pass stops at 0 MW stays held there", "[slack_redistribution]"){
+    // PR #350 review: the pre-pass never lets a unit cross 0 MW (the sign rule), so 0 MW is a
+    // bound it may leave a saturated unit on, as min_p and max_p are. release_if_inside counted
+    // only min_p and max_p as bounds: a unit held at 0 MW with 0 strictly inside [min_p, max_p]
+    // was released by any write of its set-point, the same one included, and by its
+    // reconnection, and the Newton could then push it across 0 MW.
+    ls2g::LSGrid grid = make_capped_grid(true);
+    ls2g::RealVect min_p(2), max_p(2);
+    min_p << 0., -50.;
+    max_p << 500., 40.;
+    grid.set_gen_p_limits(min_p, max_p);
+    grid.change_p_gen(1, 10.);
+    // less to inject: gen 1 stops at 0 MW on its way down, gen 0 takes the rest
+    grid.prebalance_active_power(-30.);
+    REQUIRE_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(0., 1e-12));
+    REQUIRE(grid.get_generators().is_slack_held(1));
+    CHECK(grid.get_generators().get_slack_status(1) == ls2g::SlackStatus::AT_LOWER_BOUND);
+
+    SECTION("its set-point written again"){
+        grid.change_p_gen(1, 0.);
+        CHECK(grid.get_generators().is_slack_held(1));
+    }
+    SECTION("reconnected there"){
+        grid.deactivate_gen(1);
+        grid.reactivate_gen(1);
+        CHECK(grid.get_generators().is_slack_held(1));
+    }
+    SECTION("moved off it, on its own side of 0 MW: released"){
+        grid.change_p_gen(1, 5.);
+        CHECK_FALSE(grid.get_generators().is_slack_held(1));
+        CHECK(grid.get_generators().get_slack_status(1) == ls2g::SlackStatus::NO_SHARE);
+    }
+}
+
+TEST_CASE("the *_keep_slack set-point change leaves a held unit held", "[slack_redistribution]"){
+    ls2g::LSGrid grid = make_held_grid();
+    grid.change_p_gen_keep_slack(1, 35.);
+    CHECK(grid.get_generators().is_slack_held(1));
+    CHECK_FALSE(grid.get_generators().is_slack(1));
 }
 
 namespace {
@@ -458,27 +458,28 @@ void check_same_as_fresh(ls2g::LSGrid & cached, ls2g::LSGrid & fresh){
 
 }  // namespace
 
-TEST_CASE("a unit coming back to the slack invalidates the cached slack", "[slack_redistribution][cache_reuse]"){
+TEST_CASE("a held unit released back into the slack invalidates the cached slack", "[slack_redistribution][cache_reuse]"){
     const ls2g::CplxVect V0 = ls2g::CplxVect::Constant(5, ls2g::cplx_type(1., 0.));
-    ls2g::LSGrid grid = make_capped_grid(true);
+    ls2g::LSGrid grid = make_held_grid();
     REQUIRE(grid.ac_pf(V0, 20, 1e-10).size() > 0);   // builds and marks the AC cache
     REQUIRE(grid.dc_pf(V0, 20, 1e-10).size() > 0);   // ... and the DC one
     REQUIRE_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
     REQUIRE_FALSE(grid.get_dc_algo_controler().has_slack_participate_changed());
 
-    grid.change_p_gen(1, 40.);   // still at its max_p: it stays out, the slack is unchanged
+    grid.change_p_gen(1, 40.);   // still at its max_p: it stays held, the slack is unchanged
     CHECK_FALSE(grid.get_generators().is_slack(1));
     CHECK_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
     CHECK_FALSE(grid.get_dc_algo_controler().has_slack_participate_changed());
 
-    grid.change_p_gen(1, 35.);   // off it: back into the slack
+    grid.change_p_gen(1, 35.);   // off it: released, back into the slack
     REQUIRE(grid.get_generators().is_slack(1));
-    CHECK(grid.get_ac_algo_controler().has_slack_participate_changed());
-    CHECK(grid.get_dc_algo_controler().has_slack_participate_changed());
+    // its bus kept its slot while it was held: a value change
+    CHECK_FALSE(grid.get_ac_algo_controler().has_slack_participate_changed());
+    CHECK_FALSE(grid.get_dc_algo_controler().has_slack_participate_changed());
     CHECK(grid.get_ac_algo_controler().has_slack_weight_changed());
     CHECK(grid.get_dc_algo_controler().has_slack_weight_changed());
     {
-        ls2g::LSGrid fresh = make_capped_grid(true);
+        ls2g::LSGrid fresh = make_held_grid();
         fresh.change_p_gen(1, 35.);
         check_same_as_fresh(grid, fresh);
         grid.ac_pf(V0, 20, 1e-10);
@@ -491,7 +492,7 @@ TEST_CASE("a unit coming back to the slack invalidates the cached slack", "[slac
         CHECK(grid.get_generators().is_slack(1));
         CHECK(grid.get_ac_algo_controler().has_slack_participate_changed());
         CHECK(grid.get_dc_algo_controler().has_slack_participate_changed());
-        ls2g::LSGrid fresh = make_capped_grid(true);
+        ls2g::LSGrid fresh = make_held_grid();
         fresh.change_p_gen(1, 35.);
         fresh.deactivate_powerline(1);
         fresh.consider_only_main_component(false);
@@ -501,7 +502,7 @@ TEST_CASE("a unit coming back to the slack invalidates the cached slack", "[slac
         grid.reactivate_gen(1);
         CHECK(grid.get_ac_algo_controler().has_slack_participate_changed());
         CHECK(grid.get_dc_algo_controler().has_slack_participate_changed());
-        ls2g::LSGrid fresh2 = make_capped_grid(true);
+        ls2g::LSGrid fresh2 = make_held_grid();
         fresh2.change_p_gen(1, 35.);
         fresh2.deactivate_powerline(1);
         fresh2.consider_only_main_component(false);
@@ -545,42 +546,49 @@ ls2g::LSGrid make_stranded_slack_grid()
     gen_bus << 0, 2, 3;
     grid.init_generators_full(gen_p, gen_v, gen_q, std::vector<bool>{true, true, true}, min_q, max_q, gen_bus);
     grid.set_gen_p_limits(min_p, max_p);
-    grid.add_gen_slackbus(0, 1.);
-    ls2g::RealVect w(3);
-    w << 0., 1., 3.;
-    grid.set_gen_can_participate_slack(std::vector<bool>{false, true, true}, w);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
+    ls2g_test::join_slack_gen(grid, 1, 1.);
+    ls2g_test::join_slack_gen(grid, 2, 3.);
     grid.tell_solver_need_reset();
     return grid;
 }
 
 }  // namespace
 
-TEST_CASE("every slack unit stranded: the units that can participate keep their flag", "[slack_redistribution]"){
+TEST_CASE("every slack unit stranded: the units that can join keep joining", "[slack_redistribution]"){
     ls2g::LSGrid grid = make_stranded_slack_grid();
     grid.deactivate_powerline(0);   // bus 0, and the only slack unit with it, cut off
     const Report rep = grid.consider_only_main_component(true);
     CHECK_THAT(rep.mismatch_mw, Catch::Matchers::WithinAbs(40., 1e-9));
-    REQUIRE(grid.get_generators().is_slack(1));   // the most connected producing bus took the slack
+    // nothing is made to join the slack: gen 1 and gen 2 could already
+    CHECK(grid.get_generators().is_slack(1));
+    CHECK(grid.get_angle_ref_bus() != 0);   // bus 0 left the grid: the rule chose another one
+    CHECK_FALSE(grid.get_angle_ref_bus_by_user());
     CHECK_THAT(grid.get_generators().get_slack_weight(1), Catch::Matchers::WithinAbs(1., 1e-15));
 
-    // gen 2 can still participate, and shares what gen 0 produced with the new slack unit
-    CHECK(grid.get_generators().get_can_participate_slack(2));
-    CHECK_THAT(grid.get_generators().get_can_participate_slack_weight(2), Catch::Matchers::WithinAbs(3., 1e-15));
+    // gen 2 can still join, and shares what gen 0 produced with gen 1
+    CHECK(grid.get_generators().get_can_join_slack(2));
+    CHECK_THAT(grid.get_generators().get_join_slack_weight(2), Catch::Matchers::WithinAbs(3., 1e-15));
     CHECK(rep.nb_participants == 2);
     CHECK_THAT(grid.get_gen_target_p()(1), Catch::Matchers::WithinAbs(40., 1e-9));
     CHECK_THAT(grid.get_gen_target_p()(2), Catch::Matchers::WithinAbs(60., 1e-9));
 
-    SECTION("the stranded slack unit goes back into the slack once reconnected"){
-        CHECK_FALSE(grid.get_generators().is_slack(0));
-        CHECK(grid.get_generators().get_can_participate_slack(0));
+    SECTION("the stranded slack unit, reconnected, takes its share again"){
+        // a transient bug of step 2a (docs/dev_notes/slack_handling_refactor.md), fixed by 2b:
+        // nothing untags it, and the Newton shares on every unit that can join
+        CHECK(grid.get_generators().get_can_join_slack(0));
+        CHECK_THAT(grid.get_generators().get_slack_weight(0), Catch::Matchers::WithinAbs(1., 1e-15));
         grid.reactivate_powerline(0);
         grid.reactivate_gen(0);
         CHECK(grid.get_generators().is_slack(0));
-        CHECK_THAT(grid.get_generators().get_slack_weight(0), Catch::Matchers::WithinAbs(1., 1e-15));
+        const ls2g::CplxVect V = grid.ac_pf(ls2g::CplxVect::Constant(4, ls2g::cplx_type(1., 0.)), 20, 1e-8);
+        REQUIRE(V.size() == 4);
+        CHECK(grid.get_algo().get_error() == ls2g::ErrorType::NoError);
+        CHECK(std::abs(std::get<0>(grid.get_gen_res())(0) - grid.get_gen_target_p()(0)) > 1e-3);
     }
 }
 
-TEST_CASE("a main component whose units all sit at 0 MW takes the slack on one of them", "[slack_redistribution]"){
+TEST_CASE("a main component without a unit that can join keeps the reference, and reports the mismatch", "[slack_redistribution]"){
     // buses 0-1 (the slack generator, a load) and 2-3-4-5 (a synchronous condenser at 3, at
     // 0 MW, loads at 4 and 5), joined by the line 1-2: open it and the larger part, the main
     // component, has lost the slack with no unit producing in it
@@ -607,16 +615,21 @@ TEST_CASE("a main component whose units all sit at 0 MW takes the slack on one o
     Eigen::VectorXi gen_bus(2);
     gen_bus << 0, 3;
     grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.deactivate_powerline(4);
     REQUIRE_NOTHROW(grid.consider_only_main_component(false));
     CHECK_FALSE(grid.get_generators().get_status()[0]);
-    CHECK(grid.get_generators().is_slack(1));
+    // nothing is made to join: the angle reference moves to the main component by the rule
+    CHECK_FALSE(grid.get_generators().is_slack(1));
+    const int ref = grid.get_angle_ref_bus();
+    CHECK(ref >= 2);
+    CHECK_FALSE(grid.get_angle_ref_bus_by_user());
     const ls2g::CplxVect V = grid.ac_pf(ls2g::CplxVect::Constant(6, ls2g::cplx_type(1., 0.)), 20, 1e-8);
     REQUIRE(V.size() > 0);
-    // it produces what the main component consumes, losses included
-    const real_type p1 = std::get<0>(grid.get_gen_res())(1);
-    CHECK(p1 > 25.);
-    CHECK(p1 < 26.);
+    CHECK(grid.get_algo().get_error() == ls2g::ErrorType::ActivePowerUnbalanced);
+    CHECK(std::get<0>(grid.get_gen_res())(1) == 0.);
+    // what the main component consumes, losses included, left on the reference
+    CHECK(grid.get_active_power_mismatch() > 25.);
+    CHECK(grid.get_active_power_mismatch() < 26.);
 }

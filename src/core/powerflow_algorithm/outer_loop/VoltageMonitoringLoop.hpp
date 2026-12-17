@@ -44,8 +44,9 @@ class LSGrid;
 class LS2G_API VoltageMonitoringLoop final : public BaseOuterLoop
 {
     public:
-        /// what the last solve switched on, (svc id, set-point pu): read by an external batch
-        /// solver resuming rows from this loop's state (gpusim2grid's outer loops)
+        /// the SVCs on in the last solve, (svc id, set-point pu): read by an external batch solver
+        /// (gpusim2grid's outer loops). A solve resuming from that one reads their standby
+        /// status instead (OuterContext::resumed)
         const std::vector<std::pair<int, real_type> > & switched_on() const { return switched_on_; }
 
     protected:
@@ -59,6 +60,9 @@ class LS2G_API VoltageMonitoringLoop final : public BaseOuterLoop
         std::unique_ptr<BaseOuterLoop> _clone() const override {
             return std::unique_ptr<BaseOuterLoop>(new VoltageMonitoringLoop(*this));
         }
+        /// each SVC switched on in the last solve: REGULATING (a hold another loop reports wins),
+        /// ON_AT_LOW_SETPOINT / ON_AT_HIGH_SETPOINT
+        void _end_state(OuterEndState & out) const override;
 
     private:
         /// the SVCs the voltage-control plan of `grid` holds (its monitors), by SVC id
@@ -66,9 +70,11 @@ class LS2G_API VoltageMonitoringLoop final : public BaseOuterLoop
 
         // per solve (see _initialize): the monitors, as svc_standby_check entries
         svc_standby_check::SvcStandbyPlan monitors_;
-        // the SVCs this loop switched on, at their set-point, pu: what a resumed solve starts
-        // with (see OuterContext::resume)
+        // per solve: the SVCs on in it, at their set-point, pu -- the ones the solve it resumes
+        // from left on, then the ones a check switched on -- and whether at the high set-point
+        // (else the low one)
         std::vector<std::pair<int, real_type> > switched_on_;
+        std::vector<char> switched_on_high_;
 };
 
 }  // namespace ls2g

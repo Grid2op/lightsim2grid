@@ -36,6 +36,8 @@ class LS2G_API ConverterStationInfo final : public OneSideContainer_PQ::OneSideP
         // a VSC station an outer loop froze at a reactive limit (see
         // ConverterStationContainer::set_can_be_pv); false by default, never read by a powerflow
         bool can_be_pv;
+        // where the last solve left its voltage control (a result, see ResultStatus.hpp)
+        VoltageControlStatus res_voltage_control_status;
 
         inline ConverterStationInfo(const ConverterStationContainer & r_data_station, int my_id) noexcept;
 };
@@ -220,7 +222,8 @@ target_vm_pu(0.),
 min_q_mvar(0.),
 max_q_mvar(0.),
 power_factor(1.),
-can_be_pv(false)
+can_be_pv(false),
+res_voltage_control_status(VoltageControlStatus::NOT_REGULATING)
 {
     if((my_id >= 0) && (my_id < r_data_station.nb()))
     {
@@ -232,6 +235,7 @@ can_be_pv(false)
         max_q_mvar = r_data_station.max_q_.coeff(my_id);
         power_factor = r_data_station.power_factor_.coeff(my_id);
         can_be_pv = r_data_station.can_be_pv_[my_id];
+        res_voltage_control_status = r_data_station._res_voltage_control_status_of(my_id);
     }
 }
 

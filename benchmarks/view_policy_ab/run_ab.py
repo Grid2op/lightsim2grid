@@ -64,7 +64,9 @@ def _lightsim2grid_grid():
     grid.init_powerlines(np.full(3, .01), np.full(3, .1), np.zeros(3, complex), np.array([0, 1, 0]), np.array([1, 2, 2]))
     grid.init_loads(np.array([10., 10.]), np.array([3., 3.]), np.array([1, 2]))
     grid.init_generators(np.full(1, 20.), np.full(1, 1.02), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
-    grid.add_gen_slackbus(0, 1.)
+    grid.set_gen_can_join_slack(0, True)
+    grid.set_gen_slack_weight(0, 1.)
+    grid.adopt_angle_ref_bus(0)
     assert grid.ac_pf(np.ones(3, dtype=complex), 30, 1e-8).size == 3
     return grid
 

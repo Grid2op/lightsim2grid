@@ -29,6 +29,7 @@
 #include "Solvers.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "case_exotic_elements.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -78,7 +79,7 @@ LSGrid make_grid(int nb_gen_on_pv_bus = 1, int remote_reg_bus = -1)
     for(int k = 1; k < nb_gen; ++k){ p(k) = 20. / nb_gen_on_pv_bus; v(k) = 1.01; b(k) = GEN_BUS; }
     q.setZero(); qmin.setConstant(-1000.); qmax.setConstant(1000.);
     g.init_generators_full(p, v, q, std::vector<bool>(static_cast<size_t>(nb_gen), true), qmin, qmax, b);
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     // the generators of bus 1 regulating another bus instead: a voltage-control group
     if(remote_reg_bus >= 0){
         for(int k = 1; k < nb_gen; ++k) g.set_gen_regulated_bus(k, remote_reg_bus);

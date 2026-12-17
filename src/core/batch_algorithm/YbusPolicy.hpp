@@ -133,7 +133,7 @@ struct LS2G_API YbusPolicy
         decorative: this nested struct's methods are defined out-of-line in
         YbusPolicy.cpp (part of lightsim2grid_core) and called directly from
         BaseBatchSweep's inline (header-defined) is_grid_connected_after_contingency()
-        / pick_reference_slack(), which get compiled into lightsim2grid_cpp.pyd -- a
+        / pick_angle_ref_bus(), which get compiled into lightsim2grid_cpp.pyd -- a
         *different* DLL on Windows. MSVC's dllexport does NOT propagate from an
         enclosing class to a nested one, so without this the symbols are simply
         missing from lightsim2grid_core.dll's export table (LNK2001 "unresolved
@@ -221,7 +221,8 @@ struct LS2G_API YbusPolicy
         // per row, the branches (gridmodel numbering, lines then trafos, sorted) that
         // the row's topological action disconnects on top of the masks (ScenarioSweep
         // set_topo_actions; see BaseBatchSweep::_maybe_resolve_topology, which fills it
-        // once per compute() and refuses a branch named by both a mask and the action).
+        // once per compute(), less the branches the row's masks take out: the contingency
+        // wins, see BaseBatchSweep::_contingency_wins).
         // Empty (0 rows) means "no topological action". Read wherever the masks are:
         // branch_ids_for_row merges the two.
         std::vector<std::vector<int> > topo_branches_off;

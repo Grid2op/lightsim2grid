@@ -21,7 +21,7 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
     from lightsim2grid.gridmodel import init_from_pandapower
     from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
-    from lightsim2grid.algorithm import AlgorithmType
+    from lightsim2grid.algorithm import AlgorithmType, ErrorType
 
 _MAX_IT = 30
 _TOL = 1e-10
@@ -191,6 +191,32 @@ class TestLSGridViolations(unittest.TestCase):
         self.assertEqual(len(viol), 1)
         self.assertIn("GRID", str(viol[0].element_type))
         self.assertIn("DIVERGENCE", str(viol[0].violation_type))
+
+    def test_active_power_unbalanced_is_checked(self):
+        """PR #351 (slack refactor, step 2b): a solve where no unit takes the active power
+        balancing converges, flagged ErrorType.ActivePowerUnbalanced, its voltages a solution.
+        get_physical_violations checks such a solve; get_violations reported it as a GRID
+        DIVERGENCE and checked nothing, hiding the overloads and the voltage violations. It
+        reports what the results say, as for any converged solve.
+
+        Step 3a: the mismatch is reported too, as the one GRID entry (ACTIVE_POWER_UNBALANCED,
+        the same entry a batch row gives), never as a DIVERGENCE."""
+        self._set_limits()
+        slack = [gen.id for gen in self.grid.get_generators() if gen.is_slack]
+        self.assertEqual(len(slack), 1, "this test wants a single unit that can take the balancing")
+        self.grid.deactivate_gen(slack[0])
+        V = self.grid.ac_pf(1. * self.V0, _MAX_IT, _TOL)
+        self.assertGreater(V.shape[0], 0)
+        self.assertEqual(self.grid.get_algo().get_error(), ErrorType.ActivePowerUnbalanced)
+        viol = self.grid.get_violations()
+        keys = {_key(v) for v in viol}
+        unbalanced = ("ViolationElementType.GRID", -1, 0, "LimitViolationType.ACTIVE_POWER_UNBALANCED")
+        self.assertEqual([k for k in keys if "GRID" in k[0]], [unbalanced],
+                         "a converged solve is no divergence: only its mismatch is a GRID entry")
+        grid_entry = [v for v in viol if _key(v) == unbalanced][0]
+        self.assertAlmostEqual(grid_entry.value, self.grid.get_active_power_mismatch(), places=6)
+        self.assertGreater(sum(1 for k in keys if "CURRENT" in k[3]), 0, "this test wants current violations")
+        self.assertEqual(keys - {unbalanced}, self._hand_check())
 
 
 if __name__ == "__main__":

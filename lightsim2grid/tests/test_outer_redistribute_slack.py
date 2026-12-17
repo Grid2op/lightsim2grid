@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""`redistribute_slack` with outer loops: the DistributedSlack loop shares what a contingency
+"""`prebalance_active_power` with outer loops: the DistributedSlack loop shares what a contingency
 loses before the row's first solve, as OpenLoadFlow's security analysis does (its Default
 ContingencyActivePowerLossDistribution), so that the first solve does not put the whole loss on
 the slack bus.
@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
 from lightsim2grid.algorithm import DistributedSlack
+from lightsim2grid.tests._slack_helpers import leave_slack_gen, set_gens_can_join
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -53,7 +54,7 @@ def _grid(slack_mismatch_mw=1.):
     nb_gen = len(grid.get_generators())
     p_max = np.full(nb_gen, 300.)
     grid.set_gen_p_limits(np.zeros(nb_gen), p_max)
-    grid.set_gen_can_participate_slack([True] * nb_gen, p_max)
+    set_gens_can_join(grid, [True] * nb_gen, p_max)
     grid.clear_outer_loops()
     grid.add_outer_loop(DistributedSlack(slack_bus_p_max_mismatch_mw=slack_mismatch_mw,
                                          p_residue_eps_mw=min(slack_mismatch_mw, 1e-3)))
@@ -74,13 +75,13 @@ def _leaf_lines(grid):
     return [el.id for el in grid.get_lines() if LEAF_BUS in (el.bus1_id, el.bus2_id)]
 
 
-def _batch(redistribute_slack):
+def _batch(prebalance_active_power):
     """the contingency islanding the leaf bus, solved by the batch"""
     grid = _grid(TIGHT_MW)
     grid.ac_pf(_v0(grid), MAX_IT, TOL)
     ca = ContingencyAnalysisCPP(grid)
     ca.handle_disconnected_grid = True
-    ca.redistribute_slack = redistribute_slack
+    ca.prebalance_active_power = prebalance_active_power
     ca.add_nk(_leaf_lines(grid))
     ca.change_algorithm(OUTER)
     ca.compute_gen_results = True
@@ -105,9 +106,9 @@ def _reference(pre_share):
             # set, which the batch's single-slack Newton does not have: out again, and back
             # among the DistributedSlack loop's units
             if not el.is_slack:
-                grid.remove_gen_slackbus(el.id)
+                leave_slack_gen(grid, el.id)
         nb_gen = len(grid.get_generators())
-        grid.set_gen_can_participate_slack([True] * nb_gen, np.full(nb_gen, 300.))
+        set_gens_can_join(grid, [True] * nb_gen, np.full(nb_gen, 300.))
     for line_id in _leaf_lines(grid):
         grid.deactivate_powerline(line_id)
     grid.consider_only_main_component(False)
@@ -130,7 +131,7 @@ class TestOuterRedistributeSlack(unittest.TestCase):
         return p
 
     def test_loss_shared_before_the_first_solve(self):
-        ca = _batch(redistribute_slack=True)
+        ca = _batch(prebalance_active_power=True)
         self.assertIn(("DistributedSlack/SHARE_LOST_P", 1), ca.get_outer_results()[0].decisions_taken)
         # the same state as the whole imbalance shared at once (pre_share=False): the units at
         # 0 MW, that the lost load sent to their bound, stay there (the three condensers: with
@@ -140,7 +141,7 @@ class TestOuterRedistributeSlack(unittest.TestCase):
         self.assertTrue(np.all(p[p < 10.] == 0.))
 
     def test_without_the_option_the_first_solve_takes_it_all(self):
-        p = self._check(_batch(redistribute_slack=False), pre_share=False)
+        p = self._check(_batch(prebalance_active_power=False), pre_share=False)
         # the loop shared the lost load and the losses together: what is left goes down, the
         # units at 0 MW stay there
         self.assertEqual(int((p < 10.).sum()), 3)
@@ -166,7 +167,7 @@ class TestOuterRedistributeSlackFromN(unittest.TestCase):
 
         ca = ContingencyAnalysisCPP(grid)
         ca.init_from_n_powerflow = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_contingency_gen(self.TRIPPED)
         ca.change_algorithm(OUTER)
         ca.compute(_v0(grid), MAX_IT, TOL)
@@ -218,7 +219,7 @@ class TestOuterRedistributeSlackAtABound(unittest.TestCase):
 
         ca = ContingencyAnalysisCPP(grid)
         ca.init_from_n_powerflow = True
-        ca.redistribute_slack = True
+        ca.prebalance_active_power = True
         ca.add_contingency_gen(self.TRIPPED)
         ca.change_algorithm(OUTER)
         ca.compute(_v0(grid), MAX_IT, TOL)

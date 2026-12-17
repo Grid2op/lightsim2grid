@@ -35,6 +35,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -173,7 +174,7 @@ TEST_CASE("a locally regulated bus stays PV unless a group claims it", "[reclass
     SECTION("one local generator: PV, no group") {
         LSGrid g = make_skeleton();
         add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 2000.});
-        g.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(g, 0, 1.);
         CHECK(g.get_group_controlled_buses().empty());
     }
     SECTION("SEVERAL local generators on one bus: still PV, still no group") {
@@ -181,13 +182,13 @@ TEST_CASE("a locally regulated bus stays PV unless a group claims it", "[reclass
         // regulating it locally, share Q through the per-bus redistribution
         LSGrid g = make_skeleton();
         add_gens(g, {0, 1, 1}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-        g.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(g, 0, 1.);
         CHECK(g.get_group_controlled_buses().empty());
     }
     SECTION("a remote regulator claims its target") {
         LSGrid g = make_skeleton();
         add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 2000.});
-        g.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(g, 0, 1.);
         g.set_gen_regulated_bus(1, 3);
         const std::set<int> grp = g.get_group_controlled_buses();
         REQUIRE(grp.size() == 1);
@@ -196,7 +197,7 @@ TEST_CASE("a locally regulated bus stays PV unless a group claims it", "[reclass
     SECTION("a voltage-mode SVC always claims its target") {
         LSGrid g = make_skeleton();
         add_gens(g, {0}, {1.02}, {2000.});
-        g.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(g, 0, 1.);
         add_voltage_svc(g, 2, 3, V_SET, 0.);
         const std::set<int> grp = g.get_group_controlled_buses();
         REQUIRE(grp.size() == 1);
@@ -210,7 +211,7 @@ TEST_CASE("several local generators on one bus keep the classical PV treatment",
     // must solve exactly as it did before any reclassification existed
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 1}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.tell_solver_need_reset();
     const CplxVect V = solve(g);
     REQUIRE(V.size() == NB_BUS);
@@ -226,7 +227,7 @@ TEST_CASE("a remote regulator may target a locally regulated bus", "[reclassify]
     // taken as PV and the whole grid was refused.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 2);
     g.tell_solver_need_reset();
 
@@ -251,7 +252,7 @@ TEST_CASE("a remote regulator disagreeing with the local one is rejected on setp
     // instead of complaining about the bus classification
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET + 0.02, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 2);
     g.tell_solver_need_reset();
 
@@ -271,7 +272,7 @@ TEST_CASE("two LOCAL regulators disagreeing about their shared bus are rejected 
     // refuses it, on this grid's own powerflows and on every batch algorithm alike.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2, 2}, {1.02, V_SET, V_SET + 0.02}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.tell_solver_need_reset();
 
     REQUIRE_THROWS_WITH(solve(g), Catch::Matchers::ContainsSubstring("conflicting voltage setpoints"));
@@ -283,7 +284,7 @@ TEST_CASE("two local regulators AGREEING about their shared bus are fine", "[rec
     // bus still lands on that target.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2, 2}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.tell_solver_need_reset();
 
     const CplxVect V = solve(g);
@@ -299,7 +300,7 @@ TEST_CASE("a DC powerflow refuses the contradiction too", "[reclassify]")
     // just as silently resolved there, and just as wrong.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2, 2}, {1.02, V_SET, V_SET + 0.02}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.change_algorithm(AlgorithmType::DC_SparseLU);
     g.tell_solver_need_reset();
 
@@ -316,7 +317,7 @@ TEST_CASE("a set-point moved BETWEEN two solves is still caught", "[reclassify]"
     // tell_v_changed, which is what brings the check back.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2, 2}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.tell_solver_need_reset();
 
     const CplxVect V = solve(g);                        // agreeing: fine
@@ -331,10 +332,11 @@ TEST_CASE("a remote regulator may target a locally pinned slack bus", "[reclassi
 {
     // the slack's own generator pins it, so before the reclassification the slack
     // had no Vm unknown and a remote controller aiming at it was refused. Now the
-    // slack generator joins the group and MultiSlack grants the free Vm.
+    // slack generator joins the group, which makes the slack bus PQ, and Base gives
+    // it the free Vm as to any PQ bus.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {V_SET, V_SET}, {2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 0);   // -> the slack bus
     g.tell_solver_need_reset();
 
@@ -351,12 +353,12 @@ TEST_CASE("a remote regulator may target a locally pinned slack bus", "[reclassi
 TEST_CASE("a remote regulator may target an unpinned slack bus", "[reclassify]")
 {
     // the slack generator has voltage_regulator_on == false, so nothing pins the
-    // slack: MultiSlack gives it a free Vm + Q equation and the remote controller
+    // slack: it is PQ, Base gives it a free Vm + Q equation and the remote controller
     // can hold it. Previously refused because a slack bus is never in `bus_pq_`,
     // the regulated-bus check having no `has_free_q` escape hatch.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 2000.}, {false, true});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 0);
     g.tell_solver_need_reset();
 
@@ -374,7 +376,7 @@ TEST_CASE("a remote regulator on a bus pinned by another machine is still reject
     // Nothing about bus classification can fix that.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 1}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 3);
     g.tell_solver_need_reset();
 
@@ -391,7 +393,7 @@ TEST_CASE("an SVC-regulated bus is taken off the PV path too", "[reclassify][svc
     // but now it is the SVC-sharing restriction that says so, not a bus-class error.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2}, {1.02, V_SET}, {2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     add_voltage_svc(g, 1, 2, V_SET, 0.);   // SVC at bus 1 regulating bus 2
     g.tell_solver_need_reset();
 
@@ -406,7 +408,7 @@ TEST_CASE("an SVC alone on a locally-free bus still works", "[reclassify][svc]")
     // group and the reclassification changes nothing
     LSGrid g = make_skeleton();
     add_gens(g, {0}, {1.02}, {2000.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     add_voltage_svc(g, 2, 3, V_SET, 0.);
     g.tell_solver_need_reset();
 
@@ -422,7 +424,7 @@ TEST_CASE("a voltage-regulating hvdc station keeps the PV path when nothing else
     // It pins the bus exactly as before -- no controller is built for it.
     LSGrid g = make_skeleton();
     add_gens(g, {0}, {1.02}, {2000.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     add_vreg_hvdc(g, /*bus_1=*/1, /*bus_2=*/3, /*vreg_1=*/true, /*vreg_2=*/false,
                   V_SET, /*q_range_mvar=*/600.);
 
@@ -441,7 +443,7 @@ TEST_CASE("a voltage-regulating hvdc station joins the group that claims its bus
     // enrolled alongside the generator instead of having its regulation dropped.
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2}, {1.02, V_SET}, {2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 1);          // gen 1 -> bus 1, where the station is
     add_vreg_hvdc(g, 1, 3, true, false, V_SET, /*q_range_mvar=*/2000.);
 
@@ -470,7 +472,7 @@ TEST_CASE("the far hvdc station may be the one in the group", "[reclassify][hvdc
     // same, on side 2, so the HVDC_SIDE_2 kind and its write-back are exercised too
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(1, 2);          // gen 1 -> bus 2, the side-2 station bus
     add_vreg_hvdc(g, 1, 2, false, true, V_SET, /*q_range_mvar=*/2000.);
 
@@ -492,7 +494,7 @@ TEST_CASE("a generator, an hvdc station and one regulated bus share it three way
     // at bus 1: one group of three, all keyed on MVAr ranges
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET, V_SET}, {2000., 1000., 500.});
-    g.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(g, 0, 1.);
     g.set_gen_regulated_bus(2, 1);          // gen 2 (bus 2) -> bus 1
     add_vreg_hvdc(g, 1, 3, true, false, V_SET, /*q_range_mvar=*/2000.);
 

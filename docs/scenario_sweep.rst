@@ -251,9 +251,9 @@ weight of their own in each simulation, with the same layout as the branch param
 
 - `gen_ids` / `storage_ids` name the units whose weight varies (ids or names), one column
   each. `weights` has shape `(n_simul, len(ids))`.
-- A weight is the raw (un-normalised) value `LSGrid.add_gen_slackbus` /
-  `add_storage_slackbus` takes. `0` takes the unit out of that row's slack, and a `NaN` cell
-  keeps the grid's weight.
+- A weight is the raw (un-normalised) value `LSGrid.set_gen_slack_weight` /
+  `set_storage_slack_weight` takes. `0` takes the unit out of that row's slack, and a `NaN` cell
+  keeps the grid's weight (see :ref:`slack_doc`).
 
 A row solves as the grid would once it holds the row's weights, and the generators' active
 power (`compute_gen_results`) and their active-power limit violations
@@ -264,10 +264,12 @@ disconnects a unit ignores the weight it gives that unit.
 .. warning::
 
     The buses that share the slack are the grid's, fixed for the whole batch: the Jacobian
-    has a slack entry on those buses only. `compute()` raises for a positive weight to a unit
-    on a bus where no unit takes part in the grid's distributed slack. To vary the share of
-    such a unit, make it a participant of the grid's slack first (`add_gen_slackbus`, with
-    any positive weight) and give it `0` in the rows where it should take no share.
+    has a slack entry only on the angle reference bus and on the buses of the units that can
+    join the grid's slack. `compute()` raises for a positive weight to a unit on any other
+    bus (a unit that cannot join, but stands on one of those buses, is accepted; under outer
+    loops the rule is per unit, see below). To vary the share of such a unit, let it join
+    first (`LSGrid.set_gen_can_join_slack`; a weight of `0` on the grid is enough to reserve
+    its place) and give it `0` in the rows where it should take no share.
 
     The grid's algorithm must distribute the slack (`NR_KLU`, `NR_SparseLU`, ..., or a DC
     one): a single-slack algorithm (`NRSing_*`) puts the whole imbalance on one bus, and the
@@ -275,20 +277,18 @@ disconnects a unit ignores the weight it gives that unit.
 
 Other points:
 
-- The angle reference is the batch's, chosen once. A row taking the reference bus's units out
-  of the slack leaves that bus the angle reference, with no share of the slack. The grid would
-  pick another reference bus for the same weights: the voltage angles then differ by a
-  constant, and nothing else changes.
-- A row leaving no participant at all puts the whole slack on the reference bus.
+- The angle reference is the batch's, chosen once, and needs no unit: a row taking the
+  reference bus's units out of the slack leaves it the angle reference, as the grid would.
+- A row leaving no unit to share the slack puts it all on the reference bus, reported as
+  `ACTIVE_POWER_UNBALANCED` beyond `LSGrid.get_max_active_power_mismatch_mw`.
 - `compute()` raises for a positive weight to a unit that the row's topological action moves
   or reactivates.
-- With `redistribute_slack = True` the bounded pre-pass (see below) shares with the row's
+- With `prebalance_active_power = True` the bounded pre-pass (see below) shares with the row's
   weights too: a positive weight makes the unit one of its participants, `0` leaves it out.
 - Under outer loops (`NROuter_*`, `NROuterDist_*`) the `DistributedSlack` loop shares the
   slack with the row's weights. The units it may share with are reserved once for the batch:
-  only a unit that can take part in the grid's slack (a slack participant, or one flagged
-  with `set_gen_can_participate_slack`) may get a positive weight; `compute()` raises for any
-  other the row keeps connected.
+  only a unit that can join the grid's slack (`can_join_slack`) may get a positive weight;
+  `compute()` raises for any other the row keeps connected.
 
 .. warning::
 
@@ -337,8 +337,8 @@ things instead:
 - takes the generator's active power out of that row's injection (and its reactive
   setpoint too, if it is not a voltage-regulating machine);
 - re-weights the distributed slack without it, renormalised, so a row that drops a
-  participating machine redistributes its share over the others. The **set** of slack
-  buses is not touched: the angle reference is a property of the batch, chosen once;
+  participating machine redistributes its share over the others. The units that can join
+  are not touched, and the angle reference is a property of the batch, chosen once;
 - and, when the **last** generator regulating its own bus is taken out, turns that bus
   from PV to PQ for that row. Its voltage magnitude is then solved for rather than held
   at the setpoint, and the reactive power that machine was supplying is no longer
@@ -347,7 +347,7 @@ things instead:
 The lost MW is picked up by the slack. If you want a redispatch instead, express it
 with `modify_gen_p` -- that is what it is for.
 
-With `redistribute_slack = True`, the active power a row takes out of the balance of the
+With `prebalance_active_power = True`, the active power a row takes out of the balance of the
 grid's own targets is first shared on the units of the distributed slack, OpenLoadFlow
 style (proportionally to their weight, each one clamped to its `[min_p, max_p]`, a
 clamped unit leaving that row's distributed slack), before the powerflow. It counts:
@@ -406,8 +406,9 @@ Shunt and load contingencies
   `modify_load_q`, or the grid's).
 
 What that changes in the balance is made up by the distributed slack, and with
-`redistribute_slack = True` it is shared OpenLoadFlow-style before the solve, as for a
-generator. A row naming a load in both the mask and its topological action is refused.
+`prebalance_active_power = True` it is shared OpenLoadFlow-style before the solve, as for a
+generator. A row naming a load in both the mask and its topological action keeps it out:
+:ref:`the contingency wins <ss_contingency_wins>`.
 
 `set_contingency_sgens(mask)` (shape `(n_simul, n_sgen)`) does the same for the static generators:
 the row's active power (`modify_sgen_p`, or the grid's) and the reactive setpoint leave its injection.
@@ -459,8 +460,7 @@ A row plays:
   its ends), a generator, a load or a storage unit (``set_bus -1``). A branch or a generator is
   disconnected exactly as the ``set_contingency_*`` masks do it -- the same admittance edit,
   the same PV -> PQ handling -- so a row is free to combine an action with injections and
-  masks, as long as it does not name one element in both a mask and its action (``compute``
-  refuses that);
+  masks, including on the same element (see the warning below);
 - **reconnections and moves**: an element put on a busbar (``set_bus`` to it), a branch
   reconnected (``set_line_status 1``, or ``set_bus`` on its ends). This is what creates a bus
   (a busbar nothing stood on, now used) or merges two (a busbar left empty).
@@ -470,7 +470,9 @@ for the union of the buses any row uses, the admittance entries a row writes are
 stored zeros before the base case is solved, and each row is then a set of value edits: the
 coefficients of the branches it moves, the injections of the elements it moves, the PV pinning
 of the buses whose generators it moves (a bus a generator lands on is held at the set-point,
-a bus its last generator leaves is solved for), and the masking of the buses of the union
+a bus its last generator leaves is solved for), the share of the active power balancing a
+unit that can join takes on the bus it lands on (a slot reserved there), and the masking of
+the buses of the union
 it does not use, exactly as ``handle_disconnected_grid`` masks a stranded bus. A row that
 leaves an element alone on a busbar (an island of one bus) strands it, wherever that busbar
 is: without ``handle_disconnected_grid`` the row is ``NOT_SIMULATED``, as for a contingency
@@ -478,32 +480,55 @@ that strands a bus; with it, the bus is masked and the element's injection left 
 the row leaves with no element at all (a merge), or does not use, strands nothing: it is
 masked, and the row solved, in either mode.
 
+.. _ss_contingency_wins:
+
+.. warning::
+
+    **The contingency wins.** Where a row's ``set_contingency_*`` mask and its action name the
+    same element, the element stays **out**, whatever the action says of it, and the rest of the
+    action applies:
+
+    - an action reconnecting a line the row's mask opens leaves it open;
+    - an action moving to another busbar a load, a generator, a storage unit or a branch end the
+      mask trips leaves it disconnected (the other elements it moves do move);
+    - an action disconnecting an element the mask already trips changes nothing more.
+
+    The mask is the contingency, the action what is played after it: a remedial action does not
+    repair what the contingency tripped. This is what OpenLoadFlow's security analysis does with
+    its operator strategies, and what
+    :ref:`the remedial actions of a ContingencyAnalysis <ca_remedial_actions>` rely on.
+
+    Until version 1.4.0 ``compute`` refused such a row. A code that registered both on purpose
+    to have the action win must now apply the action to the grid before building the sweep.
+
 .. _ss_angle_reference:
 
 .. note::
 
-    **The angle reference.** With actions, the sweep picks the slack bus its angles are measured
+    **The angle reference.** With actions, the sweep picks the bus its angles are measured
     from the way ``handle_disconnected_grid`` does (see :ref:`sa_reference_slack`): the one
-    forced on the grid, or else the slack bus the fewest rows strand, then the one with the
-    largest slack weight. A one-off ``ac_pf`` takes the forced bus, or else the grid's first
-    slack bus. With a distributed slack and nothing forced, the two can differ: a row then
-    agrees with ``ac_pf`` **up to a rotation** -- every angle shifted by the same amount, the
-    moduli, the angle differences and the flows unchanged. That is a valid solution, not an
-    error. To compare the angles directly, force the reference on the grid before building the
-    sweep (it works on a copy of the grid):
+    forced on the grid, or else, among every bus, one the fewest rows strand, the grid's own
+    angle reference first. A one-off ``ac_pf`` takes the grid's angle reference
+    (``LSGrid.get_angle_ref_bus``). The two differ only when nothing is forced and a row strands
+    the grid's reference (with ``handle_disconnected_grid``; without it, such a row is
+    ``NOT_SIMULATED`` and moves nothing): a row then agrees with ``ac_pf`` **up to a rotation**
+    -- every angle shifted by the same amount, the moduli, the angle differences and the flows
+    unchanged. That is a valid solution, not an error. To compare the angles directly, force the
+    reference on the grid before building the sweep (it works on a copy of the grid); a row
+    stranding it is then ``NOT_SIMULATED``:
 
     .. code-block:: python
 
-        grid.set_reference_slack_bus(bus_id)   # a slack bus with a positive weight
+        grid.set_angle_ref_bus(bus_id)
         sweep = ScenarioSweepCPP(grid)
         ...
-        sweep.get_ref_slack_bus()              # the bus every row's angles are measured from
+        sweep.get_angle_ref_bus()              # the bus every row's angles are measured from
 
 .. warning::
 
-    Refused by ``compute`` for now: moving or reactivating a slack participant, a generator
-    on a slack bus, a generator that regulates a remote bus or whose bus a control group
-    holds, a storage unit that regulates voltage; a branch with one end open in the base grid
+    Refused by ``compute`` for now: reactivating a generator on the angle reference bus, a
+    generator that regulates a remote bus or whose bus a control group holds, a storage unit
+    that regulates voltage; a branch with one end open in the base grid
     put back on (taking it out works); ``keep_jacobian`` on a batch that moves or reactivates a
     generator; and the DC algorithm. See the TODO section of the changelog.
     ``compute_physical_violations`` follows the row: a generator the row moves or reactivates
@@ -556,8 +581,9 @@ exist on every batch class (`TimeSeriesCPP`, `InjectionSweepCPP`, `ContingencyAn
     gen = computer.get_gen_results()           # (n_simul, n_gen, 2): P, Q
 
 Outside a batch, `LSGrid.get_gen_slack_shares()` gives each generator's share of the
-distributed slack (`P = target_p + share * slack absorbed`). The weights it reads are set
-when the grid is built and by `update_slack_weights`; `change_p_gen` does not update them.
+distributed slack (`P = target_p + share * active_power_balancing`). The weights it reads are
+the units' `slack_weight` (set by the loaders, `set_gen_slack_weight` or
+`update_slack_weights`); `change_p_gen` does not update them.
 
 .. _batch_outer_loops:
 
@@ -590,7 +616,20 @@ wrappers keep an ``NROuter_*`` one.
 `get_outer_results()` gives, per row, whether it converged (``converged``), how the loops
 ended (``status``: a row they leave ``UNSTABLE`` or ``FAILED`` does not converge, but a row
 whose Newton diverged reads ``STABLE`` too) and what they settled on where it differs from
-the grid: the moved targets, the hvdc regimes, the tap positions and the shunt sections.
+the grid: the moved targets, the hvdc regimes, the tap positions and the shunt sections. The
+units the loops held and the SVCs they switched on are listed with the status a solve of the
+row's own grid publishes (see "What the loops leave behind" in :ref:`outer_loops`), by element
+id: ``gen_voltage_control_status`` (and the same for the storage units, the SVCs and each side's
+converter stations) holds ``AT_MIN_Q``, ``AT_MAX_Q`` or ``AT_TARGET_Q``, ``gen_slack_status`` (and
+``storage_slack_status``) ``AT_LOWER_BOUND`` or ``AT_UPPER_BOUND``, ``svc_standby_status``
+``ON_AT_LOW_SETPOINT`` or ``ON_AT_HIGH_SETPOINT``. What the row's input alone says
+(``REGULATING``, ``SHARING``, ``IDLE``, ...) is not listed, nor the reactive limits in force.
+
+.. code-block:: python
+
+    held = {gen_id for gen_id, _ in res[3].gen_voltage_control_status}   # held at a limit
+    parked = dict(res[3].gen_slack_status)                               # at a slack bound
+
 With `keep_jacobian`, each row keeps the Jacobian of its last Newton solve, every decision
 of the loops held: see :ref:`differentiable`.
 

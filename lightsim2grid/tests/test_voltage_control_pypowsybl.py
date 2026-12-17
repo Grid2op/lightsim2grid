@@ -297,7 +297,7 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
     def test_remote_gen_on_slack(self):
         # A remote controller whose OWN bus is the slack. The active-power slack
         # role and the reactive/voltage role are decoupled: the slack bus is given
-        # a free Vm unknown + a Q equation (MultiSlack) so the remote control
+        # a free Vm unknown + a Q equation (Base) so the remote control
         # attaches, while its angle stays the reference. (This used to be rejected,
         # cf the former test_remote_gen_on_pv_bus_raises.) Matches OLF when OLF's
         # slack is pinned to the same voltage level.

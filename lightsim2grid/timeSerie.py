@@ -351,7 +351,9 @@ class TimeSerie:
     def get_outer_results(self):
         """Per row of the last computation, what the outer loops did (a list of
         ``OuterRowResult``: status, iteration counts, and the targets, hvdc regimes, taps and
-        sections the loops settled on where they differ from the grid). Only when the batch
+        sections the loops settled on where they differ from the grid, with the units they held
+        at a reactive limit or a slack bound and the SVCs they switched on, as the statuses a
+        solve of the row's own grid publishes). Only when the batch
         runs outer loops -- the grid's algorithm is an ``NROuter_*`` one, kept by the batch --
         empty otherwise. A row its loops leave ``UNSTABLE`` or ``FAILED`` did not converge; its
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
@@ -366,18 +368,44 @@ class TimeSerie:
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
 
-    def get_ref_slack_bus(self):
-        """The slack bus (gridmodel id) the last computation solved its rows with, the angle
-        reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else the grid's first slack bus -- the one a
-        one-off ``ac_pf`` takes. ``-1`` before a computation."""
-        return self.computer.get_ref_slack_bus()
+    def get_active_power_balancing(self):
+        """Per row of the last computation, the active power balancing (MW, generator convention):
+        what the units that can join the slack absorbed, losses and set-point imbalance alike --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_balancing` for each row. NaN for a
+        row with no converged solution."""
+        return self.computer.get_active_power_balancing()
 
-    def get_row_ref_slack_bus(self):
+    def get_active_power_mismatch(self):
+        """Per row of the last computation, the part of the active power balancing no unit could
+        take, left on the angle reference (MW, generator convention) --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch` for each row. Above
+        :attr:`max_active_power_mismatch_mw` the row converged but is
+        ``ErrorType.ActivePowerUnbalanced`` (see :func:`get_row_errors`). NaN for a row with no
+        converged solution."""
+        return self.computer.get_active_power_mismatch()
+
+    @property
+    def max_active_power_mismatch_mw(self):
+        """What the active power mismatch of a row may reach before the row is
+        ``ErrorType.ActivePowerUnbalanced`` (MW, finite and >= 0): the grid's own
+        (``LSGrid.set_max_active_power_mismatch_mw``) when this object was built."""
+        return self.computer.max_active_power_mismatch_mw
+
+    @max_active_power_mismatch_mw.setter
+    def max_active_power_mismatch_mw(self, value):
+        self.computer.max_active_power_mismatch_mw = float(value)
+
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its rows with: the
+        one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else the grid's angle
+        reference -- the one a one-off ``ac_pf`` takes. ``-1`` before a computation."""
+        return self.computer.get_angle_ref_bus()
+
+    def get_row_angle_ref_bus(self):
         """Per row of the last computation, the bus (gridmodel id) its angles are measured
-        from: :func:`get_ref_slack_bus` for a row with a converged solution, ``-1`` for the
+        from: :func:`get_angle_ref_bus` for a row with a converged solution, ``-1`` for the
         others."""
-        return self.computer.get_row_ref_slack_bus()
+        return self.computer.get_row_angle_ref_bus()
 
     def get_injections(self, scenario_id=None, seed=None):
         """

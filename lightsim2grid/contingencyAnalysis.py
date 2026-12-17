@@ -8,7 +8,8 @@
 
 __all__ = ["ContingencyAnalysisCPP", "LimitViolation", "ViolationElementType",
            "LimitViolationType", "ViolationCategory", "PreContingencyResult",
-           "ContingencyResult", "SecurityAnalysisResult"]
+           "ContingencyResult", "OperatorStrategyResult", "SecurityAnalysisResult",
+           "StrategyCondition"]
 
 import copy
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid._batch_defaults import use_default_batch_algorithm
 from .lightsim2grid_cpp import (ContingencyAnalysisCPP, LimitViolation,
                                  ViolationElementType, LimitViolationType,
-                                 ViolationCategory)
+                                 ViolationCategory, StrategyCondition)
 
 try:
     from lightsim2grid.lightSimBackend import LightSimBackend
@@ -62,8 +63,8 @@ class PreContingencyResult:
     #: case).
     physical_violations: List[LimitViolation] = field(default_factory=list)
     #: the slack bus (gridmodel id) the contingencies were solved with, the angle reference of
-    #: their voltages (see `ContingencyAnalysis.get_ref_slack_bus`)
-    ref_slack_bus: int = -1
+    #: their voltages (see `ContingencyAnalysis.get_angle_ref_bus`)
+    angle_ref_bus: int = -1
 
 
 @dataclass
@@ -104,10 +105,44 @@ class ContingencyResult:
     #: `ContingencyAnalysis.get_batch_unsupported_reasons`
     batch_unsupported_reason: str = ""
     #: the bus (gridmodel id) the angles of this contingency are measured from, -1 if it has no
-    #: converged solution. Another bus than `PreContingencyResult.ref_slack_bus` for a
+    #: converged solution. Another bus than `PreContingencyResult.angle_ref_bus` for a
     #: contingency that strands that reference and that `batch_unsupported_fallback` solved on
-    #: its main component (see `ContingencyAnalysis.get_row_ref_slack_bus`)
-    ref_slack_bus: int = -1
+    #: its main component (see `ContingencyAnalysis.get_row_angle_ref_bus`)
+    angle_ref_bus: int = -1
+
+
+@dataclass
+class OperatorStrategyResult:
+    """Limit violations after a remedial action applied to a contingency (a "strategy", see
+    `ContingencyAnalysis.add_strategy`), modeled after pypowsybl's operator strategy result.
+
+    .. note::
+        ``simulated`` is False for a strategy compute() left out (``skip_reason`` says why: the
+        `strategy_condition` did not call for it, or what it trips is not supported yet); its
+        ``limit_violations`` are then empty and ``converged`` is False. A simulated strategy that
+        did not converge has one ``GRID`` entry in ``limit_violations``, as a
+        `ContingencyResult`: so does one whose action the batch does not support yet, with a
+        ``batch_unsupported_reason``.
+    """
+    #: the strategy's index, in the order `add_strategy` registered them
+    strategy_index: int
+    #: user-supplied name, see `add_strategy`
+    strategy_name: Optional[str]
+    #: the index of its contingency in `SecurityAnalysisResult.post_contingency_results`
+    contingency_index: int
+    #: the user-supplied name of its contingency, see `add_single_contingency`
+    contingency_name: Optional[str]
+    #: the index of its action in `set_remedial_actions`
+    action_id: int
+    simulated: bool
+    converged: bool
+    limit_violations: List[LimitViolation]
+    #: see `PreContingencyResult.physical_violations`
+    physical_violations: List[LimitViolation] = field(default_factory=list)
+    #: why it was not simulated, empty if it was
+    skip_reason: str = ""
+    #: why the batch could not solve it (empty if it could)
+    batch_unsupported_reason: str = ""
 
 
 @dataclass
@@ -116,6 +151,8 @@ class SecurityAnalysisResult:
     security analysis result."""
     pre_contingency_result: PreContingencyResult
     post_contingency_results: List[ContingencyResult]
+    #: one per strategy, in the order `add_strategy` registered them (empty without any)
+    operator_strategy_results: List[OperatorStrategyResult] = field(default_factory=list)
 
 
 class ContingencyAnalysis(object):
@@ -212,6 +249,9 @@ class ContingencyAnalysis(object):
         self.__name_line_to_id = None  # powerline name -> id, see _name_line_to_id
         self._all_contingencies = []
         self._contingency_names = {}  # key: contingency (as tuple), value: user-supplied name (or None)
+        self._remedial_actions = []  # what set_remedial_actions was given, see there
+        self._strategies = []  # (contingency key, action id, name), in the order add_strategy registered them
+        self._strategy_keys = set()  # the (contingency key, action id) of each: add_strategy's duplicate check
         self.__computed = False
         self._vs = None
         self._ampss = None
@@ -295,14 +335,13 @@ class ContingencyAnalysis(object):
         family (AC) and by the DC solver; a non Newton-Raphson AC algorithm (*eg* Gauss-Seidel
         or Fast-Decoupled) is rejected.
 
-        Every contingency is then solved with one reference slack, chosen once (see
-        :func:`get_ref_slack_bus`): the one forced on the grid (``LSGrid.set_reference_slack_bus``),
-        or else the slack bus the fewest contingencies strand, then the largest slack weight. A
+        Every contingency is then solved with one angle reference, chosen once (see
+        :func:`get_angle_ref_bus`): the one the user set on the grid (``LSGrid.set_angle_ref_bus``),
+        or else the bus the fewest contingencies strand, the grid's own angle reference first. A
         contingency that strands it is not simulated (``NOT_SIMULATED``), unless
         :attr:`batch_unsupported_fallback` solves it one at a time, with another reference (see
-        :func:`get_row_ref_slack_bus`). With a distributed slack this need not be the bus a
-        one-off ``ac_pf`` takes: the angles then agree with it up to a rotation (see
-        :func:`get_ref_slack_bus`).
+        :func:`get_row_angle_ref_bus`). This need not be the bus a one-off ``ac_pf`` takes: the
+        angles then agree with it up to a rotation (see :func:`get_angle_ref_bus`).
         """
         return self.computer.handle_disconnected_grid
 
@@ -325,8 +364,8 @@ class ContingencyAnalysis(object):
         With :attr:`handle_disconnected_grid` (AC), so are the contingencies that strand the
         batch's reference slack, the reference forced on the grid or not: each is solved on its
         main component, which ``LSGrid.consider_only_main_component`` gives another reference
-        (another slack bus, or the bus it gives the slack). Its angles are measured from that
-        bus, which :func:`get_row_ref_slack_bus` (and each result's ``ref_slack_bus``) gives.
+        (the bus the grid's selection rule picks there). Its angles are measured from that
+        bus, which :func:`get_row_angle_ref_bus` (and each result's ``angle_ref_bus``) gives.
         Sequential and as slow as one powerflow per such contingency. Default: ``False``. See
         ``ContingencyAnalysisCPP.batch_unsupported_fallback``.
         """
@@ -343,7 +382,7 @@ class ContingencyAnalysis(object):
         self.computer.batch_unsupported_fallback = val
 
     @property
-    def redistribute_slack(self):
+    def prebalance_active_power(self):
         """Whether the active power a contingency loses (the elements of the island it cuts
         off, simulated with :attr:`handle_disconnected_grid`) is first shared on the remaining
         units of the distributed slack as OpenLoadFlow's ``DistributedSlack`` outer loop does:
@@ -352,7 +391,7 @@ class ContingencyAnalysis(object):
         slack), the powerflow then
         only sharing what is left (the change in the losses) on the units that can still move.
         Default: ``False``. Needs ``LSGrid.set_gen_p_limits`` / ``set_storage_p_limits`` to
-        clamp anything. Same as ``LSGrid.consider_only_main_component(redistribute_slack=True)``,
+        clamp anything. Same as ``LSGrid.consider_only_main_component(prebalance_active_power=True)``,
         contingency by contingency. Needs an algorithm with a distributed slack: ``compute``
         refuses it with a single-slack one (``NRSing_*``, Gauss-Seidel). With outer loops
         (``NROuter_*``), the ``DistributedSlack`` loop shares the loss itself before the
@@ -360,17 +399,17 @@ class ContingencyAnalysis(object):
         :attr:`init_from_n_powerflow`), and what is left afterwards from those same targets (the
         result is the whole imbalance shared at once), as OpenLoadFlow's security analysis does.
         """
-        return self.computer.redistribute_slack
+        return self.computer.prebalance_active_power
 
-    @redistribute_slack.setter
-    def redistribute_slack(self, val: bool):
+    @prebalance_active_power.setter
+    def prebalance_active_power(self, val: bool):
         if bool(val) != val:
-            raise ValueError("The `redistribute_slack` attribute must be a boolean.")
+            raise ValueError("The `prebalance_active_power` attribute must be a boolean.")
         val = bool(val)
-        if val != self.computer.redistribute_slack:
+        if val != self.computer.prebalance_active_power:
             # the results kept by get_flows / run were computed with the other value
             self.clear(with_contlist=False)
-        self.computer.redistribute_slack = val
+        self.computer.prebalance_active_power = val
 
     @property
     def compute_limit_violations(self):
@@ -710,29 +749,29 @@ class ContingencyAnalysis(object):
         Prefer :func:`run`, whose results carry it as ``batch_unsupported_reason``."""
         return self.computer.get_batch_unsupported_reasons()
 
-    def get_ref_slack_bus(self):
-        """The slack bus (gridmodel id) the last computation solved its contingencies with, the
-        angle reference of their voltages: the one forced on the grid
-        (``LSGrid.set_reference_slack_bus``), or else, with :attr:`handle_disconnected_grid`, the
-        slack bus the fewest contingencies strand, then the one with the largest slack weight, or
-        else the grid's first slack bus. ``-1`` before a computation. :func:`run` gives it as
-        ``pre_contingency_result.ref_slack_bus``.
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its contingencies
+        with: the one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else, with
+        :attr:`handle_disconnected_grid`, the bus the fewest contingencies strand, the grid's own
+        angle reference among them if it is one, else the grid's selection rule among them, or
+        else the grid's angle reference. ``-1`` before a computation. :func:`run` gives it as
+        ``pre_contingency_result.angle_ref_bus``.
 
-        A one-off ``ac_pf`` takes the forced bus, or else the grid's first slack bus. With a
-        distributed slack, :attr:`handle_disconnected_grid` and nothing forced, the two may
-        differ: the voltages then agree with ``ac_pf`` up to a rotation (every angle shifted by
-        the same amount), with the same moduli, angle differences and flows. Force the
-        reference on the grid with ``LSGrid.set_reference_slack_bus``, before building this
+        A one-off ``ac_pf`` takes the grid's angle reference (``LSGrid.get_angle_ref_bus``). With
+        :attr:`handle_disconnected_grid`, when some contingency strands it and the user did not
+        set it, the two differ: the voltages then agree with ``ac_pf`` up to a rotation (every
+        angle shifted by the same amount), with the same moduli, angle differences and flows. Set
+        the reference on the grid with ``LSGrid.set_angle_ref_bus``, before building this
         object, to compare the angles directly."""
-        return self.computer.get_ref_slack_bus()
+        return self.computer.get_angle_ref_bus()
 
-    def get_row_ref_slack_bus(self):
+    def get_row_angle_ref_bus(self):
         """Per contingency, in the C++-side order (`my_defaults()`): the bus (gridmodel id) its
         angles are measured from, ``-1`` for one with no converged solution. It is
-        :func:`get_ref_slack_bus` for every contingency the batch solves. A contingency that
+        :func:`get_angle_ref_bus` for every contingency the batch solves. A contingency that
         strands that reference and that :attr:`batch_unsupported_fallback` solved on its main
         component reads the bus ``LSGrid.consider_only_main_component`` gave the reference to
-        there. :func:`run` gives it as each result's ``ref_slack_bus``.
+        there. :func:`run` gives it as each result's ``angle_ref_bus``.
 
         To find them, and redo them if the choice of the reference matters (see the "reference
         slack" section of the security analysis documentation):
@@ -740,11 +779,11 @@ class ContingencyAnalysis(object):
         .. code-block:: python
 
             res = contingency_analysis.run()
-            ref = res.pre_contingency_result.ref_slack_bus
+            ref = res.pre_contingency_result.angle_ref_bus
             moved = [cont for cont in res.post_contingency_results
-                     if cont.converged and cont.ref_slack_bus != ref]
+                     if cont.converged and cont.angle_ref_bus != ref]
         """
-        return self.computer.get_row_ref_slack_bus()
+        return self.computer.get_row_angle_ref_bus()
 
     def get_physical_violations(self):
         """Per contingency, in the C++-side order (`my_defaults()`): the list of
@@ -762,7 +801,9 @@ class ContingencyAnalysis(object):
     def get_outer_results(self):
         """Per row of the last computation, what the outer loops did (a list of
         ``OuterRowResult``: status, iteration counts, and the targets, hvdc regimes, taps and
-        sections the loops settled on where they differ from the grid). Only when the batch
+        sections the loops settled on where they differ from the grid, with the units they held
+        at a reactive limit or a slack bound and the SVCs they switched on, as the statuses a
+        solve of the row's own grid publishes). Only when the batch
         runs outer loops -- the grid's algorithm is an ``NROuter_*`` one, kept by the batch --
         empty otherwise. A row its loops leave ``UNSTABLE`` or ``FAILED`` did not converge; its
         ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
@@ -777,14 +818,45 @@ class ContingencyAnalysis(object):
         algorithm, whether or not the limit violations are computed."""
         return self.computer.get_row_errors()
 
+    def get_active_power_balancing(self):
+        """Per row of the last computation, the active power balancing (MW, generator convention):
+        what the units that can join the slack absorbed, losses and set-point imbalance alike --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_balancing` for each row. NaN for a
+        row with no converged solution."""
+        return self.computer.get_active_power_balancing()
+
+    def get_active_power_mismatch(self):
+        """Per row of the last computation, the part of the active power balancing no unit could
+        take, left on the angle reference (MW, generator convention) --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch` for each row. Above
+        :attr:`max_active_power_mismatch_mw` the row converged but is
+        ``ErrorType.ActivePowerUnbalanced`` (see :func:`get_row_errors`). NaN for a row with no
+        converged solution."""
+        return self.computer.get_active_power_mismatch()
+
+    @property
+    def max_active_power_mismatch_mw(self):
+        """What the active power mismatch of a row may reach before the row is
+        ``ErrorType.ActivePowerUnbalanced`` (MW, finite and >= 0): the grid's own
+        (``LSGrid.set_max_active_power_mismatch_mw``) when this object was built."""
+        return self.computer.max_active_power_mismatch_mw
+
+    @max_active_power_mismatch_mw.setter
+    def max_active_power_mismatch_mw(self, value):
+        self.computer.max_active_power_mismatch_mw = float(value)
+
     @property
     def nb_thread(self):
         """Number of OS threads used to solve the contingencies (default: 1).
 
         With ``nb_thread == 1`` the behaviour is identical to the legacy
-        sequential computation. With ``nb_thread > 1`` the contingencies are
-        split across that many threads (each with its own solver and admittance
-        matrix copy); the results do not depend on the number of threads.
+        sequential computation. With ``nb_thread > 1`` each thread (with its own
+        solver and admittance matrix copy) solves one contingency, then takes the
+        next one nobody has taken yet. The results are equivalent (within the
+        solver's tolerance) whatever the number of threads, but not bit-identical:
+        a thread's solver keeps the pivot order of its last full factorization,
+        which depends on the contingencies that thread solved before, so two calls
+        can differ in the last digits.
         """
         return self.computer.nb_thread
 
@@ -811,6 +883,9 @@ class ContingencyAnalysis(object):
             self._contingency_order = {}
             self._all_contingencies = []
             self._contingency_names = {}
+            self._remedial_actions = []
+            self._strategies = []
+            self._strategy_keys = set()
         else:
             self.computer.clear_results_only()
 
@@ -1112,6 +1187,243 @@ class ContingencyAnalysis(object):
         `add_contingency`."""
         self.add_contingency(gens=gens, name=name)
 
+    # ------------------------------------------------------------------ remedial actions
+    def set_remedial_actions(self, actions):
+        """
+        The remedial actions a strategy may apply after its contingency (see `add_strategy`),
+        which names one by its index in `actions`.
+
+        ``actions`` is a list of grid2op actions -- ``set_bus`` and ``set_line_status`` only,
+        see :func:`lightsim2grid.lightEnv.topo_action_from_grid2op` -- or of
+        :class:`lightsim2grid.lightEnv.TopoAction`; mixing both is fine. Every action is
+        checked against the grid: an element that does not exist, a busbar that does not exist,
+        an unsupported modification or a contradiction raises a ``ValueError`` naming the
+        action, and nothing is registered.
+
+        What an action can do is what a :class:`lightsim2grid.scenarioSweep.ScenarioSweep` row
+        plays (see :func:`lightsim2grid.scenarioSweep.ScenarioSweep.set_topo_actions`):
+        disconnections, reconnections, elements moved between busbars.
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        from lightsim2grid.lightEnv import TopoAction, topo_action_from_grid2op
+        from grid2op.Action import BaseAction  # type: ignore
+        # read twice below (converted, then kept): a one-shot iterable would be empty the second time
+        actions = list(actions)
+        converted = []
+        for i, act in enumerate(actions):
+            if isinstance(act, TopoAction):
+                converted.append(act)
+            elif isinstance(act, BaseAction):
+                try:
+                    converted.append(topo_action_from_grid2op(act))
+                except (ValueError, TypeError) as exc_:
+                    raise ValueError(f"ContingencyAnalysis.set_remedial_actions: action {i} is invalid: {exc_}") from exc_
+            else:
+                raise ValueError(f"ContingencyAnalysis.set_remedial_actions: action {i} is invalid: expected a "
+                                 f"grid2op action or a TopoAction, got a {type(act)}")
+        self.computer.set_remedial_actions(converted)
+        self._remedial_actions = list(actions)
+        self.__computed = False
+
+    @property
+    def remedial_actions(self):
+        """The remedial actions, as given to `set_remedial_actions`."""
+        return list(self._remedial_actions)
+
+    def _contingency_key_of(self, contingency):
+        """internal: the key of a registered contingency, given by its index (in the order the
+        contingencies were added, as `run` reports them) or by its name"""
+        if isinstance(contingency, type(self).STR_TYPES):
+            keys = [key for key in self._all_contingencies if self._contingency_names.get(key) == contingency]
+            if not keys:
+                raise RuntimeError(f"No contingency is named \"{contingency}\" (see the `name` argument "
+                                   f"of `add_single_contingency` / `add_contingency`).")
+            return keys[0]
+        idx = int(contingency)
+        if idx < 0 or idx >= len(self._all_contingencies):
+            raise RuntimeError(f"Contingency {idx} does not exist: {len(self._all_contingencies)} are registered "
+                               f"(an index in the order they were added).")
+        return self._all_contingencies[idx]
+
+    @staticmethod
+    def _cpp_args_of_key(key):
+        """internal: the keyword arguments the c++ side takes for the contingency of `key` (see
+        `_cont_key`)"""
+        if len(key) == 0 or not isinstance(key[0], tuple):
+            return {"branch_ids": list(key)}
+        res = {"branch_ids": list(key[0]), "shunt_ids": list(key[1]), "load_ids": list(key[2]),
+               "gen_ids": list(key[3])}
+        if len(key) > 4:
+            res.update(sgen_ids=list(key[4]), storage_ids=list(key[5]), svc_ids=list(key[6]), hvdc_ids=list(key[7]))
+        return res
+
+    def add_strategy(self, contingency, action, name=None):
+        """
+        Simulate remedial action `action` (its index in `set_remedial_actions`) after the
+        contingency `contingency` (its index in the order the contingencies were added, the
+        order `run` reports them in, or the name it was given): a "strategy", pypowsybl's
+        operator strategy.
+
+        `run` (or `compute_V`) solves the contingencies, then the strategies, in a second batch
+        on one symbolic analysis: a strategy is its contingency with its action played on top.
+
+        .. warning:: The contingency wins
+
+            An element the contingency trips stays out, whatever the action says of it: an
+            action reconnecting a line the contingency opens, moving a load it trips to another
+            busbar or disconnecting a generator it already took out leaves that element out, and
+            the rest of the action applies. A remedial action does not repair what the
+            contingency tripped. This is also what OpenLoadFlow does.
+
+        With `strategy_warm_start` (the default) a strategy starts from its contingency's
+        solution and, with an algorithm running outer loops, resumes them from where that
+        solve left them, as OpenLoadFlow's security analysis does. With `strategy_condition`
+        ``StrategyCondition.ANY_VIOLATION`` only the strategies of a contingency that converged
+        and left a limit violation are simulated.
+
+        Registering the same (contingency, action) twice changes nothing. `name` is an
+        optional string reported in `OperatorStrategyResult.strategy_name`.
+
+        Examples
+        --------
+
+        .. code-block:: python
+
+            ca = ContingencyAnalysis(env, compute_limit_violations=True)
+            ca.add_multiple_contingencies(3, 5)
+            ca.set_remedial_actions([env.action_space({"set_line_status": [(7, -1)]}),
+                                     env.action_space({"set_bus": {"loads_id": [(2, 2)],
+                                                                   "lines_or_id": [(6, 2)]}})])
+            ca.add_strategy(0, 1)   # after contingency 0 (line 3), action 1
+            ca.add_strategies([0, 1, 1], [0, 0, 1])
+            res = ca.run()
+            for strat in res.operator_strategy_results:
+                strat.contingency_index, strat.action_id, strat.converged, strat.limit_violations
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        key = self._contingency_key_of(contingency)
+        action_id = int(action)
+        if action_id < 0 or action_id >= len(self._remedial_actions):
+            raise RuntimeError(f"Remedial action {action_id} does not exist: {len(self._remedial_actions)} are "
+                               f"registered (see `set_remedial_actions`).")
+        if (key, action_id) in self._strategy_keys:
+            return
+        self.computer.add_strategy(action_id, **self._cpp_args_of_key(key))
+        self._strategies.append((key, action_id, name))
+        self._strategy_keys.add((key, action_id))
+        self.__computed = False
+
+    def add_strategies(self, contingencies, actions):
+        """
+        Several strategies at once: `add_strategy(contingencies[i], actions[i])` for each `i`.
+        Every (contingency, action) pair of a list of contingencies and of actions, for instance:
+
+        .. code-block:: python
+
+            c_idx, a_idx = np.meshgrid(np.arange(n_contingencies), np.arange(n_actions), indexing="ij")
+            ca.add_strategies(c_idx.ravel(), a_idx.ravel())
+        """
+        contingencies = list(contingencies)
+        actions = list(actions)
+        if len(contingencies) != len(actions):
+            raise RuntimeError(f"add_strategies: {len(contingencies)} contingencies for {len(actions)} actions, "
+                               f"give one of each per strategy.")
+        for cont, act in zip(contingencies, actions):
+            self.add_strategy(cont, act)
+
+    def clear_strategies(self):
+        """Forget every strategy (the remedial actions and the contingencies stay)."""
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        self.computer.clear_strategies()
+        self._strategies = []
+        self._strategy_keys = set()
+        self.__computed = False
+
+    @property
+    def nb_strategies(self):
+        """How many strategies are registered (see `add_strategy`)."""
+        return len(self._strategies)
+
+    @property
+    def strategy_condition(self):
+        """Which strategies are simulated: ``StrategyCondition.ALWAYS`` (the default) or
+        ``StrategyCondition.ANY_VIOLATION`` (those of a contingency that converged and left a
+        limit violation, which needs `compute_limit_violations`), pypowsybl's operator strategy
+        conditions. A string ("always", "any_violation") is accepted as well."""
+        return self.computer.strategy_condition
+
+    @strategy_condition.setter
+    def strategy_condition(self, val):
+        if isinstance(val, type(self).STR_TYPES):
+            names = {"always": StrategyCondition.ALWAYS, "any_violation": StrategyCondition.ANY_VIOLATION}
+            if str(val).lower() not in names:
+                raise ValueError(f"strategy_condition: \"{val}\" is not one of {list(names)}.")
+            val = names[str(val).lower()]
+        if not isinstance(val, StrategyCondition):
+            raise ValueError(f"strategy_condition: expected a StrategyCondition, got a {type(val)}.")
+        self.computer.strategy_condition = val
+        self.__computed = False
+
+    @property
+    def strategy_warm_start(self):
+        """Whether a strategy starts from its contingency's solution and resumes its outer
+        loops from where that solve left them (True, the default), or starts as its
+        contingency did. The same solution either way, reached in fewer iterations warm."""
+        return self.computer.strategy_warm_start
+
+    @strategy_warm_start.setter
+    def strategy_warm_start(self, val):
+        if not isinstance(val, (bool, np.bool_)):
+            raise ValueError("The `strategy_warm_start` attribute must be a boolean.")
+        self.computer.strategy_warm_start = bool(val)
+        self.__computed = False
+
+    def _strategy_rows(self):
+        """internal: per strategy (registration order), its row in the strategies' sweep, -1
+        if it was not simulated"""
+        if not self.__computed:
+            self.compute_V()
+        return np.asarray(self.computer.get_strategy_rows(), dtype=int)
+
+    def get_strategy_flows(self):
+        """
+        The flows after each strategy, one row per strategy in the order `add_strategy`
+        registered them, as `get_flows` gives them for the contingencies: active power flows
+        (MW) and currents (A) at the origin / high voltage side of every powerline then
+        transformer, and the complex voltages. The row of a strategy that was not simulated is
+        NaN.
+        """
+        if self.__is_closed:
+            raise RuntimeError("This is closed, you cannot use it.")
+        rows = self._strategy_rows()
+        n_branch = type(self._ls_backend).n_line
+        n_bus = self.computer.get_voltages().shape[1]
+        mws = np.full((rows.shape[0], n_branch), np.nan)
+        amps = np.full((rows.shape[0], n_branch), np.nan)
+        vs = np.full((rows.shape[0], n_bus), np.nan, dtype=complex)
+        if self.computer.has_strategy_sweep():
+            sweep = self.computer.get_strategy_sweep()
+            ok = rows >= 0
+            vs[ok] = np.asarray(sweep.get_voltages())[rows[ok]]
+            amps[ok] = 1e3 * np.asarray(sweep.compute_flows())[rows[ok]]
+            mws[ok] = np.asarray(sweep.compute_power_flows())[rows[ok]]
+        return mws, amps, vs
+
+    def get_strategy_sweep(self):
+        """The :class:`lightsim2grid.scenarioSweep.ScenarioSweepCPP` that solved the simulated
+        strategies (one row each, see `get_strategy_rows`), for whatever the results of `run`
+        and `get_strategy_flows` do not give. Raises if no strategy was simulated."""
+        self._strategy_rows()
+        return self.computer.get_strategy_sweep()
+
+    def get_strategy_rows(self):
+        """Per strategy (in the order `add_strategy` registered them), its row in
+        `get_strategy_sweep`, -1 if it was not simulated."""
+        return self._strategy_rows()
+
     def get_flows(self, *args):
         """
         Retrieve the flows after each contingencies has been simulated.
@@ -1201,7 +1513,7 @@ class ContingencyAnalysis(object):
                 cont.converged
                 cont.limit_violations
                 cont.physical_violations  # only if compute_physical_violations is on too
-                cont.ref_slack_bus     # the bus its angles are measured from (see get_row_ref_slack_bus)
+                cont.angle_ref_bus     # the bus its angles are measured from (see get_row_angle_ref_bus)
 
         .. note::
             `limit_violations` and `physical_violations` are kept apart because they are
@@ -1246,13 +1558,13 @@ class ContingencyAnalysis(object):
         with_phys = self.computer.compute_physical_violations
         phys = self.computer.get_physical_violations() if with_phys else None
         unsupported = self.computer.get_batch_unsupported_reasons()
-        row_ref = self.computer.get_row_ref_slack_bus()
+        row_ref = self.computer.get_row_angle_ref_bus()
 
         pre_contingency_result = PreContingencyResult(
             converged=self.computer.converged_n(),
             limit_violations=list(self.computer.get_violations_n()),
             physical_violations=list(self.computer.get_physical_violations_n()) if with_phys else [],
-            ref_slack_bus=int(self.computer.get_ref_slack_bus()),
+            angle_ref_bus=int(self.computer.get_angle_ref_bus()),
         )
         post_contingency_results = [
             ContingencyResult(
@@ -1270,11 +1582,43 @@ class ContingencyAnalysis(object):
                 svc_ids=list(all_conts[id_cpp][8]),
                 hvdc_ids=list(all_conts[id_cpp][9]),
                 batch_unsupported_reason=str(unsupported[id_cpp]) if id_cpp < len(unsupported) else "",
-                ref_slack_bus=int(row_ref[id_cpp]) if id_cpp < len(row_ref) else -1,
+                angle_ref_bus=int(row_ref[id_cpp]) if id_cpp < len(row_ref) else -1,
             )
             for id_me, id_cpp in enumerate(orders_)
         ]
-        return SecurityAnalysisResult(pre_contingency_result, post_contingency_results)
+        return SecurityAnalysisResult(pre_contingency_result, post_contingency_results,
+                                      self._operator_strategy_results(with_phys))
+
+    def _operator_strategy_results(self, with_phys):
+        """internal: the strategies' part of `run`"""
+        if not self._strategies:
+            return []
+        rows = np.asarray(self.computer.get_strategy_rows(), dtype=int)
+        reasons = self.computer.get_strategy_skip_reasons()
+        sweep = self.computer.get_strategy_sweep() if self.computer.has_strategy_sweep() else None
+        if sweep is not None:
+            converged = sweep.converged_mask()
+            violations = sweep.get_violations()
+            phys = sweep.get_physical_violations() if with_phys else None
+            unsupported = sweep.get_batch_unsupported_reasons()
+        res = []
+        for k, (key, action_id, name) in enumerate(self._strategies):
+            row = int(rows[k])
+            simulated = row >= 0
+            res.append(OperatorStrategyResult(
+                strategy_index=k,
+                strategy_name=name,
+                contingency_index=self._contingency_order[key],
+                contingency_name=self._contingency_names.get(key),
+                action_id=action_id,
+                simulated=simulated,
+                converged=bool(converged[row]) if simulated else False,
+                limit_violations=list(violations[row]) if simulated else [],
+                physical_violations=list(phys[row]) if (simulated and phys is not None) else [],
+                skip_reason=str(reasons[k]),
+                batch_unsupported_reason=(str(unsupported[row]) if simulated and row < len(unsupported) else ""),
+            ))
+        return res
 
     def _change_algorithm_family(self, want_dc: bool):
         """internal: switch to a default AC / DC algorithm, but only if the current one is not

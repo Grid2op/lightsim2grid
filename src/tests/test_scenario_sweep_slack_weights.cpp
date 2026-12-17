@@ -7,8 +7,8 @@
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 // ScenarioSweep::set_gen_slack_weights / set_storage_slack_weights: a row solves, and splits
-// the slack onto its generators, as the grid would with its weights (add_gen_slackbus /
-// remove_gen_slackbus / add_storage_slackbus), AC and DC, in one symbolic analysis; what the
+// the slack onto its generators, as the grid would with its weights (set_gen_slack_weight /
+// set_storage_slack_weight), AC and DC, in one symbolic analysis; what the
 // batch cannot do with them is refused (the bounded redistribution with them is checked
 // against the one-off path in test_ScenarioSweep_slack_weights.py). C++14 only.
 
@@ -22,6 +22,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::AlgorithmType;
 using ls2g::CplxVect;
@@ -65,9 +66,9 @@ LSGrid make_grid()
     Eigen::VectorXi sto_bus(1);
     sto_bus << 1;
     grid.init_storages(RealVect::Constant(1, -5.), RealVect::Zero(1), sto_bus);
-    grid.add_gen_slackbus(0, 1.);
-    grid.add_gen_slackbus(1, 2.);
-    grid.add_storage_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
+    ls2g_test::join_slack_gen(grid, 1, 2.);
+    ls2g_test::join_slack_storage(grid, 0, 1.);
     return grid;
 }
 
@@ -93,11 +94,11 @@ void apply_row(LSGrid & grid, bool storage, const IntVect & ids, const WeightMat
         const real_type val = w(row, k);
         if (std::isnan(val)) continue;
         if (storage) {
-            if (val > 0.) grid.add_storage_slackbus(ids(k), val);
-            else grid.remove_storage_slackbus(ids(k));
+            if (val > 0.) ls2g_test::join_slack_storage(grid, ids(k), val);
+            else ls2g_test::leave_slack_storage(grid, ids(k));
         } else {
-            if (val > 0.) grid.add_gen_slackbus(ids(k), val);
-            else grid.remove_gen_slackbus(ids(k));
+            if (val > 0.) ls2g_test::join_slack_gen(grid, ids(k), val);
+            else ls2g_test::leave_slack_gen(grid, ids(k));
         }
     }
 }
@@ -190,9 +191,9 @@ TEST_CASE("a row's slack weights are checked when given and at compute", "[batch
         sweep.set_gen_slack_weights(gen2, w);
         CHECK_NOTHROW(sweep.compute(flat(grid), 30, 1e-10));
     }
-    SECTION("with redistribute_slack: accepted, its pre-pass shares with the row's weights") {
+    SECTION("with prebalance_active_power: accepted, its pre-pass shares with the row's weights") {
         ScenarioSweep sweep(grid);
-        sweep.set_redistribute_slack(true);
+        sweep.set_prebalance_active_power(true);
         sweep.set_gen_slack_weights(ids, WeightMat::Constant(2, 1, 3.));
         CHECK_NOTHROW(sweep.compute(flat(grid), 30, 1e-10));
         CHECK(sweep.converged_mask()[0]);

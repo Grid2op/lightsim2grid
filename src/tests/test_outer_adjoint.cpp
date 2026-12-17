@@ -28,6 +28,7 @@
 #include "powerflow_algorithm/outer_loop/DistributedSlackLoop.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::BatchAdjoint;
@@ -202,7 +203,7 @@ LSGrid rl_grid(const Inputs & in, const std::vector<real_type> & lim_q = {500., 
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 2;
     grid.init_generators_full(gen_p, gen_v, q, {true, true, true}, min_q, max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.change_algorithm("NROuter_SparseLU");
     grid.clear_outer_loops();
     grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
@@ -268,8 +269,7 @@ TEST_CASE("a unit the distributed slack holds at a bound has no gen_p gradient",
         Eigen::VectorXi gen_bus(3);
         gen_bus << 0, 1, 2;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
-        grid.set_gen_can_participate_slack({true, true, true}, RealVect::Ones(3));
+        for (int i = 0; i < 3; ++i) ls2g_test::join_slack_gen(grid, i, 1.);
         RealVect p_min = RealVect::Zero(3), p_max(3);
         p_max << 1000., 55., 1000.;
         grid.set_gen_p_limits(p_min, p_max);
@@ -327,9 +327,10 @@ TEST_CASE("NROuter_ differentiates its last single-slack Newton", "[outer][adjoi
         Eigen::VectorXi gen_bus(3);
         gen_bus << 0, 1, 2;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         if(with_loop) {
-            grid.set_gen_can_participate_slack({true, true, true}, RealVect::Ones(3));
+            ls2g_test::join_slack_gen(grid, 1, 1.);
+            ls2g_test::join_slack_gen(grid, 2, 1.);
             grid.change_algorithm("NROuter_SparseLU");
             grid.clear_outer_loops();
             grid.add_outer_loop(std::make_shared<DistributedSlackLoop>());
@@ -403,7 +404,7 @@ TEST_CASE("the slack's set-point is differentiated on the taps the loops settled
         Eigen::VectorXi gen_bus(1);
         gen_bus << 0;
         grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         const int n_steps = 21;
         std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);
         for(int k = 0; k < n_steps; ++k) rho.push_back(0.9 + 0.2 * k / (n_steps - 1));
@@ -673,4 +674,257 @@ TEST_CASE("a single grid's gradient needs the grid as its last solve left it", "
     gs.change_algorithm("GaussSeidel");               // no Jacobian at all
     gs.ac_pf(flat(gs), 1000, 1e-8);
     REQUIRE_THROWS(gs.dim_J());
+}
+
+
+// The transposed solve of a single grid needs no analysis and no factorization of its own:
+// the algorithm's linear solver analyzed J's pattern in the forward, and the Jacobian
+// refreshed at the solution only has new values. One refactorization, one transposed solve
+// per direction -- and the same lambda as a solve of J^T from scratch.
+void check_solve_JT_reuses_the_forward(LSGrid & grid)
+{
+    REQUIRE(grid.ac_pf(flat(grid), 30, TOL).size() == 4);
+    const int dim = grid.dim_J();
+    const ls2g::LinearSolverStats before = grid.get_algo().get_linear_solver_stats();
+
+    AdjointMat xbar(3, dim);
+    for(int d = 0; d < 3; ++d) {
+        for(int j = 0; j < dim; ++j) xbar(d, j) = 1. + 0.5 * d - 0.25 * j;
+    }
+    const AdjointMat lambda = grid.solve_JT(xbar);
+
+    const ls2g::LinearSolverStats after = grid.get_algo().get_linear_solver_stats();
+    CHECK(after.nb_analyze == before.nb_analyze);
+    CHECK(after.nb_factorize == before.nb_factorize);
+    CHECK(after.nb_refactorize == before.nb_refactorize + 1);
+    CHECK(after.nb_solve_transpose == before.nb_solve_transpose + 3);
+
+    // the reference: J (as refreshed at the solution) transposed, solved densely, with the
+    // multipliers of the identity rows dropped as solve_JT documents
+    const Eigen::MatrixXd J = Eigen::MatrixXd(grid.get_algo().get_J());
+    REQUIRE(J.rows() == dim);
+    const Eigen::MatrixXd ref_t = J.transpose().fullPivLu().solve(Eigen::MatrixXd(xbar.transpose()));
+    Eigen::MatrixXd ref = ref_t.transpose();
+    for(int j = 0; j < dim; ++j) {
+        const bool identity_row = (J.row(j).cwiseAbs().sum() == 1.) && (J(j, j) == 1.);
+        if(identity_row) ref.col(j).setZero();
+    }
+    CHECK((Eigen::MatrixXd(lambda) - ref).cwiseAbs().maxCoeff() < 1e-9 * (1. + ref.cwiseAbs().maxCoeff()));
+
+    // asked again: the same answer, out of the same factorization, kept since the first call
+    // (the reads in between, which need no solve, do not drop it)
+    grid.dim_J();
+    grid.gen_v_indirect_grad(RealVect(lambda.row(0).transpose()));
+    CHECK((grid.solve_JT(xbar) - lambda).cwiseAbs().maxCoeff() == 0.);
+    const ls2g::LinearSolverStats again = grid.get_algo().get_linear_solver_stats();
+    CHECK(again.nb_analyze == after.nb_analyze);
+    CHECK(again.nb_factorize == after.nb_factorize);
+    CHECK(again.nb_refactorize == after.nb_refactorize);
+    CHECK(again.nb_solve_transpose == after.nb_solve_transpose + 3);
+
+    // a powerflow run since, even on the same grid, drops it: the next call refactorizes
+    REQUIRE(grid.ac_pf(flat(grid), 30, TOL).size() == 4);
+    const ls2g::LinearSolverStats rerun = grid.get_algo().get_linear_solver_stats();
+    const AdjointMat lambda_rerun = grid.solve_JT(xbar);
+    CHECK(grid.get_algo().get_linear_solver_stats().nb_refactorize == rerun.nb_refactorize + 1);
+    CHECK((lambda_rerun - lambda).cwiseAbs().maxCoeff() < 1e-9 * (1. + ref.cwiseAbs().maxCoeff()));
+
+    // so does a change of algorithm configuration (the algorithm, and the grid, unchanged)
+    grid.set_ac_algo_config(grid.get_algo().get_config());
+    const ls2g::LinearSolverStats reconf = grid.get_algo().get_linear_solver_stats();
+    grid.solve_JT(xbar);
+    CHECK(grid.get_algo().get_linear_solver_stats().nb_refactorize == reconf.nb_refactorize + 1);
+
+    // and the next forward solve starts from its own factorization, untouched by the adjoint
+    LSGrid fresh = grid.copy();
+    grid.change_p_load(0, 61.);
+    fresh.change_p_load(0, 61.);
+    const CplxVect V = grid.ac_pf(flat(grid), 30, TOL);
+    const CplxVect V_fresh = fresh.ac_pf(flat(fresh), 30, TOL);
+    REQUIRE(V.size() == 4);
+    REQUIRE(V_fresh.size() == 4);
+    CHECK((V - V_fresh).cwiseAbs().maxCoeff() < 1e-10);
+}
+
+TEST_CASE("a single grid's transposed solve reuses the analysis of the forward solve", "[outer][adjoint]")
+{
+    SECTION("SparseLU, under the outer loops") {
+        LSGrid grid = rl_grid(rl_inputs());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+#ifdef KLU_SOLVER_AVAILABLE
+    SECTION("KLU, under the outer loops") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLU");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+    SECTION("KLU, a plain Newton-Raphson") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NR_KLU");
+        check_solve_JT_reuses_the_forward(grid);
+    }
+    SECTION("KLU with static pivots: the transposed solve out of its own refactorized factors") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLUStaticPivot");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_solve_JT_reuses_the_forward(grid);
+    }
+#endif
+}
+
+
+// sensitivities_JT: every output at once, against the row-by-row assembly a caller makes
+// around solve_JT (grad_single's, which the tests above check against finite differences).
+namespace {
+
+LSGrid dist_grid()
+{
+    LSGrid grid;
+    grid.set_sn_mva(SN_MVA);
+    grid.set_init_vm_pu(1.0);
+    grid.init_bus(4, 1, RealVect::Constant(4, 138.), 0, 0);
+    Eigen::VectorXi from_id(3), to_id(3);
+    from_id << 0, 1, 2;
+    to_id << 1, 2, 3;
+    grid.init_powerlines(RealVect::Constant(3, 0.01), RealVect::Constant(3, 0.05),
+                         CplxVect::Zero(3), from_id, to_id);
+    RealVect load_p(1), load_q(1);
+    load_p << 200.;
+    load_q << 20.;
+    Eigen::VectorXi load_bus(1);
+    load_bus << 3;
+    grid.init_loads(load_p, load_q, load_bus);
+    RealVect gen_p(3), gen_v(3), min_q(3), max_q(3);
+    gen_p << 50., 40., 60.;
+    gen_v << 1.02, 1.01, 1.01;
+    min_q << -500., -500., -500.;
+    max_q << 500., 500., 500.;
+    Eigen::VectorXi gen_bus(3);
+    gen_bus << 0, 1, 2;
+    grid.init_generators(gen_p, gen_v, min_q, max_q, gen_bus);
+    for (int i = 0; i < 3; ++i) ls2g_test::join_slack_gen(grid, i, 1.);
+    RealVect p_min = RealVect::Zero(3), p_max(3);
+    p_max << 1000., 55., 1000.;   // generator 1 parked at its bound
+    grid.set_gen_p_limits(p_min, p_max);
+    grid.change_algorithm("NROuterDist_SparseLU");
+    grid.clear_outer_loops();
+    grid.add_outer_loop(std::make_shared<DistributedSlackLoop>());
+    return grid;
+}
+
+void check_sensitivities(LSGrid & grid, const std::vector<int> & gen_bus)
+{
+    const CplxVect V = grid.ac_pf(flat(grid), 30, TOL);
+    REQUIRE(V.size() == 4);
+    const int dim = grid.dim_J();
+    const Eigen::Index nb_bus = V.size();
+    const Eigen::Index nb_gen = static_cast<Eigen::Index>(gen_bus.size());
+
+    // three outputs given on the voltages (the first is loss_of), one directly in J's columns
+    const int k_v = 3;
+    LSGrid::AdjointCplxMat grad_V(k_v, nb_bus);
+    for(Eigen::Index b = 0; b < nb_bus; ++b) {
+        const int i = static_cast<int>(b);
+        grad_V(0, b) = cplx_type(wr(i), wi(i));
+        grad_V(1, b) = cplx_type(0.5 - 0.3 * i, 0.2 * i);
+        grad_V(2, b) = cplx_type(i == 3 ? 1. : 0., i == 1 ? -2. : 0.);
+    }
+    AdjointMat xbar = AdjointMat::Zero(1, dim);
+    xbar(0, dim - 1) = 1.;
+
+    const ls2g::LinearSolverStats before = grid.get_algo().get_linear_solver_stats();
+    AdjointMat d_gen_p, d_gen_v;
+    std::tie(d_gen_p, d_gen_v) = grid.sensitivities_JT(grad_V, xbar);
+    const ls2g::LinearSolverStats after = grid.get_algo().get_linear_solver_stats();
+    REQUIRE(d_gen_p.rows() == k_v + 1);
+    REQUIRE(d_gen_p.cols() == nb_gen);
+    REQUIRE(d_gen_v.rows() == k_v + 1);
+    CHECK(after.nb_analyze == before.nb_analyze);
+    CHECK(after.nb_factorize == before.nb_factorize);
+    CHECK(after.nb_solve_transpose == before.nb_solve_transpose + k_v + 1);
+
+    // the reference, one row after the other
+    const IntVect theta_col = grid.get_theta_col_of_bus();
+    const IntVect vm_col = grid.get_vm_col_of_bus();
+    const IntVect p_row = grid.get_p_row_of_bus();
+    const IntVect target = grid.get_gen_v_target_bus();
+    const RealVect share = grid.get_gen_v_share();
+    for(int r = 0; r < k_v + 1; ++r) {
+        AdjointMat xb = AdjointMat::Zero(1, dim);
+        if(r < k_v) {
+            for(Eigen::Index b = 0; b < nb_bus; ++b) {
+                if(theta_col[b] >= 0) xb(0, theta_col[b]) = (std::conj(V(b)) * grad_V(r, b)).imag();
+                if(vm_col[b] >= 0) xb(0, vm_col[b]) = (std::conj(V(b) / std::abs(V(b))) * grad_V(r, b)).real();
+            }
+        } else {
+            xb = xbar;
+        }
+        const RealVect lambda = grid.solve_JT(xb).row(0).transpose();
+        const RealVect p_extra = grid.gen_p_indirect_grad(lambda);
+        const RealVect v_ind = grid.gen_v_indirect_grad(lambda);
+        for(Eigen::Index g = 0; g < nb_gen; ++g) {
+            const int row = p_row[gen_bus[static_cast<std::size_t>(g)]];
+            const real_type dp = (row >= 0 ? lambda(row) / SN_MVA : 0.) + p_extra(g);
+            real_type dv = v_ind(g);
+            if(r < k_v && target(g) >= 0) {
+                const int b = target(g);
+                dv += (std::conj(V(b) / std::abs(V(b))) * grad_V(r, b)).real() * share(g);
+            }
+            CHECK(d_gen_p(r, g) == Approx(dp).margin(1e-12));
+            CHECK(d_gen_v(r, g) == Approx(dv).margin(1e-12));
+        }
+    }
+
+    // the first output is loss_of: the gradient the finite-difference tests check
+    const Grad grad = grad_single(grid, V, {3}, gen_bus);
+    for(Eigen::Index g = 0; g < nb_gen; ++g) {
+        CHECK(d_gen_p(0, g) == Approx(grad.gen_p[static_cast<std::size_t>(g)]).margin(1e-12));
+        CHECK(d_gen_v(0, g) == Approx(grad.gen_v[static_cast<std::size_t>(g)]).margin(1e-12));
+    }
+
+    // outputs on the voltages only, or in J's columns only
+    AdjointMat p_only_v, v_only_v, p_only_x, v_only_x;
+    std::tie(p_only_v, v_only_v) = grid.sensitivities_JT(grad_V, AdjointMat(0, 0));
+    std::tie(p_only_x, v_only_x) = grid.sensitivities_JT(LSGrid::AdjointCplxMat(0, nb_bus), xbar);
+    CHECK((p_only_v - d_gen_p.topRows(k_v)).cwiseAbs().maxCoeff() < 1e-13);
+    CHECK((v_only_v - d_gen_v.topRows(k_v)).cwiseAbs().maxCoeff() < 1e-13);
+    CHECK((p_only_x - d_gen_p.bottomRows(1)).cwiseAbs().maxCoeff() < 1e-13);
+    CHECK((v_only_x - d_gen_v.bottomRows(1)).cwiseAbs().maxCoeff() < 1e-13);
+    // and nothing at all, or the wrong shapes, refused
+    REQUIRE_THROWS(grid.sensitivities_JT(LSGrid::AdjointCplxMat(0, nb_bus), AdjointMat(0, 0)));
+    REQUIRE_THROWS(grid.sensitivities_JT(LSGrid::AdjointCplxMat::Zero(1, nb_bus + 1), AdjointMat(0, 0)));
+    REQUIRE_THROWS(grid.sensitivities_JT(grad_V, AdjointMat::Zero(1, dim + 1)));
+}
+
+}  // namespace
+
+TEST_CASE("sensitivities_JT gives every output's gen_p and gen_v derivatives in one block", "[outer][adjoint]")
+{
+    SECTION("reactive limits, SparseLU") {
+        LSGrid grid = rl_grid(rl_inputs());
+        check_sensitivities(grid, RL_GEN_BUS);
+    }
+    SECTION("a unit the distributed slack parks") {
+        LSGrid grid = dist_grid();
+        check_sensitivities(grid, {0, 1, 2});
+    }
+#ifdef KLU_SOLVER_AVAILABLE
+    SECTION("reactive limits, KLU") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLU");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_sensitivities(grid, RL_GEN_BUS);
+    }
+    SECTION("reactive limits, KLU with static pivots") {
+        LSGrid grid = rl_grid(rl_inputs());
+        grid.change_algorithm("NROuter_KLUStaticPivot");
+        grid.clear_outer_loops();
+        grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
+        check_sensitivities(grid, RL_GEN_BUS);
+    }
+#endif
 }

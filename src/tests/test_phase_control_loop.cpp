@@ -22,6 +22,7 @@
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/PhaseControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using Catch::Matchers::ContainsSubstring;
@@ -75,7 +76,7 @@ LSGrid make_grid(int n_steps, real_type x_pct_per_deg = 0.5)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     std::vector<real_type> rho, alpha, r, x, g, b;
     for (int k = 0; k < n_steps; ++k) {
@@ -293,9 +294,9 @@ TEST_CASE("the taps a solve left on transformers replaced since are refused, not
     grid.set_trafo_phase_tap_regulation(0, RegulationMode::ACTIVE_POWER, true, p0 + 5., 0., 1);
     use_phase_control(grid);
     REQUIRE(grid.ac_pf(flat(grid), 30, 1e-12).size() == 3);
-    std::vector<int> taps;
-    grid.get_algo().get_outer_phase_tap(taps);
-    REQUIRE(taps.size() == 1);
+    ls2g::OuterEndState end_state;
+    grid.get_algo().get_outer_end_state(end_state);
+    REQUIRE(end_state.phase_tap.size() == 1);
     CHECK_NOTHROW(grid.get_violations(1., true, 0.));
     CHECK_NOTHROW(grid.get_physical_violations(true, 1e-4, 1e-4));
 

@@ -20,6 +20,7 @@
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/ShuntVoltageControlLoop.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::CplxVect;
@@ -64,7 +65,7 @@ LSGrid make_grid(int n, int on, real_type target, bool regulating = true)
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     std::vector<real_type> p(static_cast<std::size_t>(n), 0.), q;
     for (int k = 1; k <= n; ++k) q.push_back(-5. * k);  // MVar at 1 pu, absorbing positive
     grid.set_shunt_sections(0, on, p, q);
@@ -171,7 +172,7 @@ LSGrid make_shared_bus_grid()
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     const int n_steps = 21;
     std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);

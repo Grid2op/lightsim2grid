@@ -17,6 +17,7 @@ import unittest
 import warnings
 
 import numpy as np
+from lightsim2grid.tests._slack_helpers import join_weight, set_gens_can_join
 
 try:
     import torch
@@ -260,7 +261,7 @@ class TestGridPowerFlowParkedAtTheLastCheck(unittest.TestCase):
 class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
     """PR #298 (review of the 1.3.1 release): a forward wrote every input back on its grid with
     the grid's own setters, the ones left at None included, and `LSGrid.change_p_gen` puts a
-    generator flagged "can participate in the slack" back into the slack. A grid whose
+    generator able to join the slack back into the slack. A grid whose
     generators are flagged without being slack participants (what `init_from_pypowsybl`
     builds, and `init_from_pandapower(slack_weight_can_participate=True)`) was then solved
     with other slack participants than its own `ac_pf`.
@@ -279,7 +280,7 @@ class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
             grid = init_from_pandapower(pn.case14())
         # every generator out of the slack can share it, none of them does
         flags = [not gen.is_slack for gen in grid.get_generators()]
-        grid.set_gen_can_participate_slack(flags, np.where(flags, 1., 0.))
+        set_gens_can_join(grid, flags, np.where(flags, 1., 0.))
         grid.change_algorithm(algo)
         return grid
 
@@ -288,7 +289,7 @@ class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
         warnings.filterwarnings("ignore")
         grid = self._grid(algo)
         slack = [gen.is_slack for gen in grid.get_generators()]
-        self.assertTrue(any(gen.can_participate_slack_weight > 0. and not gen.is_slack
+        self.assertTrue(any(join_weight(gen) > 0. and not gen.is_slack
                             for gen in grid.get_generators()), "the grid does not show the case")
         v_init = np.ones(grid.total_bus(), dtype=complex)
         ref = np.asarray(grid.copy().ac_pf(v_init, 30, self.TOL))
@@ -305,6 +306,159 @@ class TestGridPowerFlowKeepsTheSlack(unittest.TestCase):
 
     def test_outer_loops(self):
         self._check("NROuter_SparseLU")
+
+
+
+@unittest.skipUnless(TORCH_AVAILABLE and PP_AVAILABLE, "needs pytorch and pandapower")
+class TestGridPowerFlowParkedLoadsAndSgens(unittest.TestCase):
+    """PR #353 review: the DistributedSlack loop of ``NROuterDist_*`` parks loads and static
+    generators at a bound (step 3b), and a parked unit sits there whatever its set-point. The
+    adjoint knew that of a parked generator only: the ``load_p`` / ``sgen_p`` gradient of a
+    parked unit was its bus' multiplier, where its set-point reaches nothing (the finite
+    difference is 0). Checks both families against a central finite difference, and that a
+    one-row ``BatchCPUPowerFlow`` gives the same gradient."""
+
+    TOL = 1e-12
+    _SMALL_LOAD = 4
+
+    @classmethod
+    def _grid(cls, family):
+        """case14 under NROuterDist with DistributedSlack alone, the generators unable to join:
+        for "load", a small load with a large weight, which the loop parks at 0 MW; for "sgen",
+        a static generator with little room above its target and a large weight, parked at its
+        max_p"""
+        import pandapower as pp
+        import pandapower.networks as pn
+        from lightsim2grid.network import init_from_pandapower
+        from lightsim2grid.algorithm import DistributedSlack
+        from test_slack_participation import OUTER_DIST
+        net = pn.case14()
+        pp.create_sgen(net, bus=4, p_mw=1., q_mvar=0., min_p_mw=0., max_p_mw=1.5)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        grid.change_algorithm(OUTER_DIST)
+        grid.clear_outer_loops()
+        grid.add_outer_loop(DistributedSlack())
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        for el in grid.get_loads():
+            grid.set_load_can_join_slack(el.id, True)
+            grid.set_load_slack_weight(el.id, 500. if (family == "load" and el.id == cls._SMALL_LOAD) else 1.)
+        if family == "load":
+            grid.change_p_load(cls._SMALL_LOAD, 0.2)
+        else:
+            grid.set_sgen_can_join_slack(0, True)
+            grid.set_sgen_slack_weight(0, 50.)
+        return grid
+
+    _loss = staticmethod(TestGridPowerFlow._loss)
+
+    def _check(self, family, name, parked):
+        from lightsim2grid.differentiable import GridPowerFlow, BatchCPUPowerFlow
+        warnings.filterwarnings("ignore")
+        grid = self._grid(family)
+        x0 = (np.asarray(grid.get_load_target_p()) if family == "load"
+              else np.array([el.target_p_mw for el in grid.get_static_generators()])).copy()
+        pf = GridPowerFlow(grid, tol=self.TOL, max_iter=30)
+        x = torch.tensor(x0, requires_grad=True)
+        V = pf(**{name: x})
+        self.assertTrue(pf.converged())
+        stats = pf.grid.get_algo().get_outer_loop_stats()
+        self.assertTrue(any(d.action == "PARK" and d.element_id == parked for d in stats.decisions),
+                        "the grid does not show the case")
+        self._loss(V).backward()
+        delta = 1e-4
+        for k in range(x0.shape[0]):
+            out = []
+            for sign in (+1., -1.):
+                y = x0.copy()
+                y[k] += sign * delta
+                out.append(float(self._loss(GridPowerFlow(self._grid(family), tol=self.TOL, max_iter=30)(
+                    **{name: torch.tensor(y)}))))
+            fd = (out[0] - out[1]) / (2. * delta)
+            self.assertAlmostEqual(x.grad[k].item(), fd, places=6,
+                                   msg=f"{name}[{k}]: adjoint {x.grad[k].item()} vs fd {fd}")
+        # the parked unit's set-point reaches nothing
+        self.assertAlmostEqual(x.grad[parked].item(), 0., places=9)
+        from test_slack_participation import OUTER_DIST
+        batch = BatchCPUPowerFlow.init_from_grid(self._grid(family), algorithm=OUTER_DIST, tol=self.TOL, max_iter=30)
+        xb = torch.tensor(x0[None, :], requires_grad=True)
+        self._loss(batch(**{name: xb})).backward()
+        np.testing.assert_allclose(xb.grad[0].numpy(), x.grad.numpy(), rtol=1e-8, atol=1e-10)
+
+    def test_load_p_gradient(self):
+        self._check("load", "load_p", self._SMALL_LOAD)
+
+    def test_sgen_p_gradient(self):
+        self._check("sgen", "sgen_p", 0)
+
+
+@unittest.skipUnless(TORCH_AVAILABLE and PP_AVAILABLE, "needs pytorch and pandapower")
+class TestGridPowerFlowKeepsTheHeldLoadsAndSgens(unittest.TestCase):
+    """PR #353 review: ``LSGrid.change_p_load`` / ``change_p_sgen`` now release a load or static
+    generator the pre-pass holds at a bound once its set-point is inside its range, and a
+    forward wrote ``load_p`` / ``sgen_p`` with them. One forward moving a held unit off its
+    bound released it on the module's grid, so the next forward given the grid's own values
+    solved another system than the first: a forward depended on the previous one (PR #298 is
+    the same for generators).
+
+    Checks that a forward given the grid's own values lands on ``ac_pf``'s voltages before and
+    after a forward that moves the held unit, and that the unit stays held."""
+
+    TOL = 1e-10
+
+    @staticmethod
+    def _grid():
+        """case14, the loads and a static generator able to join, the pre-pass holding the
+        smallest load at 0 MW and the static generator at its max_p"""
+        import pandapower as pp
+        import pandapower.networks as pn
+        from lightsim2grid.network import init_from_pandapower
+        from lightsim2grid.lightsim2grid_cpp import SlackStatus
+        net = pn.case14()
+        pp.create_sgen(net, bus=4, p_mw=10., q_mvar=0., min_p_mw=0., max_p_mw=12.)
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pandapower(net)
+        grid.change_algorithm("NR_SparseLU")
+        for el in grid.get_generators():
+            grid.set_gen_can_join_slack(el.id, False)
+        for el in grid.get_loads():
+            grid.set_load_can_join_slack(el.id, True)
+            grid.set_load_slack_weight(el.id, 1.)
+        grid.set_sgen_can_join_slack(0, True)
+        grid.set_sgen_slack_weight(0, 1.)
+        small = min(grid.get_loads(), key=lambda el: el.target_p_mw)
+        grid.prebalance_active_power(len(grid.get_loads()) * (small.target_p_mw + 1.))
+        assert grid.get_loads()[small.id].slack_status == SlackStatus.AT_UPPER_BOUND
+        assert grid.get_static_generators()[0].slack_status == SlackStatus.AT_UPPER_BOUND
+        return grid, small.id
+
+    def _check(self, name, get, el_id, moved):
+        from lightsim2grid.differentiable import GridPowerFlow
+        warnings.filterwarnings("ignore")
+        grid, _ = self._grid()
+        status = get(grid)[el_id].slack_status
+        ref = np.asarray(grid.copy().ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, self.TOL))
+        self.assertEqual(ref.shape[0], grid.total_bus())
+        x0 = np.array([el.target_p_mw for el in get(grid)])
+        pf = GridPowerFlow(grid, tol=self.TOL, max_iter=30)
+        V0 = pf(**{name: torch.tensor(x0)})
+        np.testing.assert_allclose(V0.numpy(), ref, rtol=0., atol=1e-8)
+        x1 = x0.copy()
+        x1[el_id] = moved
+        pf(**{name: torch.tensor(x1)})
+        V2 = pf(**{name: torch.tensor(x0)})
+        self.assertEqual(get(pf.grid)[el_id].slack_status, status)
+        np.testing.assert_allclose(V2.numpy(), ref, rtol=0., atol=1e-8)
+
+    def test_load_p(self):
+        _, small = self._grid()
+        self._check("load_p", lambda g: g.get_loads(), small, 1.)
+
+    def test_sgen_p(self):
+        self._check("sgen_p", lambda g: g.get_static_generators(), 0, 11.)
 
 
 if __name__ == "__main__":

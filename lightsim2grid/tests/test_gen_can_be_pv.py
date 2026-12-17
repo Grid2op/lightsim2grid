@@ -17,6 +17,7 @@ import unittest
 import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 
 def _feeder():
@@ -31,7 +32,7 @@ def _feeder():
     grid.init_generators_full(np.array([0., 10.]), np.array([1.02, 1.05]), np.array([0., -20.]),
                               [True, False], np.array([-1e3, -20.]), np.array([1e3, 20.]),
                               np.array([0, 1]))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     grid.tell_solver_need_reset()
     return grid
 
