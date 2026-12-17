@@ -224,22 +224,44 @@ cheap here, and needs no advanced numerical solver:
 - the objective is simple: a switch that does not merge two buses keeps its position, so "fewest
   changes" is "close only what a connection needs, open only what separates".
 
-The plan, in order:
+The plan, in order (revised after the proof of concept below):
 
-1. **Busbar layouts, direct, no solver** (single, double, multiple busbars with couplers): give
-   each target bus a set of busbar sections; close the couplers inside a bus and open those
-   between buses; route each feeder to a section of its bus through one disconnector (the one
-   already closed if any) and close its breaker. Plain loops, exact for these layouts.
-2. **Anything else, shortest paths with backtracking, no solver**: weight a closed switch 0 and an
-   open one 1, connect each bus's terminals by shortest paths through nodes no other bus uses (a
-   Steiner tree heuristic); if a node conflict blocks a later bus, try another order of the buses.
-   The graphs are small enough for this backtracking.
-3. **Exact fallback, only if a real substation defeats step 2**: a small integer program. A 0/1
-   variable per switch and per (node, bus), a flow per bus for the connectivity, the number of
+1. **The busbar sections first, on a reduced graph.** Map each terminal to the sections it reaches
+   through its own bay, without crossing another section (usually terminal -> breaker ->
+   disconnector -> section), and each section to the sections it reaches through one coupler.
+   Backtrack over the sections, giving each a target bus or none, so that every terminal's bus
+   has a section in its bay and the sections of one bus are linked by couplers. This is a
+   *candidate generator*, not the answer: the reduced graph over-approximates (a coupler whose
+   side lands on several sections links all of them, though it can serve only one pair at a
+   time), so each candidate goes through step 2 and the check, and a wrong one is simply dropped.
+   This is the heuristic of the ad-hoc switch support in a grid2op branch, where it is the whole
+   solver: there, complex substations (a coupler with a side that can land on several sections)
+   defeat it. Used only to propose candidates, that weakness costs a rejected candidate, not a
+   wrong answer.
+2. **Shortest paths on the full switch graph.** Weight a closed switch 0 and an open one 1,
+   connect each bus's terminals (and the sections step 1 gave it) by shortest paths through nodes
+   no other bus uses (a Steiner tree heuristic). Entering a node next to another bus's terminal
+   carries a large penalty: that node is the other terminal's bay, and taking it cuts the
+   terminal off its sections. Also run once without step 1 ("free" trees, a few orders of the
+   buses), and keep, over all candidates, the answer that changes the fewest switches.
+3. **Exact fallback, only if a real substation defeats steps 1 and 2**: a small integer program. A
+   0/1 variable per switch and per (node, bus), a flow per bus for the connectivity, the number of
    switches changed as the objective, and the bus validity rule as a few linear constraints.
    Milliseconds with any off-the-shelf solver, e.g. `scipy.optimize.milp` (HiGHS, scipy >= 1.9).
    scipy is only an optional dependency of lightsim2grid today (the `matpower` extra), so this path
-   adds an optional dependency; nothing goes into the C++ core.
+   adds an optional dependency; nothing goes into the C++ core. The proof of concept never needed
+   it.
+
+Two details that the snapshots showed matter, after the trees are built and the remaining switches
+are decided (a switch already closed stays closed unless it joins two buses or puts a terminal to
+disconnect on a bus):
+
+- **Disconnecting several terminals behind one breaker**: a group of units fed through a single
+  breaker is disconnected by opening that breaker, not each unit's own. Spreading the existing
+  closed switches from the disconnected side first finds that; try both sides, keep the cheaper.
+- **Terminals to disconnect may share a component** as long as it is not a valid bus; giving
+  them one common "disconnected" label first, and one label each only as a fallback, avoids
+  opening switches between them for nothing.
 
 Whatever the method, the answer is checked the same way: project it (the preview of section 4)
 and compare the partitions with the target, so a search bug can never return a wrong answer
@@ -252,3 +274,48 @@ the branch rule. Never a partial answer.
 substation back to `NODE_BREAKER` without losing its buses. It is also what grid2op's switch
 support (`get_switches_position` after a bus action) needs, and a way to describe a
 `TopoAction` in switch terms.
+
+### Proof of concept on real grid snapshots
+
+Pure Python, one voltage level at a time, outside the package (not committed): the switch graph,
+busbar sections and terminal nodes read from pypowsybl, steps 1 and 2 above.
+
+**The test.** Take two snapshots of the same day, A and B. For each node-breaker voltage level
+whose switch positions differ, start from A's switches and ask for B's bus-view grouping of the
+terminals present in both. B's own switches are a solution, so every request is feasible and a
+failure is a solver gap; the switches A and B differ by give a reference for "few changes". The
+answers are checked independently: all of them applied to network A in pypowsybl at once, its bus
+view read back and compared voltage level by voltage level. A second, harder round took the
+voltage levels whose layout itself changed between A and B (switches added or removed), with B's
+grouping mapped onto A's layout by element id.
+
+**Results** (several pairs of one day, both directions):
+
+- every request was solved, the layout-changed ones included, and pypowsybl's bus view agreed
+  with every answer: the bus validity rule is reproduced exactly;
+- the solver usually changes fewer switches than the snapshots did between A and B, never more
+  once the two details above were in;
+- an exhaustive search over every smaller set of switch changes (where small enough to enumerate)
+  found the answer minimal in all but a few cases, each off by one switch;
+- all the voltage levels of a snapshot are solved in seconds, in pure Python;
+- the integer program of step 3 was never needed.
+
+**What each step is worth.** Shortest paths alone (step 2 with free trees) fail on multi-section
+layouts: following closed switches costs nothing, so the first bus walks across the couplers and
+takes sections that the next bus needs. Deciding the sections first fixes that. Enumerating every
+section -> bus map works on small voltage levels but has to fall back to a guess on the largest
+ones, where it then fails; the reduced-graph backtracking of step 1 never failed and is the faster
+of the two. Step 1 alone costs slightly more switches than step 1 plus free trees; with the free
+trees added, the two ways of producing sections give the same answers.
+
+**Not covered by the test**: every switch was allowed to move (no restriction to `retained` or
+operable switches), only the final state was sought (no switching sequence), and terminals present
+in only one snapshot were left free. The lightsim2grid loader was not involved: the same check
+through `init_from_pypowsybl(detailed_topology=True)` is the next step before an implementation.
+
+**Recommendation.** Implement steps 1 and 2 as above, with the projection check, in Python first
+on top of `get_switches` / `get_busbar_sections` / the element node ids (no C++ needed), and the
+snapshot-pair test as its validation, with B's switches as the oracle. Move it into C++ only once
+the preview projection of section 4 exists and a batch needs it. Keep step 3 as an option, not a
+dependency.
+
