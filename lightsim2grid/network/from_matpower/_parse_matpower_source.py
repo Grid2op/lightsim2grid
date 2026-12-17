@@ -9,7 +9,7 @@
 import os
 import numpy as np
 
-from ._my_const import MIN_DCLINE_COLS
+from ._my_const import MIN_DCLINE_COLS, MIN_STORAGE_COLS
 
 
 def _as_array(obj):
@@ -27,19 +27,35 @@ def _as_array(obj):
     return arr
 
 
-def _as_dcline_array(obj):
-    """Like `_as_array`, but `mpc.dcline` is optional (most matpower cases have no
-    HVDC line at all): missing / empty input becomes a (0, MIN_DCLINE_COLS) array
+def _as_optional_array(obj, n_cols, name):
+    """Like `_as_array`, but for an optional table (`mpc.dcline`, `mpc.storage`: most
+    matpower cases have neither): missing / empty input becomes a (0, n_cols) array
     instead of an error or a malformed (1, 0) reshape.
+
+    Rows of different lengths are refused here, naming the table: such a table can
+    come from a ".m" file (`parse_file` returns the rows as written, unlike
+    `CaseFrames`, which pads its own tables) or a hand-built dict.
     """
     if obj is None:
-        return np.zeros((0, MIN_DCLINE_COLS))
-    arr = np.asarray(obj.values) if hasattr(obj, "values") else np.asarray(obj)
+        return np.zeros((0, n_cols))
+    try:
+        arr = np.asarray(obj.values) if hasattr(obj, "values") else np.asarray(obj)
+    except ValueError as exc_:
+        raise RuntimeError(f"`mpc.{name}` is not a table: its rows do not all have "
+                           "the same number of columns.") from exc_
     if arr.size == 0:
-        return np.zeros((0, MIN_DCLINE_COLS))
+        return np.zeros((0, n_cols))
     if arr.ndim == 1:
         arr = arr.reshape(1, -1)
     return arr
+
+
+def _as_dcline_array(obj):
+    return _as_optional_array(obj, MIN_DCLINE_COLS, "dcline")
+
+
+def _as_storage_array(obj):
+    return _as_optional_array(obj, MIN_STORAGE_COLS, "storage")
 
 
 def _load_from_m(path):
@@ -50,10 +66,16 @@ def _load_from_m(path):
         raise ImportError("Reading a matpower \".m\" file requires the optional "
                            "\"matpowercaseframes\" package. Install it with "
                            "`pip install matpowercaseframes` (or `pip install lightsim2grid[matpower]`).") from exc_
+    from matpowercaseframes.reader import parse_file
     cf = CaseFrames(path)
     dcline = getattr(cf, "dcline", None)
+    # `CaseFrames` keeps only the tables MATPOWER defines and drops `mpc.storage`
+    # (asking it for every unknown table, `allow_any_keys=True`, would also parse
+    # whatever else a case carries). Read that one table, by name, with the same parser.
+    with open(path) as f:
+        storage = parse_file("storage", f.read())
     return (_as_array(cf.bus), _as_array(cf.gen), _as_array(cf.branch),
-            _as_dcline_array(dcline), float(cf.baseMVA))
+            _as_dcline_array(dcline), _as_storage_array(storage), float(cf.baseMVA))
 
 
 def _load_from_mat(path):
@@ -78,6 +100,7 @@ def _load_from_mat(path):
         # scipy loaded it as a matlab struct (mat_struct instance)
         bus, gen, branch, baseMVA = mpc.bus, mpc.gen, mpc.branch, mpc.baseMVA
         dcline = getattr(mpc, "dcline", None)
+        storage = getattr(mpc, "storage", None)
     else:
         # scipy loaded it as a structured / record array
         bus, gen, branch, baseMVA = mpc["bus"], mpc["gen"], mpc["branch"], mpc["baseMVA"]
@@ -85,8 +108,13 @@ def _load_from_mat(path):
             dcline = mpc["dcline"]
         except (KeyError, ValueError):
             dcline = None
+        try:
+            storage = mpc["storage"]
+        except (KeyError, ValueError):
+            storage = None
     return (_as_array(bus), _as_array(gen), _as_array(branch),
-            _as_dcline_array(dcline), float(np.asarray(baseMVA).item()))
+            _as_dcline_array(dcline), _as_storage_array(storage),
+            float(np.asarray(baseMVA).item()))
 
 
 def _load_from_dict_like(source):
@@ -97,11 +125,13 @@ def _load_from_dict_like(source):
     if isinstance(source, dict):
         bus, gen, branch, baseMVA = source["bus"], source["gen"], source["branch"], source["baseMVA"]
         dcline = source.get("dcline")
+        storage = source.get("storage")
     else:
         bus, gen, branch, baseMVA = source.bus, source.gen, source.branch, source.baseMVA
         dcline = getattr(source, "dcline", None)
+        storage = getattr(source, "storage", None)
     return (_as_array(bus), _as_array(gen), _as_array(branch),
-            _as_dcline_array(dcline), float(baseMVA))
+            _as_dcline_array(dcline), _as_storage_array(storage), float(baseMVA))
 
 
 def load_matpower_data(source):
@@ -124,6 +154,10 @@ def load_matpower_data(source):
     dcline: numpy array
         The raw `mpc.dcline` matrix, or a `(0, MIN_DCLINE_COLS)` array if the source
         has no dcline table at all (most matpower cases don't have any HVDC line)
+    storage: numpy array
+        The raw `mpc.storage` matrix (PowerModels.jl's extension of the format, see
+        `ST_BUS` and the following in `_my_const`), or a `(0, MIN_STORAGE_COLS)` array
+        if the source has none (MATPOWER itself never writes one)
     baseMVA: float
         The system base MVA
     """
