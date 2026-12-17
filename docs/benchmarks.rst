@@ -54,7 +54,7 @@ compared with pandapower and pypowsybl when using grid2op.
 
 All of them has been run on a computer with a the following characteristics:
 
-- date: 2026-12-03 19:54  CET
+- date: 2026-12-17 10:44  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -65,7 +65,7 @@ All of them has been run on a computer with a the following characteristics:
 - pypowsybl version: 1.16.1
 - pypowsybl2grid version: 0.3.1
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -210,49 +210,49 @@ First on an environment based on the IEEE case 14 grid:
 ============================  ======================  ===================================  ==========================
 case14_sandbox                  grid2op speed (it/s)    grid2op 'backend.runpf' time (ms)    time in 'algo' (ms / pf)
 ============================  ======================  ===================================  ==========================
-PP                                              80.8                              11                          3.03
-PP (no numba)                                   64.2                              14.1                        6.13
-PP (with lightsim)                              79.2                              11.3                        1.65
-pypowsybl                                      361                                 2.43                       2.08
-GS                                            2190                                 0.19                       0.131
-GS synch                                      1620                                 0.348                      0.289
-NR single (SLU)                               2720                                 0.0936                     0.0331
-NR (SLU)                                      2680                                 0.0953                     0.0343
-NR single (KLU)                               2980                                 0.0668                     0.00854
-NR (KLU)                                      2960                                 0.068                      0.00903
-NR single (KLU static pivot)                  3000                                 0.0658                     0.00739
-NR (KLU static pivot)                         3010                                 0.0652                     0.00732
-NR single (NICSLU\*)                          2940                                 0.0673                     0.00807
-NR (NICSLU\*)                                 3000                                 0.0659                     0.0081
-NR single (CKTSO\*)                           2990                                 0.0662                     0.00757
-NR (CKTSO\*)                                  3010                                 0.0655                     0.00764
-FDPF XB (SLU)                                 2930                                 0.0712                     0.0123
-FDPF BX (SLU)                                 2840                                 0.0778                     0.0176
-FDPF XB (KLU)                                 2970                                 0.0679                     0.00959
-FDPF BX (KLU)                                 2950                                 0.0716                     0.0137
-FDPF XB (NICSLU\*)                            2990                                 0.0674                     0.00969
-FDPF BX (NICSLU\*)                            2950                                 0.0716                     0.0137
-FDPF XB (CKTSO\*)                             2980                                 0.0677                     0.00948
-FDPF BX (CKTSO\*)                             2960                                 0.0712                     0.0133
+PP                                              81.6                              10.9                        3.03
+PP (no numba)                                   65                                14                          6.07
+PP (with lightsim)                              78.2                              11.4                        1.7
+pypowsybl                                      402                                 2.15                       1.8
+GS                                            2150                                 0.198                      0.134
+GS synch                                      1580                                 0.363                      0.298
+NR single (SLU)                               2640                                 0.102                      0.0337
+NR (SLU)                                      2610                                 0.103                      0.0349
+NR single (KLU)                               2920                                 0.0729                     0.00851
+NR (KLU)                                      2890                                 0.0743                     0.00891
+NR single (KLU static pivot)                  2940                                 0.0716                     0.00748
+NR (KLU static pivot)                         2940                                 0.0716                     0.00784
+NR single (NICSLU\*)                          2960                                 0.0718                     0.00825
+NR (NICSLU\*)                                 2910                                 0.0726                     0.00829
+NR single (CKTSO\*)                           2940                                 0.0719                     0.00794
+NR (CKTSO\*)                                  2950                                 0.0713                     0.0078
+FDPF XB (SLU)                                 2900                                 0.0772                     0.0126
+FDPF BX (SLU)                                 2850                                 0.0826                     0.0183
+FDPF XB (KLU)                                 2920                                 0.0744                     0.00998
+FDPF BX (KLU)                                 2870                                 0.079                      0.0144
+FDPF XB (NICSLU\*)                            2920                                 0.0741                     0.0101
+FDPF BX (NICSLU\*)                            2900                                 0.0781                     0.0145
+FDPF XB (CKTSO\*)                             2940                                 0.0737                     0.01
+FDPF BX (CKTSO\*)                             2880                                 0.0785                     0.0142
 ============================  ======================  ===================================  ==========================
 
-From a grid2op perspective, lightsim2grid allows to compute up to ~3014 steps each second (column `grid2op speed`, row `NR (KLU static pivot)`) on the case14_sandbox and "only" ~81 for the default PandaPower Backend (column `grid2op speed`, row `PP`), leading to a speed up of **~37** (3014 / 81) in this case (lightsim2grid Backend is ~37 times faster than pandapower Backend when comparing grid2op speed).
+From a grid2op perspective, lightsim2grid allows to compute up to ~2956 steps each second (column `grid2op speed`, row `NR single (NICSLU\*)`) on the case14_sandbox and "only" ~82 for the default PandaPower Backend (column `grid2op speed`, row `PP`), leading to a speed up of **~36** (2956 / 82) in this case (lightsim2grid Backend is ~36 times faster than pandapower Backend when comparing grid2op speed).
 
-When compared to powsybl (with the pypowsybl backend), lightsim2grid (with newton raphson) is around **~8.3** times faster (361 vs 3014).
+When compared to powsybl (with the pypowsybl backend), lightsim2grid (with newton raphson) is around **~7.3** times faster (402 vs 2956).
 
-For this environment there is no sensible difference in using `KLU` linear solver (rows `NR single (KLU)` or `NR (KLU)`) compared to using the SparseLU solver of Eigen (rows `NR single (SLU)` or `NR (SLU)`) (2685 vs 2960 iterations on the reported runs, might slightly vary across runs).
+For this environment there is no sensible difference in using `KLU` linear solver (rows `NR single (KLU)` or `NR (KLU)`) compared to using the SparseLU solver of Eigen (rows `NR single (SLU)` or `NR (SLU)`) (2611 vs 2886 iterations on the reported runs, might slightly vary across runs).
 
 Linear solvers `KLU`, `NICSLU` and `CKTSO` achieve almost identical performances, at least we think the observed differences are within error margins.
 
-The KLU static-pivot refactorization (row `NR (KLU static pivot)`) runs at 1.02x the speed of the corresponding plain KLU row (3014 vs 2960 iterations on the reported runs).
+The KLU static-pivot refactorization (row `NR (KLU static pivot)`) runs at 1.02x the speed of the corresponding plain KLU row (2944 vs 2886 iterations on the reported runs).
 
-The KLU static-pivot refactorization (row `NR single (KLU static pivot)`) runs at 1.00x the speed of the corresponding plain KLU row (2999 vs 2985 iterations on the reported runs).
+The KLU static-pivot refactorization (row `NR single (KLU static pivot)`) runs at 1.01x the speed of the corresponding plain KLU row (2938 vs 2924 iterations on the reported runs).
 
 There are also very little differences between non distributed slack (`NR Single` rows) and distributed slack (`NR` rows) for the tested linear solvers.
 
 Finally, the "fast decoupled" methods also lead to equivalent performances (compared to the Newton Raphson one) for almost all linear solvers.
 
-For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.332ms (`1. / 3014. * 1000.`) on average and on this 332 µs (or 0.332ms), only 7 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~325 µs are spent in the grid2op extra layer or in the backend implementation in this case (`98%` of the computation time - `=325 / 332`- is external to the powerflow algorithm)
+For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.338ms (`1. / 2956. * 1000.`) on average and on this 338 µs (or 0.338ms), only 8 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~330 µs are spent in the grid2op extra layer or in the backend implementation in this case (`98%` of the computation time - `=330 / 338`- is external to the powerflow algorithm)
 
 
 Then on an environment based on the IEEE case 118:
@@ -260,49 +260,49 @@ Then on an environment based on the IEEE case 118:
 ============================  ======================  ===================================  ==========================
 neurips_2020_track2             grid2op speed (it/s)    grid2op 'backend.runpf' time (ms)    time in 'algo' (ms / pf)
 ============================  ======================  ===================================  ==========================
-PP                                              72.4                               12.3                        4.14
-PP (no numba)                                   57.5                               16                          7.78
-PP (with lightsim)                              71.9                               12.5                        2.11
-pypowsybl                                      196                                  4.68                       4.19
-GS                                              93.8                               10.3                       10.2
-GS synch                                        42.4                               23.2                       23.1
-NR single (SLU)                               1260                                  0.461                      0.38
-NR (SLU)                                      1260                                  0.458                      0.377
-NR single (KLU)                               2310                                  0.121                      0.0492
-NR (KLU)                                      2290                                  0.125                      0.0534
-NR single (KLU static pivot)                  2380                                  0.112                      0.0404
-NR (KLU static pivot)                         2410                                  0.109                      0.039
-NR single (NICSLU\*)                          2370                                  0.113                      0.0418
-NR (NICSLU\*)                                 2350                                  0.114                      0.0426
-NR single (CKTSO\*)                           2380                                  0.111                      0.0408
-NR (CKTSO\*)                                  2380                                  0.112                      0.04
-FDPF XB (SLU)                                 2140                                  0.161                      0.0902
-FDPF BX (SLU)                                 2100                                  0.171                      0.1
-FDPF XB (KLU)                                 2250                                  0.142                      0.072
-FDPF BX (KLU)                                 2210                                  0.15                       0.0797
-FDPF XB (NICSLU\*)                            2240                                  0.141                      0.0698
-FDPF BX (NICSLU\*)                            2230                                  0.147                      0.0778
-FDPF XB (CKTSO\*)                             2260                                  0.139                      0.0695
-FDPF BX (CKTSO\*)                             2240                                  0.146                      0.0769
+PP                                              72.6                               12.2                        4.14
+PP (no numba)                                   57.1                               16.1                        7.84
+PP (with lightsim)                              71.4                               12.6                        2.13
+pypowsybl                                      195                                  4.7                        4.21
+GS                                             100                                  9.64                       9.56
+GS synch                                        44.3                               22.2                       22.1
+NR single (SLU)                               1240                                  0.472                      0.382
+NR (SLU)                                      1250                                  0.465                      0.378
+NR single (KLU)                               2240                                  0.129                      0.0499
+NR (KLU)                                      2220                                  0.134                      0.0538
+NR single (KLU static pivot)                  2310                                  0.119                      0.0406
+NR (KLU static pivot)                         2300                                  0.119                      0.0412
+NR single (NICSLU\*)                          2280                                  0.122                      0.0419
+NR (NICSLU\*)                                 2270                                  0.126                      0.0479
+NR single (CKTSO\*)                           2330                                  0.118                      0.0404
+NR (CKTSO\*)                                  2320                                  0.119                      0.0418
+FDPF XB (SLU)                                 2070                                  0.173                      0.0936
+FDPF BX (SLU)                                 2030                                  0.185                      0.106
+FDPF XB (KLU)                                 2200                                  0.148                      0.0706
+FDPF BX (KLU)                                 2150                                  0.157                      0.079
+FDPF XB (NICSLU\*)                            2180                                  0.147                      0.069
+FDPF BX (NICSLU\*)                            2170                                  0.154                      0.0775
+FDPF XB (CKTSO\*)                             2220                                  0.145                      0.0681
+FDPF BX (CKTSO\*)                             2170                                  0.154                      0.0764
 ============================  ======================  ===================================  ==========================
 
-From a grid2op perspective, lightsim2grid allows to compute up to ~2408 steps each second (column `grid2op speed`, row `NR (KLU static pivot)`) on the neurips_2020_track2 and "only" ~72 for the default PandaPower Backend (column `grid2op speed`, row `PP`), leading to a speed up of **~33** (2408 / 72) in this case (lightsim2grid Backend is ~33 times faster than pandapower Backend when comparing grid2op speed).
+From a grid2op perspective, lightsim2grid allows to compute up to ~2333 steps each second (column `grid2op speed`, row `NR single (CKTSO\*)`) on the neurips_2020_track2 and "only" ~73 for the default PandaPower Backend (column `grid2op speed`, row `PP`), leading to a speed up of **~32** (2333 / 73) in this case (lightsim2grid Backend is ~32 times faster than pandapower Backend when comparing grid2op speed).
 
-When compared to powsybl (with the pypowsybl backend), lightsim2grid (with newton raphson) is around **~12.3** times faster (196 vs 2408).
+When compared to powsybl (with the pypowsybl backend), lightsim2grid (with newton raphson) is around **~11.9** times faster (195 vs 2333).
 
-For this environment there is a sensible difference in using `KLU` linear solver (rows `NR single (KLU)` or `NR (KLU)`) compared to using the SparseLU solver of Eigen (rows `NR single (SLU)` or `NR (SLU)`) (1261 vs 2286 iterations on the reported runs, might slightly vary across runs).
+For this environment there is a sensible difference in using `KLU` linear solver (rows `NR single (KLU)` or `NR (KLU)`) compared to using the SparseLU solver of Eigen (rows `NR single (SLU)` or `NR (SLU)`) (1249 vs 2219 iterations on the reported runs, might slightly vary across runs).
 
 Linear solvers `KLU`, `NICSLU` and `CKTSO` achieve almost identical performances, at least we think the observed differences are within error margins.
 
-The KLU static-pivot refactorization (row `NR (KLU static pivot)`) runs at 1.05x the speed of the corresponding plain KLU row (2408 vs 2286 iterations on the reported runs).
+The KLU static-pivot refactorization (row `NR (KLU static pivot)`) runs at 1.04x the speed of the corresponding plain KLU row (2302 vs 2219 iterations on the reported runs).
 
-The KLU static-pivot refactorization (row `NR single (KLU static pivot)`) runs at 1.03x the speed of the corresponding plain KLU row (2377 vs 2309 iterations on the reported runs).
+The KLU static-pivot refactorization (row `NR single (KLU static pivot)`) runs at 1.03x the speed of the corresponding plain KLU row (2305 vs 2244 iterations on the reported runs).
 
 There are also very little differences between non distributed slack (`NR Single` rows) and distributed slack (`NR` rows) for the tested linear solvers.
 
 Finally, the "fast decoupled" methods also lead to equivalent performances (compared to the Newton Raphson one) for almost all linear solvers.
 
-For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.415ms (`1. / 2408. * 1000.`) on average and on this 415 µs (or 0.415ms), only 39 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~376 µs are spent in the grid2op extra layer or in the backend implementation in this case (`91%` of the computation time - `=376 / 415`- is external to the powerflow algorithm)
+For this environment, for lightsim2grid backend (and if we don't take into account the "agent time"), the computation time is vastly dominated by factor external to the powerflow solver. Indeed, doing a 'env.step' (column `grid2op speed (it/s)`) takes 0.429ms (`1. / 2333. * 1000.`) on average and on this 429 µs (or 0.429ms), only 40 µs are spent in the backend (column `time in 'algo' (ms / pf)`). Meaning that ~388 µs are spent in the grid2op extra layer or in the backend implementation in this case (`91%` of the computation time - `=388 / 429`- is external to the powerflow algorithm)
 
 
 .. note:: The "solver powerflow time" reported for pandapower is obtained by summing, over the 1000 powerflow performed

@@ -314,7 +314,7 @@ Results
 
 The benchmarks were run on:
 
-- date: 2026-12-03 20:04  CET
+- date: 2026-12-17 10:55  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -324,7 +324,7 @@ The benchmarks were run on:
 - pandapower version: 3.5.4
 - pypowsybl version: 1.16.1
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -375,9 +375,8 @@ ieee118           1.48e-05          4.85e-06
 ieee300           4.85e-07          2.73e-07
 ===========  =============  ================
 
-As we can notice in the tables above, the results match up to the solver precision 
-(set to 1e-06 for lightsim2grid): the largest observed mismatch, across all cases, is 5.11e-04 rad for the voltage angle
-and 1.80e-03 pu for the voltage magnitude. 
+As we can notice in the tables above, the results match up to the solver precision (set to 1e-06 for lightsim2grid): 
+the largest observed mismatch, across all cases, is 1.48e-05 rad for the voltage angle and 4.85e-06 pu for the voltage magnitude. 
 
 On these grids, lightsim2grid and pypowsybl give the same exact results.
 
@@ -398,15 +397,15 @@ Times are expressed in ms.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                 0.112          6.13
-ieee14                0.0939         3.14
-ieee30                0.151          2.54
-ieee57                0.223          3.01
-ieee118               0.3            4.02
-ieee300               0.719          7.23
+ieee9                  0.124         8.37
+ieee14                 0.107         3.44
+ieee30                 0.136         2.51
+ieee57                 0.223         3.19
+ieee118                0.281         4.12
+ieee300                0.69          7.26
 ===========  ===============  ===========
 
-For this initial computation, lightsim2grid is between **10** and **55** times faster than pypowsybl.
+For this initial computation, lightsim2grid is between **11** and **68** times faster than pypowsybl.
 
 .. warning::
     This is not fair for pypowsybl.
@@ -435,15 +434,15 @@ time it took to perform the 100 powerflows.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                0.00581         2.2
-ieee14               0.00679         2.29
-ieee30               0.0122          2.07
-ieee57               0.0207          2.47
-ieee118              0.033           3.55
-ieee300              0.127           6.35
+ieee9                0.00631         2.27
+ieee14               0.00742         2.34
+ieee30               0.0127          2.07
+ieee57               0.0229          2.46
+ieee118              0.0372          3.56
+ieee300              0.148           6.33
 ===========  ===============  ===========
 
-For successive powerflows, lightsim2grid is between **50** and **378** times faster than pypowsybl.
+For successive powerflows, lightsim2grid is between **43** and **360** times faster than pypowsybl.
 
 
 Computation times security analysis
@@ -463,12 +462,12 @@ compute the flows from the resulting voltages.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                 0.023         1.47
-ieee14                0.0149        0.28
-ieee30                0.0144        0.304
-ieee57                0.0214        0.257
-ieee118               0.034         0.301
-ieee300               0.0833        1.32
+ieee9                 0.023         1.36
+ieee14                0.0146        0.29
+ieee30                0.0153        0.262
+ieee57                0.0238        0.261
+ieee118               0.0374        0.305
+ieee300               0.0961        1.32
 ===========  ===============  ===========
 
-For the contingency analysis, lightsim2grid is between **9** and **64** times faster than pypowsybl.
+For the contingency analysis, lightsim2grid is between **8** and **59** times faster than pypowsybl.

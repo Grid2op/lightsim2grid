@@ -323,7 +323,7 @@ root of the lightsim2grid repository:
 
 Results, made with:
 
-- date: 2026-12-03 20:05  CET
+- date: 2026-12-17 10:55  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -332,7 +332,7 @@ Results, made with:
 - pandas version: 2.3.3
 - pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -344,14 +344,14 @@ Results, made with:
 ===========  ===========  ===========  ========  ======================
   nb_thread    nb solved    time (ms)    pf / s  speed-up vs 1 thread
 ===========  ===========  ===========  ========  ======================
-          1          703      3398.56       207  1.00x
-          2          703      1974.7        356  1.72x
-          3          703      1566.69       449  2.17x
-          4          703      1321.2        532  2.57x
-          5          703      1121.36       627  3.03x
-          6          703      1008.22       697  3.37x
-          7          703       967.61       727  3.51x
-          8          703       995.85       706  3.41x
+          1          703      3396.99       207  1.00x
+          2          703      1966.03       358  1.73x
+          3          703      1418.56       496  2.39x
+          4          703      1162.61       605  2.92x
+          5          703      1010.34       696  3.36x
+          6          703       925.72       759  3.67x
+          7          703       886.05       793  3.83x
+          8          703       852.52       825  3.98x
 ===========  ===========  ===========  ========  ======================
 
 As documented above, speed-up is sub-linear (the per-thread set-up cost, plus the
@@ -780,7 +780,7 @@ Benchmarks (Contingency Analysis)
 
 Here are some benchmarks made with:
 
-- date: 2026-12-03 20:05  CET
+- date: 2026-12-17 10:55  CET
 - system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
@@ -788,8 +788,9 @@ Here are some benchmarks made with:
 - numpy version: 2.4.6
 - pandas version: 2.3.3
 - pandapower version: 3.5.4
+- pypowsybl version: 1.16.1
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.3.2
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -811,19 +812,19 @@ For this setting the outputs are:
 .. code-block:: bash
 
   For environment: l2rpn_neurips_2020_track2_small (177 n-1 simulated)
-  Total time spent in "computer" to solve everything: 6.7ms (26445 pf / s, 0.04 ms / pf)
-    - time to compute the coefficients to simulate line disconnection: 0.39ms
+  Total time spent in "computer" to solve everything: 7.1ms (24790 pf / s), 0.04 ms / pf)
+    - time to compute the coefficients to simulate line disconnection: 0.44ms
     - time to pre process Ybus: 0.03ms
-    - time to perform powerflows: 6.21ms (28523 pf / s, 0.04 ms / pf)
-  In addition, it took 0.44 ms to retrieve the current from the complex voltages (in total 24796.2 pf /s, 0.04 ms / pf)
+    - time to perform powerflows: 6.53ms (27108 pf / s, 0.04 ms / pf)
+  In addition, it took 0.46 ms to retrieve the current from the complex voltages (in total 23300.6 pf /s, 0.04 ms / pf)
 
   Comparison with raw grid2op timings
   It took grid2op (with lightsim2grid, using obs.simulate): 0.26s to perform the same computation
-    This is a 36.0 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and lightsim2grid)
-  It took grid2op (with pandapower, using obs.simulate): 11.65s to perform the same computation
-    This is a 1632.5 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and pandapower)
+    This is a 34.4 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and lightsim2grid)
+  It took grid2op (with pandapower, using obs.simulate): 11.43s to perform the same computation
+    This is a 1505.0 speed up from ContingencyAnalysis over raw grid2op (using obs.simulate and pandapower)
 
-  In this case then, the `ContingencyAnalysis` module is 36 times faster than raw grid2op (with obs.simulate and lightsim2grid) and 1633 times faster than raw grid2op (with obs.simulate and pandapower)
+  In this case then, the `ContingencyAnalysis` module is 34 times faster than raw grid2op (with obs.simulate and lightsim2grid) and 1505 times faster than raw grid2op (with obs.simulate and pandapower)
   All results match !
 
 
