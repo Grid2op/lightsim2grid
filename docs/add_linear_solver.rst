@@ -105,7 +105,10 @@ What to implement
     never solve :math:`J x = b` instead.
 
 ``CAN_SOLVE_MAT``
-    Whether ``solve`` accepts a matrix right hand side. ``false`` is always correct.
+    Whether the solver has ``solve_transpose_mat(B)``: :math:`J^T X = B` in place, one right-hand
+    side per column of ``B`` (an ``Eigen::Ref<RealMat>``, whose outer stride may exceed its
+    rows), all in one call. ``false`` is always correct: the columns are then solved one after
+    the other through ``solve_transpose``. Only meaningful with ``CAN_SOLVE_TRANSPOSE``.
 
 Return ``ErrorType::NoError`` on success. On failure, return the code of the step that failed
 (``SolverAnalyze``, ``SolverFactor``, ``SolverReFactor``, ``SolverSolve``); ``NotInitError`` for a

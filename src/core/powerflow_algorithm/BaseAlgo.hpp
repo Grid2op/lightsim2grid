@@ -520,6 +520,23 @@ class LS2G_API BaseAlgo : public BaseConstants
             out.clear();
         }
 
+        // The transposed solve of an adjoint (LSGrid::solve_JT) out of this algorithm's own
+        // linear solver. The forward solve analyzed get_J()'s sparsity pattern already, and
+        // refresh_J_at_solution changes its values only, so a numeric refactorization is all
+        // that is missing -- rather than the fresh analyze + factorize of a separate solver.
+        //
+        // refactorize_J_at_solution refactorizes on get_J() as it stands (call it after
+        // refresh_J_at_solution). It returns false when the algorithm cannot then solve the
+        // transposed system (no Jacobian, or a linear solver without a transposed solve) or
+        // when the refactorization failed: the caller then solves with a solver of its own.
+        // solve_J_transpose solves J^T X = B in place out of that factorization, one
+        // right-hand side per column of B (in one block where the linear solver can, see
+        // CAN_SOLVE_MAT), and returns false on failure. Neither is meaningful unless the
+        // first returned true. The defaults decline, which is right for any algorithm that
+        // does not override both.
+        virtual bool refactorize_J_at_solution() { return false; }
+        virtual bool solve_J_transpose(Eigen::Ref<RealMat> /*B*/) { return false; }
+
         // Tells the algorithm whether a stranded-controller Jacobian slot (see
         // VoltageControl::declare_feature_entries in NRSystem.hpp) is worth reserving
         // for THIS run: only ContingencyAnalysis/ScenarioSweep's handle_disconnected_grid

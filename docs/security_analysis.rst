@@ -279,15 +279,23 @@ greater than ``1`` to split the work:
 
     res_p, res_a, res_v = security_analysis.get_flows()
 
-Internally the contingency list is split into ``nb_thread`` contiguous ranges, and each range
-is solved by its own thread. To stay correct (and lock-free), every thread works on **its own**
-solver instance and **its own** copy of the admittance matrix, and writes to a distinct set of
-rows of the (shared) result matrix. As a consequence:
+Internally each thread solves one contingency, then takes the next one no other thread has
+taken yet (a shared counter), so a thread that draws expensive contingencies does not hold the
+others back. To stay correct, every thread works on **its own** solver instance and **its own**
+copy of the admittance matrix, and writes to its own rows of the (shared) result matrix. As a
+consequence:
 
-- the results do not depend on the number of threads: ``nb_thread`` changes the timing, not the
-  numbers. They match the sequential results up to the solver's convergence tolerance (each
-  thread keeps its own solver warm-start state, so the converged voltages agree to roughly
-  ``1e-13``, far below the powerflow tolerance);
+- the results are **equivalent, not bit-identical**, whatever the number of threads: they
+  agree with the sequential results within the solver's tolerance, but not to the last digit.
+  A thread's solver refactorizes with the pivot order of its last full factorization, which
+  depends on the contingencies that thread solved before -- and so on ``nb_thread`` and on the
+  timing of each call. Two calls, even with the same ``nb_thread``, can then differ in the last
+  digits, and a contingency at a near-tie can end one Newton iteration apart;
+- an exception raised while solving a contingency (or while setting up a thread's solver) fails
+  the whole batch: the other threads finish the contingency they are on and take no other, the
+  contingencies left unsolved read back as zeros, and ``compute`` raises that exception. A
+  contingency that merely does not converge is not an exception: it reads zeros and the batch
+  carries on;
 - it works for the AC (Newton-Raphson), DC and ``handle_disconnected_grid`` modes alike;
 - there is a small per-thread set-up cost (one extra solver "warm-up" and one admittance-matrix
   copy per additional thread), so the speed-up is sub-linear and most useful when there are many

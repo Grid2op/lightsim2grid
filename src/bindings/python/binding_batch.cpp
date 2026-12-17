@@ -1755,11 +1755,19 @@ void bind_batch(py::module_& m) {
                       [](ContingencyAnalysis & self, int val){ self.set_nb_thread(val); },
                       "Number of OS threads used to solve the contingencies (default ``1``). "
                       "With nb_thread == 1 the behaviour is identical to the legacy sequential "
-                      "computation. With nb_thread > 1 the contingency list is split into "
-                      "contiguous ranges, each solved by its own thread (each with its own solver "
-                      "and admittance matrix copy), writing to disjoint rows of the result matrix. "
-                      "The results do not depend on the number of threads. Values < 1 are "
-                      "clamped to 1.")
+                      "computation. With nb_thread > 1 each thread (each with its own solver "
+                      "and admittance matrix copy) solves one contingency, then takes the next "
+                      "one nobody has taken yet, writing to disjoint rows of the result matrix. "
+                      "Each row starts from the same state, so the results are equivalent "
+                      "(within the solver's tolerance) whatever the number of threads, but not "
+                      "bit-identical: a thread's solver keeps the pivot order of its last full "
+                      "factorization, which depends on the rows that thread solved before, and "
+                      "so on the number of threads and on the timing of each call. Two calls "
+                      "can differ in the last digits, and a row at a near-tie may end one "
+                      "iteration apart. An exception in one row (or in setting up a thread's "
+                      "solver) fails the whole batch: the other threads take no new row, the "
+                      "rows left unsolved read zeros, and compute raises it (a row that does "
+                      "not converge is not an exception). Values < 1 are clamped to 1.")
 
         // solver control
         .def("change_algorithm", py::overload_cast<const AlgorithmType&>(&ContingencyAnalysis::change_algorithm), DocLSGrid::change_algorithm.c_str())

@@ -100,6 +100,54 @@ TEST_CASE("a refactorization with a collapsed pivot is re-pivoted, not trusted",
         CHECK(solve_with(solver, moved, b).norm() == Approx(0.).margin(1e-12));
     }
 
+    SECTION("a guard armed after the factorization judges against it (PR #357)")
+    {
+        // The forward of a solve_JT factorizes with the guard off (no voltage controllers, or
+        // no fallback) and the adjoint arms it afterwards: the factorization must have left
+        // its reference behind, or the guard has nothing to compare with and checks nothing.
+        // The rgrowth test of the fallback is off, so that only the guard can catch it.
+        Solver solver;
+        solver.set_refactor_fallback(true);
+        solver.set_fallback_rgrowth_threshold(0.);
+        REQUIRE(solver.analyze(healthy) == ErrorType::NoError);
+        REQUIRE(solver.factorize(healthy) == ErrorType::NoError);
+        solver.set_pivot_growth_guard(true);
+        REQUIRE(solver.refactorize(collapsed) == ErrorType::NoError);
+        CHECK(solver.get_linear_solver_stats().nb_refactorize_failed == 1);
+        CHECK(solver.get_linear_solver_stats().nb_fallback_factorize == 1);
+        CHECK(solve_with(solver, collapsed, b).norm() == Approx(0.).margin(1e-9));
+    }
+
+    SECTION("refactorize_guarded re-pivots a collapsed pivot with neither switch on (PR #357)")
+    {
+        // what a plain NR_KLU's adjoint runs: no fallback, no guard asked for
+        Solver solver;
+        REQUIRE(solver.analyze(healthy) == ErrorType::NoError);
+        REQUIRE(solver.factorize(healthy) == ErrorType::NoError);
+        REQUIRE(solver.refactorize_guarded(collapsed) == ErrorType::NoError);
+        const auto stats = solver.get_linear_solver_stats();
+        CHECK(stats.nb_analyze == 1);
+        CHECK(stats.nb_refactorize_failed == 1);
+        CHECK(stats.nb_fallback_factorize == 1);
+        CHECK(solve_with(solver, collapsed, b).norm() == Approx(0.).margin(1e-9));
+        // and the guard is off again for the plain refactorizations that follow
+        REQUIRE(solver.factorize(healthy) == ErrorType::NoError);
+        REQUIRE(solver.refactorize(collapsed) == ErrorType::NoError);
+        CHECK(solver.get_linear_solver_stats().nb_refactorize_failed == 1);
+    }
+
+    SECTION("refactorize_guarded keeps a healthy refactorization")
+    {
+        Solver solver;
+        REQUIRE(solver.analyze(healthy) == ErrorType::NoError);
+        REQUIRE(solver.factorize(healthy) == ErrorType::NoError);
+        const SpMat moved = make_matrix(5.);
+        REQUIRE(solver.refactorize_guarded(moved) == ErrorType::NoError);
+        CHECK(solver.get_linear_solver_stats().nb_refactorize_failed == 0);
+        CHECK(solver.get_linear_solver_stats().nb_factorize == 1);
+        CHECK(solve_with(solver, moved, b).norm() == Approx(0.).margin(1e-12));
+    }
+
     SECTION("the guard asked for without the fallback does nothing: nothing would catch it")
     {
         Solver solver;
