@@ -4812,7 +4812,7 @@ const std::string DocLSGrid::load_p_indirect_grad = R"mydelimiter(
     distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves nothing).
     ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
 
-    .. versionadded:: 1.3.3
+    .. versionadded:: 1.4.0
 
 )mydelimiter";
 
@@ -4822,7 +4822,7 @@ const std::string DocLSGrid::sgen_p_indirect_grad = R"mydelimiter(
     one the distributed slack of ``NROuterDist_*`` holds at a bound (its set-point moves
     nothing). ``lambda_`` is what :func:`LSGrid.solve_JT` returned.
 
-    .. versionadded:: 1.3.3
+    .. versionadded:: 1.4.0
 
 )mydelimiter";
 
@@ -7728,7 +7728,7 @@ const std::string DocLSGrid::change_p_load_keep_slack = R"mydelimiter(
     Change load ``load_id``'s active power setpoint as :func:`change_p_load` does, and leave it
     held if it is: see :func:`change_p_gen_keep_slack`.
 
-    .. versionadded:: 1.3.3
+    .. versionadded:: 1.4.0
 
 )mydelimiter";
 
@@ -7799,7 +7799,7 @@ const std::string DocLSGrid::change_p_sgen_keep_slack = R"mydelimiter(
     Change static generator ``sgen_id``'s active power setpoint as :func:`change_p_sgen` does,
     and leave it held if it is: see :func:`change_p_gen_keep_slack`.
 
-    .. versionadded:: 1.3.3
+    .. versionadded:: 1.4.0
 
 )mydelimiter";
 

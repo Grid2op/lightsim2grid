@@ -278,7 +278,7 @@ class TestScenarioSweep(_Base):
     def test_a_load_in_the_mask_and_the_action_contingency_wins(self):
         """the mask trips load 2, the action moves it (with line 6's origin, so that its new
         bus stays connected) or takes it out: the contingency wins, the load stays out and the
-        rest of the action applies (refused until 1.3.3)"""
+        rest of the action applies (refused until 1.4.0)"""
         load_off = np.zeros((1, self.env.n_load), dtype=bool)
         load_off[0, 2] = True
         for set_bus, rest in (({"loads_id": [(2, 2)], "lines_or_id": [(6, 2)]}, {"lines_or_id": [(6, 2)]}),

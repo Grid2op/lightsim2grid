@@ -188,7 +188,7 @@ What MATPOWER does not say, and what lightsim2grid does about it:
   impedance) are not used. As for any grid2op environment with storage, the units'
   characteristics come from its ``storage_units_charac.csv``, named the grid2op way
   (`storage_4_0` for the first unit, on substation 4), and its generators need their
-  redispatching data (``prods_charac.csv``). A lightsim2grid older than 1.3.3 ignores
+  redispatching data (``prods_charac.csv``). A lightsim2grid older than 1.4.0 ignores
   the table and loads the grid without its storage units.
 
 A full example of such an environment lives in `lightsim2grid/tests/case_14_matpower`.

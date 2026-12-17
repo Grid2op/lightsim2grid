@@ -386,7 +386,7 @@ class TestStorageUnits(_ContingencyMoreElements):
 
     def test_scenario_sweep_unit_also_in_the_action_contingency_wins(self):
         """the mask and the action both take the unit out: the contingency wins, the unit is
-        out once (refused until 1.3.3)"""
+        out once (refused until 1.4.0)"""
         self.grid.set_storage_to_subid(np.array([self.BUS_REGULATING, self.BUS_PQ], dtype=np.int32))
         act = TopoAction()
         act.add_element(ElementType.storage, self.PQ, -1)

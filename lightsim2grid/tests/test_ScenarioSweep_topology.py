@@ -210,7 +210,7 @@ class TestScenarioSweepTopology(_TopoSweepBase):
 
     def test_mask_and_action_on_the_same_element_contingency_wins(self):
         """a row whose mask and action name the same element: the contingency wins, the
-        element stays out and the rest of the action applies (refused until 1.3.3)"""
+        element stays out and the rest of the action applies (refused until 1.4.0)"""
         # generator 2 is on in every base grid these tests use (generator 1 is not)
         actions = [self._act({"set_line_status": [(3, -1), (5, -1)]}),
                    self._act({"set_bus": {"generators_id": [(2, -1)]}, "set_line_status": [(7, -1)]})]
@@ -282,7 +282,7 @@ class TestScenarioSweepTopology(_TopoSweepBase):
 
     def test_slack_generator_moved(self):
         """a generator sharing the slack, moved with a line to the other busbar of its
-        substation: it takes its share there (a slot reserved for it, refused until 1.3.3)"""
+        substation: it takes its share there (a slot reserved for it, refused until 1.4.0)"""
         slack = [g for g in range(self.n_gen) if self.grid.get_generators()[g].is_slack]
         self.assertTrue(slack)
         sub = int(self.env.gen_to_subid[slack[0]])
@@ -459,7 +459,7 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
     # the stage 1 tests run again on this base grid (inherited); on top of them:
     def test_mask_on_a_reactivated_generator_contingency_wins(self):
         """set_contingency_gens takes the generator out of a row whose action puts it back:
-        the contingency wins, the generator stays off (refused until 1.3.3)"""
+        the contingency wins, the generator stays off (refused until 1.4.0)"""
         actions = [self._reco(), self._act()]
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[0, self.gen_off] = True
@@ -521,7 +521,7 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
         # the base grid keeps its slack: a second slack participant is added, then taken out
         join_slack_gen(grid, self.gen_off, 0.5)
         grid.deactivate_gen(self.gen_off)
-        # reactivated, it takes its share (refused until 1.3.3)
+        # reactivated, it takes its share (refused until 1.4.0)
         actions = [self._reco(), self._act()]
         sweep = self._sweep(actions, grid=grid)
         self.assertEqual(sweep.get_status(), 1)
@@ -1428,7 +1428,7 @@ class TestScenarioSweepTopologyStorage(_TopoSweepBase):
 
     def test_storage_in_the_slack_moved(self):
         """moved, it takes its share on the bus the row gives it, as a generator (refused
-        until 1.3.3)"""
+        until 1.4.0)"""
         grid = self._storage_in_the_slack()
         moved = self._topo_act((ElementType.storage, 0, 2), (ElementType.line_or, 7, 2))
         actions = [TopoAction(), moved]

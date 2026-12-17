@@ -498,7 +498,7 @@ masked, and the row solved, in either mode.
     its operator strategies, and what
     :ref:`the remedial actions of a ContingencyAnalysis <ca_remedial_actions>` rely on.
 
-    Until version 1.3.3 ``compute`` refused such a row. A code that registered both on purpose
+    Until version 1.4.0 ``compute`` refused such a row. A code that registered both on purpose
     to have the action win must now apply the action to the grid before building the sweep.
 
 .. _ss_angle_reference:

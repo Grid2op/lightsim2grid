@@ -199,7 +199,7 @@ are the same). That is a valid solution, not an error; force the reference with
 ``LSGrid.set_angle_ref_bus`` to compare the angles directly. A ``ScenarioSweep`` follows the
 same rule, with ``handle_disconnected_grid`` and with topological actions as well.
 
-Until version 1.3.3 the batch chose among the slack buses only, the largest slack weight first,
+Until version 1.4.0 the batch chose among the slack buses only, the largest slack weight first,
 and could therefore measure its angles from another bus than ``ac_pf`` with no contingency
 stranding anything.
 

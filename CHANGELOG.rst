@@ -216,15 +216,79 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
       injection profile").
 
 
-[1.3.3] 20xx-xx-xx
+[1.4.0] 2026-12-17
 --------------------
 - [BREAKING] ``ScenarioSweep``: an element both in a row's ``set_contingency_*`` mask and in its
   ``set_topo_actions`` action stays out, the rest of the action applies ("the contingency wins").
   Such a row used to be refused.
-- [ADDED] ``ContingencyAnalysis``: post-contingency remedial actions ("strategies", pypowsybl's operator
-  strategies): ``set_remedial_actions``, ``add_strategy``, ``strategy_condition``; results in
-  ``run().operator_strategy_results`` and ``get_strategy_flows``. One extra batch, warm started.
-- [ADDED] ``ScenarioSweepCPP.set_row_seeds``: per-row starting voltages and outer-loop resume point.
+- [BREAKING] (C++ / plugins) ``BaseAlgo::get_outer_end_state`` replaces ``get_outer_target_p``,
+  ``get_outer_hvdc_status``, ``get_outer_phase_tap``, ``get_outer_ratio_tap`` and
+  ``get_outer_shunt_sections``; ``BaseOuterLoop`` gains ``end_state``. Rebuild plugins.
+- [BREAKING] (C++ / plugins) ``OuterResumePoint`` holds the loops' end state by element, not clones of the
+  loops (``LS2G_HAS_OUTER_RESUME_POINT_STATE``). Rebuild plugins; Python is unchanged.
+- [BREAKING] ``NR_*`` with a distributed slack: the Jacobian lays the slack buses other than the
+  reference out among the pv / pq buses, no longer after them (see ``get_theta_to_J_col()``).
+- [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
+  ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``. Its ``build_free_vm_slack`` and
+  ``build_solver_side`` are gone; ``build_pv_pq``, which now fills ``pq_slack_buses``, is no longer ``const``.
+- [BREAKING] ``slack_weight`` is a unit's raw weight, kept where it does not share; ``is_slack`` says whether it does.
+- [BREAKING] the "can participate" overshoot is gone (``set_*_can_participate_slack_overshoot``): the bake and
+  the redistribution hold a capped unit at its limit instead.
+- [BREAKING] moving a set-point no longer puts a unit in the slack: it releases a unit held at a limit.
+- [BREAKING] a generator at 0 MW is pseudo-off whatever its part in the slack: with
+  ``LightSimBackend(turned_off_pv=False)``, a slack generator at 0 MW no longer holds its bus voltage.
+- [BREAKING] every connected unit that can join the slack with a positive weight takes its share in the solve,
+  loads and static generators included; ``add_gen_slackbus`` now only makes a unit join (slack refactor, step 2b).
+- [BREAKING] tripping the only unit that can join no longer fails (``NR_*``) nor goes unreported (``NRSing_*``):
+  both report ``ActivePowerUnbalanced``.
+- [BREAKING] ``NRSing_*`` fixes the angle of the angle reference alone. Several fixed phasors (several
+  ``ext_grid``) need ``LSGrid.set_fixed_phasor_slack(True)``.
+- [BREAKING] ``consider_only_main_component`` no longer makes a unit of the main component join the slack: it only
+  moves the angle reference there.
+- [BREAKING] (C++ / plugins) ``slack_ids(0)`` is the angle reference, possibly with a weight of 0; the other entries
+  are the buses of the units that can join. ``BaseAlgo::retrieve_pv_pq_with_slack`` keeps the PQ ones PQ.
+- [BREAKING] binary format 25: grids and deltas saved in an older format are refused.
+- [BREAKING] ``LightSimBackend`` uses ``NR_*`` by default, also with a single slack unit (it picked ``NRSing_*``,
+  which leaves the balancing on the angle reference when an action moves the unit off its busbar).
+- [BREAKING] ``LightSimBackend``: a step that cuts off every unit able to take the active power balancing fails
+  (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
+- [BREAKING] batch algorithms: the angle reference is any bus the fewest rows strand, the grid's own first
+  (was: a slack bus, the largest weight first; ``NRSing_*`` keeps to the slack buses). Rows now match ``ac_pf``
+  unless one strands it.
+- [BREAKING] the loaders write ``can_join_slack`` and one raw ``slack_weight`` per unit, not the old slack API,
+  and set the angle reference (slack refactor, step 4a). A caller saying who can join is obeyed for the slack unit too.
+- [BREAKING] ``init_from_pandapower``: a NaN or negative ``slack_weight`` of a slack unit is 0, no longer all of
+  them 1; a slack unit of weight 0 takes no share beside units with one (``slack_weight_can_participate``).
+- [BREAKING] ``init_from_pypowsybl``: OpenLoadFlow's raw key, not normalised; the angle reference is the network's
+  ``slackTerminal`` bus, else the grid's rule. Without any participant, no unit is made the slack.
+- [BREAKING] ``init_from_pypowsybl(olf_rules=True)``: OpenLoadFlow's participants alone can join; an explicit
+  ``gen_slack_id`` only sets the angle reference.
+- [BREAKING] ``LSGrid.update_slack_weights``: a generator it leaves out keeps its ``slack_weight``.
+- [BREAKING] the old slack API is removed (slack refactor, step 4b): ``add_gen_slackbus`` / ``remove_gen_slackbus``
+  (and storage), ``set_*_can_participate_slack``, ``set_reference_slack_bus`` / ``get_reference_slack_bus``,
+  ``assign_slack_to_most_connected``, ``redistribute_active_power``, ``set_dc_distribute_slack_on_can_participate``.
+  Use ``set_*_can_join_slack``, ``set_*_slack_weight``, ``set_angle_ref_bus`` and ``prebalance_active_power``.
+- [BREAKING] ``GenInfo`` / ``StorageInfo``: ``can_participate_slack`` and ``can_participate_slack_weight`` are gone;
+  read ``can_join_slack`` and ``slack_weight``.
+- [BREAKING] renamed: the batch option and ``consider_only_main_component`` keyword ``redistribute_slack`` to
+  ``prebalance_active_power``; ``pick_reference_slack`` to ``pick_angle_ref_bus``; ``get_ref_slack_bus`` /
+  ``get_row_ref_slack_bus`` to ``get_angle_ref_bus`` / ``get_row_angle_ref_bus``; the result and report fields
+  ``ref_slack_bus`` / ``ref_slack_moved`` to ``angle_ref_bus`` / ``angle_ref_moved``.
+- [BREAKING] ``init_from_pypowsybl(can_participate_slack=...)`` and ``BakeResult.can_participate_slack`` are renamed
+  ``slack_held_at_limit``.
+- [BREAKING] ``GridDelta``: the ``gen_is_slack`` / ``storage_is_slack`` fields are gone, ``can_join_slack`` carries
+  the membership. ``compare_network_input`` no longer reports the derived ``is_slack``.
+- [BREAKING] binary format 26: the old API's slack mark is no longer saved; older files are refused.
+- [BREAKING] (C++ / plugins) ``SlackParticipation`` lost its mark (``has_tag``, ``add``, ``remove``,
+  ``set_can_participate``) and ``LS2G_HAS_CAN_PARTICIPATE_SLACK``.
+- [BREAKING] (C++ / plugins) ``BaseAlgo::refactorize_J_at_solution`` and ``solve_J_transpose`` (a block of
+  right-hand sides): the adjoint's transposed solve out of the algorithm's own linear solver.
+- [BREAKING] (C++ / plugins) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``),
+  which a linear solver setting it must provide; true for KLU, KLU with static pivots and SparseLU.
+- [DEPRECATED] (C++) ``DistributedSlackLoop::parked_units``: read ``res_slack_status``. It now lists the units
+  at a bound around ``NROuter_*`` too.
+- [DEPRECATED] ``LSGrid.set_dc_distribute_slack_on_can_participate``: no effect, the DC shares on the units that
+  can join as every solve does.
 - [FIXED] ``ContingencyAnalysis.set_remedial_actions`` given a generator kept no action on the Python
   side, so ``add_strategy`` refused them all.
 - [FIXED] ``ScenarioSweep`` / strategies: an action emptying a busbar, the element its contingency trips
@@ -250,91 +314,23 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] a branch opened at both ends then closed at one stayed out of the solver: a line or
   transformer with ``set_synch_status_both_side(False)``, an HVDC line always. It is now on while
   one end is; an HVDC line then drops its angle droop, as when one station is opened (#337).
-- [ADDED] where a solve left each voltage source and slack unit: ``res_voltage_control_status``,
-  ``res_slack_status``, ``res_standby_status`` (SVC), the reactive limits in force
-  (``res_min_q_mvar`` / ``res_max_q_mvar``) and an hvdc line's ``res_status_droop``, with vector
-  getters on the containers (``lightsim2grid.elements``).
-- [ADDED] after an ``NROuter_*`` solve, these statuses say what the outer loops did: the units held at a
-  reactive limit, the units the slack was shared on or parked at a bound, the standby SVCs switched on.
-- [BREAKING] (C++ / plugins) ``BaseAlgo::get_outer_end_state`` replaces ``get_outer_target_p``,
-  ``get_outer_hvdc_status``, ``get_outer_phase_tap``, ``get_outer_ratio_tap`` and
-  ``get_outer_shunt_sections``; ``BaseOuterLoop`` gains ``end_state``. Rebuild plugins.
-- [DEPRECATED] (C++) ``DistributedSlackLoop::parked_units``: read ``res_slack_status``. It now lists the units
-  at a bound around ``NROuter_*`` too.
 - [FIXED] ``NROuterDist_*``: a unit a resumed solve kept parked at a bound, with nothing left to share, could be
   reported at the opposite one (``parked_units``, ``res_slack_status``) and released by the next resume.
-- [ADDED] ``OuterRowResult``: the status of each unit and SVC a batch row's outer loops acted on
-  (``gen_voltage_control_status``, ...).
 - [FIXED] ``OuterRowResult.hvdc_regime`` listed a line released back to its own regime, which the grid gives.
-- [BREAKING] (C++ / plugins) ``OuterResumePoint`` holds the loops' end state by element, not clones of the
-  loops (``LS2G_HAS_OUTER_RESUME_POINT_STATE``). Rebuild plugins; Python is unchanged.
-- [IMPROVED] a resumed solve's outer loops restart from each unit's status, not each bus's.
-  ``OuterResumePoint`` exposes them.
 - [FIXED] resuming, a loop that sat out the solve resumed from restarted from an older solve's state.
-- [IMPROVED] ``NR_*`` with a distributed slack: the slack buses other than the reference are ordinary
-  buses taking a share by weight, as the participants of ``NROuterDist_*`` (slack refactor, step 1).
-- [BREAKING] ``NR_*`` with a distributed slack: the Jacobian lays the slack buses other than the
-  reference out among the pv / pq buses, no longer after them (see ``get_theta_to_J_col()``).
 - [FIXED] a slack bus whose voltage only an hvdc converter station holds kept a free voltage: the
   station's set-point now applies, as on any other bus. A generator there regulating another bus is
   therefore refused, as on any other bus.
-- [BREAKING] (C++) ``LSGrid::get_free_vm_slack_solver_buses`` is now ``get_pq_slack_solver_buses``,
-  ``VoltageControlPlan::free_vm_slack_buses`` ``pq_slack_buses``. Its ``build_free_vm_slack`` and
-  ``build_solver_side`` are gone; ``build_pv_pq``, which now fills ``pq_slack_buses``, is no longer ``const``.
-- [ADDED] generators, storage units, loads and static generators: ``can_join_slack``, ``slack_weight`` and
-  ``slack_status`` (held at an active limit), with their ``LSGrid.set_*`` setters (slack refactor, step 2a).
-- [BREAKING] ``slack_weight`` is a unit's raw weight, kept where it does not share; ``is_slack`` says whether it does.
-- [BREAKING] the "can participate" overshoot is gone (``set_*_can_participate_slack_overshoot``): the bake and
-  the redistribution hold a capped unit at its limit instead.
-- [BREAKING] moving a set-point no longer puts a unit in the slack: it releases a unit held at a limit.
-- [BREAKING] a generator at 0 MW is pseudo-off whatever its part in the slack: with
-  ``LightSimBackend(turned_off_pv=False)``, a slack generator at 0 MW no longer holds its bus voltage.
 - [FIXED] ``GridDelta``: an SVC's standby thresholds go with its standby flag. With the flag changing and a
   threshold switched off, ``apply`` raised once the grid was partly written.
 - [FIXED] a unit the slack redistribution stops at 0 MW (it never crosses it) stays held there: a set-point write
   or a reconnection at 0 MW no longer puts it back in the Newton's share.
-- [BREAKING] every connected unit that can join the slack with a positive weight takes its share in the solve,
-  loads and static generators included; ``add_gen_slackbus`` now only makes a unit join (slack refactor, step 2b).
-- [ADDED] ``LSGrid.set_angle_ref_bus`` / ``get_angle_ref_bus``: the angle reference is a bus, kept while it is
-  connected, else chosen by a rule (``choose_angle_ref_bus``). Saved with the grid.
-- [ADDED] ``LSGrid.get_active_power_balancing`` / ``get_active_power_mismatch``. A mismatch above
-  ``set_max_active_power_mismatch_mw`` (0 MW by default) gives ``ErrorType.ActivePowerUnbalanced``.
-- [BREAKING] tripping the only unit that can join no longer fails (``NR_*``) nor goes unreported (``NRSing_*``):
-  both report ``ActivePowerUnbalanced``.
-- [BREAKING] ``NRSing_*`` fixes the angle of the angle reference alone. Several fixed phasors (several
-  ``ext_grid``) need ``LSGrid.set_fixed_phasor_slack(True)``.
-- [BREAKING] ``consider_only_main_component`` no longer makes a unit of the main component join the slack: it only
-  moves the angle reference there.
-- [BREAKING] (C++ / plugins) ``slack_ids(0)`` is the angle reference, possibly with a weight of 0; the other entries
-  are the buses of the units that can join. ``BaseAlgo::retrieve_pv_pq_with_slack`` keeps the PQ ones PQ.
-- [DEPRECATED] ``LSGrid.set_dc_distribute_slack_on_can_participate``: no effect, the DC shares on the units that
-  can join as every solve does.
-- [BREAKING] binary format 25: grids and deltas saved in an older format are refused.
 - [FIXED] FDPF and Gauss-Seidel solve the voltage magnitude of a reference bus nothing regulates, instead of
   holding it at its initial value.
-- [BREAKING] ``LightSimBackend`` uses ``NR_*`` by default, also with a single slack unit (it picked ``NRSing_*``,
-  which leaves the balancing on the angle reference when an action moves the unit off its busbar).
-- [BREAKING] ``LightSimBackend``: a step that cuts off every unit able to take the active power balancing fails
-  (``ActivePowerUnbalanced``) instead of giving that role to a unit of the main component.
-- [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
-  the active power balance and the published results, instead of once for each.
-- [ADDED] batch algorithms: ``get_active_power_balancing`` / ``get_active_power_mismatch`` per row and
-  ``max_active_power_mismatch_mw``. A row above it reports ``ActivePowerUnbalanced`` (slack refactor, step 3a).
-- [ADDED] ``LimitViolationType.ACTIVE_POWER_UNBALANCED`` (PHYSICAL): the mismatch of a solve or a row that
-  reports ``ActivePowerUnbalanced``.
-- [BREAKING] batch algorithms: the angle reference is any bus the fewest rows strand, the grid's own first
-  (was: a slack bus, the largest weight first; ``NRSing_*`` keeps to the slack buses). Rows now match ``ac_pf``
-  unless one strands it.
 - [FIXED] a batch row cutting off every unit that can join is solved, reporting ``ActivePowerUnbalanced`` as a
   one-off solve does, instead of being ``NOT_SIMULATED``.
-- [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
-  a storage unit). It takes its share on the bus the row gives it.
 - [FIXED] the ``DistributedSlack`` outer loop (``NROuter_*``, ``NROuterDist_*``) shares on the loads and static
   generators that can join, as ``NR_*`` does (slack refactor, step 3b).
-- [ADDED] ``LSGrid.prebalance_active_power``: the batches' ``redistribute_slack`` pre-pass as one function, now
-  on loads and static generators too. A load stops at 0 MW. It replaces ``redistribute_active_power``.
-- [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
-  and static generators' moved targets and slack statuses.
 - [FIXED] ``init_from_pandapower``: a static generator's NaN ``min_p_mw`` / ``max_p_mw`` is no bound, not 0 MW,
   which held it at 0 MW in the slack pre-pass and the ``DistributedSlack`` loop.
 - [FIXED] ``NROuterDist_*`` without a ``DistributedSlack`` loop reported a unit held at a bound (a generator, and
@@ -345,61 +341,65 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   so a forward depended on the previous one. Added ``LSGrid.change_p_load_keep_slack`` / ``change_p_sgen_keep_slack``.
 - [FIXED] ``NROuterDist_*`` adjoint: a load or static generator the ``DistributedSlack`` loop parks at a bound kept
   a ``load_p`` / ``sgen_p`` gradient. Added ``load_p_indirect_grad`` / ``sgen_p_indirect_grad``.
-- [BREAKING] the loaders write ``can_join_slack`` and one raw ``slack_weight`` per unit, not the old slack API,
-  and set the angle reference (slack refactor, step 4a). A caller saying who can join is obeyed for the slack unit too.
-- [BREAKING] ``init_from_pandapower``: a NaN or negative ``slack_weight`` of a slack unit is 0, no longer all of
-  them 1; a slack unit of weight 0 takes no share beside units with one (``slack_weight_can_participate``).
-- [BREAKING] ``init_from_pypowsybl``: OpenLoadFlow's raw key, not normalised; the angle reference is the network's
-  ``slackTerminal`` bus, else the grid's rule. Without any participant, no unit is made the slack.
-- [BREAKING] ``init_from_pypowsybl(olf_rules=True)``: OpenLoadFlow's participants alone can join; an explicit
-  ``gen_slack_id`` only sets the angle reference.
-- [ADDED] ``LSGrid.adopt_angle_ref_bus``: the angle reference as the rule's choice, what the loaders set.
-- [BREAKING] ``LSGrid.update_slack_weights``: a generator it leaves out keeps its ``slack_weight``.
-- [BREAKING] the old slack API is removed (slack refactor, step 4b): ``add_gen_slackbus`` / ``remove_gen_slackbus``
-  (and storage), ``set_*_can_participate_slack``, ``set_reference_slack_bus`` / ``get_reference_slack_bus``,
-  ``assign_slack_to_most_connected``, ``redistribute_active_power``, ``set_dc_distribute_slack_on_can_participate``.
-  Use ``set_*_can_join_slack``, ``set_*_slack_weight``, ``set_angle_ref_bus`` and ``prebalance_active_power``.
-- [BREAKING] ``GenInfo`` / ``StorageInfo``: ``can_participate_slack`` and ``can_participate_slack_weight`` are gone;
-  read ``can_join_slack`` and ``slack_weight``.
-- [BREAKING] renamed: the batch option and ``consider_only_main_component`` keyword ``redistribute_slack`` to
-  ``prebalance_active_power``; ``pick_reference_slack`` to ``pick_angle_ref_bus``; ``get_ref_slack_bus`` /
-  ``get_row_ref_slack_bus`` to ``get_angle_ref_bus`` / ``get_row_angle_ref_bus``; the result and report fields
-  ``ref_slack_bus`` / ``ref_slack_moved`` to ``angle_ref_bus`` / ``angle_ref_moved``.
-- [BREAKING] ``init_from_pypowsybl(can_participate_slack=...)`` and ``BakeResult.can_participate_slack`` are renamed
-  ``slack_held_at_limit``.
-- [BREAKING] ``GridDelta``: the ``gen_is_slack`` / ``storage_is_slack`` fields are gone, ``can_join_slack`` carries
-  the membership. ``compare_network_input`` no longer reports the derived ``is_slack``.
-- [BREAKING] binary format 26: the old API's slack mark is no longer saved; older files are refused.
-- [BREAKING] (C++ / plugins) ``SlackParticipation`` lost its mark (``has_tag``, ``add``, ``remove``,
-  ``set_can_participate``) and ``LS2G_HAS_CAN_PARTICIPATE_SLACK``.
 - [FIXED] ``examples/dist_slack_algorithm``: a bus of the slack the voltage-control plan has PQ (a load joining) was
   solved as PV.
+- [FIXED] multi-threaded ``InjectionSweep``: a worker whose algorithm could not be built (a plugin's
+  factory throwing) terminated the process; the batch throws instead, as ``ContingencyAnalysis`` does.
+- [FIXED] matpower loader: an ``mpc.dcline`` or ``mpc.storage`` table whose rows differ in length is
+  refused with an error naming it, not numpy's.
+- [ADDED] ``ContingencyAnalysis``: post-contingency remedial actions ("strategies", pypowsybl's operator
+  strategies): ``set_remedial_actions``, ``add_strategy``, ``strategy_condition``; results in
+  ``run().operator_strategy_results`` and ``get_strategy_flows``. One extra batch, warm started.
+- [ADDED] ``ScenarioSweepCPP.set_row_seeds``: per-row starting voltages and outer-loop resume point.
+- [ADDED] where a solve left each voltage source and slack unit: ``res_voltage_control_status``,
+  ``res_slack_status``, ``res_standby_status`` (SVC), the reactive limits in force
+  (``res_min_q_mvar`` / ``res_max_q_mvar``) and an hvdc line's ``res_status_droop``, with vector
+  getters on the containers (``lightsim2grid.elements``).
+- [ADDED] after an ``NROuter_*`` solve, these statuses say what the outer loops did: the units held at a
+  reactive limit, the units the slack was shared on or parked at a bound, the standby SVCs switched on.
+- [ADDED] ``OuterRowResult``: the status of each unit and SVC a batch row's outer loops acted on
+  (``gen_voltage_control_status``, ...).
+- [ADDED] generators, storage units, loads and static generators: ``can_join_slack``, ``slack_weight`` and
+  ``slack_status`` (held at an active limit), with their ``LSGrid.set_*`` setters (slack refactor, step 2a).
+- [ADDED] ``LSGrid.set_angle_ref_bus`` / ``get_angle_ref_bus``: the angle reference is a bus, kept while it is
+  connected, else chosen by a rule (``choose_angle_ref_bus``). Saved with the grid.
+- [ADDED] ``LSGrid.get_active_power_balancing`` / ``get_active_power_mismatch``. A mismatch above
+  ``set_max_active_power_mismatch_mw`` (0 MW by default) gives ``ErrorType.ActivePowerUnbalanced``.
+- [ADDED] batch algorithms: ``get_active_power_balancing`` / ``get_active_power_mismatch`` per row and
+  ``max_active_power_mismatch_mw``. A row above it reports ``ActivePowerUnbalanced`` (slack refactor, step 3a).
+- [ADDED] ``LimitViolationType.ACTIVE_POWER_UNBALANCED`` (PHYSICAL): the mismatch of a solve or a row that
+  reports ``ActivePowerUnbalanced``.
+- [ADDED] ``ScenarioSweep``: a row may move or reactivate a unit that can join the slack (a generator, a load,
+  a storage unit). It takes its share on the bus the row gives it.
+- [ADDED] ``LSGrid.prebalance_active_power``: the batches' ``redistribute_slack`` pre-pass as one function, now
+  on loads and static generators too. A load stops at 0 MW. It replaces ``redistribute_active_power``.
+- [ADDED] ``ViolationElementType.LOAD`` / ``SGEN``; the outer-loop row results and resume points list the loads'
+  and static generators' moved targets and slack statuses.
+- [ADDED] ``LSGrid.adopt_angle_ref_bus``: the angle reference as the rule's choice, what the loaders set.
 - [ADDED] docs: ``slack.rst``, the slack model (the angle reference, the active power balancing, what each
   algorithm does with them).
-- [BREAKING] (C++ / plugins) ``BaseAlgo::refactorize_J_at_solution`` and ``solve_J_transpose`` (a block of
-  right-hand sides): the adjoint's transposed solve out of the algorithm's own linear solver.
+- [ADDED] ``LSGrid.sensitivities_JT``: the derivatives of many outputs with respect to every
+  generator's target P and voltage set-point, in one call.
+- [ADDED] matpower loader: reads the ``mpc.storage`` table PowerModels.jl adds to the format, so a
+  ``grid.m`` / ``grid.mat`` environment can have storage units.
+- [IMPROVED] a resumed solve's outer loops restart from each unit's status, not each bus's.
+  ``OuterResumePoint`` exposes them.
+- [IMPROVED] ``NR_*`` with a distributed slack: the slack buses other than the reference are ordinary
+  buses taking a share by weight, as the participants of ``NROuterDist_*`` (slack refactor, step 1).
+- [IMPROVED] a converged solve reads its per-bus mismatch, sharing buses and outer-loop end state once, shared by
+  the active power balance and the published results, instead of once for each.
 - [IMPROVED] ``LSGrid.solve_JT`` reuses the forward solve's symbolic analysis, and keeps its one
   refactorization for the next calls until the next powerflow (unless the linear solver has no
   transposed solve). With KLU it re-pivots when the forward's pivots collapsed at the solution.
 - [IMPROVED] ``LSGrid.gen_v_indirect_grad`` and the other adjoint reads work out what does not depend on
   lambda once per powerflow, and read lambda without copying it.
-- [BREAKING] (C++ / plugins) ``CAN_SOLVE_MAT`` now means a block transposed solve (``solve_transpose_mat``),
-  which a linear solver setting it must provide; true for KLU, KLU with static pivots and SparseLU.
-- [ADDED] ``LSGrid.sensitivities_JT``: the derivatives of many outputs with respect to every
-  generator's target P and voltage set-point, in one call.
 - [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
   chunks of right-hand sides, each factor entry read once per chunk.
 - [IMPROVED] multi-threaded batches hand their rows to the threads from a shared queue instead of
   contiguous ranges: a thread drawing expensive rows no longer holds the others back. The results stay
   equivalent but are no longer bit-identical between two calls with the same ``nb_thread``.
-- [FIXED] multi-threaded ``InjectionSweep``: a worker whose algorithm could not be built (a plugin's
-  factory throwing) terminated the process; the batch throws instead, as ``ContingencyAnalysis`` does.
 - [IMPROVED] the batches no longer zero their result matrix on the calling thread before solving:
   each thread zeroes the rows it takes.
-- [ADDED] matpower loader: reads the ``mpc.storage`` table PowerModels.jl adds to the format, so a
-  ``grid.m`` / ``grid.mat`` environment can have storage units.
-- [FIXED] matpower loader: an ``mpc.dcline`` or ``mpc.storage`` table whose rows differ in length is
-  refused with an error naming it, not numpy's.
 
 
 [1.3.2] 2026-12-03

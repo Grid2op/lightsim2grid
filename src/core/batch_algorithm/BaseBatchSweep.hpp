@@ -738,7 +738,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
          * The contingency wins: an element a row's masks (set_contingency_lines / _trafos
          * / _gens / _loads / _storages) take out stays out whatever the row's action says
          * of it -- a reconnection, a move, a disconnection -- and the rest of the action
-         * applies (see _contingency_wins). Until 1.3.3 such a row was refused.
+         * applies (see _contingency_wins). Until 1.4.0 such a row was refused.
          */
         template<class Y = YbusPolicy, class S = SbusPolicy,
                  typename std::enable_if<Y::supports_contingency && S::supports_vary, int>::type = 0>
