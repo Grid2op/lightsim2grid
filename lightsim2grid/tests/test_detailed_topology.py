@@ -17,6 +17,7 @@ import unittest
 import numpy as np
 
 from lightsim2grid.network import LSGrid
+from lightsim2grid.tests._slack_helpers import join_slack_gen
 from lightsim2grid.elements import (SwitchKind, SwitchContainer, SwitchInfo,
                                     BusbarSectionContainer, BusbarSectionInfo,
                                     SubstationTopology)
@@ -43,7 +44,7 @@ def make_switch_grid():
     grid.init_loads(np.array([50.]), np.array([10.]), np.array([2], dtype=np.int32))
     grid.init_generators(np.array([0.]), np.array([1.02]), np.array([-1000.]), np.array([1000.]),
                          np.array([0], dtype=np.int32))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     grid.set_load_to_subid(np.array([2], dtype=np.int32))
     grid.set_gen_to_subid(np.array([0], dtype=np.int32))
     grid.set_line_to_sub1_id(np.array([0, 1, 0], dtype=np.int32))
@@ -78,7 +79,7 @@ def make_plain_grid():
     grid.init_loads(np.array([50.]), np.array([10.]), np.array([1], dtype=np.int32))
     grid.init_generators(np.array([0.]), np.array([1.02]), np.array([-1000.]), np.array([1000.]),
                          np.array([0], dtype=np.int32))
-    grid.add_gen_slackbus(0, 1.)
+    join_slack_gen(grid, 0, 1.)
     return grid
 
 

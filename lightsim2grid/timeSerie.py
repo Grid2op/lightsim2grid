@@ -24,6 +24,7 @@ except ImportError as exc_:  # noqa: F841
     GRID2OP_INSTALLED = False
 
 from lightsim2grid.algorithm import AlgorithmType
+from lightsim2grid._batch_defaults import use_default_batch_algorithm
 from .lightsim2grid_cpp import TimeSeriesCPP
 
 # deprecated
@@ -111,15 +112,16 @@ class TimeSerie:
         self.__computed = False
         
         self.available_default_algorithms = self.computer.available_default_algorithms()
-        if AlgorithmType.NR_KLU in self.available_default_algorithms:
-            # use the faster KLU if available
-            self.computer.change_algorithm(AlgorithmType.NR_KLU)
+        # the faster KLU if available, the grid's own algorithm if it runs outer loops
+        use_default_batch_algorithm(self.computer, self.grid2op_env.backend._grid)
     
     @property
     def init_from_n_powerflow(self):
         """Whether to initialize the complex voltages of the first step of the batch with
         the results of a "n" powerflow (a powerflow at the current state of the grid)
-        instead of a flat start. Default: ``False``. Must be set before the computation
+        instead of a flat start. Default: ``False``. With an ``NROuter_*`` algorithm, the
+        first step's outer loops also start from where the "n" ones ended, as every later step
+        starts from the step before it. Must be set before the computation
         actually runs (eg before ``compute_V`` is called); it has no effect on a powerflow
         that has already been solved.
         """
@@ -130,6 +132,42 @@ class TimeSerie:
         if bool(val) != val:
             raise ValueError("The `init_from_n_powerflow` attribute must be a boolean.")
         self.computer.init_from_n_powerflow = bool(val)
+
+    @property
+    def keep_vinit_at_group_controlled_buses(self):
+        """Whether the buses a voltage-control group regulates (regulated from elsewhere, by
+        an SVC, or by several controllers at least one of which is remote) keep the magnitude
+        of the starting voltage instead of being set to their set-point before each solve.
+        The solution is the same; with ``MaxVoltageChange`` damping it can be reached in far
+        fewer iterations. Defaults to the grid's own setting (see
+        :func:`lightsim2grid.lightsim2grid_cpp.LSGrid.set_keep_vinit_at_group_controlled_buses`),
+        ``False`` unless set there.
+        """
+        return self.computer.keep_vinit_at_group_controlled_buses
+
+    @keep_vinit_at_group_controlled_buses.setter
+    def keep_vinit_at_group_controlled_buses(self, val: bool):
+        if bool(val) != val:
+            raise ValueError("The `keep_vinit_at_group_controlled_buses` attribute must be a boolean.")
+        self.computer.keep_vinit_at_group_controlled_buses = bool(val)
+
+    @property
+    def uniform_voltage_start(self):
+        """Whether the Newton-Raphson starts the buses whose magnitude is held (PV buses, the
+        slack) from the voltage passed to compute() rather than from their targets, as
+        OpenLoadFlow's uniform start does, in the "n" solve and in every row starting from that
+        voltage (not in a row starting from a solved state). The solution is the same. Defaults
+        to the grid's own setting (see
+        :func:`lightsim2grid.lightsim2grid_cpp.LSGrid.set_uniform_voltage_start`), ``False``
+        unless set there.
+        """
+        return self.computer.uniform_voltage_start
+
+    @uniform_voltage_start.setter
+    def uniform_voltage_start(self, val: bool):
+        if bool(val) != val:
+            raise ValueError("The `uniform_voltage_start` attribute must be a boolean.")
+        self.computer.uniform_voltage_start = bool(val)
         
     @property
     def compute_physical_violations(self):
@@ -138,9 +176,9 @@ class TimeSerie:
         (``ViolationCategory.PHYSICAL``). Default: ``False``. See
         :func:`get_physical_violations`.
 
-        Three checks, each a condition a PowSyBl OpenLoadFlow outer loop acts on, and none
-        enforced here (nothing is switched PV -> PQ, nothing is clamped, no machine leaves
-        the slack distribution, no step is re-solved):
+        Each check is a condition a PowSyBl OpenLoadFlow outer loop acts on, and none
+        enforced here (nothing is switched PV -> PQ or back, nothing is clamped, no machine
+        leaves the slack distribution, no step is re-solved):
 
         * the **reactive capability** of every bus whose voltage is held by machines
           (``LOW_Q`` / ``HIGH_Q`` on the ``BUS``): did it need more reactive power than the
@@ -150,25 +188,57 @@ class TimeSerie:
           that does not exist. Per bus, not per machine: the split between the machines of
           one bus is a sharing convention rather than something the solver decides.
           OpenLoadFlow's ``ReactiveLimits``.
+        * the **release** of every PQ generator flagged as pinned at a reactive limit
+          (``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q`` on the ``GENERATOR``, see
+          :func:`lightsim2grid.network.LSGrid.set_gen_can_be_pv`): does the bus it would
+          regulate sit below its target while the machine absorbs all it can (or above it
+          while it produces all it can)? The other direction, PQ -> PV, of the same
+          ``ReactiveLimits`` loop. ``value`` and ``limit`` in kV, compared with
+          :attr:`physical_violation_tol_vm_pu`; a step that varies that generator's target
+          (``modify_gen_v``) is checked against its own target. A grid with no flagged
+          generator reports nothing here.
+        * the **switch on** of every idle SVC flagged as carrying a standby automaton
+          (``LOW_VOLTAGE_SVC_STANDBY`` / ``HIGH_VOLTAGE_SVC_STANDBY`` on the ``SVC``, see
+          :func:`lightsim2grid.network.LSGrid.set_svc_standby`): does the bus it regulates
+          sit outside the automaton's voltage thresholds? OpenLoadFlow's
+          ``MonitoringVoltageOuterLoop``. ``value`` and ``limit`` in kV, compared with
+          :attr:`physical_violation_tol_vm_pu`. A grid with no flagged SVC reports nothing
+          here.
+        * the **own bus** of every generator regulating a remote bus
+          (``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL`` on the
+          ``GENERATOR``): does holding the remote target take it outside the realistic range
+          of the ``ReactiveLimits`` loop? OpenLoadFlow's
+          ``ReactiveLimits``, in its robust remote voltage control mode. ``value`` and
+          ``limit`` in kV, compared with :attr:`physical_violation_tol_vm_pu`.
         * the **active power** of every angle-droop ("AC emulation") hvdc line still in the
           linear regime (``HIGH_P`` on the ``HVDC``): did ``p0 + k.(theta1 - theta2)`` leave
           ``pmax_1to2_mw`` / ``pmax_2to1_mw``? ``status_droop`` is an *input* of the solve,
           so nothing saturates the droop on its own. OpenLoadFlow's
           ``HvdcAcEmulationLimits``.
-        * the **active power** of every generator carrying the **distributed slack**
-          (``LOW_P`` / ``HIGH_P`` on the ``GENERATOR``): the slack is solved inside the
+        * the **release** of every angle-droop hvdc line flagged as frozen at its active
+          power limit (``HVDC_AC_EMULATION_RELEASE`` on the ``HVDC``, see
+          :func:`lightsim2grid.network.LSGrid.set_hvdc_ac_emulation_frozen`): would its droop
+          ask for less than that limit? The other half of the same ``HvdcAcEmulationLimits``
+          loop. ``side`` the direction it is frozen in, ``value`` and ``limit`` in MW.
+        * the **active power** of every generator and every storage unit carrying the
+          **distributed slack** (``LOW_P`` / ``HIGH_P`` on the ``GENERATOR`` /
+          ``STORAGE``): the slack is solved inside the
           Jacobian by fixed participation factors that know nothing about limits, so
           ``target_p + its share of the imbalance`` can land beyond ``min_p_mw`` /
           ``max_p_mw``. Per machine, unlike the reactive check: the active split is not a
           convention, it is the participation factors the caller chose. Needs those limits,
-          which are optional (:func:`lightsim2grid.network.LSGrid.set_gen_p_limits`); a grid
-          without them reports nothing here. OpenLoadFlow's ``DistributedSlack``.
+          which are optional (:func:`lightsim2grid.network.LSGrid.set_gen_p_limits` /
+          :func:`lightsim2grid.network.LSGrid.set_storage_p_limits`); a grid without them
+          reports nothing here. A storage unit's are read -- and its violation reported --
+          in the *generator* convention, unlike its ``target_p_mw``. OpenLoadFlow's
+          ``DistributedSlack``.
 
-        The hvdc and generator checks need only the bus angles and the slack the step
-        distributed, so they work in DC too; the reactive one needs an AC algorithm that
-        publishes its per-bus mismatch (every built-in AC algorithm does) and ``compute``
-        raises for one that does not. A DC batch reports the two active-power checks alone --
-        a DC powerflow has no reactive power at all, so nothing is hidden by that.
+        The hvdc and active-power checks need only the bus angles and the slack the step
+        distributed, so they work in DC too; the reactive one and the voltage ones need an AC
+        algorithm that publishes its per-bus mismatch (every built-in AC algorithm does) and
+        ``compute`` raises for one that does not. A DC batch reports the active-power checks
+        alone -- a DC powerflow has no reactive power at all, and no voltage magnitude for the
+        release, standby SVC and remote voltage control checks, so nothing is hidden by that.
 
         Changing this flag invalidates any previously-computed results, but not the
         injections already given to ``modify_*``.
@@ -191,7 +261,8 @@ class TimeSerie:
     def physical_violation_tol_mva(self):
         """Absolute slack on every comparison :attr:`compute_physical_violations` makes, so
         that an element resting exactly on its limit is not reported over solver noise: a
-        violation needs ``value > limit + tol`` (or ``value < limit - tol`` for ``LOW_Q``).
+        violation needs ``value > limit + tol`` (or ``value < limit - tol`` for ``LOW_Q`` and
+        ``HVDC_AC_EMULATION_RELEASE``).
         Default: ``1e-4``. In MVA -- one noise floor for both halves, MW and MVAr being the
         same scale. Changing it invalidates any previously-computed results.
         """
@@ -208,17 +279,62 @@ class TimeSerie:
         self.computer.physical_violation_tol_mva = val  # validates, and drops base case + results
         self.__computed = False
 
+    @property
+    def physical_violation_tol_vm_pu(self):
+        """The same as :attr:`physical_violation_tol_mva`, in pu, for the comparisons
+        :attr:`compute_physical_violations` makes on a voltage: the PQ -> PV release check
+        reports a flagged PQ generator (``LSGrid.set_gen_can_be_pv``) whose regulated bus
+        is below (at ``min_q``) or above (at ``max_q``) its target by more than this
+        (``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q``), and the standby SVC check a
+        flagged idle SVC (``LSGrid.set_svc_standby``) whose regulated bus is outside its
+        automaton's thresholds by more than this (``LOW_VOLTAGE_SVC_STANDBY`` /
+        ``HIGH_VOLTAGE_SVC_STANDBY``), and the remote voltage control check a remote
+        controller whose own bus is outside the realistic range by more than this
+        (``LOW_VOLTAGE_REMOTE_CONTROL`` / ``HIGH_VOLTAGE_REMOTE_CONTROL``). Default: ``1e-4``. Changing it invalidates any
+        previously-computed results.
+        """
+        return self.computer.physical_violation_tol_vm_pu
+
+    @physical_violation_tol_vm_pu.setter
+    def physical_violation_tol_vm_pu(self, val):
+        try:
+            val = float(val)
+        except (TypeError, ValueError):
+            raise ValueError("The `physical_violation_tol_vm_pu` attribute must be a real number.")
+        if val == self.computer.physical_violation_tol_vm_pu:
+            return
+        self.computer.physical_violation_tol_vm_pu = val  # validates, and drops base case + results
+        self.__computed = False
+
     def get_physical_violations(self):
         """Per step (same order as the ``modify_*`` inputs): the list of ``LimitViolation``
         of the physical limits that step's solution leaves. Every entry has ``category ==
-        ViolationCategory.PHYSICAL`` and one of two shapes:
+        ViolationCategory.PHYSICAL`` (or ``ViolationCategory.CONTROL`` for a control the
+        solution does not apply: the flagged unit and the standby SVC) and one of these shapes:
 
         * ``element_type`` ``BUS``, ``violation_type`` ``LOW_Q`` / ``HIGH_Q``,
           ``element_id`` the grid bus id, ``value`` the reactive power the machines holding
           that bus had to produce (MVAr) and ``limit`` their **summed** capability;
+        * ``element_type`` ``GENERATOR``, ``violation_type`` ``LOW_VOLTAGE_AT_MIN_Q`` /
+          ``HIGH_VOLTAGE_AT_MAX_Q``, ``element_id`` the generator id, ``value`` the voltage
+          of the bus that flagged PQ machine would regulate and ``limit`` its target, in kV;
+        * ``element_type`` ``SVC``, ``violation_type`` ``LOW_VOLTAGE_SVC_STANDBY`` /
+          ``HIGH_VOLTAGE_SVC_STANDBY``, ``element_id`` the svc id, ``value`` the voltage of
+          the bus that flagged idle standby SVC regulates and ``limit`` the automaton's
+          threshold, in kV;
+        * ``element_type`` ``GENERATOR``, ``violation_type`` ``LOW_VOLTAGE_REMOTE_CONTROL`` /
+          ``HIGH_VOLTAGE_REMOTE_CONTROL``, ``element_id`` the generator id, ``value`` the
+          voltage of that remote controller's own bus and ``limit`` the realistic bound, in kV;
         * ``element_type`` ``HVDC``, ``violation_type`` ``HIGH_P``, ``element_id`` the hvdc
           line id, ``side`` the direction (1 for 1 -> 2), ``value`` the active power leaving
-          that side (MW, positive) and ``limit`` that direction's ``pmax``.
+          that side (MW, positive) and ``limit`` that direction's ``pmax``;
+        * ``element_type`` ``HVDC``, ``violation_type`` ``HVDC_AC_EMULATION_RELEASE``,
+          ``element_id`` the hvdc line id, ``side`` the direction it is frozen in, ``value``
+          the flow its droop asks for in that direction and ``limit`` the limit it is frozen
+          at, in MW;
+        * ``element_type`` ``GENERATOR`` / ``STORAGE``, ``violation_type`` ``LOW_P`` /
+          ``HIGH_P``, ``value`` the machine's converged active power (MW, generator
+          convention) and ``limit`` its ``min_p_mw`` / ``max_p_mw``.
 
         A step that did not converge has an **empty** entry, not a sentinel -- use
         ``self.computer.converged_mask()`` to tell that from "converged, no violation".
@@ -231,6 +347,65 @@ class TimeSerie:
         solved from (the grid's own state, no injection change). Empty if that solve did not
         converge. Requires :attr:`compute_physical_violations` to be ``True``."""
         return self.computer.get_physical_violations_n()
+
+    def get_outer_results(self):
+        """Per row of the last computation, what the outer loops did (a list of
+        ``OuterRowResult``: status, iteration counts, and the targets, hvdc regimes, taps and
+        sections the loops settled on where they differ from the grid, with the units they held
+        at a reactive limit or a slack bound and the SVCs they switched on, as the statuses a
+        solve of the row's own grid publishes). Only when the batch
+        runs outer loops -- the grid's algorithm is an ``NROuter_*`` one, kept by the batch --
+        empty otherwise. A row its loops leave ``UNSTABLE`` or ``FAILED`` did not converge; its
+        ``converged`` is the row's outcome, ``status`` being the loops' own (``STABLE`` too on a
+        row whose Newton diverged, or that was never solved)."""
+        return self.computer.get_outer_results()
+
+    def get_row_errors(self):
+        """Per row of the last computation, the :class:`lightsim2grid.algorithm.ErrorType` the
+        algorithm reported: why a row it solved did not converge (``UnrealisticState``,
+        ``OuterLoopFailed``, ``TooManyIterations``, ``SingularMatrix``, ...). ``NoError`` for a
+        row that converged, and for a row never handed to the solver. Filled for every
+        algorithm, whether or not the limit violations are computed."""
+        return self.computer.get_row_errors()
+
+    def get_active_power_balancing(self):
+        """Per row of the last computation, the active power balancing (MW, generator convention):
+        what the units that can join the slack absorbed, losses and set-point imbalance alike --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_balancing` for each row. NaN for a
+        row with no converged solution."""
+        return self.computer.get_active_power_balancing()
+
+    def get_active_power_mismatch(self):
+        """Per row of the last computation, the part of the active power balancing no unit could
+        take, left on the angle reference (MW, generator convention) --
+        :func:`lightsim2grid.network.LSGrid.get_active_power_mismatch` for each row. Above
+        :attr:`max_active_power_mismatch_mw` the row converged but is
+        ``ErrorType.ActivePowerUnbalanced`` (see :func:`get_row_errors`). NaN for a row with no
+        converged solution."""
+        return self.computer.get_active_power_mismatch()
+
+    @property
+    def max_active_power_mismatch_mw(self):
+        """What the active power mismatch of a row may reach before the row is
+        ``ErrorType.ActivePowerUnbalanced`` (MW, finite and >= 0): the grid's own
+        (``LSGrid.set_max_active_power_mismatch_mw``) when this object was built."""
+        return self.computer.max_active_power_mismatch_mw
+
+    @max_active_power_mismatch_mw.setter
+    def max_active_power_mismatch_mw(self, value):
+        self.computer.max_active_power_mismatch_mw = float(value)
+
+    def get_angle_ref_bus(self):
+        """The angle reference (gridmodel bus id) the last computation solved its rows with: the
+        one the user set on the grid (``LSGrid.set_angle_ref_bus``), or else the grid's angle
+        reference -- the one a one-off ``ac_pf`` takes. ``-1`` before a computation."""
+        return self.computer.get_angle_ref_bus()
+
+    def get_row_angle_ref_bus(self):
+        """Per row of the last computation, the bus (gridmodel id) its angles are measured
+        from: :func:`get_angle_ref_bus` for a row with a converged solution, ``-1`` for the
+        others."""
+        return self.computer.get_row_angle_ref_bus()
 
     def get_injections(self, scenario_id=None, seed=None):
         """
@@ -295,8 +470,8 @@ class TimeSerie:
         elif status != 1:
             # only raise a warning in this case
             warnings.warn(f"Some error occurred, the powerflow has diverged after {self.computer.nb_solved()} step(s)")
-        Vs = self.computer.get_voltages().copy()  # If I don't copy, lazy eval may break stuff... 
-        # eg test_time_series_dc.py does behave stochastically
+        # a read-only snapshot: the next computation does not change it (no copy needed)
+        Vs = self.computer.get_voltages()
         self.__computed = True
         return Vs
         
@@ -375,7 +550,8 @@ class TimeSerie:
         Run the batch using whatever was set by :func:`modify_gen_p` / :func:`modify_sgen_p`
         / :func:`modify_load_p` / :func:`modify_load_q` (the new setter-based API -- an
         alternative to the single bundled :func:`compute_V_from_inj` call). ``max_iter`` /
-        ``tol`` default to the backend's own values when not given.
+        ``tol`` default to the backend's own values when not given. ``tol`` is in MVA (not
+        in per unit), as for :attr:`lightsim2grid.lightSimBackend.LightSimBackend.tol`.
         """
         if v_init is None:
             v_init_comp = self.grid2op_env.backend.V
@@ -392,7 +568,7 @@ class TimeSerie:
         elif status != 1:
             warnings.warn(f"Some error occurred, the powerflow has diverged after {self.computer.nb_solved()} step(s)")
         self.__computed = True
-        return self.computer.get_voltages().copy()
+        return self.computer.get_voltages()
 
     def compute_V(self, scenario_id=None, seed=None, v_init=None, ignore_errors=False):
         """
@@ -429,8 +605,7 @@ class TimeSerie:
         """
         if not self.__computed:
             raise RuntimeError("This function can only be used if compute_V has been sucessfully called")
-        mws = 1. * self.computer.compute_power_flows() # If I don't copy, lazy eval may break stuff... 
-        # eg test_time_series_dc.py does behave stochastically
+        mws = self.computer.compute_power_flows()
         return mws
 
     def get_flows(self, scenario_id=None, seed=None, v_init=None, ignore_errors=False):

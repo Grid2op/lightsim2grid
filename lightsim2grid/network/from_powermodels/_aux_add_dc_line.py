@@ -41,10 +41,16 @@ def _aux_add_dc_line(model, network, pm_to_ls, isolated_ls_bus):
     isolated_ls_bus: numpy array
         lightsim2grid bus ids of isolated (`bus_type == 4`) buses
 
+    Returns
+    -------
+    f_bus, t_bus: numpy arrays
+        The lightsim2grid bus each side was built on, for the substation ids (see
+        `_aux_add_load`).
+
     """
     dcline = network.get("dcline", {})
     if not dcline:
-        return
+        return np.array([], dtype=int), np.array([], dtype=int)
 
     dc_keys = sorted(dcline, key=int)
     f_bus = pm_bus_to_ls(np.array([int(dcline[k]["f_bus"]) for k in dc_keys]), pm_to_ls)
@@ -70,3 +76,5 @@ def _aux_add_dc_line(model, network, pm_to_ls, isolated_ls_bus):
     for dc_id, is_ok in enumerate(status):
         if not is_ok:
             model.deactivate_dcline(dc_id)
+
+    return f_bus, t_bus

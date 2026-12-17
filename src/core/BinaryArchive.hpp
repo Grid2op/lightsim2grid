@@ -97,12 +97,79 @@ namespace ls2g {
 //     GeneratorContainer::StateRes carries its reactive sharing key.
 // v9: StorageContainer::StateRes carries the distributed-slack participation of a
 //     storage unit (flag and weight), like a generator's.
-// v10: the detailed topology (switches inside each substation).
+// v10: StorageContainer::StateRes carries the OPTIONAL active power limits of a storage
+//     unit (`p_min_mw_` / `p_max_mw_`, empty when the grid was never given any -- see
+//     StorageContainer::set_p_limits), like a generator's since v7.
+// v11: GeneratorContainer::StateRes carries the per-generator `can_be_pv_` flag (the PQ
+//     machines a caller knows an outer loop pinned at a reactive limit -- see
+//     LSGrid::set_gen_can_be_pv; all false unless set). Appended.
+// v12: SvcContainer::StateRes carries the per-SVC standby automaton (`standby_` and its
+//     low / high voltage thresholds -- see LSGrid::set_svc_standby; none unless set).
+//     Appended.
+// v13: SvcContainer::StateRes carries the per-SVC `can_be_pv_` flag (an SVC an outer loop
+//     froze at a reactive limit -- see LSGrid::set_svc_can_be_pv; all false unless set).
+//     Appended.
+// v14: GeneratorContainer::StateRes and StorageContainer::StateRes carry each unit's
+//     "can participate in the slack" weight (the redistribution pre-pass only -- see
+//     LSGrid::set_gen_can_participate_slack; 0 unless set). Appended.
+// v15: ConverterStationContainer::StateRes carries the per-station `can_be_pv_` flag (a VSC
+//     station an outer loop froze at a reactive limit -- see LSGrid::set_hvdc_can_be_pv;
+//     all false unless set). Appended.
+// v16: GeneratorContainer::StateRes and StorageContainer::StateRes carry each unit's
+//     "can participate in the slack" overshoot (how far beyond its limit the reference solve
+//     had it -- see LSGrid::set_gen_can_participate_slack_overshoot; 0 unless set). Appended.
+// v17: HvdcLineContainer::StateRes carries the per-line `ac_emulation_frozen_` flag (an
+//     angle-droop line an outer loop froze at its active power limit -- see
+//     LSGrid::set_hvdc_ac_emulation_frozen; all false unless set). Appended.
+// v18: LSGrid::StateRes carries the remote voltage control range of the physical checks
+//     (see LSGrid::set_remote_voltage_control_vm_range; NaN unless set). Appended.
+// v19: SvcContainer::StateRes carries the standby automaton's set-points (see
+//     LSGrid::set_svc_standby; NaN unless set) and its fixed susceptance b0 (see
+//     LSGrid::set_svc_b0; 0 unless set). Appended.
+// v20: TrafoContainer::StateRes carries its ratio and phase tap changers (step tables,
+//     positions, regulation) and the neutral ratio and h they apply to; ShuntContainer::StateRes
+//     its sections (cumulative p / q per count, the count on, the fewest a control may leave)
+//     and their voltage regulation.
+//     Appended (see LSGrid::set_trafo_ratio_tap_changer, LSGrid::set_shunt_sections).
+// v21: LSGrid::StateRes no longer carries the remote voltage control range of v18: the
+//     physical checks read ReactiveLimits' own realistic range instead. It carries the
+//     grid's outer loops (a flag for the default list, else each loop's name and
+//     parameters) and the outer-loop driver's parameters (see LSGrid::get_outer_loops,
+//     LSGrid::set_outer_loop_driver_params). Appended.
+// v22: LSGrid::StateRes carries the grid-level settings copy() keeps and a grid read back
+//     needs to solve the same: four flags (see set_keep_vinit_at_group_controlled_buses,
+//     set_hold_frozen_regulators, set_dc_distribute_slack_on_can_participate,
+//     set_reactive_dispatch_olf), the reference slack bus, OpenLoadFlow's reactive ranges and
+//     raw target Q, and the generators' capability curves. Appended.
+// v23: LSGrid::StateRes carries the grid-level real settings (see
+//     LSGrid::set_setpoint_change_tol). Appended. A file of format 22 still loads: its
+//     LSGrid state is this one without the last field (see LSGrid::read_binary_state), and
+//     every other type has the same layout in both. Introduces the GridDelta type
+//     (GridDelta::StateRes), which no file of format 22 holds.
+// v24: how a unit takes part in balancing the active power (SlackParticipation): the
+//     GeneratorContainer and StorageContainer StateRes carry, per unit, the slack tag,
+//     can_join_slack, the slack weight and the slack status (held at a bound or not) in
+//     place of the "can participate" weight and its overshoot; the LoadContainer and
+//     SGenContainer StateRes append can_join_slack, the slack weight and the slack status.
+//     Format 22 is no longer read.
+// v25: LSGrid::StateRes carries the angle reference (see LSGrid::set_angle_ref_bus) in place
+//     of the reference slack bus, then whether it is the user's choice and the fixed-phasor
+//     opt-in (see LSGrid::set_fixed_phasor_slack) after the grid-level flags; and the
+//     tolerance on the active power mismatch (see LSGrid::set_max_active_power_mismatch_mw)
+//     after the grid-level real settings. The GridDelta's grid section holds the angle
+//     reference and whether the user chose it in place of the reference slack bus. Format 24
+//     is no longer read.
+// v26: the old slack API is gone: the GeneratorContainer and StorageContainer StateRes no
+//     longer carry the slack tag, and LSGrid::StateRes's grid-level flags no longer carry
+//     dc_distribute_slack_on_can_participate. The GridDelta has no `is_slack` field any more.
+//     Format 25 is no longer read.
+// v27: the detailed topology (switches inside each substation).
 //     SubstationContainer::StateRes carries one SubstationTopology::StateRes per
 //     substation (empty vector = no detailed topology), and
 //     OneSideContainer::StateRes carries the OPTIONAL node id of every terminal
 //     -- hence every container that embeds a terminal changes layout too.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 10;
+//     Format 26 is no longer read.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 27;
 
 class LS2G_API BinaryArchive
 {
@@ -171,6 +238,11 @@ class LS2G_API BinaryArchive
         void check_header(const std::string & type_tag,
                           const std::string & v_major, const std::string & v_medium, const std::string & v_minor);
 
+        // Read mode: the binary format of the file, known once check_header() passed, for a
+        // type whose state reads an older layout (see archive_detail::BinaryStateReader).
+        // Write mode: BINARY_FORMAT_VERSION.
+        std::uint32_t file_format() const { return file_format_; }
+
         // Read mode only: throws std::runtime_error if the whole file has
         // not been consumed (trailing bytes = corrupted / wrong file).
         void check_fully_consumed();
@@ -231,6 +303,7 @@ class LS2G_API BinaryArchive
         std::string tmp_path_;         // write mode, atomic: temporary file actually written
         bool committed_;               // write mode: commit() completed
         std::uint64_t file_size_;      // read mode: total size of the file
+        std::uint32_t file_format_ = BINARY_FORMAT_VERSION;  // see file_format()
 };
 
 namespace archive_detail {
@@ -429,6 +502,38 @@ void archive_read_value(BinaryArchive & ar, T & v) {
     archive_detail::ValueArchiver<typename std::decay<T>::type>::read(ar, v);
 }
 
+namespace archive_detail {
+
+template<typename Tuple, std::size_t... Is>
+void read_tuple_prefix_impl(BinaryArchive & ar, Tuple & t, std::index_sequence<Is...>) {
+    int dummy[] = { 0, (archive_read_value(ar, std::get<Is>(t)), 0)... };
+    (void)dummy;
+}
+
+// ---- optional per-class reader of the state, for a class that still reads an older
+// binary format (see BinaryArchive::file_format). Detected like BinaryLoadFixup: a class
+// opting in declares
+//     static void read_binary_state(BinaryArchive & ar, StateRes & state);
+template<typename T, typename = void>
+struct BinaryStateReader {
+    static void read(BinaryArchive & ar, typename T::StateRes & state) { archive_read_value(ar, state); }
+};
+template<typename T>
+struct BinaryStateReader<T, void_t<decltype(T::read_binary_state(std::declval<BinaryArchive &>(),
+                                                                  std::declval<typename T::StateRes &>()))> > {
+    static void read(BinaryArchive & ar, typename T::StateRes & state) { T::read_binary_state(ar, state); }
+};
+
+}  // namespace archive_detail
+
+// Reads the first N fields of a tuple state, leaving the others as they are: the state of
+// an older format, which only lacked the fields appended since.
+template<std::size_t N, typename Tuple>
+void archive_read_tuple_prefix(BinaryArchive & ar, Tuple & t) {
+    static_assert(N <= std::tuple_size<Tuple>::value, "archive_read_tuple_prefix: N too large");
+    archive_detail::read_tuple_prefix_impl(ar, t, std::make_index_sequence<N>{});
+}
+
 // Top-level helpers reused by every serializable class's save_binary()/
 // load_binary() (LSGrid + every element container with its own StateRes) --
 // the single shared implementation the per-class methods delegate to, so
@@ -457,7 +562,7 @@ T load_binary_generic_with(const std::string & path,
     BinaryArchive ar(path, BinaryArchive::Mode::Read);
     ar.check_header(T::binary_type_tag(), v_major, v_medium, v_minor);
     typename T::StateRes state{};
-    archive_read_value(ar, state);
+    archive_detail::BinaryStateReader<T>::read(ar, state);
     ar.check_fully_consumed();
     archive_detail::BinaryLoadFixup<T>::apply(state);
     T res{};

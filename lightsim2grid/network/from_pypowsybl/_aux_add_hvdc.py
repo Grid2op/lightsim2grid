@@ -11,19 +11,60 @@ import warnings
 import numpy as np
 import pandas as pd
 
-from ._aux_common import _aux_get_bus
+from . import _olf_rules
+from ._aux_common import _aux_get_bus, _aux_reactive_limits_at_target_p
 
 
-def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl):
+def _hvdc_pmax_per_direction(net, hvdc_ids, max_p_mw):
+    """Maximum active power of each hvdc line, from side 1 to side 2 and the other way
+    (MW), as OpenLoadFlow sees them: the ``hvdcOperatorActivePowerRange`` extension when
+    the line carries it (``opr_from_cs1_to_cs2`` / ``opr_from_cs2_to_cs1``), the line's
+    own ``max_p`` in both directions otherwise. It is the limit OLF's
+    ``AcHvdcAcEmulationLimits`` outer loop saturates an angle-droop line at."""
+    pmax_1to2 = np.array(max_p_mw, dtype=float)
+    pmax_2to1 = np.array(max_p_mw, dtype=float)
+    try:
+        df_opr = net.get_extensions("hvdcOperatorActivePowerRange")
+    except Exception:
+        # extension tables may be unavailable on (very) old pypowsybl versions
+        df_opr = None
+    if df_opr is None or not df_opr.shape[0]:
+        return pmax_1to2, pmax_2to1
+    df_opr = df_opr.reindex(pd.Index(hvdc_ids))
+    for pmax, col in ((pmax_1to2, "opr_from_cs1_to_cs2"), (pmax_2to1, "opr_from_cs2_to_cs1")):
+        opr = df_opr[col].to_numpy(dtype=float)
+        has_opr = np.isfinite(opr)
+        pmax[has_opr] = opr[has_opr]
+    return pmax_1to2, pmax_2to1
+
+
+def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, can_be_pv=None,
+                  ac_emulation_frozen=None, olf_vc=None, olf_rules=None):
     """Add every HVDC line of ``net`` (VSC / LCC converter stations, possibly
     carrying the angle-droop ("AC emulation") extension) to ``model``. Returns
     ``(df_dc, hvdc_sub_from_id, hvdc_sub_to_id)``, used by the final
-    substation-id bookkeeping and ``return_sub_id`` in `initLSGrid.py`."""
+    substation-id bookkeeping and ``return_sub_id`` in `initLSGrid.py`.
+
+    The converter station ids ``can_be_pv`` holds (what `bake_outer_loops` returns for
+    the VSC stations it froze at a reactive limit, or a boolean Series indexed by id)
+    are flagged with ``LSGrid.set_hvdc_can_be_pv``, per line and side.
+
+    The hvdc line ids ``ac_emulation_frozen`` holds (what `bake_outer_loops` froze at their
+    AC-emulation limit) are flagged with ``LSGrid.set_hvdc_ac_emulation_frozen``, their droop
+    parameters read off the extension although it is disabled.
+
+    ``olf_vc`` (:func:`._olf_rules.voltage_controllers`, with ``olf_rules``) says which
+    voltage-regulating stations OpenLoadFlow lets regulate: the others inject their target Q.
+    With ``olf_rules``, a station's reactive limits are its capability curve at the active
+    power OpenLoadFlow gives it (losses included, :func:`._olf_rules.vsc_station_target_p`),
+    not at the line's set-point."""
     if sort_index:
         df_dc = net.get_hvdc_lines().sort_index()
     else:
         df_dc = net.get_hvdc_lines()
-    df_vsc = net.get_vsc_converter_stations()
+    # all_attributes: the capability curve at the target P (min_q_at_target_p...) is not a
+    # default column
+    df_vsc = net.get_vsc_converter_stations(all_attributes=True)
     df_lcc = net.get_lcc_converter_stations()
     # the vsc / lcc frames have different columns (target_v / power_factor...):
     # the concatenation puts NaN where an attribute does not exist for a type
@@ -44,14 +85,22 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         loss_factor = np.where(np.isfinite(loss_factor), loss_factor, 0.)
         vreg_on = df_side["voltage_regulator_on"].values.astype(bool) if nb_dc else np.zeros(0, dtype=bool)
         vreg_on = vreg_on & ~is_lcc  # lcc never regulates (NaN -> random bool otherwise)
+        if olf_vc is not None:
+            vreg_on = vreg_on & ~olf_vc["discarded"].reindex(df_side.index).fillna(False).to_numpy(bool)
         vl_kv = voltage_levels.loc[df_side["voltage_level_id"].values]["nominal_v"].values
         vset_pu = df_side["target_v"].values / vl_kv
         vset_pu = np.where(np.isfinite(vset_pu), vset_pu, 1.0)
         qset = df_side["target_q"].values
         qset = np.where(np.isfinite(qset), qset, 0.)
-        min_q = df_side["min_q"].values
+        # as for the generators: the curve at the target P for a CURVE-kind station
+        min_q, max_q = _aux_reactive_limits_at_target_p(df_side)
+        if olf_rules is not None and nb_dc:
+            p_station = _olf_rules.vsc_station_target_p(net).reindex(df_side.index).fillna(0.).to_numpy(float)
+            min_q, max_q = _olf_rules.curve_limits_at_p(net, df_side.index, p_station, min_q, max_q)
+            # malformed curve data can give min_q > max_q at the target P (as for the generators)
+            swapped = np.isfinite(min_q) & np.isfinite(max_q) & (min_q > max_q)
+            min_q[swapped], max_q[swapped] = max_q[swapped], min_q[swapped].copy()
         min_q = np.where(np.isfinite(min_q), min_q, -_max_hvdc_mva)
-        max_q = df_side["max_q"].values
         max_q = np.where(np.isfinite(max_q), max_q, _max_hvdc_mva)
         power_factor = df_side["power_factor"].values
         power_factor = np.where(np.isfinite(power_factor), power_factor, 1.0)
@@ -70,6 +119,7 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
     nominal_v_kv = df_dc["nominal_v"].values.astype(float)
     max_p_mw = df_dc["max_p"].values.astype(float)
     max_p_mw = np.where(np.isfinite(max_p_mw), max_p_mw, _max_hvdc_mva)
+    pmax_1to2_mw, pmax_2to1_mw = _hvdc_pmax_per_direction(net, df_dc.index, max_p_mw)
 
     # the angle-droop active power control ("AC emulation"), an IIDM extension
     droop_enabled = np.zeros(nb_dc, dtype=bool)
@@ -80,13 +130,22 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
     except Exception:
         # extension tables may be unavailable on (very) old pypowsybl versions
         df_droop = None
+    frozen_ids = set(str(el) for el in ac_emulation_frozen) if ac_emulation_frozen is not None else set()
+    unknown = frozen_ids.difference(df_dc.index)
+    if unknown:
+        raise ValueError(f"`hvdc_ac_emulation_frozen`: unknown hvdc line id(s) {sorted(unknown)[:10]}.")
+    frozen = np.zeros(nb_dc, dtype=bool)
     if df_droop is not None and df_droop.shape[0]:
         for hvdc_pos, line_id in enumerate(df_dc.index):
             if line_id not in df_droop.index:
                 continue
-            if not bool(df_droop.loc[line_id, "enabled"]):
+            is_frozen = line_id in frozen_ids
+            if not bool(df_droop.loc[line_id, "enabled"]) and not is_frozen:
                 continue
-            droop_enabled[hvdc_pos] = True
+            # a line frozen at its limit keeps its droop parameters (droop off): the check of
+            # its release reads them
+            droop_enabled[hvdc_pos] = bool(df_droop.loc[line_id, "enabled"])
+            frozen[hvdc_pos] = is_frozen and not droop_enabled[hvdc_pos]
             droop_p0_mw[hvdc_pos] = float(df_droop.loc[line_id, "p0"])
             droop_mw_per_deg[hvdc_pos] = float(df_droop.loc[line_id, "droop"])
 
@@ -108,8 +167,8 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
                           [bool(el) for el in droop_enabled],
                           droop_p0_mw,
                           droop_mw_per_deg,
-                          max_p_mw,  # pmax 1 -> 2: IIDM has a single max_p (open-loadflow convention)
-                          max_p_mw,  # pmax 2 -> 1
+                          pmax_1to2_mw,
+                          pmax_2to1_mw,
                           )
     for hvdc_id, (is_or_disc, is_ex_disc, line_conn1, line_conn2) in enumerate(
             zip(hvdc_from_disco, hvdc_to_disco, df_dc["connected1"].values, df_dc["connected2"].values)):
@@ -127,5 +186,27 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         elif ex_disc:
             model.deactivate_dcline_side2(hvdc_id)
     model.set_dcline_names(df_dc.index)
+    if olf_rules is not None and nb_dc and len(df_vsc):
+        # a VSC station shares its bus' reactive power by its widest range over its curve,
+        # as a generator (OpenLoadFlow's reactiveRangeCheckMode MAX)
+        box = df_vsc[["reactive_limits_kind", "min_q", "max_q"]]
+        rng = _olf_rules.generator_max_reactive_range(net, df_vsc.index, box=box)
+        model.set_station_reactive_range_max(
+            rng.reindex(df_dc["converter_station1_id"].values).to_numpy(float),
+            rng.reindex(df_dc["converter_station2_id"].values).to_numpy(float))
+    if frozen.any():
+        model.set_hvdc_ac_emulation_frozen([bool(el) for el in frozen])
+
+    # the VSC stations an outer loop froze at a reactive limit: nothing in the powerflow
+    # reads the flag, it only opens them to the physical check of their PQ -> PV release
+    if can_be_pv is not None and nb_dc and not (isinstance(can_be_pv, np.ndarray) and can_be_pv.dtype == bool):
+        if isinstance(can_be_pv, pd.Series):
+            ids = pd.Index(can_be_pv.index[can_be_pv.astype(bool).to_numpy()].astype(str))
+        else:
+            ids = pd.Index([str(el) for el in can_be_pv])
+        side_1 = df_dc["converter_station1_id"].isin(ids).to_numpy(bool)
+        side_2 = df_dc["converter_station2_id"].isin(ids).to_numpy(bool)
+        if side_1.any() or side_2.any():
+            model.set_hvdc_can_be_pv(side_1, side_2)
 
     return df_dc, hvdc_sub_from_id, hvdc_sub_to_id

@@ -180,6 +180,14 @@ class LS2G_API ContinuationSweep final : public BaseBatchSolverSynch
         real_type get_lam_max() const {return _nb_points > 0 ? _lam(_nb_points - 1) : static_cast<real_type>(0.);}
         // how many times a corrector failed and the step had to be reduced.
         int nb_retries() const {return _nb_retries;}
+        // The bus (gridmodel id) every traced point's angles are measured from: the grid's
+        // angle reference (LSGrid::get_angle_ref_bus) -- the one a one-off ac_pf takes. -1
+        // when no point was traced (before a compute(), or a diverged base case).
+        int get_angle_ref_bus() const {
+            if(_nb_points == 0) return -1;
+            const SolverBusLayout & layout = active_layout();
+            return layout.slack_bus_id_me.size() == 0 ? -1 : layout.slack_bus_id_me[0].cast_int();
+        }
 
         // The direction actually used, in solver ordering and per unit (empty before
         // the first compute()). Exposed for tests and for anyone who wants to check
@@ -190,11 +198,11 @@ class LS2G_API ContinuationSweep final : public BaseBatchSolverSynch
         // algorithms' (one row per point, one column per powerline then trafo).
         Eigen::Ref<RealMat> compute_flows() {
             compute_flows_from_Vs();
-            return _amps_flows;
+            return _amps_flows.raw();
         }
         Eigen::Ref<RealMat> compute_power_flows() {
             compute_flows_from_Vs(false);
-            return _active_power_flows;
+            return _active_power_flows.raw();
         }
 
         // timers
@@ -246,7 +254,7 @@ class LS2G_API ContinuationSweep final : public BaseBatchSolverSynch
         // converges immediately it never enters the NR loop and so never
         // refactorizes, which is why the refactorization is asked for explicitly.
         bool _restore_at(const Eigen::Ref<const CplxVect> & V_last, real_type lam_last,
-                         int max_iter, real_type tol);
+                         int max_iter, real_type tol_pu);
 
         // MATPOWER's predictor-error step control (cpf.adapt_step):
         //   err        = ||[theta(pv,pq); |V|(pq)]_corrected - [..]_predicted||_inf

@@ -49,6 +49,13 @@ class LS2G_API HvdcLineInfo final : public TwoSidesContainer<ConverterStationCon
         real_type pmax_1to2_mw;
         real_type pmax_2to1_mw;
         int status_droop;          // 0 linear, +1 saturated 1->2, -1 saturated 2->1
+        // an outer loop froze this angle-droop line at its active power limit (droop off,
+        // set-point at the limit): see LSGrid::set_hvdc_ac_emulation_frozen
+        bool ac_emulation_frozen;
+        // the regime the last solve published the line's flows in (a result, an
+        // HvdcDroopStatus): status_droop's encoding for a line whose droop is in force (an
+        // outer loop's where one set it), NO_DROOP for the others
+        int res_status_droop;
 
         ConverterStationInfo station_side_1;
         ConverterStationInfo station_side_2;
@@ -128,7 +135,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
                 std::vector<real_type>, // k_mw_per_rad_
                 std::vector<real_type>, // pmax_1to2_mw_
                 std::vector<real_type>, // pmax_2to1_mw_
-                std::vector<int>        // status_droop_
+                std::vector<int>,       // status_droop_
+                std::vector<bool>       // ac_emulation_frozen_ (appended; all false by default)
                 >;
         enum StateResIdx {
             TSC_STATE = 0,
@@ -144,6 +152,7 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
             PMAX_1TO2_MW,
             PMAX_2TO1_MW,
             STATUS_DROOP,
+            AC_EMULATION_FROZEN,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -212,6 +221,21 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
                          );
 
     protected:
+        // A half-open line has no angle droop (it needs both remote angles, see
+        // disable_droop): it falls back to its fixed setpoint however it got there. One
+        // station opened goes through LSGrid::deactivate_dcline_side1/2, but the whole line
+        // opened and one station closed again reaches the same state (the global status is
+        // on while one station is, see TwoSidesContainer::resolve_status), so the rule is
+        // kept here, after every change of either end. The flags are those of
+        // set_droop_enabled: Sbus takes the setpoint back, the Jacobian loses the droop.
+        void _on_connectivity_changed(int el_id, DualAlgoControl & solver_control) override {
+            if(!droop_enabled_[el_id] || !status_global_[el_id]) return;
+            if(get_connected_side_1(el_id) && get_connected_side_2(el_id)) return;
+            disable_droop(el_id);
+            solver_control.tell_recompute_sbus();
+            solver_control.tell_pv_changed();
+        }
+
         // (an HVDC line adds no edge to the AC graph -- `_get_graph` keeps the base
         // no-op -- buses only connected through it are not in the same synchronous
         // component)
@@ -271,8 +295,115 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         void change_v_side_2(int hvdc_id, real_type new_v_pu, DualAlgoControl & solver_control){
             side_2_.change_v(hvdc_id, new_v_pu, solver_control);
         }
+        /// the reactive set-point the station of `side` holds, whatever its type: an LCC's
+        /// follows its active power and power factor, and this writes what that gave (for a
+        /// copy of another grid's state, see GridDelta::apply)
+        void set_station_q_as_stored(int hvdc_id, int side, real_type new_q, DualAlgoControl & solver_control){
+            station_of(side, "set_station_q_as_stored").change_q_nothrow(hvdc_id, new_q, solver_control);
+        }
+        /// the same for its active target, derived from the line's set-point
+        void set_station_p_as_stored(int hvdc_id, int side, real_type new_p, DualAlgoControl & solver_control){
+            station_of(side, "set_station_p_as_stored").change_p_nothrow(hvdc_id, new_p, solver_control);
+        }
+        /// the same, for a station that may be disconnected (it keeps its set-point)
+        void change_v_side_nothrow(int hvdc_id, int side, real_type new_v_pu, DualAlgoControl & solver_control){
+            station_of(side, "change_v_side_nothrow").change_v_nothrow(hvdc_id, new_v_pu, solver_control);
+        }
+
+        // ---- the IIDM parameters, as `init` takes them ------------------------------
+        // Each one re-derives the station targets the way `init` does
+        // (update_station_targets), which raises Sbus (and pv for a station going to or
+        // from 0 MW) through the stations. The ones the angle-droop reads raise Sbus
+        // on top: the droop data is pulled from the line at every solve.
+
+        /**
+         * The active power setpoint as IIDM gives it: `p_setpoint_mw` (>= 0) drawn at the
+         * rectifier, `converters_mode` saying which side rectifies (ConvertersMode). Unlike
+         * `change_p`, nothing is derived back through the losses, so the setpoint is kept
+         * bit for bit, 0 MW included. Allowed on a disconnected line (it applies once the
+         * line is reconnected). Clears the line's `ac_emulation_frozen` flag when it moves.
+         */
+        void set_active_power_setpoint(int hvdc_id, int converters_mode, real_type p_setpoint_mw,
+                                       DualAlgoControl & solver_control);
+        /// the dc line resistance (ohm, >= 0) and its nominal voltage (kV, >= 0; 0: no resistive loss)
+        void set_dc_line_parameters(int hvdc_id, real_type r_ohm, real_type nominal_v_kv,
+                                    DualAlgoControl & solver_control);
+        /// the loss factors of the two stations (fractions in [0, 1))
+        void set_loss_factors(int hvdc_id, real_type loss_factor_1, real_type loss_factor_2,
+                              DualAlgoControl & solver_control);
+        /// the power factors of the two stations (in (0, 1]), read for an LCC only
+        void set_power_factors(int hvdc_id, real_type power_factor_1, real_type power_factor_2,
+                               DualAlgoControl & solver_control);
+        /**
+         * Enable or disable the angle-droop (AC emulation) of a line. Enabling it asks what
+         * `init` asks (two VSC stations, no legacy loss_percent / loss_mw) and, on a
+         * connected line, both stations connected. The droop adds Jacobian entries, so the
+         * Newton solvers rebuild their pattern (pv_changed; not a solver reset, so the
+         * outer loops' resumed state is kept). The regime goes back to linear
+         * (status_droop 0), and an `ac_emulation_frozen` flag is cleared on enabling.
+         */
+        void set_droop_enabled(int hvdc_id, bool enabled, DualAlgoControl & solver_control);
+        /// the droop law `p = p0 + k * (theta1 - theta2)`: p0 in MW, k in MW per DEGREE (as `init`)
+        void set_droop_parameters(int hvdc_id, real_type p0_mw, real_type k_mw_per_deg,
+                                  DualAlgoControl & solver_control);
+        /// the same with k in MW per radian, as it is stored (no conversion: the value is kept exactly)
+        void set_droop_parameters_rad(int hvdc_id, real_type p0_mw, real_type k_mw_per_rad,
+                                      DualAlgoControl & solver_control);
+        /// the active power limits of the droop (MW, >= 0), one per direction. A line's
+        /// `ac_emulation_frozen` flag is cleared when the limit of its direction moves.
+        void set_droop_pmax(int hvdc_id, real_type pmax_1to2_mw, real_type pmax_2to1_mw,
+                            DualAlgoControl & solver_control);
+
+        /// voltage regulation on / off of the station of `side` (1 or 2)
+        void set_station_voltage_regulator_on(int hvdc_id, int side, bool on, DualAlgoControl & solver_control){
+            station_of(side, "set_station_voltage_regulator_on").set_voltage_regulator_on(hvdc_id, on, solver_control);
+        }
+        /// reactive limits (MVAr) of the station of `side`
+        void set_station_q_limits(int hvdc_id, int side, real_type min_q, real_type max_q, DualAlgoControl & solver_control){
+            station_of(side, "set_station_q_limits").set_q_limits(hvdc_id, min_q, max_q, solver_control);
+        }
+        /// reactive setpoint (MVAr, generator convention) of the VSC station of `side`
+        void change_station_q(int hvdc_id, int side, real_type new_q, DualAlgoControl & solver_control){
+            station_of(side, "change_station_q").change_q_setpoint(hvdc_id, new_q, solver_control);
+        }
 
         // droop API
+        /**
+         * The droop regime the next compute_results publishes each line's flows in, by line
+         * id: what an outer loop decided (HvdcRegimeControl) rather than the line's own
+         * status_droop, which is not modified. A value other than -1, 0 or +1 keeps the
+         * line's own; an empty vector (the default) keeps every line's.
+         */
+        void set_results_status_override(const std::vector<int> & status){
+            results_status_override_ = status;
+        }
+        /// the regime each line's flows were published in by the last compute_results, an
+        /// HvdcDroopStatus: an outer loop's (set_results_status_override) or status_droop for a
+        /// line whose droop is in force, NO_DROOP for the others; the same before any solve
+        Eigen::Ref<const IntVect> get_res_status_droop() const {return res_status_droop_;}
+
+        // ---- the converter stations' voltage control, where the last solve left it ----
+        /// a VoltageControlStatus per line, stored as an int (see VoltageSourceContainer)
+        Eigen::Ref<const IntVect> get_res_voltage_control_status_side_1() const {return side_1_.get_res_voltage_control_status();}
+        Eigen::Ref<const IntVect> get_res_voltage_control_status_side_2() const {return side_2_.get_res_voltage_control_status();}
+        /// fill both sides' (see VoltageSourceContainer::compute_res_voltage_control_status);
+        /// `solved_side_1` / `solved_side_2` are indexed by line id, as the stations are
+        void compute_res_voltage_control_status(const std::vector<bool> & vm_pinned,
+                                                const std::vector<bool> & solved_side_1,
+                                                const std::vector<bool> & solved_side_2,
+                                                const SolverBusIdVect & id_grid_to_solver,
+                                                bool ac){
+            side_1_.compute_res_voltage_control_status(vm_pinned, solved_side_1, id_grid_to_solver, ac);
+            side_2_.compute_res_voltage_control_status(vm_pinned, solved_side_2, id_grid_to_solver, ac);
+        }
+        /// what the outer loops left each station in, over that reading: per side, one
+        /// VoltageControlStatus per line, a negative entry where the reading stays (empty: none)
+        void override_res_voltage_control_status(const std::vector<int> & status_side_1,
+                                                 const std::vector<int> & status_side_2){
+            side_1_.override_res_voltage_control_status(status_side_1);
+            side_2_.override_res_voltage_control_status(status_side_2);
+        }
+
         bool is_droop_active(int hvdc_id) const {
             return droop_enabled_[hvdc_id] && status_global_[hvdc_id];
         }
@@ -281,7 +412,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         // "half-open" HVDC, see deactivate_side_1/2 and
         // disconnect_if_not_in_main_component, which does the same for the
         // main-component case) -- fall back to the fixed power setpoint. Called by
-        // LSGrid::deactivate_dcline_side1/2; without it, fill_hvdc_droop_solver_data
+        // _on_connectivity_changed whenever a line is left half-open (and by
+        // LSGrid::deactivate_dcline_side1/2); without it, fill_hvdc_droop_solver_data
         // would try to resolve the now-disconnected (-1) side's bus and read out of
         // bounds.
         void disable_droop(int hvdc_id) { droop_enabled_[hvdc_id] = false; }
@@ -331,6 +463,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
          * given by `status_droop_`. Mirror of pyloadflow `ac_emulation_flows`.
          */
         void droop_flows_mw(int hvdc_id, real_type raw_mw, real_type & p1_flow_mw, real_type & p2_flow_mw) const;
+        /// the same, in the regime `status` (0 linear, +1 / -1 saturated) rather than the line's own
+        void droop_flows_mw(int hvdc_id, real_type raw_mw, int status, real_type & p1_flow_mw, real_type & p2_flow_mw) const;
 
     protected:
         // solver stuff
@@ -353,6 +487,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
                               const Eigen::Ref<const RealVect> & bus_vn_kv,
                               real_type sn_mva,
                               bool ac) override;
+        // the stations' results, then the regime: each line's own until a solve publishes one
+        void _reset_results() override;
 
     public:
 
@@ -427,8 +563,40 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
 
         const ConverterStationContainer & get_stations_side_1() const {return side_1_;}
         const ConverterStationContainer & get_stations_side_2() const {return side_2_;}
+        /**
+         * The angle-droop ("AC emulation") lines a caller knows an outer loop froze at their
+         * active power limit -- `bake_outer_loops` turns them into a fixed set-point at that
+         * limit, droop off, as OpenLoadFlow's AcHvdcAcEmulationLimits loop saturated them.
+         * Their droop parameters (p0, slope) are kept. Never read by a powerflow: it only opens
+         * them to the physical check of their release (HvdcPCheck.hpp), the flow their droop
+         * would ask for falling back below that limit. `change_p` moving a flagged line's
+         * set-point clears its flag: it no longer sits at the limit it was frozen at.
+         */
+        void set_ac_emulation_frozen(const std::vector<bool> & frozen){
+            check_size(frozen, nb(), "HvdcLineContainer::set_ac_emulation_frozen");
+            ac_emulation_frozen_ = frozen;
+        }
+        bool get_ac_emulation_frozen(int hvdc_id) const {return ac_emulation_frozen_[hvdc_id];}
+        const std::vector<bool> & get_ac_emulation_frozen() const {return ac_emulation_frozen_;}
+        int get_converters_mode(int hvdc_id) const {return converters_mode_(hvdc_id);}
+
+        /// see ConverterStationContainer::set_can_be_pv (LSGrid::set_hvdc_can_be_pv)
+        void set_stations_can_be_pv(const std::vector<bool> & side_1, const std::vector<bool> & side_2){
+            // both sizes first: a wrong side 2 must not leave side 1 already written
+            check_size(side_1, nb(), "HvdcLineContainer::set_stations_can_be_pv (side 1)");
+            check_size(side_2, nb(), "HvdcLineContainer::set_stations_can_be_pv (side 2)");
+            side_1_.set_can_be_pv(side_1);
+            side_2_.set_can_be_pv(side_2);
+        }
 
     private:
+        ConverterStationContainer & station_of(int side, const char * fun_name){
+            if(side == 1) return side_1_;
+            if(side == 2) return side_2_;
+            std::ostringstream exc_;
+            exc_ << "HvdcLineContainer::" << fun_name << ": side should be 1 or 2, found " << side << ".";
+            throw std::runtime_error(exc_.str());
+        }
         /**
          * Recompute the two station active powers (and the LCC reactive
          * consumptions) from `converters_mode_` / `p_setpoint_mw_`.
@@ -455,10 +623,21 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
 
         // angle-droop (AC emulation)
         std::vector<bool> droop_enabled_;
+        // frozen at its active power limit by an outer loop (see set_ac_emulation_frozen):
+        // never read by a powerflow
+        std::vector<bool> ac_emulation_frozen_;
         RealVect p0_mw_;
         RealVect k_mw_per_rad_;
         RealVect pmax_1to2_mw_;
         RealVect pmax_2to1_mw_;
+        // see set_results_status_override (not part of the state: set before each compute_results)
+        std::vector<int> results_status_override_;
+        // result (not serialized, as res_p_ is not): see get_res_status_droop
+        IntVect res_status_droop_;
+        void _reset_status_droop_result();
+        // what res_status_droop reads without an outer loop: status_droop, NO_DROOP for a line
+        // whose droop is not in force
+        int _input_status_droop_result(int hvdc_id) const;
         IntVect status_droop_;      // INPUT: 0 linear, +1 sat 1->2, -1 sat 2->1
 };
 
@@ -480,6 +659,8 @@ inline HvdcLineInfo::HvdcLineInfo(const HvdcLineContainer & r_data_hvdc, int my_
     pmax_1to2_mw(0.),
     pmax_2to1_mw(0.),
     status_droop(0),
+    ac_emulation_frozen(false),
+    res_status_droop(0),
     station_side_1(r_data_hvdc.side_1_, my_id),
     station_side_2(r_data_hvdc.side_2_, my_id)
 {
@@ -505,6 +686,9 @@ inline HvdcLineInfo::HvdcLineInfo(const HvdcLineContainer & r_data_hvdc, int my_
     pmax_1to2_mw = r_data_hvdc.pmax_1to2_mw_(my_id);
     pmax_2to1_mw = r_data_hvdc.pmax_2to1_mw_(my_id);
     status_droop = r_data_hvdc.status_droop_(my_id);
+    ac_emulation_frozen = r_data_hvdc.ac_emulation_frozen_[my_id];
+    res_status_droop = my_id < r_data_hvdc.res_status_droop_.size() ? r_data_hvdc.res_status_droop_(my_id)
+                                                                     : r_data_hvdc._input_status_droop_result(my_id);
 }
 
 } // namespace ls2g

@@ -39,7 +39,9 @@ Basic usage
     print(f"ie a load {1 + res.lam_max * (3.0 - 1.0):.3f} times the base one")
 
 ``res`` is a :class:`lightsim2grid.continuationPowerflow.CPFResult`: ``lam``, ``V``,
-``Vm``, ``Va_deg``, ``tangent_lam``, ``lam_max``, ``success`` and ``msg``. The helper
+``Vm``, ``Va_deg``, ``tangent_lam``, ``lam_max``, ``success``, ``msg`` and ``angle_ref_bus`` (the
+bus the angles are measured from: the grid's angle reference, ``LSGrid.get_angle_ref_bus``, as
+for ``ac_pf``). The helper
 ``plot_pv_curve(res)`` draws the PV curve of the worst buses if matplotlib is installed.
 
 Steering which elements move
@@ -110,7 +112,9 @@ You can check this on any run::
 
 Only the Newton-Raphson algorithms are supported (the predictor needs a Jacobian);
 ``AlgorithmType.GaussSeidel``, the fast-decoupled family and the DC algorithms are
-refused with an explicit message.
+refused with an explicit message. So are the ``NROuter_*`` ones when the grid has outer
+loops: between two correctors they would change the system being continued.
+``ContinuationPowerFlow`` built on such a grid uses the plain Newton-Raphson instead.
 
 Options
 --------------------------

@@ -37,6 +37,12 @@ An `LSGrid` can be built from several source formats, each with a dedicated ``in
 
 See the "Detailed documentation" section below for the full signature and caveats of each.
 
+Every loader leaves the grid on the fastest algorithms this build has: ``NR_KLU`` and
+``DC_KLU`` when KLU was compiled in (it is optional), ``NR_SparseLU`` and ``DC_SparseLU``
+otherwise. Both solve the same equations to the same answer, up to rounding.
+``change_algorithm`` selects any other one; a batch class built from the grid
+(``ScenarioSweepCPP``, ``ContingencyAnalysisCPP``, ...) starts from the grid's AC algorithm.
+
 Whichever loader built it, the resulting ``LSGrid`` also knows **which substation / voltage
 level each of its elements belongs to** (``sub_id`` of an ``*Info`` object, set by the loader
 through ``set_gen_to_subid`` and friends). That is a property of the source file, so the
@@ -67,6 +73,9 @@ ones start empty and deactivated). ``init_from_pypowsybl`` makes a substation of
     :class:`lightsim2grid.lightSimBackend.LightSimBackend` does it, through its
     ``loader_method`` argument (``"pandapower"``, ``"pypowsybl"`` or ``"matpower"``). See
     :ref:`lightsimbackend_matpower` for the MATPOWER case.
+
+What the pandapower converter models, what it refuses and where it differs from ``pp.runpp`` is in
+:ref:`from_pandapower`.
 
 For example, you can init it from a pandapower grid like (NOT RECOMMENDED, though sometimes needed):
 
@@ -204,10 +213,55 @@ Which convention each "by id" method uses:
      - get
      - Solver
 
+The ``_solver`` getters return copies of what the grid holds, taken when called: later
+powerflows rebuild it (after a change of topology, a reset of the solver...), which no view
+could survive. ``get_Ybus_solver`` and ``get_dcYbus_solver`` give a scipy matrix of their own,
+writeable, that an algorithm's ``compute_pf`` takes as it is. Each of these getters has an
+``_internal`` twin (``get_Ybus_solver_internal``, ``get_V_solver_internal``...) returning the
+view instead, without the copy, for code that cannot afford it: valid only until the next
+rebuild, which nothing checks, so at your own risk (see :ref:`internal_methods`).
+``get_Ybus`` and ``get_dcYbus`` build a new matrix at each call, which is the caller's to keep
+and modify.
+
 .. _elements-modeled:
 
 Elements modeled
 ------------------
+
+Where a solve left them
++++++++++++++++++++++++
+
+Besides their ``res_p_mw``, ``res_q_mvar`` and voltage, the elements a control can act on say
+where the last powerflow left that control, in their ``*Info`` and through vector getters on their
+container (``get_res_voltage_control_status``, ``get_res_slack_status``, ...):
+
+- generators, storage units, hvdc converter stations and SVCs: ``res_voltage_control_status``,
+  whether the solve held a voltage with them (and, after an outer loop froze them, at which
+  reactive limit);
+- generators and storage units: ``res_slack_status``, whether the solve gave them a share of the
+  active imbalance;
+- SVCs: ``res_standby_status``, for one carrying a standby automaton;
+- generators and SVCs: ``res_min_q_mvar`` / ``res_max_q_mvar``, the reactive limits the solve held
+  them to;
+- hvdc lines: ``res_status_droop``, the regime of the angle droop their flows are published in,
+  or ``NO_DROOP`` for a line whose angle droop is not in force (off, half-open, disconnected).
+
+They are results, read off the solve rather than off the input: a generator whose input regulates
+reads ``NOT_REGULATING`` when the solve held no voltage with it, as after a DC solve. After an
+``NROuter_*`` solve they include what the outer loops did (see :ref:`outer-loops-end-state`). The
+vectors hold the integer values of the enums below.
+
+.. autoclass:: lightsim2grid.elements.VoltageControlStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.SlackStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.StandbyStatus
+    :members:
+
+.. autoclass:: lightsim2grid.elements.HvdcDroopStatus
+    :members:
 
 Substations
 +++++++++++++++++++++
@@ -527,45 +581,176 @@ starts cold and rebuilds on its first powerflow. Unlike the serialization case t
 requirement -- a copy is the same grid, in the same process, so its cache would be perfectly valid
 -- and it may change in a future version. The ``allow_*_cache_reuse`` settings *are* copied.
 
-.. _lsgrid-returned-views:
+.. _network-outer-loop-data:
 
-Arrays returned by the getters are views
------------------------------------------
+Data read by the outer loops
+------------------------------
 
-Most ``LSGrid`` getters that return a numpy array do not copy anything: the array is a read-only
-**view** on memory the grid owns. This is the case of the results (``get_loads_res``,
-``get_line_res1``, the ``*_res_full`` and ``*_theta`` families, ...), the setpoints
-(``get_*_target_p``), the per-bus data (``get_bus_vn_kv``, ...) and everything the solvers were
-handed (``get_V_solver``, ``get_Sbus_solver``, ``get_pv_solver``, ``get_pq_solver``, the slack
-ids and weights, ...). Their docstrings say so.
+The ``NROuter_*`` algorithms (:ref:`outer_loops`) decide on data that the other algorithms ignore. It belongs to the
+grid, is copied with it, and is kept by a pickle and by ``save_binary`` (binary format 22):
 
-A view keeps its grid alive, so it stays valid after the grid itself goes out of scope. But it is
-**not a snapshot**:
+- **tap changers** of the transformers: the steps (ratio, shift, corrections in % of r, x, g, b) and the current position
+  (:func:`~lightsim2grid.network.LSGrid.set_trafo_ratio_tap_changer`,
+  :func:`~lightsim2grid.network.LSGrid.set_trafo_phase_tap_changer`), and what they regulate
+  (:func:`~lightsim2grid.network.LSGrid.set_trafo_ratio_tap_regulation`,
+  :func:`~lightsim2grid.network.LSGrid.set_trafo_phase_tap_regulation`). The pi model is taken at the current tap, as OpenLoadFlow
+  takes it. The position a loop settles on is a result (``res_ratio_tap_position`` / ``res_phase_tap_position`` of
+  ``TrafoInfo``), never written back in the inputs;
+- **shunt sections**: the cumulative p and q at 1 pu for each section count, the current count
+  (:func:`~lightsim2grid.network.LSGrid.set_shunt_sections`) and the regulation
+  (:func:`~lightsim2grid.network.LSGrid.set_shunt_section_regulation`); the count a loop settles on is
+  ``res_section_count`` of ``ShuntInfo``;
+- **reactive capability curves** of the generators (:func:`~lightsim2grid.network.LSGrid.set_gen_capability_curves`), read at the
+  active power target a loop moved, and the raw target Q of a non-regulating unit;
+- **standby automata of the SVCs** (:func:`~lightsim2grid.network.LSGrid.set_svc_standby`, ``set_svc_b0``);
+- **the list of outer loops and the driver parameters**.
 
-- it shows what the grid holds *now*: the next powerflow, or any change to the grid, changes what
-  an array you took earlier reads;
-- if that change resizes the underlying vector -- a solver vector after a change of topology, for
-  example -- an array you took earlier points to released memory.
+:func:`~lightsim2grid.network.init_from_pypowsybl` reads all of it from the pypowsybl network, and can take the list of loops
+and their parameters from a ``pypowsybl.loadflow.Parameters`` (``olf_parameters``) and apply OpenLoadFlow's network-loading rules
+(``olf_rules``): see :ref:`outer-loops-pypowsybl`.
 
-It is up to you to copy what you need to keep:
+Propagating contingencies (pypowsybl)
+--------------------------------------
+
+On a node-breaker substation, tripping an element also takes down the equipment that stands
+between the same breakers. :class:`~lightsim2grid.network.ContingencyPropagator` reads that
+topology off a pypowsybl network once, then takes contingencies given as lists of element
+names and returns the same lists with that equipment added, following powsybl's rule
+(OpenLoadFlow's ``contingencyPropagation``): from each tripped terminal, walk the closed
+switches; a breaker stops the walk, a disconnector, a load-break switch or a fictitious breaker
+does not, a busbar section is walked through, and any other equipment met is tripped, then
+walked out of from its other terminals in turn (a line reached at a breakerless tee takes its
+far end down too). Behind each breaker the walk opens, what is left with no busbar section is
+disconnected too, at that end only, when it is a single piece of equipment (each feeder of a
+tripped busbar section, for example) or only injections. A branch alone there but not right
+behind the breaker (another closed switch in between) stays in service, energized from its other
+end: it is not listed, :func:`~lightsim2grid.network.ContingencyPropagator.dead_ends` gives it.
+Breakers right at a terminal whose other switches are all breakers (or open) stay closed: the
+terminal alone is disconnected and what is behind them stays joined through its node. A breaker
+leading to a node with nothing but breakers is walked through, and those open instead.
+
+It has three steps, each a method:
+
+- :func:`~lightsim2grid.network.ContingencyPropagator.add_contingencies` registers
+  contingencies (it can be called several times, and checks every name against the network);
+- :func:`~lightsim2grid.network.ContingencyPropagator.propagate_contingencies` returns them
+  propagated, one list per contingency, in the order they were added;
+- :func:`~lightsim2grid.network.ContingencyPropagator.group_contingencies` finds the ones
+  that end in the same set of tripped equipment (the line, or the load on its feeder), so
+  each is simulated once: it returns the distinct ones and, for each contingency added, the
+  position of its representative.
+
+For example, ``LINE_AB`` and ``LINE_BC`` meet at a junction with no breaker between them, as do
+``LINE_DE`` and ``LINE_DF``:
 
 .. code-block:: python
 
-    lsgrid.ac_pf(V0, 10, 1e-8)
-    p_before, *_ = lsgrid.get_loads_res()     # a view: will follow the next powerflow
-    p_before = p_before.copy()                # now a snapshot
-    sbus_before = lsgrid.get_Sbus_solver().copy()
+    from lightsim2grid.network import ContingencyPropagator
 
-    lsgrid.deactivate_powerline(0)
-    lsgrid.ac_pf(V0, 10, 1e-8)                # p_before and sbus_before are unchanged
+    propagator = ContingencyPropagator(net)   # net: a pypowsybl network
+    propagator.add_contingencies([["LINE_AB"], ["LINE_BC"], ["LINE_DE"], ["LINE_DF"]])
 
-Getters that build their result instead (``get_V``, ``get_pv``, ``get_bus_status``, the
-``Ybus`` / ``Jacobian`` matrices, ...) return an array or a matrix of their own, which later
-changes to the grid do not touch.
+    propagator.propagate_contingencies()
+    # [["LINE_AB", "LINE_BC"],   tripping LINE_AB also drops LINE_BC
+    #  ["LINE_BC", "LINE_AB"],   and the reverse
+    #  ["LINE_DE", "LINE_DF"],
+    #  ["LINE_DF", "LINE_DE"]]
 
-.. versionchanged:: 1.0.1
-    Before 1.0.1 some of these views did not keep the grid alive, and read released memory once
-    the grid had been garbage collected.
+    unique, inverse = propagator.group_contingencies()
+    # unique  = [["LINE_AB", "LINE_BC"], ["LINE_DE", "LINE_DF"]]
+    # inverse = [0, 0, 1, 1]
+
+The contingencies can also be given the way powsybl writes them: a list of
+``{"id": ..., "elements": [{"id": ..., "type": ...}, ...]}``, a whole powsybl contingency list, or the
+path of a json file holding either (``propagator.contingency_ids`` then gives their ids). A busbar
+section is an element like any other for the propagation: its contingency comes back as the n-k
+of what goes down with it, and two sections taking down the same equipment are grouped.
+
+Only ``unique`` needs simulating: the result of the ``i``-th contingency is the one of
+``unique[inverse[i]]``. The order inside a contingency does not matter, and each group is
+represented by its first contingency, in its original order. The topology is read when the
+object is built: build a new one after changing the network.
+
+:func:`~lightsim2grid.network.propagate_contingencies` (``net, contingencies``) does the three
+first lines in one call, and :func:`~lightsim2grid.network.group_equivalent_contingencies` the
+grouping of any list of contingencies.
+
+A bus-breaker voltage level has a breaker per terminal: nothing propagates there. A line tripped
+on one side only is listed by name, as a name cannot say which side.
+
+**With a contingency analysis.** The propagated contingencies name pypowsybl elements;
+:class:`~lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP` takes ids: branch ids, the
+lines first and then the transformers, and the ids of the shunts, loads and generators, in the
+order of the grid ``init_from_pypowsybl`` built.
+:func:`~lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP.add_contingency` registers one
+contingency tripping all of them together. A full N-1 of the lines and transformers, simulating
+each distinct contingency once:
+
+.. code-block:: python
+
+    from lightsim2grid.network import init_from_pypowsybl, ContingencyPropagator
+    from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
+
+    grid = init_from_pypowsybl(net)
+
+    propagator = ContingencyPropagator(net)
+    propagator.add_contingencies([[name] for name in net.get_lines().index])
+    propagator.add_contingencies([[name] for name in net.get_2_windings_transformers().index])
+    unique, inverse = propagator.group_contingencies()
+    # the branches each contingency opens at one end only, and which end (those of the
+    # first contingency of each group, as `unique` holds)
+    sides = [{**opened, **dead} for opened, dead in zip(propagator.opened_sides(), propagator.dead_ends())]
+    first = {}
+    for i, k in enumerate(inverse):
+        first.setdefault(k, i)
+    unique_sides = [sides[first[k]] for k in range(len(unique))]
+
+    # pypowsybl names -> ids of the contingency analysis, per kind of element
+    def ids(elements):
+        return {el.name: i for i, el in enumerate(elements)}
+    branch_id = {name: i for i, name in enumerate(list(grid.get_line_names()) + list(grid.get_trafo_names()))}
+    kinds = (branch_id, ids(grid.get_shunts()), ids(grid.get_loads()), ids(grid.get_generators()))
+    other_kinds = (ids(grid.get_static_generators()), ids(grid.get_storages()), ids(grid.get_svcs()),
+                   ids(grid.get_dclines()))
+
+    ca = ContingencyAnalysisCPP(grid)
+    ca.handle_disconnected_grid = True
+    keys = []
+    for cont, opened in zip(unique, unique_sides):
+        # what is tripped (all its ends), then the branches opened at side 1, at side 2, then
+        # the other kinds: the lists of add_contingency, each sorted, as my_contingencies() gives them
+        tripped = [name for name in cont if name not in opened]
+        key = tuple(tuple(sorted(kind[name] for name in tripped if name in kind)) for kind in kinds)
+        key += tuple(tuple(sorted(branch_id[name] for name, side in opened.items()
+                                  if side == end and name in branch_id)) for end in (1, 2))
+        key += tuple(tuple(sorted(kind[name] for name in tripped if name in kind)) for kind in other_kinds)
+        keys.append(key)
+        ca.add_contingency(*key)
+    ca.compute(v_init, max_iter, tol)
+
+    # the rows follow ca.my_contingencies(), not the order of add_contingency
+    row = {tuple(map(tuple, c)): k for k, c in enumerate(ca.my_contingencies())}
+    V_unique = ca.get_voltages()[[row[key] for key in keys]]
+    V = V_unique[inverse]   # one row per contingency added
+
+A shunt leaves the admittance matrix, a load, a generator, a static generator and a storage unit the injection (a generator that
+was the last one regulating its bus turns that bus PQ), and what the contingency loses is made
+up by the distributed slack. An element the grid does not model under that name (a branch fused
+away as a zero impedance one, for example) is left connected by the loop above; one the
+branches leave stranded is dropped with its island (``handle_disconnected_grid``) whether it is
+listed or not. :class:`~lightsim2grid.scenarioSweep.ScenarioSweepCPP` trips them per row with
+``set_contingency_lines`` / ``set_contingency_trafos`` / ``set_contingency_shunts`` /
+``set_contingency_loads`` / ``set_contingency_gens`` (see :doc:`scenario_sweep`).
+
+.. autoclass:: lightsim2grid.network.ContingencyPropagator
+    :members:
+    :no-index:
+
+.. autofunction:: lightsim2grid.network.propagate_contingencies
+    :no-index:
+
+.. autofunction:: lightsim2grid.network.group_equivalent_contingencies
+    :no-index:
 
 Detailed documentation
 --------------------------

@@ -52,6 +52,12 @@ class InjectionSweep(TimeSerie):
         sweep.nb_thread = 4  # optional, the results do not depend on it
         res_p, res_a, res_v = sweep.get_flows(scenario_id=..., seed=...)
 
+    See also
+    --------
+    :class:`lightsim2grid.scenarioSweep.ScenarioSweep`, to change the parameters of some
+    branches (``set_line_parameters`` / ``set_trafo_parameters``) together with the
+    injections in each scenario: :ref:`sweep_branch_parameters_injections`.
+
     """
 
     _CPP_CLASS = InjectionSweepCPP
@@ -60,9 +66,12 @@ class InjectionSweep(TimeSerie):
     def nb_thread(self):
         """Number of OS threads used to compute the steps (default: ``1``).
 
-        The steps are split into contiguous ranges, each solved by its own thread with its
-        own solver, writing to disjoint rows of the result matrix: the results do **not**
-        depend on the number of threads. Values ``< 1`` are clamped to ``1``.
+        Each thread, with its own solver, solves one step then takes the next one nobody has
+        taken yet, writing to disjoint rows of the result matrix. The results are equivalent
+        (within the solver's tolerance) whatever the number of threads, but not bit-identical:
+        a thread's solver keeps the pivot order of its last full factorization, which depends
+        on the steps that thread solved before, so two calls can differ in the last digits.
+        Values ``< 1`` are clamped to ``1``.
 
         Must be set before the computation actually runs (eg before ``compute_V`` is
         called); it has no effect on a batch that has already been computed.
@@ -79,7 +88,10 @@ class InjectionSweep(TimeSerie):
     def init_from_n_powerflow(self):
         """Whether to initialize the complex voltages of **each** step of the batch with the
         results of a "n" powerflow (a powerflow at the current state of the grid) instead of
-        the vector given to ``compute_V``. Default: ``False``.
+        the vector given to ``compute_V``. Default: ``False``. With an ``NROuter_*``
+        algorithm, each step's outer loops also start from where the "n" ones ended (frozen
+        buses, taps, sections, and the targets ``DistributedSlack`` moved where the step does
+        not set its own), not from the grid.
 
         Unlike :attr:`lightsim2grid.timeSerie.TimeSerie.init_from_n_powerflow`, this applies
         to every step and not only the first one -- here every step starts from that same

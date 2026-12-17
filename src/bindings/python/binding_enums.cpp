@@ -12,6 +12,7 @@
 #include "Utils.hpp"
 #include "powerflow_algorithm/ScalingPolicies.hpp"
 #include "powerflow_algorithm/RefactorPolicies.hpp"
+#include "linear_solvers/OrderingConstraints.hpp"
 
 using namespace ls2g;
 
@@ -89,6 +90,11 @@ void bind_enums(py::module_& m) {
         .value("Chord",          RefactorPolicyType::Chord,          "Build J once on the first iteration; reuse factorization throughout")
         .export_values();
 
+    py::enum_<FillReducingOrdering>(m, "FillReducingOrdering", "Fill-reducing ordering the KLU-based linear solvers start from")
+        .value("AMD",     FillReducingOrdering::AMD,     "Approximate minimum degree, KLU's own (default)")
+        .value("MinFill", FillReducingOrdering::MinFill, "Minimum fill (Tinney and Walker's scheme 3): fewer refactorization operations, a costlier analysis")
+        .export_values();
+
     py::enum_<ErrorType>(m, "ErrorType", "This enum controls the error encountered in the solver")
         .value("NoError", ErrorType::NoError, "No error were encountered")
         .value("SingularMatrix", ErrorType::SingularMatrix, "The Jacobian matrix was singular and could not be factorized (most likely, the grid is not connex)")
@@ -101,5 +107,8 @@ void bind_enums(py::module_& m) {
         .value("NotInitError", ErrorType::NotInitError, "Attempt to perform some powerflow computation when the linear solver is not initiliazed")
         .value("LicenseError", ErrorType::LicenseError, "Impossible to use the linear solver as the license cannot be found (*eg* unable to locate the `nicslu.lic` file")
         .value("NotImplemented", ErrorType::NotImplemented, "The linear solver does not implement the operation that was asked of it (*eg* `solve_transpose` on a solver whose `CAN_SOLVE_TRANSPOSE` is False)")
+        .value("OuterLoopFailed", ErrorType::OuterLoopFailed, "An outer loop of an NROuter_* algorithm failed (*eg* the slack could not be distributed within the units' active power limits)")
+        .value("UnrealisticState", ErrorType::UnrealisticState, "An NROuter_* algorithm converged to a voltage outside the realistic band on a bus whose nominal voltage is checked (OpenLoadFlow's UNREALISTIC_STATE)")
+        .value("ActivePowerUnbalanced", ErrorType::ActivePowerUnbalanced, "The powerflow converged, but no unit could take the active power balancing: more than LSGrid.get_max_active_power_mismatch_mw() is left on the angle reference (LSGrid.get_active_power_mismatch()). The voltages are a valid solution, the balance is not met")
         .export_values();
 }

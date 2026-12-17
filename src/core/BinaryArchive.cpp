@@ -222,6 +222,7 @@ void BinaryArchive::check_header(const std::string & type_tag,
             << printable(file_tag) << "', not a '" << type_tag << "'.";
         throw std::runtime_error(oss.str());
     }
+    file_format_ = file_format;
 }
 
 void BinaryArchive::check_fully_consumed()

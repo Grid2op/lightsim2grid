@@ -35,6 +35,10 @@ __all__ = ["GeneratorContainer",
            "BusbarSectionInfo",
            "DCLineContainer",  # deprecated alias of HvdcLineContainer
            "DCLineInfo",  # deprecated alias of HvdcLineInfo
+           "VoltageControlStatus",
+           "SlackStatus",
+           "StandbyStatus",
+           "HvdcDroopStatus",
            ]
 
 from ..lightsim2grid_cpp import GeneratorContainer # type: ignore
@@ -65,6 +69,11 @@ from ..lightsim2grid_cpp import SwitchInfo # type: ignore
 from ..lightsim2grid_cpp import SwitchKind # type: ignore
 from ..lightsim2grid_cpp import BusbarSectionContainer # type: ignore
 from ..lightsim2grid_cpp import BusbarSectionInfo # type: ignore
+# where a solve left the elements an outer loop can act on (their res_*_status fields)
+from ..lightsim2grid_cpp import VoltageControlStatus # type: ignore
+from ..lightsim2grid_cpp import SlackStatus # type: ignore
+from ..lightsim2grid_cpp import StandbyStatus # type: ignore
+from ..lightsim2grid_cpp import HvdcDroopStatus # type: ignore
 
 # deprecated aliases (the "dc lines" are modelled as hvdc lines since lightsim2grid 0.12)
 DCLineContainer = HvdcLineContainer

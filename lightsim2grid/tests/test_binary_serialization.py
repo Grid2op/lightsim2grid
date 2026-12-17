@@ -225,8 +225,8 @@ class TestBinarySerialization(unittest.TestCase):
         grid = self.env.backend._grid
 
         ac_cfg = grid.get_ac_algo_config()
-        ac_cfg.int_params = [1, 2, 3, 4]
-        ac_cfg.real_params = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        ac_cfg.int_params = [1, 2, 3, 4, 0]  # the last, constrained_ordering
+        ac_cfg.real_params = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 1e-8]  # the last, rgrowth_threshold
         grid.set_ac_algo_config(ac_cfg)
         # DC solver (DC_SparseLU) does not populate AlgoConfig at all (only the
         # NRAlgo family does): get_config()/set_config() are BaseAlgo's no-op.
@@ -580,13 +580,13 @@ class TestSerializedEnumValues(unittest.TestCase):
                           "LOAD_BREAK_SWITCH": 2, "INTERNAL_CONNECTION": 3})
 
 
-# reference file saved with binary format 10 (see BINARY_FORMAT_VERSION in
+# reference file saved with binary format 27 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) + a few values it is known to contain, used by
 # TestBinaryLayoutUnchanged below. Regenerate (only after a deliberate format
 # bump) with: python -m lightsim2grid.tests.test_binary_serialization regen
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "binary_format_fixture",
-                            "case14_sandbox_format10.lsb")
+                            "case14_sandbox_format27.lsb")
 FIXTURE_ENV_NAME = "l2rpn_case14_sandbox"
 FIXTURE_N_SUB = 14
 FIXTURE_N_LOAD = 11
@@ -607,15 +607,18 @@ class TestBinaryLayoutUnchanged(unittest.TestCase):
     """
 
     def test_reference_file_still_loads(self):
+        self._check_reference_file(FIXTURE_PATH)
+
+    def _check_reference_file(self, fixture_path):
         from lightsim2grid.network import LSGrid
         try:
-            grid = LSGrid.load_binary(FIXTURE_PATH)
+            grid = LSGrid.load_binary(fixture_path)
         except RuntimeError as exc:
             if "binary format" in str(exc):
                 self.fail(
                     "The committed reference file uses an older BINARY_FORMAT_VERSION. "
                     "If the format was bumped on purpose, regenerate the fixture "
-                    f"({FIXTURE_PATH}) and update the expected values next to it. "
+                    f"({fixture_path}) and update the expected values next to it. "
                     f"Original error: {exc}")
             self.fail(
                 "The committed reference file no longer loads: the binary layout "

@@ -54,10 +54,12 @@ You can customize the way the backend behaves in different ways:
   is not found after this number of iterations, then the backend will "diverge". Default is 10 which is a good value for medium size
   powergrid if you use a Newton Raphson based method (default)
 - `tol`: During its internal iterations, the underlying solver will say the Kirchhoff Current Laws (KCL) are matched if the 
-  maximum value of the difference is lower than this. Default is `1e-8`.
+  maximum absolute value of the difference (its infinity norm) is lower than this. It is expressed **in MVA** (not in per unit): it is divided by
+  the grid's `sn_mva` before reaching the solver. Default is `1e-8`.
 - `algo_type`: which type of powerflow algorithm (combined with which linear solver) you want to use. See
-  :ref:`solvers_doc` for more information. By default it uses what it considers the fastest one available, which
-  is likely to be :class:`lightsim2grid.algorithm.NRSing_KLU`.
+  :ref:`solvers_doc` for more information. By default it uses the Newton-Raphson with the fastest linear solver
+  available, which is likely to be :class:`lightsim2grid.algorithm.NR_KLU`, whatever the number of units in the slack
+  (see :ref:`slack_doc` for what the algorithms do with the slack).
 
   .. deprecated:: 1.0.0
       This kwarg used to be called `solver_type`. That name is kept for backward
@@ -67,11 +69,12 @@ You can customize the way the backend behaves in different ways:
       `algo_type` with different values raises. See :ref:`algorithm_names` for the full naming
       rationale.
 - `turned_off_pv` : by default (set to `turned_off_pv=True`) all generators partipate in the voltage regulation, which is not completely realistic.
-  When you initialize a backend with `turned_off_pv=False` then the generators that do not produce power (*eg* "p=0.") or that are
-  turned off are excluded from the voltage regulation.
-- `dist_slack_non_renew`: by default in most grid2op environment, the slack bus is "centralize" / "single slack". This parameters
-  allows to bypass this restriction and use all non renewable generators (and turned on and with  > 0.) in a distributed
-  slack bus setting. It might change the default `algo_type` used.
+  When you initialize a backend with `turned_off_pv=False` then the generators whose active set-point is 0 MW or that are
+  turned off are excluded from the voltage regulation. This includes a generator of the slack at 0 MW: it still takes its
+  share of the active power balancing, but no longer holds the voltage of its bus.
+- `dist_slack_non_renew`: by default in most grid2op environment, the slack is "centralize" / "single slack": one
+  generator takes all of the active power balancing. This parameters lets all non renewable generators (turned on and
+  with a set-point > 0.) share it instead, by weight (see :ref:`slack_doc`).
 - \* `use_static_gen`: bool=False, DO NOT USE AT THE MOMENT. When it will be available, you will be able to load
   both "static" generators (pq generators) and "regular" (pv generators) as generators in lightsim2grid. It does
   not work at the moment and has no effect.
@@ -178,6 +181,15 @@ What MATPOWER does not say, and what lightsim2grid does about it:
   want actual kV.
 - **generators**: several `mpc.gen` rows on the same bus stay independent generators (they
   are *not* aggregated), and each one is a grid2op generator of its own.
+- **storage units**: MATPOWER has none, but PowerModels.jl adds an `mpc.storage` table to
+  the format, and it is read. Its first column is the bus, its second and third the
+  active and reactive setpoints in MW / MVAr (positive when the unit charges, like a
+  load) and its last the status; the others (energy, ratings, efficiencies, inverter
+  impedance) are not used. As for any grid2op environment with storage, the units'
+  characteristics come from its ``storage_units_charac.csv``, named the grid2op way
+  (`storage_4_0` for the first unit, on substation 4), and its generators need their
+  redispatching data (``prods_charac.csv``). A lightsim2grid older than 1.4.0 ignores
+  the table and loads the grid without its storage units.
 
 A full example of such an environment lives in `lightsim2grid/tests/case_14_matpower`.
 

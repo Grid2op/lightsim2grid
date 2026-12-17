@@ -119,18 +119,16 @@ Benchmarks
 
 Here are some benchmarks made with:
 
-- date: 2026-08-28 16:45  CEST
-- system: Linux 6.8.0-60-generic
+- date: 2026-12-17 10:55  CET
+- system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
 - python version: 3.12.8.final.0 (64 bit)
-- numpy version: 2.3.5
+- numpy version: 2.4.6
 - pandas version: 2.3.3
-- pandapower version: 3.4.0
-- pypowsybl version: 1.15.0
-- pypowsybl2grid version: 0.3.1
+- pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.0.0
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -154,13 +152,16 @@ A first, direct comparison on a single mid-sized grid (the same fixture used by 
 =========================================  ================  ===================  ===========
 l2rpn_idf_2023 (20 repeats)                  time (ms/call)  speedup vs pickle    file size
 =========================================  ================  ===================  ===========
-save_binary (write)                                   0.246  1.3x                 31804 bytes
-load_binary (read)                                    0.223  1.1x                 -
-pickle.dump (write)                                   0.314  1.0x (reference)     32762 bytes
-pickle.load (read)                                    0.25   1.0x (reference)     -
-init_from_pandapower (case118, reference)             1.333  -                    -
-init_from_pypowsybl (ieee118, reference)             26.202  -                    -
+save_binary (write)                                   0.48   0.9x                 38924 bytes
+load_binary (read)                                    0.274  1.7x                 -
+pickle.dump (write)                                   0.444  1.0x (reference)     38623 bytes
+pickle.load (read)                                    0.462  1.0x (reference)     -
+init_from_pandapower (case118, reference)             2.431  -                    -
+init_from_pypowsybl (ieee118, reference)             29.293  -                    -
 =========================================  ================  ===================  ===========
+
+save_binary is 1.7x faster than pickle.dump
+load_binary is 1.4x faster than pickle.load
 
 The "speedup vs pickle" column above is now computed and printed directly by
 ``benchmark_binary_serialization.py`` (previously it was a hand-written sentence below the table,
@@ -183,26 +184,26 @@ this is the "no snapshot at all" baseline:
 ================  ========  ==================  ==================  ===============  ==================  ==================  ==============  =================  =================  ==========================  ======================================  ========================================
 grid                nb bus    save_binary (ms)    pickle.dump (ms)  write speedup      load_binary (ms)    pickle.load (ms)  read speedup      binary size (B)    pickle size (B)    pandapower json size (B)    read pandapower file (ms, reference)  load_binary speedup vs pandapower file
 ================  ========  ==================  ==================  ===============  ==================  ==================  ==============  =================  =================  ==========================  ======================================  ========================================
-case14                  14               0.335               0.32   1.0x                          0.231               0.177  0.8x                         3572               3141                       69741                                  283.25  1226.7x
-case118                118               0.246               0.25   1.0x                          0.152               0.209  1.4x                        19706              21741                      108962                                  293.62  1930.3x
-case_illinois200       200               0.238               0.407  1.7x                          0.163               0.258  1.6x                        26140              28687                      127041                                  286.95  1759.9x
-case300                300               0.279               0.616  2.2x                          0.354               0.316  0.9x                        43852              48533                      161723                                  287.27  812.2x
-case1354pegase        1354               0.366               1.725  4.7x                          0.34                0.981  2.9x                       196748             229263                      514421                                  308.7   908.4x
-case1888rte           1888               0.422               2.319  5.5x                          0.691               1.203  1.7x                       236132             275058                      656133                                  313.57  453.6x
-case2848rte           2848               0.475               5.621  11.8x                         0.727               2.003  2.8x                       356143             416022                      951381                                  313.76  431.8x
-case2869pegase        2869               0.748               3.673  4.9x                          0.675               2.175  3.2x                       436950             513585                     1061979                                  327.53  485.0x
-case3120sp            3120               0.416               2.84   6.8x                          0.42                1.735  4.1x                       334571             398160                      961372                                  325.39  774.3x
-case6495rte           6495               0.64                8.915  13.9x                         1.056               3.906  3.7x                       834064             981974                     2140446                                  353.7   334.9x
-case6515rte           6515               0.686               9.421  13.7x                         1.066               4.028  3.8x                       836640             984807                     2170208                                  354.55  332.7x
-case9241pegase        9241               1.035              15.097  14.6x                         1.784               7.85   4.4x                      1497687            1764070                     3458084                                  411.98  230.9x
+case14                  14               0.329               0.229  0.7x                          0.159               0.206  1.3x                         5872               4617                       69741                                  284.35  1788.7x
+case118                118               0.401               0.497  1.2x                          0.235               0.271  1.2x                        28804              28416                      108962                                  295.88  1261.5x
+case_illinois200       200               0.434               0.586  1.4x                          0.328               0.423  1.3x                        45496              42225                      127041                                  287.19  875.0x
+case300                300               0.401               0.775  1.9x                          0.534               0.562  1.1x                        81002              75018                      161723                                  288.23  539.6x
+case1354pegase        1354               0.824               2.758  3.3x                          1.559               2.131  1.4x                       350880             351158                      514421                                  313.04  200.9x
+case1888rte           1888               0.59                5.831  9.9x                          1.524               2.251  1.5x                       396655             392922                      656133                                  306.19  200.9x
+case2848rte           2848               1.024              10.067  9.8x                          1.987               3.063  1.5x                       586422             585836                      951381                                  326.24  164.2x
+case2869pegase        2869               1.321              11.765  8.9x                          2.775               4.375  1.6x                       763708             772359                     1061979                                  325.34  117.3x
+case3120sp            3120               0.744               5.974  8.0x                          0.852               2.325  2.7x                       455810             492883                      961372                                  317.9   373.3x
+case6495rte           6495               1.218              20.416  16.8x                         3.988               6.594  1.7x                      1324087            1344938                     2140446                                  366.68  91.9x
+case6515rte           6515               1.232              20.092  16.3x                         3.739               6.601  1.8x                      1329933            1350170                     2170208                                  367.71  98.3x
+case9241pegase        9241               3.325              41.802  12.6x                         9.035              16.838  1.9x                      2679624            2692236                     3458084                                  432.97  47.9x
 ================  ========  ==================  ==================  ===============  ==================  ==================  ==============  =================  =================  ==========================  ======================================  ========================================
 
 Two things stand out:
 
 - The speedup of ``save_binary`` / ``load_binary`` over pickle **grows with grid size**: at small grids
   (``case14``) the two formats are roughly on par (pickle's fixed per-call overhead dominates), but at
-  ``case9241pegase`` (~9200 buses) ``save_binary`` is **17x** faster to write and ``load_binary`` is
-  **8.4x** faster to read than pickle, and the binary file is consistently 10-15% smaller.
+  ``case9241pegase`` (~9200 buses) ``save_binary`` is **14x** faster to write and ``load_binary`` is
+  **9x** faster to read than pickle, and the binary file is consistently 10-15% smaller.
 - Reading the original pandapower json **file** (``pp.from_json`` + conversion) has a large, roughly
   constant overhead (~300-440 ms) essentially independent of grid size, dominated by pandapower's own
   json (de)serialization rather than by the (fast) lightsim2grid conversion itself. This makes

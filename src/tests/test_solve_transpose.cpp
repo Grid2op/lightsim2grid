@@ -222,3 +222,88 @@ TEST_CASE("KLU and SparseLU agree on the transposed solve, before and after a re
     check_close(x_klu, dense_transposed_solve(J2, b));
 }
 #endif  // KLU_SOLVER_AVAILABLE
+
+
+// ---------------------------------------------------------------------------------------
+// The block form, J^T X = B with one right-hand side per column: the same columns as one
+// solve_transpose each, whether the solver solves the block in one call (CAN_SOLVE_MAT) or
+// detail::solve_transpose_mat loops over its columns.
+namespace {
+
+ls2g::RealMat make_rhs_block(int n, int k)
+{
+    ls2g::RealMat B(n, k);
+    for(int j = 0; j < k; ++j){
+        for(int i = 0; i < n; ++i) B(i, j) = 1. + 0.75 * i - (i % 3) + 0.5 * j * (i % 2 ? 1. : -1.);
+    }
+    return B;
+}
+
+// SparseLU without its block solve: what detail::solve_transpose_mat makes of a solver that
+// solves one right-hand side at a time
+class OneColumnSparseLU
+{
+    public:
+        ErrorType analyze(const ls2g::EigenRefConstRealSpMat & J) { return inner_.analyze(J); }
+        ErrorType factorize(const ls2g::EigenRefConstRealSpMat & J) { return inner_.factorize(J); }
+        ErrorType solve_transpose(Eigen::Ref<RealVect> b) { ++nb_calls; return inner_.solve_transpose(b); }
+        static constexpr bool CAN_SOLVE_MAT = false;
+        static constexpr bool CAN_SOLVE_TRANSPOSE = true;
+        int nb_calls = 0;
+    private:
+        ls2g::SparseLULinearSolver inner_;
+};
+
+template<class Solver>
+void check_block_transposed_solve(Solver & solver)
+{
+    const int n = 12;
+    const int k = 5;
+    const SpMat J = make_asym_matrix(n);
+    REQUIRE(solver.analyze(J) == ErrorType::NoError);
+    REQUIRE(solver.factorize(J) == ErrorType::NoError);
+    ls2g::RealMat X = make_rhs_block(n, k);
+    REQUIRE(ls2g::detail::solve_transpose_mat(solver, X) == ErrorType::NoError);
+    const ls2g::RealMat B = make_rhs_block(n, k);
+    for(int j = 0; j < k; ++j) check_close(X.col(j), dense_transposed_solve(J, B.col(j)));
+}
+
+}  // namespace
+
+TEST_CASE("a block of right-hand sides is solved transposed, column for column", "[linear_solver][block]")
+{
+    SECTION("SparseLU, in one call") {
+        ls2g::SparseLULinearSolver solver;
+        check_block_transposed_solve(solver);
+    }
+    SECTION("a solver without a block solve, one column after the other") {
+        OneColumnSparseLU solver;
+        check_block_transposed_solve(solver);
+        CHECK(solver.nb_calls == 5);
+    }
+    SECTION("through the policy, counted as one transposed solve per column") {
+        ls2g::LinearSolverPolicy<ls2g::SparseLULinearSolver> solver;
+        check_block_transposed_solve(solver);
+        CHECK(solver.get_linear_solver_stats().nb_solve_transpose == 5);
+    }
+#ifdef KLU_SOLVER_AVAILABLE
+    SECTION("KLU, in one call") {
+        ls2g::KLULinearSolver solver;
+        check_block_transposed_solve(solver);
+    }
+    SECTION("KLU, with a leading dimension larger than the system") {
+        // B a block of a taller matrix: klu_tsolve must be told the outer stride
+        const int n = 12;
+        const SpMat J = make_asym_matrix(n);
+        ls2g::KLULinearSolver solver;
+        REQUIRE(solver.analyze(J) == ErrorType::NoError);
+        REQUIRE(solver.factorize(J) == ErrorType::NoError);
+        ls2g::RealMat tall = ls2g::RealMat::Constant(n + 4, 3, 7.);
+        tall.topRows(n) = make_rhs_block(n, 3);
+        REQUIRE(solver.solve_transpose_mat(tall.topRows(n)) == ErrorType::NoError);
+        const ls2g::RealMat B = make_rhs_block(n, 3);
+        for(int j = 0; j < 3; ++j) check_close(tall.col(j).head(n), dense_transposed_solve(J, B.col(j)));
+        CHECK((tall.bottomRows(4).array() == 7.).all());   // left alone
+    }
+#endif
+}

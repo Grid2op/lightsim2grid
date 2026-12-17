@@ -14,6 +14,9 @@ This mechanism lets you add a new solver algorithm — from your own
 repository or a third-party library — **without modifying lightsim2grid's
 source code**.
 
+To add a new *linear solver* (the library that solves :math:`Ax = b` inside an
+algorithm), see :ref:`add_linear_solver` instead.
+
 How the registry works
 -----------------------
 
@@ -179,9 +182,13 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
 +-------------------+------------------------------------------------------+
 | ``Sbus``          | Complex bus power injections (loads + generators).   |
 +-------------------+------------------------------------------------------+
-| ``slack_ids``     | Indices of slack (reference) buses.                  |
+| ``slack_ids``     | ``slack_ids(0)`` is the angle reference: its angle   |
+|                   | is fixed, it may carry no unit and a weight of 0.    |
+|                   | The others are the buses of the units that can join  |
+|                   | the active power balancing (see the note below).     |
 +-------------------+------------------------------------------------------+
-| ``slack_weights`` | Per-slack participation factors (sum to 1).          |
+| ``slack_weights`` | Per-bus participation factors (one per bus, sum to   |
+|                   | 1): how the active power balancing is shared.        |
 +-------------------+------------------------------------------------------+
 | ``pv``            | Indices of PV buses (voltage-controlled generators). |
 +-------------------+------------------------------------------------------+
@@ -191,6 +198,25 @@ Solve the power-flow problem ``V·(Ybus·V)* = Sbus``.
 +-------------------+------------------------------------------------------+
 | ``tol``           | Convergence tolerance (per-unit mismatch).           |
 +-------------------+------------------------------------------------------+
+
+.. note::
+    Everything ``compute_pf`` receives is in per unit, ``tol`` included: compare your
+    per-unit mismatch with it as is. The ``tol`` a user passes to
+    :func:`lightsim2grid.network.LSGrid.ac_pf`,
+    :class:`lightsim2grid.lightSimBackend.LightSimBackend` or a batch algorithm is in MVA,
+    and lightsim2grid divides it by the grid's ``sn_mva`` before calling your algorithm. Your
+    algorithm has no ``sn_mva`` to convert with, and must not try to.
+
+.. note::
+    ``slack_ids(0)`` is the angle reference (``LSGrid.get_angle_ref_bus``), a gauge that needs
+    no unit: its weight in ``slack_weights`` may be 0. The other entries are the buses of the
+    units that can join the active power balancing, whatever their weight (a held unit, or one
+    with a weight of 0, keeps its bus there, so that a weight change is a change of values
+    only). Such a bus keeps its active power equation and is PV or PQ by the voltage-control
+    plan: ``retrieve_pv_with_slack`` makes them all PV, ``retrieve_pv_pq_with_slack`` keeps as
+    PQ the ones the plan has PQ (a load joining the balancing). When no unit can take any of
+    it, ``slack_weights`` is 1 on ``slack_ids(0)``: lightsim2grid then reports what is left
+    there as ``LSGrid.get_active_power_mismatch``.
 
 Return ``true`` on convergence; store results in the protected members
 listed below and set ``err_ = ErrorType::NoError`` (or an appropriate
@@ -227,6 +253,48 @@ behaviour, then clear your own state.
 Returns the last Jacobian matrix.  The base implementation throws
 ``std::runtime_error``.  Override if your solver exposes a Jacobian
 (needed only when Python code calls ``get_J()`` on the grid model).
+
+``get_adjoint_solve_info`` *(virtual — override only for Newton-Raphson algorithms that serve an adjoint)*
+
+.. code-block:: cpp
+
+    virtual void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const;
+
+What the gradient of the last solve needs besides ``get_J()`` (``AdjointSolveInfo.hpp``):
+the buses whose Q row the solve pinned to the identity, the voltage-control groups whose
+voltage row lost its set-point, ``dF/d|V|`` of each bus of ``vm_buses`` by Jacobian row,
+and the corrections to the ``gen_p``, ``load_p`` and ``sgen_p`` gradients. Read after ``refresh_J_at_solution()``,
+only when ``supports_jacobian()`` is true. The base implementation leaves it empty. An
+algorithm built on ``NRAlgo`` inherits a complete one; a plugin wrapping one (as
+``examples/dist_slack_algorithm`` does) forwards it with ``get_J``.
+
+``refactorize_J_at_solution`` / ``solve_J_transpose`` *(virtual — override only for Newton-Raphson algorithms that serve an adjoint)*
+
+.. code-block:: cpp
+
+    virtual bool refactorize_J_at_solution();
+    virtual bool solve_J_transpose(Eigen::Ref<RealMat> B);
+
+The transposed solve of ``LSGrid.solve_JT`` out of the algorithm's own linear solver.
+``refactorize_J_at_solution`` refactorizes it on ``get_J()`` as ``refresh_J_at_solution()``
+left it, reusing the forward's symbolic analysis; ``solve_J_transpose`` then solves
+``J^T X = B`` in place, one right-hand side per column of ``B``. Return ``false`` when the algorithm cannot (no transposed solve in
+its linear solver) or when the call failed: ``LSGrid`` then analyzes and factorizes a solver
+of its own. The base implementations return ``false``. ``NRAlgo`` implements both; a plugin
+wrapping one forwards them (as ``examples/dist_slack_algorithm`` does).
+
+``get_ordering_constraints`` *(virtual — override only for algorithms built on an ``NRSystem``)*
+
+.. code-block:: cpp
+
+    virtual OrderingConstraints get_ordering_constraints() const;
+
+The Jacobian indices the system's linear solver must eliminate after the others, so that a
+row switched by value keeps a valid pivot (``OrderingConstraints.hpp``). Read-only: it says
+what the system asks for, whether or not the linear solver orders with it. The base
+implementation returns none. ``NRAlgo`` returns its system's; a plugin owning an
+``NRSystem`` returns ``ordering_constraints()`` of it, one wrapping an algorithm forwards
+it (both as the examples do).
 
 ``get_theta_to_J_col_python`` / ``get_vm_to_J_col_python`` / ``get_q_to_J_col_python`` *(virtual — override only for Newton-Raphson algorithms)*
 
@@ -327,6 +395,91 @@ and leaving the buffer empty or the wrong size raises a ``RuntimeError`` rather
 than reading out of bounds. Leave the flag alone if you are unsure — the default
 costs you nothing but a sparse product.
 
+Optional: a distributed slack
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The batch classes' ``prebalance_active_power`` moves set-points by the ``slack_weights``
+your ``compute_pf`` is handed, so it is refused unless the algorithm says it shares
+the imbalance by those weights. A single-slack solver keeps the default (``false``);
+one that distributes the slack says so:
+
+.. code-block:: cpp
+
+    static constexpr bool DISTRIBUTES_SLACK = true;
+    bool distributes_slack() const noexcept override { return DISTRIBUTES_SLACK; }
+
+Optional: a batch row's voltage-control set-points
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A solver that holds remote voltage control (``supports_remote_voltage_control()``
+returns ``true``) is handed a batch row's set-points before the solve, through
+``set_voltage_control_v_set(const Eigen::Ref<const RealVect> & v_set)``: one entry
+per voltage-control group, NaN for the grid's own, empty for none. The built-in
+Newton-Raphson forwards it to its ``NRSystem``, and a plugin built on one should do
+the same (see the ``lm_algorithm`` and ``dist_slack_algorithm`` examples): without
+it, a row's ``modify_gen_v`` on a generator that holds a bus remotely is solved at
+the grid's own set-point.
+
+Optional: a batch row tripping a voltage-control group's controller
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A batch row can take a generator that is a controller of a voltage-control group out. An
+algorithm that can do it overrides ``supports_tripped_voltage_controllers`` (``true``),
+``set_may_trip_voltage_controllers`` (before the sparsity it affects, as
+``set_may_mask_voltage_control``) and ``set_tripped_voltage_controllers`` (the positions of the
+row's controllers, in the plan's list). One deriving from the built-in Newton-Raphson forwards
+them to its ``NRSystem``. With the default (``false``), the batch reports those rows
+``BATCH_UNSUPPORTED``. ``supports_tripped_hvdc_lines`` and ``set_tripped_hvdc_lines`` (the ids of the
+row's lines in AC emulation) work the same way for a row tripping such a line.
+
+Nothing to do: the outer-loop hooks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``BaseAlgo`` carries the hooks of the ``NROuter_*`` algorithms (see :ref:`outer_loops`). A plugin that does
+not run OpenLoadFlow's outer loops **keeps every default and writes nothing**; but the virtuals are part of the
+interface, so a plugin built against an earlier version **must be rebuilt**.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - Hook (default)
+     - Role
+   * - ``bool supports_outer_loops() const noexcept`` (``false``)
+     - Whether the algorithm runs the grid's outer loops. ``LSGrid`` and the batch classes only hand loops to
+       an algorithm that says yes; the other ones reject a non-empty list.
+   * - ``void set_outer_loops(const std::vector<std::shared_ptr<const BaseOuterLoop> > & loops, const OuterLoopDriverParams & driver)``
+       (throws on a non-empty list)
+     - The grid's loops, in order, and its driver parameters, handed over before each solve. The algorithm keeps
+       a clone of each loop.
+   * - ``void set_outer_row_view(const OuterRowView * row)`` (no-op)
+     - What a batch row changes compared with the grid (its labelling, stranded buses, the units it disconnects
+       or moves, the branches it opens), before each row's solve. ``nullptr``: the grid as it is. The caller keeps
+       it alive until the next call. Only an algorithm with loops reads it. ``LSGrid.ac_pf`` hands one too, with
+       no override, when it was given a resume point (``set_outer_resume_point``).
+   * - ``OuterLoopStats get_outer_loop_stats() const`` (empty)
+     - What the last solve's loops did.
+   * - ``void get_outer_end_state(OuterEndState & out) const`` (clears it)
+     - Where the loops left the elements, published in the results: the moved active power targets (MW, NaN where
+       unchanged; storage in load convention), the droop regime of each hvdc line, the phase and ratio tap and the section
+       count of each element (grid id; ``INT_MIN`` where the grid's own is kept), and the statuses the loops set
+       (voltage control, slack, standby; ``OuterEndState::KEEP`` where the solve's own reading stands, an empty vector
+       for none). Each ``BaseOuterLoop`` writes its own statuses through ``end_state``. ``ReactiveLimits`` also lists
+       the controllers its robust mode stopped (``robust_holds``): not published, but a resuming solve needs them to
+       stop those controllers again.
+   * - ``std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const`` (``nullptr``)
+     - Where the last solve's loops ended, for a batch to start other rows from ("n" solve of ``init_from_n_powerflow``,
+       the previous row of a ``TimeSeries``), or for a later whole-grid solve (``LSGrid.get_outer_resume_point``):
+       the names of its loops, its end state (an ``OuterEndState``, as above, ``robust_holds`` included), the input
+       target of each unit a loop moved (``gen_input_p`` / ``storage_input_p``, MW, NaN elsewhere: a resuming solve keeps
+       a moved target only where that input is unchanged), the voltages and the grid bus of each solver bus.
+       ``nullptr`` when it did not converge.
+   * - ``OuterControlLayout get_outer_control_layout() const`` (empty layout)
+     - The J rows and columns of the continuous controls (phase shifters, ratio groups, shunt controllers) in the
+       system the last rebuild built, for a solver that poses the same system (see the ``OuterControlLayout`` class in Python).
+
+Only an algorithm that runs outer loops overrides them.
+
 
 Writing a solver plugin
 ------------------------
@@ -358,7 +511,8 @@ hand it to ``LS2G_PLUGIN_ENTRY``, which generates the exported
             int max_iter,
             ls2g::real_type tol) override
         {
-            // ... your algorithm here, starting from the initial guess `V` ...
+            // ... your algorithm here, starting from the initial guess `V`, until the
+            // per-unit mismatch is below `tol` (already in per unit, see above) ...
             ls2g::CplxVect V_solved = V;  // replace with your actual solved voltages
 
             // populate result fields when done:
@@ -386,6 +540,39 @@ hand it to ``LS2G_PLUGIN_ENTRY``, which generates the exported
 The recommended approach uses ``find_package(lightsim2grid_core)`` to locate the
 installed headers and library.  A source-tree fallback is provided for in-repo
 development without a full ``pip install``.
+
+A plugin that includes ``Solvers.hpp`` (or ``KLUSolver.hpp``) also needs KLU's
+headers. The installed package ships them under ``include/suitesparse/`` and
+``lightsim2grid::core`` carries that directory, so nothing is needed there; a
+source-tree build adds the ``SuiteSparse`` submodule's include directories itself,
+as ``examples/lm_algorithm/CMakeLists.txt`` does. Without CMake, the directory is
+``os.path.join(lightsim2grid.get_include(), "suitesparse")``.
+
+.. _plugin-suitesparse-headers:
+
+.. rubric:: What is shipped of SuiteSparse, in the wheel and in the source distribution
+
+- **Wheel (and any installed package).** Six SuiteSparse headers: ``klu.h``, ``amd.h``, ``colamd.h``, ``btf.h``,
+  ``cs.h`` and ``SuiteSparse_config.h``, in ``lightsim2grid/include/suitesparse/``
+  (``include/lightsim2grid/suitesparse/`` for a standalone CMake install of the C++ library, see :doc:`cpp_library`).
+  They are the *configured* headers KLU was built with, and they are in their own directory because ``cs.h`` is too
+  generic a name to sit next to lightsim2grid's headers. Only the **headers** are shipped: the compiled KLU is embedded in
+  ``liblightsim2grid_core`` / the python extension, so a plugin never links KLU itself and must not compile its own copy.
+  The licenses of the bundled code (KLU, BTF and CXSparse are LGPL-2.1+, AMD and COLAMD are BSD-3, ``SuiteSparse_config`` is
+  BSD-3) are installed under ``include/licenses/SuiteSparse/`` and listed in the wheel's license files.
+- **Only when KLU came from the SuiteSparse submodule.** If the build used a system KLU (for example
+  ``libsuitesparse-dev``), nothing of SuiteSparse is installed: the plugin then finds the system headers, and the
+  build machine of the plugin needs them. A build without KLU defines no ``KLU_SOLVER_AVAILABLE``, and
+  ``KLUSolver.hpp`` needs none of this.
+- **Source distribution (``tar.gz``).** It does not contain these installed headers. It contains the sources of the
+  SuiteSparse components lightsim2grid builds KLU from (``SuiteSparse_config``, ``AMD``, ``BTF``, ``COLAMD``, ``CXSparse``
+  and ``KLU``: their ``Source``, ``Include`` and ``Config`` directories and ``CMakeLists.txt``), trimmed of
+  documentation, demos, MATLAB interfaces, build output and the SuiteSparse components it does not use. The license
+  files of the kept components are the only files of their ``Doc/`` directories that remain. Installing the sdist (``pip install``)
+  builds KLU from these sources (this needs CMake >= 3.22, otherwise the build falls back to the Eigen ``SparseLU`` algorithms alone), and the installed result then has the ``include/suitesparse/`` directory above. A plugin
+  should be built against that **installed** package, not against the ``SuiteSparse/`` tree of the sdist (whose
+  headers have not been through SuiteSparse's configure step); only a source-tree build of this repository, with the submodule fetched, adds the
+  submodule's include directories itself (``examples/lm_algorithm/CMakeLists.txt``).
 
 .. code-block:: cmake
 
@@ -515,7 +702,13 @@ Windows (MSVC, from a Developer Command Prompt):
 
 The resulting file is ``Release\my_solver.dll`` on Windows (no ``lib`` prefix)
 and ``libmy_solver.so`` on Linux / macOS.
-Pass that path to :func:`~lightsim2grid.load_algorithm_plugin`.
+Pass that path to :func:`~lightsim2grid.load_algorithm_plugin`, or only its name
+(``"my_solver"``): see :func:`~lightsim2grid.find_algorithm_plugin` for where a
+name is looked up.
+
+The plugins of the ``examples/`` folder are all built at once by
+``python examples/build_plugins.py`` (``--help`` for its options: a subset of
+the plugins, ``-j``, ``--test``, extra ``-D`` ...), on Linux, macOS and Windows.
 
 
 Loading and using the plugin from Python
@@ -543,6 +736,7 @@ Loading and using the plugin from Python
     gm.change_algorithm("MySolver")
 
     # 4. Run a powerflow — lightsim2grid now delegates to MySolver.compute_pf().
+    #    The tolerance here is in MVA: MySolver.compute_pf receives 1e-8 / gm.get_sn_mva().
     Vinit = ...  # complex initial voltage guess, size gm.total_bus()
     V = gm.ac_pf(Vinit, 20, 1e-8)
 
@@ -572,10 +766,35 @@ Python API reference
     loading the same plugin twice — is rejected the same way, and the registry
     is left unchanged (registration is atomic).
 
-    :param path: Absolute or relative path to the ``.so`` / ``.dll`` file.
+    :param path: Absolute or relative path to the ``.so`` / ``.dll`` file, or
+        the bare name of the plugin, looked up by :func:`find_algorithm_plugin`.
     :raises RuntimeError: If the library cannot be loaded (missing file,
         unresolved symbols), does not export the ``ls2g_register_plugin`` entry
-        point, or its registration is refused (ABI mismatch, duplicate name).
+        point, or its registration is refused (ABI mismatch, duplicate name),
+        or if a bare name is not found.
+
+.. py:function:: lightsim2grid.find_algorithm_plugin(name: str) -> str
+
+    Return the path of a built plugin given its name: the library name
+    (``"my_solver"`` for ``libmy_solver.so`` / ``my_solver.dll``) or, for the
+    plugins of ``examples/``, their folder name, with or without its
+    ``_algorithm`` suffix (``"rebuild_outer"``). The first match wins, looking in:
+
+    1. the directories of the ``LS2G_PLUGIN_PATH`` environment variable
+       (separated by ``os.pathsep``, like ``PATH``), and their ``Release`` sub-folder;
+    2. ``examples/<plugin>/build`` of the source checkout, when lightsim2grid is
+       an editable install (``pip install -e .``) of it.
+
+    .. code-block:: bash
+
+        export LS2G_PLUGIN_PATH=/path/to/my_plugin/build   # not needed for examples/ in an editable install
+
+    .. code-block:: python
+
+        lightsim2grid.load_algorithm_plugin("my_solver")
+
+    :raises RuntimeError: If no plugin of that name is found; the message lists
+        the folders searched.
 
 .. py:method:: LSGrid.change_algorithm(name: str) -> None
 
@@ -785,7 +1004,7 @@ plugin has not been built, and passes once the ``.so`` is present.
 Other example plugins
 -----------------------
 
-Two more complete, less minimal plugins live in the repository, both following the same build /
+Four more complete, less minimal plugins live in the repository, all following the same build /
 ``load_algorithm_plugin`` / ``change_algorithm`` pattern as ``external_algorithm`` above:
 
 * ``examples/dist_slack_algorithm/`` registers ``NRDistSlack_SparseLU`` / ``NRDistSlack_KLU``: a
@@ -795,6 +1014,14 @@ Two more complete, less minimal plugins live in the repository, both following t
   Levenberg-Marquardt-damped Newton-Raphson variant (``LMNRAlgo``), also with ``SparseLU`` and
   ``KLU`` backends. Both names are registered atomically -- if either is already taken, neither is
   added and ``load_algorithm_plugin`` raises instead of half-registering.
+* ``examples/rebuild_outer_algorithm/`` registers ``NROuterRebuild_SparseLU`` /
+  ``NROuterRebuild_KLU``: OpenLoadFlow's outer loops, as ``NROuter_*`` runs them, on a Newton whose
+  Jacobian holds only the equations active now and is rebuilt -- analyzed again -- whenever the
+  loops change them, as OpenLoadFlow does. It is ``OuterLoopAlgo`` around its own ``Inner``
+  (``RebuildOuterInner``, a sibling of ``NROuterInner``): a plugin may wrap the outer-loop driver too.
+* ``examples/linear_solver_plugin/`` registers ``NR_MyLU``, ``NRSing_MyLU``, ``NROuter_MyLU`` and
+  ``DC_MyLU``: the built-in algorithms on a linear solver of its own, wrapping a C library. See
+  :ref:`add_linear_solver`.
 
 
 * :ref:`genindex`

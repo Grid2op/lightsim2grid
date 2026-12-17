@@ -30,6 +30,13 @@ except ImportError:
 
 try:
     from pypowsybl2grid import PyPowSyBlBackend
+    import pypowsybl as pypow
+    # OpenLoadFlow fails the powerflow by default when it cannot distribute the
+    # whole slack mismatch; keep it on the slack bus instead, as the other backends do
+    PYPOW_LF_PARAMS = pypow.loadflow.Parameters(
+        voltage_init_mode=pypow.loadflow.VoltageInitMode.DC_VALUES,
+        provider_parameters={"slackDistributionFailureBehavior": "LEAVE_ON_SLACK_BUS"},
+    )
     pypowbk_error = None
 except ImportError as exc_:
     pypowbk_error = exc_
@@ -52,6 +59,10 @@ ENV_NAME = "rte_case14_realistic"
 DONT_SAVE = "__DONT_SAVE"
 NICSLU_LICENSE_AVAIL = os.path.exists("./nicslu.lic") and os.path.isfile("./nicslu.lic")
 
+# KLU with a static-pivot refactorization: registered by name only, they have no AlgorithmType
+# value (so they are not in `backend.available_default_algorithms` either)
+NR_STATIC_PIVOT = "NR_KLUStaticPivot"
+NRSING_STATIC_PIVOT = "NRSing_KLUStaticPivot"
 solver_names = {AlgorithmType.GaussSeidel: "GS",
                 AlgorithmType.GaussSeidelSynch: "GS synch",
                 AlgorithmType.NR_SparseLU: "NR (SLU)",
@@ -62,6 +73,8 @@ solver_names = {AlgorithmType.GaussSeidel: "GS",
                 AlgorithmType.NRSing_KLU: "NR single (KLU)",
                 AlgorithmType.NRSing_NICSLU: "NR single (NICSLU\\*)",
                 AlgorithmType.NRSing_CKTSO: "NR single (CKTSO\\*)",
+                NR_STATIC_PIVOT: "NR (KLU static pivot)",
+                NRSING_STATIC_PIVOT: "NR single (KLU static pivot)",
                 AlgorithmType.FDPF_XB_SparseLU: "FDPF XB (SLU)",
                 AlgorithmType.FDPF_BX_SparseLU: "FDPF BX (SLU)",
                 AlgorithmType.FDPF_XB_KLU: "FDPF XB (KLU)",
@@ -86,6 +99,8 @@ order_solver_print = [
     AlgorithmType.NR_SparseLU,
     AlgorithmType.NRSing_KLU,
     AlgorithmType.NR_KLU,
+    NRSING_STATIC_PIVOT,
+    NR_STATIC_PIVOT,
     AlgorithmType.NRSing_NICSLU,
     AlgorithmType.NR_NICSLU,
     AlgorithmType.NRSing_CKTSO,
@@ -188,6 +203,19 @@ def generate_narrative(env_name,
                 f"performance in this run."
             )
 
+    static = _get_speed(NR_STATIC_PIVOT)
+    static_single = _get_speed(NRSING_STATIC_PIVOT)
+    for static_speed, klu_ref, label in ((static, klu, "NR (KLU static pivot)"),
+                                         (static_single, _get_speed(AlgorithmType.NRSing_KLU),
+                                          "NR single (KLU static pivot)")):
+        if static_speed is None or klu_ref is None:
+            continue
+        ratio = static_speed / klu_ref
+        speed_paragraphs.append(
+            f"The KLU static-pivot refactorization (row `{label}`) runs at {ratio:.2f}x the speed of the "
+            f"corresponding plain KLU row ({static_speed:.0f} vs {klu_ref:.0f} iterations on the reported runs)."
+        )
+
     single_klu = _get_speed(AlgorithmType.NRSing_KLU)
     if klu is not None and single_klu is not None:
         rel = abs(klu - single_klu) / max(klu, single_klu)
@@ -288,7 +316,7 @@ def main(max_ts,
                                 data_feeding_kwargs={"gridvalueClass": GridStateFromFile})
             if pypowbk_error is None:
                 env_pypow = make(env_name_input, param=param, test=test,
-                                 backend=PyPowSyBlBackend(),
+                                 backend=PyPowSyBlBackend(lf_parameters=PYPOW_LF_PARAMS),
                                  data_feeding_kwargs={"gridvalueClass": GridStateFromFile})
         else:
             # I provided an environment path
@@ -311,7 +339,7 @@ def main(max_ts,
                 env_pypow = make("blank", param=param, test=True,
                                  data_feeding_kwargs={"gridvalueClass": ChangeNothing},
                                  grid_path=env_name_input,
-                                 backend=PyPowSyBlBackend())
+                                 backend=PyPowSyBlBackend(lf_parameters=PYPOW_LF_PARAMS))
             env_lightsim = make("blank", param=param, test=True,
                                 backend=LightSimBackend(loader_kwargs={"pp_orig_file": PP_ORIG_FILE}),
                                 data_feeding_kwargs={"gridvalueClass": ChangeNothing},
@@ -346,7 +374,10 @@ def main(max_ts,
 
     if pypowbk_error is None:
         # also benchmark pypowsybl backend
-        nb_ts_pypow, time_pypow, aor_pypow, gen_p_pypow, gen_q_pypow = run_env(env_pypow, max_ts, agent, chron_id=0, env_seed=0)
+        # it needs its own agent: pypowsybl2grid maps grid2op substations to
+        # iidm voltage levels, so its action space does not match env_pp's
+        agent_pypow = DoNothingAgent(action_space=env_pypow.action_space)
+        nb_ts_pypow, time_pypow, aor_pypow, gen_p_pypow, gen_q_pypow = run_env(env_pypow, max_ts, agent_pypow, chron_id=0, env_seed=0)
         pypow_comp_time = env_pypow.backend.comp_time
         pypow_time_pf = env_pypow._time_powerflow
         if hasattr(env_pypow, "_time_step"):
@@ -354,7 +385,9 @@ def main(max_ts,
             time_pypow = env_pypow._time_step
     
     wst = True  # print extra info in the run_env function
-    solver_types = env_lightsim.backend.available_default_algorithms
+    solver_types = list(env_lightsim.backend.available_default_algorithms)
+    avail_names = set(env_lightsim.backend._grid.available_algorithm_names())
+    solver_types += [el for el in (NRSING_STATIC_PIVOT, NR_STATIC_PIVOT) if el in avail_names]
     for solver_type in solver_types:
         if solver_type not in solver_names:
             continue

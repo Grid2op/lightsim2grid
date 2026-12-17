@@ -28,6 +28,7 @@ from ._aux_add_storage import _aux_add_storage
 from ._aux_add_dc_line import _aux_add_dc_line
 from ._my_const import ALLOWED_PP_ORIG_FILE
 from ._pp_bus_to_ls_bus import pp_bus_to_ls
+from lightsim2grid.network._default_algorithms import use_fastest_default_algorithms
 
 
 def init(pp_net: "pandapower.auxiliary.pandapowerNet",
@@ -35,28 +36,16 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
          n_busbar_per_sub: Optional[int]=None,  # max number of buses allowed per substation / voltage level
          pp_orig_file : ALLOWED_PP_ORIG_FILE = "pandapower_v2",
          init_subid: bool = True,
+         slack_weight_can_participate: bool = False,
          ) -> LSGrid:
     """
     Convert a pandapower network as input into a LSGrid.
 
-    This can fail to convert the grid and still not throw any error, use with care (for example, you can run a powerflow
-    after this conversion, run a powerflow with pandapower, and compare the results to make sure they match !)
-
-    Cases for which conversion is not possible include, but are not limited to:
-
-    - the pandapower grid has 3 winding transformers
-    - the pandapower grid has xwards
-    - the pandapower grid has dcline
-    - the pandapower grid has switch, motor, assymetric loads, etc.
-    - the pandapower grid any parrallel "elements" (at least one of the column "parrallel" is not 1)
-    - the bus indexes in pandapower do not start at 0 or are not contiguous (you can check `pp_net.bus.index`)
-    - some `g_us_per_km` for some lines are not zero ? TODO not sure if that is still the case !
-    - some `p_mw` for some shunts are not zero ? TODO not sure if that is still the case !
-
-    if you really need any of the above, please submit a github issue and we will work on their support.
-
-    This conversion has been extensively studied for the case118() of pandapower.networks and should work
-    really well for this grid. Actually, this grid is used for testing the LSGrid class.
+    The result solves, as far as it is converted, to the grid ``pp.runpp`` solves. What is
+    converted and how, what is refused (three winding transformers, motors, wards, ...) and
+    where the two still differ (switches, voltage dependent loads, several ext_grids,
+    ``pp.runpp`` options) is in the documentation page "Loading a pandapower grid"
+    (``docs/from_pandapower.rst``).
 
     Parameters
     ----------
@@ -84,9 +73,29 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
         only here. Its pandapower path is built on grid2op's own pandapower backend, which
         has been the one deciding what a substation is for as long as it has existed; the
         `LSGrid` gets its substation ids from there, and this flag is what keeps that true.
-        Nothing else should need it.
+        Nothing else should need it. The static generators and HVDC lines, which grid2op
+        does not know, get theirs from this loader either way.
 
         .. versionadded:: 1.0.1
+
+    slack_weight_can_participate:
+        Whether every generator with a positive ``slack_weight`` can join the active power
+        balancing (``LSGrid.set_gen_can_join_slack``) with that weight, whether it is
+        ``slack=True`` or not, and with both ``pp_orig_file``. Default ``False``: only the
+        slack units can join, and on a single-slack grid the slack unit takes all of the
+        imbalance.
+
+        Each unit has one weight, its ``slack_weight``, the slack units' included: a slack
+        unit with a ``slack_weight`` of 0 can join but takes no share, as with pandapower's
+        ``distributed_slack=True``. Only when no unit that can join has a positive weight do
+        the slack units share equally. ``NR_*`` alone then dispatches as pandapower's
+        ``distributed_slack=True``; these are also the units the ``DistributedSlack`` outer
+        loop of the ``NROuter_*`` algorithms shares the imbalance on.
+
+        The storage units and the static generators never join: pandapower has no slack
+        weight for them.
+
+        .. versionadded:: 1.3.1
 
     Returns
     -------
@@ -185,12 +194,14 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
     _aux_add_dc_line(model, pp_net, pp_to_ls)
 
     # deal with slack bus
-    added_gen_bus = _aux_add_slack(model, pp_net, pp_to_ls, pp_orig_file)
+    added_gen_bus = _aux_add_slack(model, pp_net, pp_to_ls, pp_orig_file,
+                                   slack_weight_can_participate=slack_weight_can_participate)
 
     # optional active power limits (min_p_mw / max_p_mw), once every generator exists --
     # `_aux_add_slack` may have appended some. Nothing in the powerflow reads them, see
     # `_aux_add_gen_p_limits`.
     _aux_add_gen_p_limits(model, pp_net)
+
 
     if init_subid:
         # tell the LSGrid which substation / voltage level each element belongs to.
@@ -206,21 +217,37 @@ def init(pp_net: "pandapower.auxiliary.pandapowerNet",
         # pandapower declares out of service reads back as `bus_id == -1` while the
         # substation it belongs to is a property of the grid, not of its status.
         _aux_set_subid(model, pp_net, pp_to_ls, n_sub, added_gen_bus)
+    # Static generators and HVDC lines are not grid2op elements, so grid2op has no
+    # substation ids for them: they are set here even with `init_subid=False`.
+    _aux_set_subid_not_in_grid2op(model, pp_net, pp_to_ls, n_sub)
 
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs)
     model.check_grid()
+    # KLU where this build has it (see use_fastest_default_algorithms)
+    use_fastest_default_algorithms(model)
 
     return model
+
+
+def _aux_sub_of(pp_bus_ids, pp_to_ls, n_sub):
+    """pandapower bus ids -> substation ids"""
+    if len(pp_bus_ids) == 0:
+        return np.array([], dtype=int)
+    return np.asarray(pp_bus_to_ls(np.asarray(pp_bus_ids), pp_to_ls), dtype=int) % n_sub
+
+
+def _aux_set_subid_not_in_grid2op(model, pp_net, pp_to_ls, n_sub):
+    """Substation ids of the static generators and HVDC lines, see the call site above."""
+    model.set_sgen_to_subid(_aux_sub_of(pp_net.sgen["bus"].to_numpy(), pp_to_ls, n_sub))
+    model.set_dcline_to_sub1_id(_aux_sub_of(pp_net.dcline["from_bus"].to_numpy(), pp_to_ls, n_sub))
+    model.set_dcline_to_sub2_id(_aux_sub_of(pp_net.dcline["to_bus"].to_numpy(), pp_to_ls, n_sub))
 
 
 def _aux_set_subid(model, pp_net, pp_to_ls, n_sub, added_gen_bus):
     """Assign every element's substation id, see the call site above."""
     def sub_of(pp_bus_ids):
-        """pandapower bus ids -> substation ids"""
-        if len(pp_bus_ids) == 0:
-            return np.array([], dtype=int)
-        return np.asarray(pp_bus_to_ls(np.asarray(pp_bus_ids), pp_to_ls), dtype=int) % n_sub
+        return _aux_sub_of(pp_bus_ids, pp_to_ls, n_sub)
 
     # `_aux_add_slack` appends one generator per ext_grid when no generator stands on
     # the slack bus, so the generator container is not always as long as `pp_net.gen`.

@@ -558,6 +558,28 @@ class TestPickleFromPypo(unittest.TestCase):
         np.testing.assert_array_equal(np.asarray(model._ls_to_orig), np.asarray(model2._ls_to_orig))
 
 
+class TestShuntSectionsUnsetConductance(unittest.TestCase):
+    """pypowsybl leaves the g_per_section of a linear shunt unset (NaN) while its total g reads
+    0: the section table held a NaN active power, written to the shunt as soon as a setter
+    stopped ignoring a change to NaN."""
+
+    def test_section_p_is_zero(self):
+        import warnings
+        import numpy as np
+        import pypowsybl as pypo
+        from lightsim2grid.network import init_from_pypowsybl
+        net = pypo.network.create_ieee14()
+        self.assertTrue(np.isnan(net.get_linear_shunt_compensator_sections()["g_per_section"]).all())
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            grid = init_from_pypowsybl(net)
+        shunt = grid.get_shunts()[0]
+        for count in range(shunt.max_section_count, -1, -1):
+            grid.change_shunt_section_count(0, count)
+            self.assertEqual(grid.get_shunts()[0].target_p_mw, 0.)
+            self.assertTrue(np.isfinite(grid.get_shunts()[0].target_q_mvar))
+
+
 if __name__ == "__main__":
     unittest.main()
     

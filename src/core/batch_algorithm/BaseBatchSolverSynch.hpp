@@ -10,7 +10,11 @@
 #define BASEMULTIPLEPOWERFLOW_H
 
 #include "LSGrid.hpp"
+#include "OperationalCheck.hpp"  // BranchBusOverride
+#include "SharedMat.hpp"
 
+#include <array>
+#include <atomic>
 #include <memory>
 
 namespace ls2g {
@@ -40,6 +44,9 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             _amps_flows(),
             _active_power_flows()
             {
+                // a grid built by hand with init_* is validated once, here, and not
+                // before every row (see LSGrid::check_grid_if_just_init)
+                _grid_model.check_grid_if_just_init();
                 // give the internal solvers access to the (copied) grid: the
                 // hvdc angle-droop data flows through this pointer (the member
                 // _grid_model has a stable address, the class is not copyable)
@@ -75,6 +82,34 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             _init_from_n_powerflow = do_it;
         }
 
+        // The batch's own copy of LSGrid::set_keep_vinit_at_group_controlled_buses,
+        // inherited from the grid it was built from: whether the buses a voltage-control
+        // group regulates keep the starting magnitude instead of being set to their
+        // set-point, in the "n" solve and in every row.
+        bool get_keep_vinit_at_group_controlled_buses() const noexcept {
+            return _grid_model.get_keep_vinit_at_group_controlled_buses();
+        }
+        void set_keep_vinit_at_group_controlled_buses(bool keep) {
+            if(keep == get_keep_vinit_at_group_controlled_buses()) return;
+            // L2: the "n" solve starts from it, and a kept base case was built from it
+            clear_batch_inputs();
+            _grid_model.set_keep_vinit_at_group_controlled_buses(keep);
+        }
+
+        // The batch's own copy of LSGrid::set_uniform_voltage_start, inherited from the
+        // grid it was built from: whether the Newton of the "n" solve and of every row
+        // seeded from the caller's voltage starts from its magnitudes (see
+        // _publish_uniform_start).
+        bool get_uniform_voltage_start() const noexcept {
+            return _grid_model.get_uniform_voltage_start();
+        }
+        void set_uniform_voltage_start(bool uniform) {
+            if(uniform == get_uniform_voltage_start()) return;
+            // L2: the "n" solve starts from it, and a kept base case was solved with it
+            clear_batch_inputs();
+            _grid_model.set_uniform_voltage_start(uniform);
+        }
+
         // Whether the elements of this batch may be solved concurrently. This is a
         // property of the algorithm, not a user setting: it is false exactly when one
         // element is initialized with the result of the element before it, because
@@ -87,9 +122,11 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
 
         // Number of OS threads used to solve the batch (default: 1). With nb_thread == 1
         // the behaviour is identical to the legacy sequential path. With nb_thread > 1
-        // the batch is split into contiguous ranges, each solved by its own thread (own
-        // solver), writing to disjoint rows of the result matrix -- so the results do not
-        // depend on the number of threads. Values < 1 are clamped to 1.
+        // each thread (own solver) takes the rows one at a time from a shared queue (see
+        // RowSource), writing to disjoint rows of the result matrix. The results are
+        // equivalent whatever the number of threads, not bit-identical: a solver
+        // refactorizes with the pivot order of its last full factorization, which depends
+        // on the rows its thread solved before. Values < 1 are clamped to 1.
         int get_nb_thread() const {return _nb_thread;}
         void set_nb_thread(int n) {
             // rejected here rather than at compute time: an algorithm that chains its
@@ -235,10 +272,14 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // against a freshly reset (so default-constructed) system is a segfault, not
         // a wrong answer.
         virtual void clear_batch_inputs() {
+            _row_branch_overrides_.clear();
+            _row_branch_models_.clear();
             if(_batch_inputs_valid_){
                 _batch_inputs_valid_ = false;
                 _algo.reset();
                 _base_case_v_solver_ = CplxVect();
+                _base_trafo_blocks_.clear();
+                _base_resume_point_.reset();
                 _prepared_nb_steps_ = _nb_steps_none;
             }
             clear_batch_outputs();
@@ -249,19 +290,22 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // run that produced them (compute() zeroes those again as the next one
         // starts). Not the algorithm, not the caches.
         virtual void clear_batch_outputs() {
-            _voltages = CplxMat();
-            _amps_flows = RealMat();
-            _active_power_flows = RealMat();
+            _voltages.reset();
+            _amps_flows.reset();
+            _active_power_flows.reset();
+            _branch_results = RealMat();
             // the DC fast path holds the same voltages as an angle plus a shared
             // magnitude (see _dc_vm_row_grid): one result in several pieces, so the
             // pieces go together -- a stale one would be reconstructed into a voltage
             // that was never solved
             _thetas = RealMat();
+            _row_trafo_blocks_.clear();
             _dc_row_solved_.clear();
             _dc_lazy_storage_used_ = false;
             _dc_base_vm_solver_ = RealVect();
             _dc_base_vm_grid_ = RealVect();
             _dc_gen_v_ = RealMat();
+            _dc_row_vm_reset_.clear();
             _nb_solved = 0;
             _nb_converged = 0;
             _timer_compute_A = 0.;
@@ -283,20 +327,11 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
     public:
 
         // field-wise +=, so get_linear_solver_stats() can report the whole compute()
-        // rather than whichever algorithm happened to be the member one.
+        // rather than whichever algorithm happened to be the member one. A forward
+        // solver's: its factorizations and its solves (the adjoint's are BatchAdjoint's).
         static void _accumulate_solver_stats(LinearSolverStats & into, const LinearSolverStats & from){
-            into.nb_reset += from.nb_reset;
-            into.nb_analyze += from.nb_analyze;
-            into.nb_factorize += from.nb_factorize;
-            into.nb_refactorize += from.nb_refactorize;
-            into.nb_refactorize_failed += from.nb_refactorize_failed;
-            into.nb_fallback_factorize += from.nb_fallback_factorize;
-            into.nb_fallback_factorize_failed += from.nb_fallback_factorize_failed;
-            into.nb_solve += from.nb_solve;
-            into.timer_initialize_ += from.timer_initialize_;
-            into.timer_factor_ += from.timer_factor_;
-            into.timer_refactor_ += from.timer_refactor_;
-            into.timer_solve_ += from.timer_solve_;
+            detail::add_factorization_stats(into, from);
+            detail::add_solve_stats(into, from);
         }
 
         /**
@@ -338,8 +373,23 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // results
         // this should not be const, see https://pybind11.readthedocs.io/en/stable/advanced/cast/eigen.html#pass-by-reference
         // tl;dr: const can make copies ! OR NOT I AM LOST
-        const RealMat & get_flows() const {return _amps_flows;}
-        const RealMat & get_power_flows() const {return _active_power_flows;}
+        // The returned reference is valid until the next compute(), clear() or
+        // compute_flows(); the share_* twins below co-own the buffer instead (see
+        // SharedMat), which is what the python bindings hand out.
+        const RealMat & get_flows() const {return _amps_flows.get();}
+        const RealMat & get_power_flows() const {return _active_power_flows.get();}
+        std::shared_ptr<const RealMat> share_flows() const {return _amps_flows.share();}
+        std::shared_ptr<const RealMat> share_power_flows() const {return _active_power_flows.share();}
+
+        /**
+         * The last compute_branch_results(): one row per batch row, four columns per
+         * branch (lines then trafos, the numbering of get_flows), in this order: active
+         * and reactive power entering the branch at side 1, then at side 2, in MW and
+         * MVAr. DC has no reactive power (0) and side 2 carries the opposite of side 1.
+         * RealMat is row-major, so one row's branches -- and one branch's four values --
+         * are contiguous: what Python reads as an (nb_rows, nb_branch, 4) array.
+         */
+        const RealMat & get_branch_results() const {return _branch_results;}
         // DC theta-only fast path (see BaseAlgo::set_lazy_v): when a compute() used
         // it, _voltages is left empty and _thetas (+ the small _dc_* inputs) holds
         // everything needed to rebuild it -- done here, lazily, on first request, and
@@ -347,10 +397,14 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // did not use the fast path (AC, or DC with handle_disconnected_grid) already
         // leaves _voltages fully populated, so this is then a no-op.
         const CplxMat & get_voltages() const {
-            if(_dc_lazy_storage_used_ && _voltages.size() == 0 && _thetas.size() != 0){
+            if(_dc_lazy_storage_used_ && _voltages.get().size() == 0 && _thetas.size() != 0){
                 _rebuild_voltages_from_thetas();
             }
-            return _voltages;
+            return _voltages.get();
+        }
+        std::shared_ptr<const CplxMat> share_voltages() const {
+            get_voltages();  // the DC fast path rebuilds them first
+            return _voltages.share();
         }
 
     protected:
@@ -388,12 +442,28 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             const auto & status2 = structure_data.get_status_side_2();
             const GlobalBusIdVect & bus_from = structure_data.get_bus_id_side_1();
             const GlobalBusIdVect & bus_to = structure_data.get_bus_id_side_2();
+            // this row's own placement of some branches (ScenarioSweep set_topo_actions:
+            // an end moved to another busbar, a branch reconnected or disconnected),
+            // sorted by branch id; walked alongside the elements below
+            const std::vector<BranchBusOverride> * overrides =
+                (static_cast<size_t>(i) < _row_branch_overrides_.size() && !_row_branch_overrides_[static_cast<size_t>(i)].empty())
+                ? &_row_branch_overrides_[static_cast<size_t>(i)] : nullptr;
+            size_t next_override = 0;
+            if(overrides != nullptr){
+                while(next_override < overrides->size() && (*overrides)[next_override].branch_id < static_cast<int>(lag_id)) ++next_override;
+            }
+            // this row's own parameters of some branches (ScenarioSweep set_*_parameters)
+            BranchRowModelCursor row_models(_row_models(static_cast<size_t>(i)), lag_id);
 
             // AC uses complex (Kron-reduced) coefficients, DC uses real susceptance coefficients
             Eigen::Ref<const CplxVect> vect_yac_ff = structure_data.yac_eff_11();
             Eigen::Ref<const CplxVect> vect_yac_ft = structure_data.yac_eff_12();
+            Eigen::Ref<const CplxVect> vect_yac_raw_ff = structure_data.yac_11();
+            Eigen::Ref<const CplxVect> vect_yac_raw_ft = structure_data.yac_12();
             Eigen::Ref<const RealVect> vect_ydc_ff = structure_data.ydc_11();
             Eigen::Ref<const RealVect> vect_ydc_ft = structure_data.ydc_12();
+            Eigen::Ref<const RealVect> vect_ydc_tf = structure_data.ydc_21();
+            Eigen::Ref<const RealVect> vect_ydc_tt = structure_data.ydc_22();
             Eigen::Ref<const RealVect> dc_x_tau_shift = structure_data.dc_x_tau_shift(); // not used in AC nor if it's powerline anyway
 
             const size_t nb_el = structure_data.nb();
@@ -401,11 +471,33 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             const bool dc_lazy = (V_row == nullptr);
 
             for(size_t el_id = 0; el_id < nb_el; ++el_id){
-                if(!el_status[el_id]) continue;
-
-                const bool s1 = status1[el_id];
-                const bool s2 = status2[el_id];
                 const Eigen::Index col = static_cast<Eigen::Index>(el_id + lag_id);
+                bool s1 = status1[el_id];
+                bool s2 = status2[el_id];
+                int from_me = bus_from(el_id).cast_int();
+                int to_me = bus_to(el_id).cast_int();
+                bool on = el_status[el_id];
+                if(overrides != nullptr && next_override < overrides->size() &&
+                   (*overrides)[next_override].branch_id == static_cast<int>(el_id + lag_id)){
+                    const BranchBusOverride & ov = (*overrides)[next_override];
+                    ++next_override;
+                    on = ov.connected;
+                    // the row's placement closes both ends (a reconnected or moved
+                    // branch): the raw coefficients (yac_11..22 == yac_eff_* then) apply
+                    if(on){ s1 = true; s2 = true; from_me = ov.from_me; to_me = ov.to_me; }
+                }
+                if(!on){
+                    // disconnected for this row: no flow (`out` starts zeroed, and the
+                    // mask path zeroes a row's disconnections afterwards as well, see
+                    // _maybe_clean_flows -- same answer)
+                    if(el_status[el_id]) out(i, col) = 0.;
+                    continue;
+                }
+                // a branch the row placed itself has both ends closed: its raw block
+                // applies (yac_eff_* is that block for a branch both ends closed, and
+                // 0 for one off in the base grid)
+                const bool own_placement = overrides != nullptr && next_override > 0 &&
+                                           (*overrides)[next_override - 1].branch_id == static_cast<int>(el_id + lag_id);
 
                 // a half-open branch (see keep_half_open_lines) has bus_id ==
                 // _deactivated_bus_id on its open side and must not be used to index
@@ -414,19 +506,28 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                 // already Kron-reduced for whichever side is open, so this alone gives
                 // the correct "or"-side (side 1) flow either way; DC has no such
                 // reduction (handled explicitly below).
-                const int from_me = bus_from(el_id).cast_int();
-                const int to_me = bus_to(el_id).cast_int();
                 // vn_kv base for the amps conversion: whichever side is actually
                 // energized. If side 1 (the one being measured) is open the numerator
                 // is exactly 0 regardless, so the base only has to avoid a 0/0.
                 const real_type bus_vn_kv_f = s1 ? bus_vn_kv(from_me) : (s2 ? bus_vn_kv(to_me) : real_type(1.));
 
+                // the row's own parameters of that branch: stamped as the container
+                // would with them (both ends closed for a branch the row placed)
+                const BranchPiModel * model = row_models.at(el_id);
                 real_type res;
                 if(is_ac){
                     const cplx_type Efrom = s1 ? V_row[from_me] : cplx_type(0., 0.);
                     const cplx_type Eto = s2 ? V_row[to_me] : cplx_type(0., 0.);
-                    const cplx_type y_ff = vect_yac_ff(el_id);
-                    const cplx_type y_ft = vect_yac_ft(el_id);
+                    cplx_type y_ff = own_placement ? vect_yac_raw_ff(el_id) : vect_yac_ff(el_id);
+                    cplx_type y_ft = own_placement ? vect_yac_raw_ft(el_id) : vect_yac_ft(el_id);
+                    if(model != nullptr){
+                        const std::array<cplx_type, 4> y = BranchContainer::kron_block(model->yac, true, s1, s2);
+                        y_ff = y[0];
+                        y_ft = y[1];
+                    }
+                    // the taps this row's outer loops left the transformer at
+                    const std::array<cplx_type, 4> * block = is_trafo ? _row_trafo_block(i, static_cast<int>(el_id)) : nullptr;
+                    if(block != nullptr){ y_ff = (*block)[0]; y_ft = (*block)[1]; }
                     // trafo equations (to get the power at the "from" side)
                     cplx_type I_ft = y_ff * Efrom + y_ft * Eto;
                     I_ft = std::conj(I_ft);
@@ -448,14 +549,21 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                         out(i, col) = 0.;
                         continue;
                     }
-                    // DC active flow from the bus angles (theta) directly, like the
-                    // gridmodel results: P = ydc_ff . theta_from + ydc_ft . theta_to
+                    // DC active flow from the bus angles (theta) directly, the phase
+                    // shift included: the model dc_pf publishes (see dc_branch_p_pu)
                     const real_type theta_from = dc_lazy ? theta_row[from_me] : std::arg(V_row[from_me]);
                     const real_type theta_to = dc_lazy ? theta_row[to_me] : std::arg(V_row[to_me]);
-                    const real_type y_ff = vect_ydc_ff(el_id);
-                    const real_type y_ft = vect_ydc_ft(el_id);
-                    res = (y_ff * theta_from + y_ft * theta_to) * sn_mva;
-                    if(is_trafo) res -= dc_x_tau_shift(el_id);
+                    real_type p_from, p_to;
+                    if(model != nullptr){
+                        dc_branch_p_pu(model->ydc[0], model->ydc[1], model->ydc[2], model->ydc[3],
+                                       model->dc_x_tau_shift, theta_from, theta_to, p_from, p_to);
+                    } else {
+                        dc_branch_p_pu(vect_ydc_ff(el_id), vect_ydc_ft(el_id),
+                                       vect_ydc_tf(el_id), vect_ydc_tt(el_id),
+                                       is_trafo ? dc_x_tau_shift(el_id) : real_type(0.),
+                                       theta_from, theta_to, p_from, p_to);
+                    }
+                    res = p_from * sn_mva;
                     if(amps){
                         res = std::abs(res);
                         // the magnitude: the row's reconstructed one on the fast path,
@@ -512,14 +620,140 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // n-powerflow. Mirrors the n-powerflow block of _finish_preprocessing
         // (works on the member ac_cache_.mat / dc_cache_.mat / ac_cache_.inj / dc_cache_.inj — all read-only).
         // `control` is left in the "nothing changed" state on return so the
-        // subsequent per-contingency solves reuse the factorization.
+        // subsequent per-contingency solves reuse the factorization. `reset` false keeps
+        // what the caller configured the solver with (masking, PV pinning), which a
+        // reset drops.
         bool warmup_solver(AlgorithmSelector & algo,
                            AlgoControl & control,
                            const Eigen::Ref<const CplxVect> & Vinit_solver,
                            int max_iter,
-                           real_type tol);
+                           real_type tol,
+                           bool reset = true);
 
         void compute_flows_from_Vs(bool amps=true);
+        // fills _branch_results from the stored voltages (see get_branch_results). Every
+        // branch in service in the GRID gets its flows: a branch a row disconnects, and a
+        // row that did not converge, are the caller's to zero (only BaseBatchSweep knows
+        // either).
+        void compute_branch_results_from_Vs();
+
+        /**
+         * The P and Q at both ends of the branches of `structure_data` (lines or trafos)
+         * for row `i`, into `_branch_results.row(i)` from column `4 * lag_id`. The
+         * formulas are the ones the grid publishes after a single solve
+         * (BranchContainer::_compute_branch_results_no_amps, and dc_branch_p_pu for a DC
+         * phase shifter), so a row reports what a one-at-a-time solve would.
+         *
+         * Exactly one of `V_row` (complex voltages, grid numbering) and `theta_row` (the
+         * angles, grid numbering: the DC fast path) is non-null.
+         */
+        template<class T>
+        void _branch_results_of_row(const T & structure_data,
+                                    Eigen::Index i,
+                                    size_t lag_id,
+                                    bool is_trafo,
+                                    bool is_ac,
+                                    real_type sn_mva,
+                                    const cplx_type * V_row,
+                                    const real_type * theta_row)
+        {
+            const auto & el_status = structure_data.get_status_global();
+            const auto & status1 = structure_data.get_status_side_1();
+            const auto & status2 = structure_data.get_status_side_2();
+            const GlobalBusIdVect & bus_from = structure_data.get_bus_id_side_1();
+            const GlobalBusIdVect & bus_to = structure_data.get_bus_id_side_2();
+            Eigen::Ref<const CplxVect> yac_11 = structure_data.yac_eff_11();
+            Eigen::Ref<const CplxVect> yac_12 = structure_data.yac_eff_12();
+            Eigen::Ref<const CplxVect> yac_21 = structure_data.yac_eff_21();
+            Eigen::Ref<const CplxVect> yac_22 = structure_data.yac_eff_22();
+            Eigen::Ref<const RealVect> ydc_11 = structure_data.ydc_11();
+            Eigen::Ref<const RealVect> ydc_12 = structure_data.ydc_12();
+            Eigen::Ref<const RealVect> ydc_21 = structure_data.ydc_21();
+            Eigen::Ref<const RealVect> ydc_22 = structure_data.ydc_22();
+            Eigen::Ref<const RealVect> dc_x_tau_shift = structure_data.dc_x_tau_shift();  // empty for a line
+            // the raw blocks, for a branch this row places itself (see below)
+            Eigen::Ref<const CplxVect> yac_raw_11 = structure_data.yac_11();
+            Eigen::Ref<const CplxVect> yac_raw_12 = structure_data.yac_12();
+            Eigen::Ref<const CplxVect> yac_raw_21 = structure_data.yac_21();
+            Eigen::Ref<const CplxVect> yac_raw_22 = structure_data.yac_22();
+            // this row's own placement of some branches (ScenarioSweep set_topo_actions),
+            // sorted by branch id: walked alongside the elements, as in _flows_of_row
+            const std::vector<BranchBusOverride> * overrides =
+                (static_cast<size_t>(i) < _row_branch_overrides_.size() && !_row_branch_overrides_[static_cast<size_t>(i)].empty())
+                ? &_row_branch_overrides_[static_cast<size_t>(i)] : nullptr;
+            size_t next_override = 0;
+            if(overrides != nullptr){
+                while(next_override < overrides->size() && (*overrides)[next_override].branch_id < static_cast<int>(lag_id)) ++next_override;
+            }
+
+            // this row's own parameters of some branches (ScenarioSweep set_*_parameters)
+            BranchRowModelCursor row_models(_row_models(static_cast<size_t>(i)), lag_id);
+
+            real_type * out = _branch_results.row(i).data() + 4 * lag_id;
+            const size_t nb_el = structure_data.nb();
+            for(size_t el_id = 0; el_id < nb_el; ++el_id){
+                bool on = el_status[el_id];
+                bool s1 = status1[el_id];
+                bool s2 = status2[el_id];
+                // a half-open branch has _deactivated_bus_id on its open side: never used
+                // to index the voltages, the open end is at 0 V (AC, where yac_eff_* is
+                // Kron-reduced for it) or the branch carries nothing (DC)
+                int from_me = bus_from(el_id).cast_int();
+                int to_me = bus_to(el_id).cast_int();
+                bool own_placement = false;
+                if(overrides != nullptr && next_override < overrides->size() &&
+                   (*overrides)[next_override].branch_id == static_cast<int>(el_id + lag_id)){
+                    const BranchBusOverride & ov = (*overrides)[next_override];
+                    ++next_override;
+                    on = ov.connected;
+                    // a branch the row places has both ends closed on the row's buses:
+                    // its raw block applies (yac_eff_* is 0 for one off in the base grid)
+                    if(on){ s1 = true; s2 = true; from_me = ov.from_me; to_me = ov.to_me; own_placement = true; }
+                }
+                if(!on) continue;
+                real_type * dst = out + 4 * el_id;
+                // the row's own parameters of that branch: stamped as the container would
+                // with them (both ends closed for a branch the row placed)
+                const BranchPiModel * model = row_models.at(el_id);
+                if(is_ac){
+                    const cplx_type Ef = s1 ? V_row[from_me] : cplx_type(0., 0.);
+                    const cplx_type Et = s2 ? V_row[to_me] : cplx_type(0., 0.);
+                    // the taps this row's outer loops left the transformer at, else the
+                    // container's coefficients (the raw block for a branch the row placed)
+                    const std::array<cplx_type, 4> * block = is_trafo ? _row_trafo_block(i, static_cast<int>(el_id)) : nullptr;
+                    std::array<cplx_type, 4> y;
+                    if(block != nullptr) y = *block;
+                    else if(model != nullptr) y = BranchContainer::kron_block(model->yac, true, s1, s2);
+                    else if(own_placement) y = {yac_raw_11(el_id), yac_raw_12(el_id), yac_raw_21(el_id), yac_raw_22(el_id)};
+                    else y = {yac_11(el_id), yac_12(el_id), yac_21(el_id), yac_22(el_id)};
+                    const cplx_type y11 = y[0];
+                    const cplx_type y12 = y[1];
+                    const cplx_type y21 = y[2];
+                    const cplx_type y22 = y[3];
+                    const cplx_type S_f = Ef * std::conj(y11 * Ef + y12 * Et);
+                    const cplx_type S_t = Et * std::conj(y22 * Et + y21 * Ef);
+                    dst[0] = std::real(S_f) * sn_mva;
+                    dst[1] = std::imag(S_f) * sn_mva;
+                    dst[2] = std::real(S_t) * sn_mva;
+                    dst[3] = std::imag(S_t) * sn_mva;
+                } else {
+                    if(!(s1 && s2)) continue;
+                    const real_type theta_f = theta_row != nullptr ? theta_row[from_me] : std::arg(V_row[from_me]);
+                    const real_type theta_t = theta_row != nullptr ? theta_row[to_me] : std::arg(V_row[to_me]);
+                    real_type p1, p2;
+                    if(model != nullptr){
+                        dc_branch_p_pu(model->ydc[0], model->ydc[1], model->ydc[2], model->ydc[3],
+                                       model->dc_x_tau_shift, theta_f, theta_t, p1, p2);
+                    } else {
+                        dc_branch_p_pu(ydc_11(el_id), ydc_12(el_id), ydc_21(el_id), ydc_22(el_id),
+                                       is_trafo ? dc_x_tau_shift(el_id) : real_type(0.),
+                                       theta_f, theta_t, p1, p2);
+                    }
+                    dst[0] = p1 * sn_mva;
+                    dst[2] = p2 * sn_mva;
+                }
+            }
+        }
 
         // ----- multi-threading helpers (shared by every batch algorithm) ------------
         // Build a solver for one worker thread. Deliberately a FRESH AlgorithmSelector
@@ -532,11 +766,97 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // threads may call it concurrently.
         std::unique_ptr<AlgorithmSelector> make_thread_algo() const;
 
+        // The grid's outer loops and driver parameters, handed to `algo` when it runs them
+        // (NROuter_*): a batch row is then solved with the loops, exactly as LSGrid::ac_pf
+        // solves the grid. Before the first solve of that algorithm, so that what the loops
+        // reserve is part of the one symbolic analysis; the same list again is a no-op
+        // (BaseAlgo::set_outer_loops).
+        void _install_outer_loops(AlgorithmSelector & algo) const {
+            if(!algo.supports_outer_loops()) return;
+            const auto & loops = _grid_model.get_outer_loops();
+            algo.set_outer_loops(std::vector<std::shared_ptr<const BaseOuterLoop> >(loops.begin(), loops.end()),
+                                 _grid_model.get_outer_loop_driver_params());
+        }
+
         // Contiguous split of [0, nb_items) over `nb_thread` threads: the first
         // `nb_items % nb_thread` threads get one extra item. Writes thread `t`'s share
         // into [begin, end).
         static void split_range(size_t nb_items, int nb_thread, int t,
                                 size_t & begin, size_t & end);
+
+        // The rows one worker of compute() solves, handed out one at a time: either a
+        // contiguous range [begin, end) of its own, or the next row of a queue all the
+        // workers share (a counter they increment). With the queue, a worker that draws
+        // expensive rows does not hold the others back: the rows of a batch differ in cost
+        // (a contingency stranding a part of the grid, one switching many controls) and
+        // neighbouring rows tend to cost alike, so contiguous ranges leave some threads
+        // idle while others still work. With the queue, worker `t` first solves row `t`
+        // (the shared counter starts at the number of workers), then takes the next free
+        // row: every worker solves at least one row, so each builds its solver once, as with
+        // contiguous ranges, however fast the others drain the queue.
+        class RowSource {
+            public:
+                RowSource(size_t begin, size_t end) : next_(begin), end_(end), shared_(nullptr), first_(false) {}
+                RowSource(std::atomic<size_t> & shared, size_t first, size_t end)
+                    : next_(first), end_(end), shared_(&shared), first_(true) {}
+                // the next row in `i`; false once there is none left
+                bool next(size_t & i){
+                    if(shared_ == nullptr || first_){
+                        first_ = false;
+                        i = next_++;
+                    } else {
+                        // relaxed: the counter only has to hand each row out once; what a
+                        // row writes is read after the workers are joined
+                        i = shared_->fetch_add(1, std::memory_order_relaxed);
+                    }
+                    return i < end_;
+                }
+            private:
+                size_t next_;
+                size_t end_;
+                std::atomic<size_t> * shared_;
+                bool first_;
+        };
+
+        // A row's result before it is solved: all zeros, which is what a row that does not
+        // converge (or is not simulated) reads back. The result matrix is sized without
+        // being zeroed (see _size_result_buffers): each worker zeroes the rows it takes,
+        // in parallel, and the pages of a row are first touched by the thread that solves it.
+        // A RowSource only hands out rows of [0, nb_steps), the matrix's own rows.
+        void _zero_result_row(size_t i){
+            const Eigen::Index row = static_cast<Eigen::Index>(i);
+            if(_dc_lazy_storage_used_) _thetas.row(row).setZero();
+            else _voltages.raw().row(row).setZero();
+        }
+        // ... and the rows a worker leaves unsolved: a chained range stopped by a diverging
+        // step, or a worker that threw (the batch then throws too, but its results must
+        // still read as "not computed" rather than as whatever memory held). A worker that
+        // threw drains the shared queue, so the other workers take no new row: one
+        // exception fails the whole batch, and it stops as soon as the rows in flight end.
+        void _zero_result_rows_left(RowSource & rows){
+            size_t i = 0;
+            while(rows.next(i)) _zero_result_row(i);
+        }
+        // ... and every row, when none will be solved
+        void _zero_result_matrix(){
+            if(_dc_lazy_storage_used_) _thetas.setZero();
+            else _voltages.raw().setZero();
+        }
+
+        // Zeroes the whole result matrix when it goes out of scope, unless released first:
+        // armed between the sizing of the matrix and the moment its rows are handed out, so
+        // that a compute() leaving in between -- a throw, or a base case that does not
+        // converge -- does not leave the uninitialised matrix to be read as results.
+        class ResultMatrixGuard {
+            public:
+                explicit ResultMatrixGuard(BaseBatchSolverSynch & owner) : owner_(&owner) {}
+                ~ResultMatrixGuard(){ if(owner_ != nullptr) owner_->_zero_result_matrix(); }
+                void release(){ owner_ = nullptr; }
+                ResultMatrixGuard(const ResultMatrixGuard &) = delete;
+                ResultMatrixGuard & operator=(const ResultMatrixGuard &) = delete;
+            private:
+                BaseBatchSolverSynch * owner_;
+        };
 
         CplxVect extract_Vsolver_from_Vinit(const Eigen::Ref<const CplxVect> & Vinit,
                                             size_t nb_buses_solver,
@@ -574,7 +894,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                                    : static_cast<const SolverBusLayout &>(dc_cache_);
         }
 
-        CplxVect prepare_solver_input_base(const Eigen::Ref<const CplxVect> & Vinit, bool ac_solver_used){
+        // `extra_buses_me`: gridmodel buses to keep in the solved system although empty
+        // in the grid (see LSGrid::init_converter_bus_id); nullptr for none.
+        CplxVect prepare_solver_input_base(const Eigen::Ref<const CplxVect> & Vinit, bool ac_solver_used,
+                                           const std::vector<int> * extra_buses_me = nullptr){
             // Which family this batch runs, for active_layout(). Fixed for the whole
             // sweep (it comes from the algorithm), but recorded here rather than
             // asked of _algo on every access.
@@ -593,13 +916,20 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             _algo_controler.tell_all_changed();
             CplxVect res;
             if(ac_solver_used){
-                res = _grid_model.build_solver_input(Vinit, ac_cache_, _algo_controler);
+                res = _grid_model.build_solver_input(Vinit, ac_cache_, _algo_controler, extra_buses_me,
+                                                     _algo.supports_outer_loops(),
+                                                     _slack_slots_me_.empty() ? nullptr : &_slack_slots_me_);
                 nb_buses_solver_ = static_cast<int>(ac_cache_.mat.cols());
             } else {
                 // native real DC path: build the real Bbus / Pbus
-                res = _grid_model.build_dc_solver_input(Vinit, dc_cache_, _algo_controler);
+                res = _grid_model.build_dc_solver_input(Vinit, dc_cache_, _algo_controler, extra_buses_me);
                 nb_buses_solver_ = static_cast<int>(dc_cache_.mat.cols());
             }
+            // the buses set_keep_vinit_at_group_controlled_buses may hold, in this
+            // labelling: the same list the build above held, whatever the option says
+            // now (it may be switched without rebuilding this)
+            _group_controlled_solver_buses_ = active_layout().voltage_control.group_controlled_solver_buses(
+                    active_layout().id_me_to_solver);
             // L1 is now built: every later compute() may map its own starting voltage
             // onto this labelling instead of reading the grid again (see
             // BaseBatchSweep::_vinit_on_grid_cache).
@@ -633,17 +963,24 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             // the DC theta-only fast path accumulates into _thetas (real) instead of
             // _voltages (complex) -- see get_voltages() / _flows_of_row.
             _dc_lazy_storage_used_ = use_dc_lazy_v;
+            // NOT zeroed here: zeroing every row on the calling thread is serial work
+            // proportional to the size of the batch, which no thread count shortens. The
+            // workers zero each row as they take it (_zero_result_row), every row of
+            // [0, nb_steps) is taken by one of them, and a compute() that stops before
+            // handing the rows out -- a base case that does not converge, a throw --
+            // zeroes the whole matrix (ResultMatrixGuard).
             if(use_dc_lazy_v){
-                _thetas = RealMat::Zero(nb_steps, nb_total_bus);
+                _thetas.resize(static_cast<Eigen::Index>(nb_steps), static_cast<Eigen::Index>(nb_total_bus));
                 _dc_row_solved_.assign(nb_steps, 0);
-                _voltages = CplxMat();
+                _voltages.reset();
             } else {
-                _voltages = BaseBatchSolverSynch::CplxMat::Zero(nb_steps, nb_total_bus);
+                _voltages.overwrite().resize(static_cast<Eigen::Index>(nb_steps), static_cast<Eigen::Index>(nb_total_bus));
                 _thetas = RealMat();
                 _dc_row_solved_.clear();
             }
-            _amps_flows = RealMat::Zero(0, n_total_);
-            _active_power_flows = RealMat::Zero(0, n_total_);
+            _amps_flows.overwrite() = RealMat::Zero(0, n_total_);
+            _active_power_flows.overwrite() = RealMat::Zero(0, n_total_);
+            _branch_results = RealMat::Zero(0, 4 * n_total_);
         }
 
         // The "n" powerflow: the batch's base case (L2). Besides its own answer --
@@ -671,7 +1008,9 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             // algorithm, which this solve must run with.
             _algo_controler.tell_all_changed();
             _algo.tell_solver_control(_algo_controler);
-            _grid_model.get_generators().set_vm(Vinit_solver, active_layout().id_me_to_solver);
+            seed_vm_keeping(Vinit_solver, _vm_held_buses(), [this](Eigen::Ref<CplxVect> & V){
+                _grid_model.get_generators().set_vm(V, active_layout().id_me_to_solver);
+            });
             CplxVect Vinit_solver2 = Vinit_solver;
             bool conv;
             // the "n" powerflow warm-up solve always needs the full complex V: its
@@ -679,6 +1018,9 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             // ContingencyAnalysis / ScenarioSweep, feeds _record_n_case_violations --
             // so it must never be lazy, even when the per-row sweep that follows will be.
             _algo.set_lazy_v(false);
+            _install_outer_loops(_algo);
+            _base_row_view_.layout = &active_layout();
+            _algo.set_outer_row_view(&_base_row_view_);
             if(_algo.ac_solver_used()){
                 // ac_cache_.inj is already per-unit (pre_process_solver / fillSbus_me divides by
                 // sn_mva when != 1), same convention as LSGrid::ac_pf's acSbus_ -- so tol
@@ -706,6 +1048,16 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                     active_layout().bus_pq.as_eigen());
             }
             if(conv) _base_case_v_solver_ = _algo.get_V();
+            _base_trafo_blocks_.clear();
+            if(conv && _algo.supports_outer_loops()){
+                const TrafoContainer & trafos = _grid_model.get_trafos();
+                OuterEndState end_state;
+                _algo.get_outer_end_state(end_state);
+                _base_trafo_blocks_ = trafos.moved_tap_blocks(trafos.moved_taps(false, end_state.ratio_tap),
+                                                              trafos.moved_taps(true, end_state.phase_tap));
+            }
+            // ... and where its outer loops ended, which the rows seeded from it resume from
+            _base_resume_point_ = conv ? _algo.get_outer_resume_point() : nullptr;
             return conv;
         }
 
@@ -743,6 +1095,8 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             bool use_dc_lazy_v = false   // see BaseBatchSweep::compute()
         ){
             _size_result_buffers(nb_steps, nb_total_bus, use_dc_lazy_v);
+            // until the base case has converged: the caller hands the rows out only then
+            ResultMatrixGuard result_guard(*this);
 
             bool conv;
             if(_batch_inputs_valid_){
@@ -751,8 +1105,14 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
             } else {
                 conv = _solve_n_case(Vinit_solver, max_iter, tol);
             }
+            // no row runs after a base case that does not converge: the guard leaves the rows
+            // reading back as not computed. Otherwise the caller takes over (and guards the
+            // rest of its own preprocessing).
+            if(conv) result_guard.release();
             // check if we init the n-1 cases with results from the n cases or not
             if(conv && _init_from_n_powerflow) Vinit_solver = _base_case_v_solver_;
+            // ... in which case the rows start from a solved state: nothing to lift
+            if(_init_from_n_powerflow) _grid_model.set_ac_uniform_start_vm(RealVect());
             if(use_dc_lazy_v && conv) _init_dc_base_vm(Vinit_solver, nb_total_bus);
 
             // everything init from n-case above
@@ -766,7 +1126,7 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // number of computed rows, whichever accumulator (_voltages or, DC fast
         // path, _thetas) actually holds them.
         Eigen::Index _nb_result_rows() const {
-            return _dc_lazy_storage_used_ ? _thetas.rows() : _voltages.rows();
+            return _dc_lazy_storage_used_ ? _thetas.rows() : _voltages.get().rows();
         }
 
         // DC fast path only: row i's magnitude (grid-space, one entry per bus), used
@@ -787,12 +1147,24 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
                 scratch = RealVect::Zero(_dc_base_vm_grid_.size());
                 return scratch;
             }
-            if(_dc_gen_v_.rows() == 0) return _dc_base_vm_grid_;
-            CplxVect tmp = _dc_base_vm_solver_.cast<cplx_type>();
-            const RealVect row = _dc_gen_v_.row(i);
-            _grid_model.get_generators().set_vm(tmp, active_layout().id_me_to_solver, row);
+            const bool has_reset = static_cast<size_t>(i) < _dc_row_vm_reset_.size() &&
+                                   !_dc_row_vm_reset_[static_cast<size_t>(i)].empty();
+            if(_dc_gen_v_.rows() == 0 && !has_reset) return _dc_base_vm_grid_;
             scratch = _dc_base_vm_grid_;
-            scratch(active_layout().id_solver_to_me.as_eigen()) = tmp.array().abs();
+            if(_dc_gen_v_.rows() != 0){
+                CplxVect tmp = _dc_base_vm_solver_.cast<cplx_type>();
+                const RealVect row = _dc_gen_v_.row(i);
+                seed_vm_keeping(tmp, _vm_held_buses(), [this, &row](CplxVect & V){
+                    _grid_model.get_generators().set_vm(V, active_layout().id_me_to_solver, row);
+                });
+                scratch(active_layout().id_solver_to_me.as_eigen()) = tmp.array().abs();
+            }
+            if(has_reset){
+                const GlobalBusIdVect & solver_to_me = active_layout().id_solver_to_me;
+                for(const std::pair<int, real_type> & bus_vm : _dc_row_vm_reset_[static_cast<size_t>(i)]){
+                    scratch(solver_to_me[static_cast<size_t>(bus_vm.first)].cast_int()) = bus_vm.second;
+                }
+            }
             return scratch;
         }
 
@@ -803,12 +1175,14 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         void _rebuild_voltages_from_thetas() const {
             const Eigen::Index nb_steps = _thetas.rows();
             const Eigen::Index nb_bus = _thetas.cols();
-            _voltages = CplxMat::Zero(nb_steps, nb_bus);
+            // a new buffer: an array still reading the empty one keeps it
+            CplxMat & voltages = _voltages.reset();
+            voltages = CplxMat::Zero(nb_steps, nb_bus);
             RealVect scratch;
             for(Eigen::Index i = 0; i < nb_steps; ++i){
                 const RealVect & vm_row = _dc_vm_row_grid(i, scratch);
                 for(Eigen::Index j = 0; j < nb_bus; ++j){
-                    _voltages(i, j) = std::polar(vm_row(j), _thetas(i, j));
+                    voltages(i, j) = std::polar(vm_row(j), _thetas(i, j));
                 }
             }
         }
@@ -822,6 +1196,29 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // never reused, so there is nothing to remember about them.
         bool _grid_cache_valid_ = false;
         bool _batch_inputs_valid_ = false;
+
+        // LSGrid::set_uniform_voltage_start: the caller's magnitudes on this batch's
+        // buses, before any target is written in, published on the grid the Newton
+        // reads them from (its lsgrid_ptr is _grid_model, the worker algorithms' too).
+        // Published once per compute(), before the "n" solve, and read-only while rows
+        // run, so concurrent rows share it. A zero entry (a bus the caller's voltage
+        // does not cover, seeded by the batch) starts where the batch seeded it.
+        void _publish_uniform_start(const Eigen::Ref<const CplxVect> & Vinit, bool ac_solver_used){
+            if(ac_solver_used && get_uniform_voltage_start()){
+                _grid_model.set_ac_uniform_start_vm(
+                    Vinit(active_layout().id_solver_to_me.as_eigen()).array().abs());
+            } else {
+                _grid_model.set_ac_uniform_start_vm(RealVect());
+            }
+        }
+
+        // see prepare_solver_input_base and set_keep_vinit_at_group_controlled_buses
+        std::vector<int> _group_controlled_solver_buses_;
+        /// the solver buses a seeding step must leave alone: empty unless opted in
+        const std::vector<int> & _vm_held_buses() const noexcept {
+            static const std::vector<int> none;
+            return get_keep_vinit_at_group_controlled_buses() ? _group_controlled_solver_buses_ : none;
+        }
         // the row count the kept batch inputs were built for: a batch of a different
         // size has different per-row state to prepare, so compute() drops L2 on a
         // change. _nb_steps_none (never a legal row count) means "nothing prepared".
@@ -831,6 +1228,21 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // set_init_from_n_powerflow() batch starts every row from. Part of L2: it is
         // that solve's answer, and it is kept with the factorization that produced it.
         CplxVect _base_case_v_solver_;
+        // the pi block of each transformer whose taps the "n" solve's outer loops moved, at
+        // the positions it settled on (the twin of _row_trafo_blocks_ for the base case): what
+        // its currents read. Part of L2, with it.
+        std::vector<std::pair<int, std::array<cplx_type, 4> > > _base_trafo_blocks_;
+        // where the "n" solve's outer loops ended (null without any): a set_init_from_n_powerflow()
+        // batch starts every row's loops from there -- the buses they froze, the taps, the
+        // sections, the targets DistributedSlack moved -- not from the grid. Part of L2, with it.
+        std::shared_ptr<const OuterResumePoint> _base_resume_point_;
+        /// what a row seeded from the "n" solve resumes its outer loops from (null: the grid)
+        const OuterResumePoint * _seeded_row_resume_point() const {
+            return _init_from_n_powerflow ? _base_resume_point_.get() : nullptr;
+        }
+        // the "n" solve as the outer loops see it: the batch's labelling, its masked buses,
+        // no row override (see OuterRowView). The loops declare what they act on against it.
+        OuterRowView _base_row_view_;
 
         bool _init_from_n_powerflow = false;
         // number of OS threads used to solve the batch (see set_nb_thread)
@@ -859,9 +1271,39 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // mutable: get_voltages() rebuilds this lazily, from _thetas, on first request
         // when the DC fast path was used (see _rebuild_voltages_from_thetas) -- a pure
         // caching side effect of an otherwise-const accessor.
-        mutable CplxMat _voltages;
-        RealMat _amps_flows;
-        RealMat _active_power_flows;
+        // The three are SharedMat so that python arrays can co-own them (share_*).
+        mutable SharedMat<CplxMat> _voltages;
+        // ScenarioSweep set_topo_actions: per row, the branches whose placement the
+        // row's action changed (sorted by branch id, gridmodel numbering: lines then
+        // trafos) -- `connected` false for a disconnection, else the row's own end
+        // buses. Read by _flows_of_row and the current-limit checks; empty otherwise.
+        std::vector<std::vector<BranchBusOverride> > _row_branch_overrides_;
+        // ScenarioSweep set_line_parameters / set_trafo_parameters: per row, the branches
+        // the row gives parameters of its own, with their pi model then (sorted by branch
+        // id, gridmodel numbering). Read by the flow kernels and the current-limit checks
+        // in place of the container's coefficients; empty otherwise.
+        std::vector<std::vector<BranchRowModel> > _row_branch_models_;
+        // row i's branch models, null for none
+        const std::vector<BranchRowModel> * _row_models(size_t i) const {
+            return (i < _row_branch_models_.size() && !_row_branch_models_[i].empty()) ? &_row_branch_models_[i] : nullptr;
+        }
+        // with outer loops: per row, the transformers whose taps the loops left elsewhere
+        // than the grid has them, with their pi block there (y11, y12, y21, y22, pu), sorted
+        // by transformer id. Read by the flow kernels in place of the container's
+        // coefficients; empty otherwise (and on a row the loops moved no tap of).
+        std::vector<std::vector<std::pair<int, std::array<cplx_type, 4> > > > _row_trafo_blocks_;
+        // that row's block of that transformer, null where it keeps the container's
+        const std::array<cplx_type, 4> * _row_trafo_block(Eigen::Index i, int trafo_id) const {
+            if(static_cast<size_t>(i) >= _row_trafo_blocks_.size()) return nullptr;
+            const auto & row = _row_trafo_blocks_[static_cast<size_t>(i)];
+            if(row.empty()) return nullptr;
+            auto it = std::lower_bound(row.begin(), row.end(), trafo_id,
+                                       [](const std::pair<int, std::array<cplx_type, 4> > & a, int id){ return a.first < id; });
+            return (it != row.end() && it->first == trafo_id) ? &it->second : nullptr;
+        }
+        SharedMat<RealMat> _amps_flows;
+        SharedMat<RealMat> _active_power_flows;
+        RealMat _branch_results;
 
         // ----- DC theta-only fast path (see BaseAlgo::set_lazy_v) -----------------
         // true for the duration of one compute() call using it: DC, and not the
@@ -888,6 +1330,13 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         // ContingencyAnalysis) -- kept here, generic, so the magnitude reconstruction
         // helpers above do not need to know about SbusPolicy at all.
         RealMat _dc_gen_v_;
+        // DC: per row, the buses (solver id) whose magnitude goes back to the caller's
+        // starting value, with that value. A row that disconnects every generator holding
+        // a bus leaves nothing to pin it, so it reads what dc_pf would: the magnitude it
+        // was given, not the setpoint the base case snapped it to. Filled by
+        // BaseBatchSweep, empty in AC (where such a bus is solved as PQ) and wherever no
+        // row releases a bus.
+        std::vector<std::vector<std::pair<int, real_type> > > _dc_row_vm_reset_;
 
 
         // timers
@@ -914,6 +1363,10 @@ class LS2G_API BaseBatchSolverSynch : protected BaseConstants
         DcSolverCache dc_cache_;
         /// which of the two above this sweep is building into; see active_layout()
         bool _ac_solver_used = true;
+        // gridmodel buses the AC build reserves a slot of the active power balancing on, with a
+        // weight of 0 (LSGrid::build_solver_input's `slack_slots_me`): where a row moves a unit
+        // that can join. Written by the derived batch before it builds its cache, empty for none.
+        std::vector<int> _slack_slots_me_;
         int nb_buses_solver_;
 
 };

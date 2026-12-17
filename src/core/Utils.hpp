@@ -61,7 +61,16 @@ enum class ErrorType {NoError,
                       SolverSolve,
                       NotInitError,
                       LicenseError,
-                      NotImplemented};
+                      NotImplemented,
+                      // the outer loops (NROuter_*): one of them failed (eg the slack could
+                      // not be distributed), or a voltage stayed outside the realistic band
+                      OuterLoopFailed,
+                      UnrealisticState,
+                      // converged, but the active power balancing left more than
+                      // LSGrid::set_max_active_power_mismatch_mw on the angle reference: no unit
+                      // could take it (LSGrid::get_active_power_mismatch). The voltages are a
+                      // valid solution, the balance is not met.
+                      ActivePowerUnbalanced};
 std::ostream& operator<<(std::ostream& out, const ErrorType & error_type);
 
 // ---- detailed topology (switches inside a substation) -------------------------

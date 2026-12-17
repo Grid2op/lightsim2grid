@@ -25,6 +25,7 @@ try:
     import pypowsybl as pp
     from lightsim2grid.network import init_from_pypowsybl
     from lightsim2grid.network.from_pypowsybl import bake_outer_loops
+    from _pypowsybl_compat import set_svc_slope
     HAS_PYPOWSYBL = True
 except ImportError:
     HAS_PYPOWSYBL = False
@@ -101,7 +102,7 @@ def _svc_net(mode=VOLTAGE, target_v=398.0, target_q=0.0, slope=0.0, remote=False
         if remote:
             n.update_static_var_compensators(id="SVC1", regulated_element_id="LD2")  # regulate B2
         if slope != 0.0:
-            n.create_extensions("voltagePerReactivePowerControl", id="SVC1", slope=slope)
+            set_svc_slope(n, "SVC1", slope)
     return n
 
 
@@ -202,13 +203,15 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
     # ----- reactive sharing keys (coordinatedReactiveControl.q_percent) ---------
     # The ranges of G1 / G2 are 100 / 300 (and 20 for G1b), so a range split is
     # 25 % / 75 %: every key below is chosen to give a different split.
-    def _star_keyed(self, keys, extra_gen_on_b1=False):
+    def _star_keyed(self, keys, extra_gen_on_b1=False, extra_gen_regulating=True):
         n = _star(extra_q_g1=(-50.0, 50.0), extra_q_g2=(-100.0, 200.0), g1_reg="LD", g2_reg="LD")
         if extra_gen_on_b1:
-            n.create_generators(id="G1b", voltage_level_id="VL1", bus_id="B1", target_p=30.0, target_q=0.0,
+            n.create_generators(id="G1b", voltage_level_id="VL1", bus_id="B1", target_p=30.0, target_q=5.0,
                                 target_v=405.0, voltage_regulator_on=True, max_p=1000.0, min_p=0.0)
             n.create_minmax_reactive_limits(id="G1b", min_q=-10.0, max_q=10.0)
             n.update_generators(id="G1b", regulated_element_id="LD")
+            if not extra_gen_regulating:
+                n.update_generators(id="G1b", voltage_regulator_on=False)
         for gid, key in keys.items():
             n.create_extensions("coordinatedReactiveControl", generator_id=gid, q_percent=key)
         return n
@@ -219,8 +222,8 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
         for gen_name, share in expected.items():
             self.assertAlmostEqual(q[gen_name] / total, share, places=6, msg=f"{name}: share of {gen_name}")
 
-    def _keyed_shares(self, keys, expected, extra_gen_on_b1=False):
-        n = self._star_keyed(keys, extra_gen_on_b1)
+    def _keyed_shares(self, keys, expected, extra_gen_on_b1=False, extra_gen_regulating=True):
+        n = self._star_keyed(keys, extra_gen_on_b1, extra_gen_regulating)
         name = f"remote-gen-keys-{keys}"
         model = self._compare(n, "VL0", "G0", name)
         self._assert_shares(model, expected, name)
@@ -241,6 +244,25 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
         # B1 keyed but not G2's bus: the buses share by range (120 / 300), B1 inside by keys
         self._keyed_shares({"G1": 30.0, "G1b": 30.0},
                            {"G1": 1. / 7., "G1b": 1. / 7., "G2": 5. / 7.}, extra_gen_on_b1=True)
+
+    def test_remote_gen_share_counts_a_non_regulating_gen_of_the_bus(self):
+        # G1b on B1 regulates nothing: OLF still counts it in B1's share (key 30 + 10
+        # against 40; ranges 100 + 20 against 300), G1 alone takes that share
+        self._keyed_shares({"G1": 30.0, "G1b": 10.0, "G2": 40.0}, {"G1": 0.5, "G2": 0.5},
+                           extra_gen_on_b1=True, extra_gen_regulating=False)
+        self._keyed_shares({}, {"G1": 2. / 7., "G2": 5. / 7.},
+                           extra_gen_on_b1=True, extra_gen_regulating=False)
+
+    def test_remote_gen_share_counts_a_battery_of_the_bus(self):
+        # OLF counts every LfGenerator of a controller bus, a battery included, and a battery
+        # carries no reactive key: B1 is no longer keyed, so the whole group falls back on
+        # the ranges (100 + 20 for the battery, against 300), not on the keys 30 / 40
+        n = self._star_keyed({"G1": 30.0, "G2": 40.0})
+        n.create_batteries(id="BAT", voltage_level_id="VL1", bus_id="B1", target_p=0.0, target_q=0.0,
+                           min_p=-50.0, max_p=50.0)
+        n.create_minmax_reactive_limits(id="BAT", min_q=-10.0, max_q=10.0)
+        model = self._compare(n, "VL0", "G0", "remote-gen-keys-battery")
+        self._assert_shares(model, {"G1": 2. / 7., "G2": 5. / 7.}, "remote-gen-keys-battery")
 
     def test_gen_reactive_key_setter(self):
         n = self._star_keyed({"G1": 60.0, "G2": 40.0})
@@ -275,7 +297,7 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
     def test_remote_gen_on_slack(self):
         # A remote controller whose OWN bus is the slack. The active-power slack
         # role and the reactive/voltage role are decoupled: the slack bus is given
-        # a free Vm unknown + a Q equation (MultiSlack) so the remote control
+        # a free Vm unknown + a Q equation (Base) so the remote control
         # attaches, while its angle stays the reference. (This used to be rejected,
         # cf the former test_remote_gen_on_pv_bus_raises.) Matches OLF when OLF's
         # slack is pinned to the same voltage level.
@@ -294,8 +316,11 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
         ref = pp.loadflow.run_ac(n, parameters=self._params("VL1"))
         self.assertEqual(ref[0].status, pp.loadflow.ComponentStatus.CONVERGED)
         bake_outer_loops(n, bake_remote_voltage_control=True)
-        # G1 is now a LOCAL controller of its own terminal
+        # G1 is now a LOCAL controller of its own terminal, at its solved voltage (pypowsybl
+        # 1.17 resets the target when the regulated terminal moves: it used to be lost)
         self.assertEqual(n.get_generators().loc["G1", "regulated_element_id"], "G1")
+        self.assertAlmostEqual(n.get_generators().loc["G1", "target_v"],
+                               n.get_buses().loc[n.get_generators().loc["G1", "bus_id"], "v_mag"], places=9)
         _, V = self._run_ls(n, "G1")  # used to raise; now supported via baking
         self._assert_bus_parity(n, V, "remote-gen-on-slack-baked")
 
@@ -379,8 +404,33 @@ class TestVoltageControlPypowsybl(unittest.TestCase):
                       "VL0", "G", "svc-remote-V")
 
     def test_svc_local_slope(self):
-        self._compare(_svc_net(mode=VOLTAGE, target_v=398.0, slope=0.05),
-                      "VL0", "G", "svc-local-slope")
+        n = _svc_net(mode=VOLTAGE, target_v=398.0, slope=0.05)
+        ref = pp.loadflow.run_ac(n, parameters=self._params("VL0"))
+        self.assertEqual(ref[0].status, pp.loadflow.ComponentStatus.CONVERGED)
+        olf_ignores_slope = (abs(n.get_buses().at["VL1_0", "v_mag"] - 398.0) < 1e-9
+                             and abs(n.get_static_var_compensators().at["SVC1", "q"]) > 1e-3)
+        model, V = self._run_ls(n, "G")
+        if olf_ignores_slope:
+            # the OpenLoadFlow of pypowsybl 1.17.0 ignores the slope once it is the SVC's
+            # `slope` column rather than the removed extension: check our own slope law
+            # Vm = vset - s_pu * Q_pu instead, as test_svc_remote_slope does
+            s_pu = 0.05 * SN_MVA / 400.0
+            q_pu = model.get_svcs()[0].res_q_mvar / SN_MVA
+            self.assertLess(abs(abs(V[1]) - (398.0 / 400.0 - s_pu * q_pu)), self.tol,
+                            "local SVC slope law Vm=vset-s*Q broken")
+            return
+        self._assert_bus_parity(n, V, "svc-local-slope")
+
+    def test_svc_slope_is_read(self):
+        # pypowsybl 1.17 moved the slope from the (removed) voltagePerReactivePowerControl
+        # extension to a `slope` column of the SVC table. The converter only read the
+        # extension, and swallowed its absence, so the slope silently became 0.
+        n = _svc_net(mode=VOLTAGE, target_v=398.0, slope=0.05)
+        model = init_from_pypowsybl(n, gen_slack_id="G", sort_index=True)
+        self.assertAlmostEqual(model.get_svcs()[0].slope_pu, 0.05 * SN_MVA / 400.0, places=12)
+        # and an SVC with no slope keeps none
+        model = init_from_pypowsybl(_svc_net(mode=VOLTAGE, target_v=398.0), gen_slack_id="G", sort_index=True)
+        self.assertEqual(model.get_svcs()[0].slope_pu, 0.)
 
     def test_svc_remote_slope(self):
         # Remote SVC voltage control WITH a slope is underspecified in OLF: OLF holds

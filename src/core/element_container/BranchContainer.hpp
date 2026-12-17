@@ -9,12 +9,26 @@
 #ifndef BRANCH_CONTAINER_H
 #define BRANCH_CONTAINER_H
 
+#include <array>
+#include <cmath>
 #include <limits>
 
 #include "TwoSidesContainer.hpp"
 #include "BranchEndContainer.hpp"
 
 namespace ls2g {
+
+/**
+ * The pi model of one branch, as a container computes it from its parameters: the raw
+ * AC block (y11, y12, y21, y22, pu, both ends closed), the DC block and, for a phase
+ * shifter, the DC injection term of its shift (0 for a line). What is stamped for a
+ * branch open at one end is `BranchContainer::kron_block` of the raw block.
+ */
+struct BranchPiModel {
+    std::array<cplx_type, 4> yac;
+    std::array<real_type, 4> ydc;
+    real_type dc_x_tau_shift;
+};
 
 /**
  * A pi-model branch -- a line or a transformer: two BranchEndContainer ends, a
@@ -457,12 +471,85 @@ class LS2G_API BranchContainer : public TwoSidesContainer<BranchEndContainer>
         Eigen::Ref<const RealVect> ydc_21() const {return ydc_21_;}
         Eigen::Ref<const RealVect> ydc_22() const {return ydc_22_;}
 
+        /**
+         * The block a branch with raw block `y` stamps, given its global status `on` and
+         * the status of its two ends: the raw block with both ends closed, the open end
+         * Kron-reduced out with one end open, 0 otherwise (what `yac_eff_*` holds).
+         */
+        static std::array<cplx_type, 4> kron_block(const std::array<cplx_type, 4> & y, bool on, bool s1, bool s2) {
+            const cplx_type zero(0., 0.);
+            if (!on || (!s1 && !s2)) return {zero, zero, zero, zero};
+            // side 1 open, side 2 connected: Kron-reduce out the open end
+            if (!s1) return {zero, zero, zero, y[3] - y[2] * y[1] / y[0]};
+            // side 1 connected, side 2 open: Kron-reduce out the open end
+            if (!s2) return {y[0] - y[2] * y[1] / y[3], zero, zero, zero};
+            return y;
+        }
+
         // connection status accessors (explicit, needed by external Ybus builders)
         const std::vector<bool>& get_status_side_1() const { return side_1_.get_status(); }
         const std::vector<bool>& get_status_side_2() const { return side_2_.get_status(); }
         const std::vector<bool>& get_status_global()  const { return status_global_; }
 
+        /**
+         * Replace the physical parameters (series impedance and shunt admittances, all in pu)
+         * of ALL the elements of this container, without changing the topology
+         * (buses, statuses, ordering).
+         *
+         * The model coefficients (AC, DC, Kron-reduced, FDPF if cached) are recomputed
+         * from the new values, and the solver is told that Ybus has to be recomputed.
+         * The sparsity pattern of Ybus is unchanged.
+         */
+        void update_physical_parameters(
+            const Eigen::Ref<const RealVect> & branch_r,
+            const Eigen::Ref<const RealVect> & branch_x,
+            const Eigen::Ref<const CplxVect> & branch_h_side_1,
+            const Eigen::Ref<const CplxVect> & branch_h_side_2,
+            DualAlgoControl & solver_control)
+        {
+            const int my_size = nb();
+            GenericContainer::check_size(branch_r, my_size, "branch_r");
+            GenericContainer::check_size(branch_x, my_size, "branch_x");
+            GenericContainer::check_size(branch_h_side_1, my_size, "branch_h_side_1");
+            GenericContainer::check_size(branch_h_side_2, my_size, "branch_h_side_2");
+
+            r_ = branch_r;
+            x_ = branch_x;
+            h_side_1_ = branch_h_side_1;
+            h_side_2_ = branch_h_side_2;
+            _on_physical_parameters_updated(solver_control);
+            _update_model_coeffs();
+            solver_control.tell_recompute_ybus();
+        }
+
+        /**
+         * update_physical_parameters for ONE element: the same meaning and the same
+         * flags, without re-sending the whole vectors.
+         */
+        void update_physical_parameters_of(int el_id,
+                                           real_type branch_r,
+                                           real_type branch_x,
+                                           cplx_type branch_h_side_1,
+                                           cplx_type branch_h_side_2,
+                                           DualAlgoControl & solver_control)
+        {
+            _check_in_range(el_id, r_, "update_physical_parameters_of");
+            r_(el_id) = branch_r;
+            x_(el_id) = branch_x;
+            h_side_1_(el_id) = branch_h_side_1;
+            h_side_2_(el_id) = branch_h_side_2;
+            _on_physical_parameters_updated_of(el_id, solver_control);
+            _update_internal_coeffs(el_id);
+            solver_control.tell_recompute_ybus();
+        }
+
     protected:
+        // called by update_physical_parameters once r_, x_, h_side_1_ and h_side_2_ are
+        // assigned, before the coefficients are recomputed.
+        virtual void _on_physical_parameters_updated(DualAlgoControl & /*solver_control*/) {}
+        // the same, for update_physical_parameters_of (only `el_id` was assigned)
+        virtual void _on_physical_parameters_updated_of(int /*el_id*/, DualAlgoControl & /*solver_control*/) {}
+
         // solver interface
         void _fillYbus(
             std::vector<Eigen::Triplet<cplx_type> > & res,
@@ -764,8 +851,8 @@ class LS2G_API BranchContainer : public TwoSidesContainer<BranchEndContainer>
 
         void _reset_results() override {
             TwoSidesContainer<BranchEndContainer>::_reset_results();
-            res_a_side_1_ = RealVect(nb());  // in kA
-            res_a_side_2_ = RealVect(nb());  // in kA
+            _reset_result(res_a_side_1_, nb());  // in kA
+            _reset_result(res_a_side_2_, nb());  // in kA
         }
         // a line's results: the flows, then the amps. A transformer inserts its DC
         // phase-shift correction between the two.
@@ -884,47 +971,45 @@ class LS2G_API BranchContainer : public TwoSidesContainer<BranchEndContainer>
          * status of its two ends and of the element, which must be up to date.
          */
         void _update_kron_coeffs(int el_id) {
-            const bool s1 = side_1_.get_status(el_id);
-            const bool s2 = side_2_.get_status(el_id);
-            if (!status_global_[el_id] || (!s1 && !s2)) {
-                yac_eff_11_(el_id) = yac_eff_12_(el_id) = 0.;
-                yac_eff_21_(el_id) = yac_eff_22_(el_id) = 0.;
-            } else if (!s1) {
-                // side 1 open, side 2 connected: Kron-reduce out the open end
-                yac_eff_11_(el_id) = yac_eff_12_(el_id) = yac_eff_21_(el_id) = 0.;
-                yac_eff_22_(el_id) = yac_22_(el_id) - yac_21_(el_id) * yac_12_(el_id) / yac_11_(el_id);
-            } else if (!s2) {
-                // side 1 connected, side 2 open: Kron-reduce out the open end
-                yac_eff_12_(el_id) = yac_eff_21_(el_id) = yac_eff_22_(el_id) = 0.;
-                yac_eff_11_(el_id) = yac_11_(el_id) - yac_21_(el_id) * yac_12_(el_id) / yac_22_(el_id);
-            } else {
-                // both sides connected
-                yac_eff_11_(el_id) = yac_11_(el_id);
-                yac_eff_12_(el_id) = yac_12_(el_id);
-                yac_eff_21_(el_id) = yac_21_(el_id);
-                yac_eff_22_(el_id) = yac_22_(el_id);
-            }
+            const std::array<cplx_type, 4> eff = kron_block(
+                {yac_11_(el_id), yac_12_(el_id), yac_21_(el_id), yac_22_(el_id)},
+                status_global_[el_id], side_1_.get_status(el_id), side_2_.get_status(el_id));
+            yac_eff_11_(el_id) = eff[0];
+            yac_eff_12_(el_id) = eff[1];
+            yac_eff_21_(el_id) = eff[2];
+            yac_eff_22_(el_id) = eff[3];
         }
 
-        virtual void _update_model_coeffs_one_el(int el_id){
+        // the pi model of a line of these parameters (pu)
+        static BranchPiModel _line_pi_model(real_type r, real_type x, cplx_type h1, cplx_type h2) {
+            BranchPiModel res;
             // for AC
             // see https://matpower.org/docs/MATPOWER-manual.pdf eq. 3.2
-            const cplx_type ys = 1. / cplx_type(r_(el_id), x_(el_id));
-            const cplx_type h_or = h_side_1_(el_id);
-            const cplx_type h_ex = h_side_2_(el_id);
-            yac_11_(el_id) = (ys + h_or);
-            yac_22_(el_id) = (ys + h_ex);
-            yac_12_(el_id) = -ys;
-            yac_21_(el_id) = -ys;
-
+            const cplx_type ys = 1. / cplx_type(r, x);
+            res.yac = {ys + h1, -ys, -ys, ys + h2};
             // for DC
             // see https://matpower.org/docs/MATPOWER-manual.pdf eq. 3.21
             // except here I only care about the real part (1/x), so I remove the "1/j"
-            const real_type tmp = 1. / x_(el_id);
-            ydc_11_(el_id) = tmp;
-            ydc_22_(el_id) = tmp;
-            ydc_21_(el_id) = -tmp;
-            ydc_12_(el_id) = -tmp;
+            const real_type tmp = 1. / x;
+            res.ydc = {tmp, -tmp, -tmp, tmp};
+            res.dc_x_tau_shift = 0.;
+            return res;
+        }
+
+        // writes `model` as the coefficients of `el_id` (the raw and DC blocks)
+        void _assign_model(int el_id, const BranchPiModel & model) {
+            yac_11_(el_id) = model.yac[0];
+            yac_12_(el_id) = model.yac[1];
+            yac_21_(el_id) = model.yac[2];
+            yac_22_(el_id) = model.yac[3];
+            ydc_11_(el_id) = model.ydc[0];
+            ydc_12_(el_id) = model.ydc[1];
+            ydc_21_(el_id) = model.ydc[2];
+            ydc_22_(el_id) = model.ydc[3];
+        }
+
+        virtual void _update_model_coeffs_one_el(int el_id){
+            _assign_model(el_id, _line_pi_model(r_(el_id), x_(el_id), h_side_1_(el_id), h_side_2_(el_id)));
         }
 
     protected:
@@ -964,6 +1049,29 @@ class LS2G_API BranchContainer : public TwoSidesContainer<BranchEndContainer>
         FDPFCoeffsContainer BX_fpdf_coeffs_;
         FDPFCoeffsContainer XB_fpdf_coeffs_;
 };
+
+/**
+ * The DC active power, per unit, entering a branch at side 1 (`p1`) and at side 2 (`p2`),
+ * from the angles of its two buses:
+ *
+ *     p1 = ydc_11 . theta_1 + ydc_12 . theta_2 + x_tau_shift
+ *     p2 = ydc_22 . theta_2 + ydc_21 . theta_1 - x_tau_shift
+ *
+ * `x_tau_shift` is `TrafoContainer::dc_x_tau_shift`, ie `-shift / (x . tau)`, and 0 for a
+ * line, so a phase shifter gives `p1 = (theta_1 - theta_2 - shift) / (x . tau)`. This is
+ * the model `dc_pf` solves (`TrafoContainer::hack_Sbus_for_dc_phase_shifter`) and
+ * publishes (`TrafoContainer::compute_results`); a batch reading a DC flow off its own
+ * angles goes through here so that it reports the same number.
+ */
+inline void dc_branch_p_pu(real_type ydc_11, real_type ydc_12,
+                           real_type ydc_21, real_type ydc_22,
+                           real_type x_tau_shift,
+                           real_type theta_1, real_type theta_2,
+                           real_type & p1, real_type & p2)
+{
+    p1 = ydc_11 * theta_1 + ydc_12 * theta_2 + x_tau_shift;
+    p2 = ydc_22 * theta_2 + ydc_21 * theta_1 - x_tau_shift;
+}
 
 } // namespace ls2g
 

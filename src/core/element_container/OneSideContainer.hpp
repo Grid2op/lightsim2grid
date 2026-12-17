@@ -16,6 +16,8 @@
 #include "Eigen/SparseLU"
 
 #include "Utils.hpp"
+#include <cmath>
+
 #include "GenericContainer.hpp"
 #include "SubstationContainer.hpp"
 
@@ -137,13 +139,18 @@ class OneSideContainer : public GenericContainer
         
         Eigen::Ref<const RealVect> get_theta() const {return res_theta_;}
         const std::vector<bool>& get_status() const {return status_;}
+        // substation of each element, as given by set_subid(); empty if set_subid() was never called
+        const IntVect & get_subid() const {return subid_;}
+        // position of each element in the grid2op topology vector, as given by
+        // set_pos_topo_vect(); empty if set_pos_topo_vect() was never called
+        const IntVect & get_pos_topo_vect() const {return pos_topo_vect_;}
         bool get_status(int el_id) const {return status_.at(el_id);}
         const GlobalBusIdVect & get_bus_id() const {return bus_id_;}
         Eigen::Ref<const IntVect> get_bus_id_numpy() const {
             return bus_id_.as_eigen();
         }
-        // both optional: empty unless the loader set them (see set_subid / set_node_id)
-        const IntVect & get_subid() const {return subid_;}
+        // node of each element in the detailed topology, as given by set_node_id(); empty if
+        // set_node_id() was never called
         const IntVect & get_node_id() const {return node_id_;}
 
     protected:
@@ -192,6 +199,25 @@ class OneSideContainer : public GenericContainer
             bool res = false;
             _apply_and_track_buses(el_id, substation, solver_control,
                                    [&]{ res = reactivate_no_bus_tracking(el_id, solver_control); });
+            return res;
+        }
+        /**
+         * The stored bus of a DISCONNECTED element set to -1 (no bus): what a converter
+         * gives an element disconnected in its source grid, which `change_bus` cannot
+         * write. Throws for a connected element. The counting bracket is kept, as for any
+         * bus change, though a disconnected element holds no bus.
+         */
+        bool forget_bus(int el_id, DualAlgoControl & solver_control, SubstationContainer & substation) {
+            _check_in_range(el_id, status_, "forget_bus");
+            if(status_[el_id]){
+                std::ostringstream exc_;
+                exc_ << "forget_bus: element " << el_id << " is connected, it needs a bus.";
+                throw std::runtime_error(exc_.str());
+            }
+            bool res = false;
+            _apply_and_track_buses(el_id, substation, solver_control, [&]{
+                res = change_bus_no_bus_tracking(el_id, GridModelBusId(_deactivated_bus_id), solver_control);
+            });
             return res;
         }
 
@@ -341,7 +367,11 @@ class OneSideContainer : public GenericContainer
 
         void _reset_results() override final {
             reset_osc_results();
+            _reset_extra_results();
         }
+        // the results a leaf (or a mixin) adds to p, q, v and theta (a voltage source's status,
+        // ...), set back to what they read before any solve; no-op by default
+        virtual void _reset_extra_results() {}
 
     public:
 
@@ -681,10 +711,10 @@ class OneSideContainer : public GenericContainer
 
         void reset_osc_results()
         {
-            res_p_ = RealVect(nb());  // in MW
-            res_q_ =  RealVect(nb());  // in MVar
-            res_v_ = RealVect(nb());  // in kV
-            res_theta_ = RealVect(nb());  // in deg
+            _reset_result(res_p_, nb());  // in MW
+            _reset_result(res_q_, nb());  // in MVar
+            _reset_result(res_v_, nb());  // in kV
+            _reset_result(res_theta_, nb());  // in deg
         }
 
     protected:
@@ -734,6 +764,27 @@ class OneSideContainer : public GenericContainer
                 throw std::runtime_error(exc_.str());
             }
         }
+    public:
+        /**
+         * Replace the published active power (MW, the container's own sign convention) by
+         * `res_p_mw` where it is not NaN: the target an outer loop set for the unit, which the
+         * grid's own target does not know about (see LSGrid::compute_results). Called right
+         * after compute_results, before the slack's share is added. Ignored if the sizes differ.
+         */
+        void override_res_p(const std::vector<real_type> & res_p_mw){
+            if(static_cast<Eigen::Index>(res_p_mw.size()) != res_p_.size()) return;
+            for(std::size_t el_id = 0; el_id < res_p_mw.size(); ++el_id){
+                if(!std::isnan(res_p_mw[el_id])) res_p_(static_cast<Eigen::Index>(el_id)) = res_p_mw[el_id];
+            }
+        }
+        /// the same for the reactive power (MVar): the target Q that followed such a target
+        void override_res_q(const std::vector<real_type> & res_q_mvar){
+            if(static_cast<Eigen::Index>(res_q_mvar.size()) != res_q_.size()) return;
+            for(std::size_t el_id = 0; el_id < res_q_mvar.size(); ++el_id){
+                if(!std::isnan(res_q_mvar[el_id])) res_q_(static_cast<Eigen::Index>(el_id)) = res_q_mvar[el_id];
+            }
+        }
+
     protected:
         // same as get_bus, for an el_id one of our own loops produced (see _get_bus_internal)
         GridModelBusId get_bus_internal(int el_id) const {return _get_bus_internal(el_id, status_, bus_id_);}
@@ -757,14 +808,17 @@ class OneSideContainer : public GenericContainer
                              const std::string & el_name) const
         {
             const int nb_el = nb();
-            const bool has_subid = subid_.size() > 0;          // optional
-            const bool has_topo  = pos_topo_vect_.size() > 0;  // optional
+            // Both optional, and a container re-initialized with another element count
+            // keeps the ones it had (init() does not touch them; update_topo rejects
+            // the mismatch): range-check only the entries that exist, never read past
+            // their end.
+            const int nb_subid = static_cast<int>(subid_.size());
+            const int nb_topo = static_cast<int>(pos_topo_vect_.size());
+            const bool has_subid = nb_subid > 0;
             const bool has_node  = node_id_.size() > 0;        // optional
-            // node_id_ (and subid_, which a node id is read together with) are
-            // assigned by setters that check them against nb() at the time of the
-            // call, and not re-run when the element count changes (init() leaves
-            // them alone): a shorter vector would be read past its end below. Same
-            // guard update_topo has for subid_.
+            // node_id_ (and subid_, which a node id is read together with) must cover
+            // every element: a node id is meaningless without the substation it is
+            // local to.
             if(has_node && (node_id_.size() != nb_el)){
                 std::ostringstream exc_;
                 exc_ << "LSGrid::check_grid: the " << el_name << " container has " << nb_el
@@ -772,10 +826,10 @@ class OneSideContainer : public GenericContainer
                      << "called for a different element count).";
                 throw std::runtime_error(exc_.str());
             }
-            if(has_node && has_subid && (subid_.size() != nb_el)){
+            if(has_node && has_subid && (nb_subid != nb_el)){
                 std::ostringstream exc_;
                 exc_ << "LSGrid::check_grid: the " << el_name << " container has " << nb_el
-                     << " elements but " << subid_.size() << " substation ids (set_subid was "
+                     << " elements but " << nb_subid << " substation ids (set_subid was "
                      << "called for a different element count), and its node ids are read "
                      << "together with them.";
                 throw std::runtime_error(exc_.str());
@@ -811,7 +865,7 @@ class OneSideContainer : public GenericContainer
                     // grid. What it used to catch -- a saved bus-status vector
                     // contradicting the elements -- cannot be expressed any more.
                 }
-                if(has_subid)
+                if(el_id < nb_subid)
                 {
                     const int sub = subid_(el_id);
                     if((sub < 0) || (sub >= nb_sub))
@@ -822,7 +876,7 @@ class OneSideContainer : public GenericContainer
                         throw std::out_of_range(exc_.str());
                     }
                 }
-                if(has_topo)
+                if(el_id < nb_topo)
                 {
                     const int pos = pos_topo_vect_(el_id);
                     if(pos < 0)

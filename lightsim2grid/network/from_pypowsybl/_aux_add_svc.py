@@ -9,17 +9,71 @@
 import copy
 
 import numpy as np
+import pandas as pd
 
-from ._aux_common import _aux_get_bus, _aux_regulated_bus_view_ids
+from ._aux_common import _aux_get_bus, _aux_has_extension, _aux_regulated_bus_view_ids
 
 
-def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used):
+def _aux_svc_can_be_pv_flags(can_be_pv, svc_index):
+    """The static var compensators the ``can_be_pv`` argument of `init` flags, as a
+    boolean array aligned on ``svc_index`` (the SVCs in lightsim2grid order): the ids it
+    holds (what `bake_outer_loops` returns for the SVCs it froze), or the
+    True entries of a boolean Series indexed by id. A boolean array is in the generators'
+    order, so it flags no SVC. ``None`` when nothing is flagged."""
+    if can_be_pv is None or len(svc_index) == 0:
+        return None
+    if isinstance(can_be_pv, pd.Series):
+        flags = can_be_pv.reindex(svc_index).fillna(False).astype(bool).to_numpy()
+    elif isinstance(can_be_pv, np.ndarray) and can_be_pv.dtype == bool:
+        return None
+    else:
+        flags = svc_index.isin(pd.Index([str(el) for el in can_be_pv]))
+    flags = np.asarray(flags, dtype=bool)
+    return flags if flags.any() else None
+
+
+def _svc_standby_b0(net, svc_index):
+    """The ``b0`` (S) of the ``standbyAutomaton`` extension of each SVC of ``svc_index``, 0
+    for an SVC without it, as a ``numpy`` array.
+
+    OpenLoadFlow models an SVC carrying that extension as its ``b0``, a fixed susceptance,
+    PLUS the SVC itself -- in standby or not -- and holds the SVC's own susceptance in
+    ``[b_min, b_max]``: its ``ReactiveLimits`` loop compares what the SVC part produces with
+    those limits. The SVC's total output, the one pypowsybl reports and the one
+    lightsim2grid models, can therefore only range over ``[b_min + b0, b_max + b0]``. It
+    reads it for an SVC regulating voltage only: the caller keeps the others at 0."""
+    b0 = np.zeros(len(svc_index))
+    try:
+        automaton = net.get_extensions("standbyAutomaton")
+    except Exception:  # noqa: BLE001 - extension unsupported / absent on old pypowsybl
+        return b0
+    if automaton is None or not automaton.shape[0] or "b0" not in automaton.columns:
+        return b0
+    val = automaton["b0"].reindex(pd.Index(svc_index)).to_numpy(float)
+    return np.where(np.isfinite(val), val, 0.)
+
+
+def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
+                 can_be_pv=None, olf_rules=None, olf_vc=None):
     """Add every Static Var Compensator (SVC) of ``net`` to ``model``: VOLTAGE
     (local/remote, optional slope), REACTIVE_POWER (fixed Q) or OFF, all solved
     through the bordered VoltageControl NR extension. A grid with no SVC declares
     no controller and stays byte-identical to before this feature. Returns
-    ``(df_svc, svc_sub)``, the substation of each SVC being what a node of the
-    detailed topology is local to."""
+    ``(df_svc, svc_sub)``, the substation id of each SVC (what a node of the
+    detailed topology is local to).
+
+    The SVCs ``can_be_pv`` flags (see `_aux_svc_can_be_pv_flags`) are the ones an
+    outer loop froze out of voltage control (what `bake_outer_loops` returns). One
+    whose ``standbyAutomaton`` extension says ``standby`` is a standby SVC left
+    idle: its thresholds go to ``LSGrid.set_svc_standby`` (the check of its switch
+    on). Any other is an SVC frozen at a reactive limit: ``LSGrid.set_svc_can_be_pv``
+    (the check of its release, as for a generator).
+
+    With ``olf_rules`` (and ``olf_vc``, :func:`._olf_rules.voltage_controllers`), OpenLoadFlow's
+    loading: an SVC whose voltage control it discards is off, one it makes a voltage monitor
+    is off too and flagged standby (``LSGrid.set_svc_standby``, the VoltageMonitoring loop
+    switches it on), the slope is ignored unless ``voltage_per_reactive_power_control``,
+    and without ``svc_voltage_monitoring`` the automaton's ``b0`` does not exist."""
     if sort_index:
         df_svc = net.get_static_var_compensators().sort_index()
     else:
@@ -83,16 +137,31 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
         # extension at all -- `slope` comes back numerically identical whether
         # or not `per_unit` is set (checked empirically) -- so there is no
         # `net_pu` value to defer to here; the conversion has to be done by hand.
-        try:
-            df_slope = net.get_extensions("voltagePerReactivePowerControl")
-        except Exception:
-            # extension tables may be unavailable on (very) old pypowsybl versions
-            df_slope = None
+        # Since pypowsybl 1.17 the slope is a `slope` column of the SVC table (NaN: no
+        # slope) and the extension no longer exists; before, only the extension has it.
+        if _aux_has_extension("voltagePerReactivePowerControl"):
+            try:
+                df_slope = net.get_extensions("voltagePerReactivePowerControl")
+            except Exception:
+                # extension tables may be unavailable on (very) old pypowsybl versions
+                df_slope = None
+        else:
+            df_slope = net.get_static_var_compensators(attributes=["slope"])
         if df_slope is not None and df_slope.shape[0]:
-            for svc_pos, svc_id in enumerate(df_svc.index):
-                if svc_id in df_slope.index:
-                    slope_kv_per_mvar = float(df_slope.loc[svc_id, "slope"])
-                    svc_slope_pu[svc_pos] = slope_kv_per_mvar * sn_mva_used / svc_reg_vn[svc_pos]
+            slope_kv_per_mvar = df_slope["slope"].reindex(df_svc.index).to_numpy(float)
+            has_slope = np.isfinite(slope_kv_per_mvar)
+            svc_slope_pu[has_slope] = slope_kv_per_mvar[has_slope] * sn_mva_used / svc_reg_vn[has_slope]
+
+    olf_monitor = np.zeros(nb_svc, dtype=bool)
+    olf_b0 = None
+    if olf_rules is not None and nb_svc:
+        if not olf_rules.voltage_per_reactive_power_control:
+            svc_slope_pu[:] = 0.
+        if olf_vc is not None:
+            vc = olf_vc.reindex(df_svc.index)
+            olf_monitor = vc["monitor"].fillna(False).to_numpy(bool)
+            # discarded or idle until its automaton switches it on: no reactive output
+            svc_mode[vc["discarded"].fillna(False).to_numpy(bool) | olf_monitor] = OFF_MODE
 
     if nb_svc:
         target_v = df_svc["target_v"].values.astype(float)
@@ -113,8 +182,28 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
         # in SIEMENS even under `per_unit=True` -- it only per-units `target_v`
         # (and, generically, elements it fully models) -- so relying on it here
         # would silently reintroduce this exact bug.
-        b_min = df_svc["b_min"].values.astype(float) * (svc_reg_vn ** 2) / sn_mva_used
-        b_max = df_svc["b_max"].values.astype(float) * (svc_reg_vn ** 2) / sn_mva_used
+        # An SVC carrying a standby automaton: OpenLoadFlow holds the SVC part apart from
+        # the automaton's fixed b0, so the total output lightsim2grid models ranges over the
+        # shifted interval (see `_svc_standby_b0`). It only reads b0 for an SVC regulating
+        # voltage: a REACTIVE_POWER or OFF one keeps its own range -- unless an outer loop
+        # froze it out of voltage control (`can_be_pv`), which is the range it gets back.
+        b0 = _svc_standby_b0(net, df_svc.index)
+        if olf_rules is not None:
+            if olf_rules.svc_voltage_monitoring:
+                # OpenLoadFlow's: a shunt of its own (LSGrid.set_svc_b0), carried by an SVC
+                # that regulates voltage in the network, in standby or not
+                regulates_voltage = (mode_str == "VOLTAGE") & regulating
+                olf_b0 = np.where(regulates_voltage, b0, 0.)
+            # the range is the SVC's own; without monitoring the automaton is not read
+            b0 = np.zeros(nb_svc)
+        else:
+            regulates_v = svc_mode == VOLTAGE_MODE
+            flagged = _aux_svc_can_be_pv_flags(can_be_pv, df_svc.index)
+            if flagged is not None:
+                regulates_v = regulates_v | flagged
+            b0 = np.where(regulates_v, b0, 0.)
+        b_min = (df_svc["b_min"].values.astype(float) + b0) * (svc_reg_vn ** 2) / sn_mva_used
+        b_max = (df_svc["b_max"].values.astype(float) + b0) * (svc_reg_vn ** 2) / sn_mva_used
     else:
         target_vm_pu = np.zeros(0)
         b_min = np.zeros(0)
@@ -132,5 +221,46 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
         if disco:
             model.deactivate_svc(svc_id)
     model.set_svc_names(df_svc.index)
+    own_vn = voltage_levels.loc[df_svc["voltage_level_id"].values, "nominal_v"].to_numpy(float) if nb_svc else np.zeros(0)
+    if olf_b0 is not None and (olf_b0 != 0.).any():
+        # S -> pu at the SVC's own bus
+        model.set_svc_b0(olf_b0 * own_vn ** 2 / sn_mva_used)
+
+    # the SVCs an outer loop froze out of voltage control (what `bake_outer_loops` returns):
+    # nothing in the powerflow reads the flags, they only open them to a physical check
+    flagged = _aux_svc_can_be_pv_flags(can_be_pv, df_svc.index)
+    if flagged is None:
+        flagged = np.zeros(nb_svc, dtype=bool)
+    try:
+        automaton = net.get_extensions("standbyAutomaton")
+    except Exception:  # noqa: BLE001 - extension unsupported / absent on old pypowsybl
+        automaton = None
+    if automaton is not None and automaton.shape[0]:
+        in_standby = automaton.index[automaton["standby"].astype(bool)]
+    else:
+        in_standby = pd.Index([], dtype=object)
+    # an idle standby SVC -- one the bake left idle, or one OpenLoadFlow loads as a voltage
+    # monitor: the switch on of its automaton. The thresholds are compared with the voltage
+    # of the bus it regulates, as OLF does, but in pu of the nominal voltage of the SVC's own
+    # voltage level (LfStaticVarCompensatorImpl: the same one for a local SVC).
+    standby = (flagged & df_svc.index.isin(in_standby)) | olf_monitor
+    if standby.any():
+        ids = df_svc.index[standby]
+        low_vm_pu = np.full(nb_svc, np.nan)
+        high_vm_pu = np.full(nb_svc, np.nan)
+        low_vm_pu[standby] = automaton.loc[ids, "low_voltage_threshold"].to_numpy(float) / own_vn[standby]
+        high_vm_pu[standby] = automaton.loc[ids, "high_voltage_threshold"].to_numpy(float) / own_vn[standby]
+        # a monitor's set-points, for the VoltageMonitoring loop (the bake's idle SVCs have none)
+        low_target = np.full(nb_svc, np.nan)
+        high_target = np.full(nb_svc, np.nan)
+        if olf_monitor.any():
+            mon_ids = df_svc.index[olf_monitor]
+            low_target[olf_monitor] = automaton.loc[mon_ids, "low_voltage_setpoint"].to_numpy(float) / own_vn[olf_monitor]
+            high_target[olf_monitor] = automaton.loc[mon_ids, "high_voltage_setpoint"].to_numpy(float) / own_vn[olf_monitor]
+        model.set_svc_standby(standby, low_vm_pu, high_vm_pu, low_target, high_target)
+    # any other flagged one: frozen at a reactive limit, the release of the generators' can_be_pv
+    release = flagged & ~standby
+    if release.any():
+        model.set_svc_can_be_pv(release)
 
     return df_svc, svc_sub

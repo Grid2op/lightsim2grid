@@ -25,6 +25,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 #include "SubstationContainer.hpp"
 #include "SubstationTopology.hpp"
 #include "case_exotic_elements.hpp"
@@ -104,7 +105,7 @@ LSGrid make_grid_without_topology()
     gen_min_q << -1000.;
     gen_max_q << 1000.;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, ivec({0}));
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.set_load_to_subid(ivec({2}));
     grid.set_gen_to_subid(ivec({0}));

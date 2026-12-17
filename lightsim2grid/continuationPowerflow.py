@@ -20,7 +20,7 @@ __all__ = ["ContinuationPowerFlow", "CPFResult", "run_cpf", "plot_pv_curve"]
 
 import numpy as np
 
-from .lightsim2grid_cpp import ContinuationSweepCPP
+from .lightsim2grid_cpp import ContinuationSweepCPP, AlgorithmType
 
 
 class CPFResult:
@@ -49,9 +49,13 @@ class CPFResult:
         Why the run stopped, in words.
     nb_retries: int
         How many times a corrector failed and the step had to be halved.
+    angle_ref_bus: int
+        The bus (gridmodel id) the angles of ``V`` are measured from at every point: the grid's
+        angle reference (``LSGrid.get_angle_ref_bus``), as for a one-off ``ac_pf``. ``-1`` when
+        no point was traced.
     """
 
-    def __init__(self, lam, V, tangent_lam, success, msg, nb_retries, cpp):
+    def __init__(self, lam, V, tangent_lam, success, msg, nb_retries, cpp, angle_ref_bus=-1):
         self.lam = lam
         self.V = V
         self.Vm = np.abs(V)
@@ -61,6 +65,7 @@ class CPFResult:
         self.msg = msg
         self.nb_retries = nb_retries
         self.lam_max = float(lam[-1]) if lam.size else 0.0
+        self.angle_ref_bus = int(angle_ref_bus)
         #: the underlying C++ object, for the timers, the flows and the linear-solver counters
         self.cpp = cpp
 
@@ -151,8 +156,15 @@ class ContinuationPowerFlow:
     """
 
     def __init__(self, grid, algorithm=None):
+        """`algorithm`: the Newton-Raphson algorithm of the correctors; by default the grid's,
+        or the plain Newton-Raphson (``NR_KLU`` if available, ``NR_SparseLU`` otherwise)
+        when the grid's runs outer loops (``NROuter_*``), which a continuation does not
+        support (between two correctors they change the system it continues)."""
         self._grid = grid
         self._cpp = ContinuationSweepCPP(grid)
+        if algorithm is None and grid.get_algo().supports_outer_loops() and len(grid.get_outer_loops()):
+            available = self._cpp.available_default_algorithms()
+            algorithm = AlgorithmType.NR_KLU if AlgorithmType.NR_KLU in available else AlgorithmType.NR_SparseLU
         if algorithm is not None:
             self._cpp.change_algorithm(algorithm)
 
@@ -165,6 +177,12 @@ class ContinuationPowerFlow:
     def cpp(self):
         """The underlying C++ object (timers, flows, linear-solver counters)."""
         return self._cpp
+
+    def get_angle_ref_bus(self):
+        """The slack bus (gridmodel id) the last :func:`run` measured every point's angles from:
+        the grid's angle reference (``LSGrid.get_angle_ref_bus``), as for a one-off ``ac_pf``. ``-1`` before a run, or when no point was
+        traced. :func:`run` gives it as the result's ``angle_ref_bus``."""
+        return self._cpp.get_angle_ref_bus()
 
     def _build_target(self, loading_factor, load_steering, gen_steering, scale_q, direction):
         """
@@ -278,7 +296,8 @@ class ContinuationPowerFlow:
         v_init: ``np.ndarray``, optional
             Starting voltage, one entry per grid bus. Defaults to a flat 1.04 pu start.
         max_iter, tol:
-            Passed to every corrector's Newton-Raphson.
+            Passed to every corrector's Newton-Raphson. ``tol`` is in MVA (not in per
+            unit), as for :func:`lightsim2grid.network.LSGrid.ac_pf`.
         """
         target = self._build_target(loading_factor, load_steering, gen_steering,
                                     scale_q, direction)
@@ -314,7 +333,8 @@ class ContinuationPowerFlow:
                          success=bool(self._cpp.get_status() == 1),
                          msg=self._cpp.get_msg(),
                          nb_retries=self._cpp.nb_retries(),
-                         cpp=self._cpp)
+                         cpp=self._cpp,
+                         angle_ref_bus=self._cpp.get_angle_ref_bus())
 
 
 def run_cpf(grid, **kwargs):

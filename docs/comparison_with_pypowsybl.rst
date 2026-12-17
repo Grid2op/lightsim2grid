@@ -67,43 +67,51 @@ mismatch is not shared the way the model prescribes -> redistribute it; area int
 / secondary voltage control targets are not met -> adjust), then solve again -- repeating
 until every outer loop is satisfied or a round limit is hit.
 
-**lightsim2grid does not have this.** Its algorithms (Newton-Raphson, Fast-Decoupled,
+**The default lightsim2grid algorithms do not have this.** Its algorithms (Newton-Raphson, Fast-Decoupled,
 Gauss-Seidel, see :ref:`available-powerflow-solvers`) solve a *single*, fixed problem: the
-topology, injections, tap positions and voltage-control targets you hand it are exactly
-what gets solved, once, with nothing adjusted in response to the result. There is no
-generic outer-loop mechanism in the lightsim2grid core.
+topology, injections, tap positions and voltage-control targets you hand them are exactly
+what gets solved, once, with nothing adjusted in response to the result.
+
+The ``NROuter_*`` algorithms are the exception: they run OpenLoadFlow's outer loops themselves, around a
+single-slack Newton-Raphson (distributed slack, reactive limits, hvdc AC emulation limits, voltage monitoring, phase,
+transformer and shunt voltage control). They are opt-in, and described in :ref:`outer_loops`; with them, a grid read
+by ``init_from_pypowsybl`` runs the loops the installed OpenLoadFlow would run (:ref:`outer-loops-pypowsybl`). The rest of
+this page compares the two engines **without** outer loops, the case where the default algorithms are used.
 
 This is not simply "OLF has more features, lightsim2grid has fewer" -- the two
 architectures make a different trade-off, and where a given feature ends up depends on
 that trade-off:
 
-- **Distributed slack is the one outer loop lightsim2grid folds into the inner solve
+- **Distributed slack is the one outer loop the default algorithms fold into the inner solve
   instead of dropping.** ``MultiSlackNRSystem`` adds the slack-participation unknowns and
   their weighting directly into the *same* Newton-Raphson Jacobian as the rest of the
   problem (see ``src/core/powerflow_algorithm/NRSystem.hpp``), instead of an OLF-style
   outer loop that re-solves a single-slack problem and redistributes the mismatch between
   rounds. One solve, one Jacobian, no outer iteration -- faster, at the cost of a larger
-  and more coupled linear system.
-- **Reactive-limit PV<->PQ switching, discrete tap / shunt control, area interchange and
-  secondary voltage control are not implemented at all**, in either form (no outer loop,
-  and no in-Jacobian equivalent). This is precisely the gap :func:`bake_outer_loops`
-  papers over for the sake of comparison: it does not give lightsim2grid these
+  and more coupled linear system. The ``DistributedSlack`` loop of the ``NROuter_*`` algorithms
+  is the OLF-style alternative.
+- **Reactive-limit PV<->PQ switching, discrete tap / shunt control are not done by the default algorithms**, in either
+  form (no outer loop, and no in-Jacobian equivalent); they are the ``ReactiveLimits``, ``PhaseControl``,
+  ``TransformerVoltageControl`` and ``ShuntVoltageControl`` loops of the ``NROuter_*`` algorithms.
+  Area interchange and secondary voltage control are not implemented at all. This is precisely the gap
+  :func:`bake_outer_loops` papers over for the sake of comparing the default algorithms: it does not give them these
   capabilities, it just freezes OLF's already-converged answer for them into fixed
-  inputs, so that what is left is a problem lightsim2grid *can* solve exactly.
+  inputs, so that what is left is a problem they *can* solve exactly.
 
 Whether a given outer loop could instead be folded into the inner NR formulation (like
 distributed slack was) or fundamentally needs iteration around the solve (like discrete
 tap positions, which are not differentiable) is a case-by-case question, and remains
-open for most of OLF's outer loops as far as lightsim2grid is concerned.
+open for most of OLF's outer loops as far as the default algorithms are concerned.
 
 .. seealso::
     ``examples/dist_slack_algorithm/`` is a solver plugin (see
-    :ref:`solver_plugin`) that reimplements distributed slack the *other* way: as an
+    :ref:`solver_plugin`) that reimplements distributed slack as an
     explicit outer loop around a single-slack inner Newton-Raphson solve, mirroring
     OLF's own ``DistributedSlackOuterLoop`` architecture, instead of lightsim2grid's
-    default in-Jacobian ``MultiSlackNRSystem`` extension. It exists to demonstrate (and
+    default in-Jacobian ``MultiSlackNRSystem`` extension. It was written before the ``NROuter_*``
+    algorithms existed, to demonstrate (and
     test) that lightsim2grid's plugin mechanism can express an OLF-style outer loop at
-    all, not to replace the built-in distributed slack -- see the comment at the top of
+    all -- see the comment at the top of
     ``examples/dist_slack_algorithm/NRAlgoDistSlack.hpp`` for the full rationale
     (in short: it was used to investigate a step-damping / convergence interaction
     specific to the in-Jacobian approach).
@@ -174,7 +182,7 @@ loop active and remove every other one with
 instead -- same idea, but it sets ``balance_type=PROPORTIONAL_TO_GENERATION_P_MAX``,
 what lightsim2grid's default distributed slack reproduces. Like OLF, that default
 slack is distributed on the batteries too, with the generators' rule (their
-``activePowerControl`` extension, read off an XIIDM export while pypowsybl does not
+``activePowerControl`` extension, read off an IIDM export while pypowsybl does not
 list it for batteries; see the ``battery_active_power_control`` argument of
 :func:`~lightsim2grid.network.init_from_pypowsybl`).
 
@@ -306,17 +314,17 @@ Results
 
 The benchmarks were run on:
 
-- date: 2026-08-28 16:56  CEST
-- system: Linux 6.8.0-60-generic
+- date: 2026-12-17 10:55  CET
+- system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
 - python version: 3.12.8.final.0 (64 bit)
-- numpy version: 2.3.5
+- numpy version: 2.4.6
 - pandas version: 2.3.3
-- pandapower version: 3.4.0
-- pypowsybl version: 1.15.0
+- pandapower version: 3.5.4
+- pypowsybl version: 1.16.1
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.0.0
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -346,12 +354,12 @@ On average (across all buses) the errors were:
 ===========  =============  ================
 case name      angle (rad)    magnitude (pu)
 ===========  =============  ================
-ieee9             1.82e-08          1.15e-08
-ieee14            9.7e-10           1.27e-09
-ieee30            1.58e-09          3.55e-09
-ieee57            1.63e-07          2.71e-07
-ieee118           1.06e-07          3.15e-09
-ieee300           9.45e-05          5.71e-05
+ieee9             1.2e-07           2.01e-07
+ieee14            8.9e-07           6.53e-07
+ieee30            2.16e-06          1.79e-06
+ieee57            3.8e-08           4.85e-08
+ieee118           7.92e-06          2.54e-07
+ieee300           2.69e-07          1.99e-08
 ===========  =============  ================
 
 Maximum error, for all buses:
@@ -359,17 +367,16 @@ Maximum error, for all buses:
 ===========  =============  ================
 case name      angle (rad)    magnitude (pu)
 ===========  =============  ================
-ieee9             3.35e-08          2.65e-08
-ieee14            2.35e-09          2.92e-09
-ieee30            3.23e-09          7.96e-09
-ieee57            9.54e-07          1.2e-06
-ieee118           2.54e-07          6.92e-08
-ieee300           0.000511          0.0018
+ieee9             2.68e-07          3.76e-07
+ieee14            1.5e-06           1.92e-06
+ieee30            3.4e-06           3.78e-06
+ieee57            1.63e-07          1.95e-07
+ieee118           1.48e-05          4.85e-06
+ieee300           4.85e-07          2.73e-07
 ===========  =============  ================
 
-As we can notice in the tables above, the results match up to the solver precision 
-(set to 1e-06 for lightsim2grid): the largest observed mismatch, across all cases, is 5.11e-04 rad for the voltage angle
- and 1.80e-03 pu for the voltage magnitude. 
+As we can notice in the tables above, the results match up to the solver precision (set to 1e-06 for lightsim2grid): 
+the largest observed mismatch, across all cases, is 1.48e-05 rad for the voltage angle and 4.85e-06 pu for the voltage magnitude. 
 
 On these grids, lightsim2grid and pypowsybl give the same exact results.
 
@@ -390,15 +397,15 @@ Times are expressed in ms.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                 0.113          6.49
-ieee14                0.0807         1.57
-ieee30                0.157          1.68
-ieee57                0.182          2.2
-ieee118               0.289          2.72
-ieee300               0.819          5.19
+ieee9                  0.124         8.37
+ieee14                 0.107         3.44
+ieee30                 0.136         2.51
+ieee57                 0.223         3.19
+ieee118                0.281         4.12
+ieee300                0.69          7.26
 ===========  ===============  ===========
 
-For this initial computation, lightsim2grid is between **6** and **58** times faster than pypowsybl.
+For this initial computation, lightsim2grid is between **11** and **68** times faster than pypowsybl.
 
 .. warning::
     This is not fair for pypowsybl.
@@ -427,15 +434,15 @@ time it took to perform the 100 powerflows.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                0.00864         1.14
-ieee14               0.0107          1.13
-ieee30               0.0202          1.66
-ieee57               0.037           1.82
-ieee118              0.0673          2.57
-ieee300              0.291           5.04
+ieee9                0.00631         2.27
+ieee14               0.00742         2.34
+ieee30               0.0127          2.07
+ieee57               0.0229          2.46
+ieee118              0.0372          3.56
+ieee300              0.148           6.33
 ===========  ===============  ===========
 
-For successive powerflows, lightsim2grid is between **17** and **131** times faster than pypowsybl.
+For successive powerflows, lightsim2grid is between **43** and **360** times faster than pypowsybl.
 
 
 Computation times security analysis
@@ -455,12 +462,12 @@ compute the flows from the resulting voltages.
 ===========  ===============  ===========
 case name      lightsim2grid    pypowsybl
 ===========  ===============  ===========
-ieee9                 0.0144        0.893
-ieee14                0.0109        0.193
-ieee30                0.0163        0.181
-ieee57                0.0316        0.186
-ieee118               0.048         0.301
-ieee300               0.17          1.22
+ieee9                 0.023         1.36
+ieee14                0.0146        0.29
+ieee30                0.0153        0.262
+ieee57                0.0238        0.261
+ieee118               0.0374        0.305
+ieee300               0.0961        1.32
 ===========  ===============  ===========
 
-For the contingency analysis, lightsim2grid is between **6** and **62** times faster than pypowsybl.
+For the contingency analysis, lightsim2grid is between **8** and **59** times faster than pypowsybl.

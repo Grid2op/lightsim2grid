@@ -23,9 +23,14 @@
 // and to optimize the matrix operations
 #include "Utils.hpp"
 #include "CustTimer.hpp"
+#include "linear_solvers/OrderingConstraints.hpp"
 #include "BaseConstants.hpp"
 #include "AlgoConfig.hpp"
 #include "linear_solvers/LinearSolverStats.hpp"
+#include "AdjointSolveInfo.hpp"
+#include "outer_loop/BaseOuterLoop.hpp"
+#include "outer_loop/OuterLoopDriver.hpp"
+#include "outer_loop/OuterControlLayout.hpp"
 
 #include "Eigen/Core"
 #include "Eigen/Dense"
@@ -57,6 +62,12 @@ using TimerPTDFLODFType = std::tuple<double, double, double>;
 This class represents a algorithm to compute powerflow.
 
 It can be derived for different usecase, for example for DC powerflow, AC powerflow using Newton Raphson method etc.
+
+It is also the interface of the algorithm plugins (docs/solver_plugin.rst). Adding,
+removing or re-signing a virtual method here breaks every plugin built against the
+previous headers: update the example plugins in examples/ (external_algorithm,
+lm_algorithm, dist_slack_algorithm) in the same change, and the changelog with a
+[BREAKING] (C++ / plugins) entry.
 **/
 class LS2G_API BaseAlgo : public BaseConstants
 {
@@ -162,9 +173,8 @@ class LS2G_API BaseAlgo : public BaseConstants
             real_type                        tol);
 
         // Same idea for the DC entry point (validates, then calls the
-        // virtual compute_pf_dc). Not bound to python today -- compute_pf_dc
-        // itself isn't exposed under any name -- kept symmetric with the AC
-        // wrapper above and ready if that binding gap is ever closed.
+        // virtual compute_pf_dc). Bound to python as Solver.compute_pf_dc (see
+        // binding_solvers.cpp), which pandapower_compat's dcpf calls.
         // V stays plain: see the comment on the virtual compute_pf_dc above (resized).
         // Bbus is a bare (non-Ref) Eigen::SparseMatrix for the same pybind11 reason as
         // Ybus in compute_pf_with_input_validation above.
@@ -247,6 +257,10 @@ class LS2G_API BaseAlgo : public BaseConstants
         virtual IntVect  get_controller_q_col()   const { return IntVect(); }
         // J row of each voltage-control group's voltage constraint (empty without them)
         virtual IntVect  get_group_v_row()        const { return IntVect(); }
+        // The Newton system's ordering constraints (see OrderingConstraints), whether or not
+        // its linear solver orders with them: J indices to eliminate after others, so that a
+        // row switched by value keeps a valid pivot. Read-only; empty without a Newton system.
+        virtual OrderingConstraints get_ordering_constraints() const { return OrderingConstraints(); }
 
         // MultiSlack: J column of the slack_absorbed unknown (-1 when the
         // distributed-slack-in-Jacobian extension is not active).
@@ -271,6 +285,7 @@ class LS2G_API BaseAlgo : public BaseConstants
         static constexpr bool IS_FDPF = false;
         static constexpr bool SUPPORTS_REMOTE_VOLTAGE_CONTROL = false;
         static constexpr bool FILLS_BUS_MISMATCH = false;
+        static constexpr bool DISTRIBUTES_SLACK = false;
 
         virtual bool is_dc() const noexcept { return IS_DC; }
         // Only the Newton-Raphson algorithms implement the hvdc angle-droop
@@ -302,6 +317,15 @@ class LS2G_API BaseAlgo : public BaseConstants
          * behaviour it has today: LSGrid falls back to deriving the mismatch itself.
          */
         virtual bool fills_bus_mismatch() const noexcept { return FILLS_BUS_MISMATCH; }
+        /**
+         * Does this algorithm share the imbalance on the slack buses by the
+         * `slack_weights` it is handed (a distributed slack)? A single-slack one
+         * (NRSing_*, Gauss-Seidel) leaves it all on the reference bus whatever the
+         * weights say, so a caller that moves set-points by those weights -- the batch
+         * algorithms' `prebalance_active_power` -- would describe a state it did not solve.
+         * Defaults to false, the conservative answer for a plugin that does not say.
+         */
+        virtual bool distributes_slack() const noexcept { return DISTRIBUTES_SLACK; }
 
         Eigen::Ref<const RealVect> get_Va() const{
             return Va_;
@@ -326,6 +350,8 @@ class LS2G_API BaseAlgo : public BaseConstants
             return nr_iter_;
         }
 
+        // no error at all: false for ActivePowerUnbalanced too, a solve that converged (its
+        // voltages are a solution) with the balance unmet -- read get_error() to tell them apart
         bool converged() const{
             return err_ == ErrorType::NoError;
         }
@@ -483,6 +509,34 @@ class LS2G_API BaseAlgo : public BaseConstants
         // serve an adjoint at all (get_J already throws).
         virtual void refresh_J_at_solution() {}
 
+        // What the adjoint of the last solve needs besides its Jacobian (AdjointSolveInfo):
+        // which of its rows are identities, which voltage-control groups lost their
+        // set-point, the dF/d|V| column of each bus of `vm_buses` (solver ids) and the
+        // units whose reactive output follows their own target P. Read it where get_J() is
+        // read: after refresh_J_at_solution, the solve's own state still installed. The
+        // default leaves it empty, which is right for an algorithm without a Jacobian (it
+        // cannot serve an adjoint at all).
+        virtual void get_adjoint_solve_info(const std::vector<int> & /*vm_buses*/, AdjointSolveInfo & out) const {
+            out.clear();
+        }
+
+        // The transposed solve of an adjoint (LSGrid::solve_JT) out of this algorithm's own
+        // linear solver. The forward solve analyzed get_J()'s sparsity pattern already, and
+        // refresh_J_at_solution changes its values only, so a numeric refactorization is all
+        // that is missing -- rather than the fresh analyze + factorize of a separate solver.
+        //
+        // refactorize_J_at_solution refactorizes on get_J() as it stands (call it after
+        // refresh_J_at_solution). It returns false when the algorithm cannot then solve the
+        // transposed system (no Jacobian, or a linear solver without a transposed solve) or
+        // when the refactorization failed: the caller then solves with a solver of its own.
+        // solve_J_transpose solves J^T X = B in place out of that factorization, one
+        // right-hand side per column of B (in one block where the linear solver can, see
+        // CAN_SOLVE_MAT), and returns false on failure. Neither is meaningful unless the
+        // first returned true. The defaults decline, which is right for any algorithm that
+        // does not override both.
+        virtual bool refactorize_J_at_solution() { return false; }
+        virtual bool solve_J_transpose(Eigen::Ref<RealMat> /*B*/) { return false; }
+
         // Tells the algorithm whether a stranded-controller Jacobian slot (see
         // VoltageControl::declare_feature_entries in NRSystem.hpp) is worth reserving
         // for THIS run: only ContingencyAnalysis/ScenarioSweep's handle_disconnected_grid
@@ -494,13 +548,29 @@ class LS2G_API BaseAlgo : public BaseConstants
         // _maybe_prepare_masks(). Default is a no-op so other algorithms are unaffected.
         virtual void set_may_mask_voltage_control(bool /*val*/) {}
 
+        // A batch row tripping controllers of voltage-control groups (positions in the plan's
+        // controller list, in the order of VoltageControlSolverData; empty: none), for the next
+        // solves. `set_may_trip_voltage_controllers` has the timing of
+        // set_may_mask_voltage_control above: before the sparsity it affects. An algorithm
+        // leaving `supports_tripped_voltage_controllers` false sees such a row refused
+        // (BATCH_UNSUPPORTED), the other two are then never called.
+        virtual bool supports_tripped_voltage_controllers() const { return false; }
+        virtual void set_may_trip_voltage_controllers(bool /*val*/) {}
+        virtual void set_tripped_voltage_controllers(const std::vector<int> & /*controllers*/) {}
+
+        // A batch row tripping angle-droop hvdc lines (ids in the grid; empty: none), for the
+        // next solves: no flow, on Jacobian entries already declared. Leaving
+        // `supports_tripped_hvdc_lines` false sees such a row refused (BATCH_UNSUPPORTED).
+        virtual bool supports_tripped_hvdc_lines() const { return false; }
+        virtual void set_tripped_hvdc_lines(const std::vector<int> & /*hvdc_ids*/) {}
+
         // Per-solve set-points of the voltage-control groups (indexed like the grid's
         // plan, NaN = the grid's own): what a batch hands over for a row whose
         // generator set-points it varies, since a generator regulating a group-held
         // bus fixes no |V| -- its set-point is the group's. See
         // VoltageControl::set_v_set_override. Default no-op: an algorithm without a
         // bordered block has no group to set.
-        virtual void set_voltage_control_v_set(const RealVect & /*v_set*/) {}
+        virtual void set_voltage_control_v_set(const Eigen::Ref<const RealVect> & /*v_set*/) {}
 
         // Refactorize-failure fallback of the linear solver (see LinearSolverPolicy::
         // set_refactor_fallback). A value-level edit that changes a bus's role at
@@ -589,6 +659,42 @@ class LS2G_API BaseAlgo : public BaseConstants
                                      "powerflow (see supports_cpf).");
         }
 
+        // ---- OpenLoadFlow-style outer loops (NROuter_* only) --------------------------
+        //
+        // The loops run around the Newton-Raphson are the grid's (LSGrid::add_outer_loop),
+        // and so are the driver's parameters (LSGrid::set_outer_loop_driver_params): the grid
+        // hands both over before each solve and the algorithm keeps a clone of each loop, so
+        // that a loop's per-solve state is the algorithm's own. Only the NROuter_* family runs
+        // them (see supports_outer_loops); the others reject a list.
+        virtual bool supports_outer_loops() const noexcept { return false; }
+        virtual void set_outer_loops(const std::vector<std::shared_ptr<const BaseOuterLoop> > & loops,
+                                     const OuterLoopDriverParams & /*driver*/){
+            if(!loops.empty()){
+                throw std::runtime_error("BaseAlgo::set_outer_loops: this algorithm does not run "
+                                         "outer loops, use an NROuter_* algorithm (see "
+                                         "supports_outer_loops).");
+            }
+        }
+        // what the solved row changes compared with the grid (a batch's: its overrides, its
+        // labelling, its stranded buses), for the loops to read; null: the grid as it is.
+        // The caller keeps it alive until the next call. Ignored without outer loops.
+        virtual void set_outer_row_view(const OuterRowView * /*row*/) {}
+        // what the last solve's outer loops did; empty for an algorithm without them
+        virtual OuterLoopStats get_outer_loop_stats() const { return OuterLoopStats{}; }
+        /// where the last solve's outer loops left the elements they act on (see OuterEndState):
+        /// the active targets they moved, the hvdc regimes, the tap positions and section counts
+        /// they settled on, and the statuses the loops report (a unit held at a reactive limit
+        /// or parked at a bound, an SVC switched on). Read after a converged solve, by the
+        /// results and the batches; everything empty without outer loops.
+        virtual void get_outer_end_state(OuterEndState & out) const { out.clear(); }
+        /// where the last solve's outer loops ended, for other solves to resume from (see
+        /// OuterRowView::resume_from); null when it did not converge, or without outer loops
+        virtual std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const { return nullptr; }
+        /// where the outer loops' continuous controls (phase shifters, ratio groups, shunt
+        /// controllers) sit in the system the last rebuild built, see OuterControlLayout;
+        /// empty without outer loops, or with none of those controls
+        virtual OuterControlLayout get_outer_control_layout() const { return OuterControlLayout(); }
+
         virtual AlgoConfig get_config() const { return AlgoConfig{}; }
         virtual void set_config(const AlgoConfig&) {}
         
@@ -662,6 +768,29 @@ class LS2G_API BaseAlgo : public BaseConstants
                 return pv;
             }
         }
+
+        /**
+         * retrieve_pv_with_slack, for an algorithm that solves voltage magnitudes: the other
+         * slack buses the grid's voltage-control plan has PQ (VoltageControlPlan::pq_slack_buses:
+         * a load, a static generator or a unit not regulating that can join the active power
+         * balancing, on a bus nothing pins) go to `my_pq` (`pq` plus them) instead of `my_pv`, as
+         * the Newton-Raphson's `Base` treats them. Without a grid (an algorithm driven on its
+         * own) every other slack bus is PV, as retrieve_pv_with_slack has it.
+         */
+        void retrieve_pv_pq_with_slack(const Eigen::Ref<const IntVect> & slack_ids,
+                                       const Eigen::Ref<const IntVect> & pv,
+                                       const Eigen::Ref<const IntVect> & pq,
+                                       Eigen::VectorXi & my_pv,
+                                       Eigen::VectorXi & my_pq) const;
+
+        /**
+         * For an algorithm that fixes the phasor of the reference (slack_ids(0)): whether the
+         * grid's voltage-control plan leaves its magnitude free (VoltageControlPlan::
+         * pq_slack_buses: no unit regulating there, as on a bus chosen as a pure angle
+         * reference). Its angle stays fixed, and its magnitude is then an unknown with a
+         * reactive power equation, as the Newton-Raphson's `Base` has it. False without a grid.
+         */
+        bool slack_ref_vm_is_free(const Eigen::Ref<const IntVect> & slack_ids) const;
 
         /**
         When there are multiple slacks, add the other "slack buses" in the PV buses indexes

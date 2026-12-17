@@ -29,7 +29,10 @@ inline void NRSystem<Base, Rest...>::init_topology(
     map_dsdvm_r_.clear();
     map_dsdvm_i_.clear();
 
-    // components compute their own index sets
+    // components compute their own index sets; Base first learns whether alpha (the
+    // MultiSlack extension) closes the active balance, which decides what the slack
+    // buses other than the reference are (see Base's doc comment)
+    base_.set_balance_closed_by_alpha(HAS_MULTI_SLACK);
     base_.init_topology(slack_ids, slack_weights, pv, pq);
     _init_topology_extensions(slack_ids, slack_weights, pv, pq, std::make_index_sequence<sizeof...(Rest)>{});
 
@@ -94,10 +97,23 @@ inline void NRSystem<Base, Rest...>::update_state(
         }
     }
     V_  = V_init;
+    ybus_v_at_V_ = false;  // a new V, and possibly a new Ybus
 
     // now inform the components
     base_.update_state(lsgrid_ptr, Ybus, Sbus, slack_weights);
     _update_state_extensions(lsgrid_ptr, Ybus, Sbus, slack_weights, std::make_index_sequence<sizeof...(Rest)>{});
+    // a published start only describes the voltage it was taken from: another size is
+    // another labelling (a caller solving a system of its own), not this solve's
+    vm_lift_pending_ = base_.uniform_start_vm().size() == n && n > 0;
+    vm_lift_buses_.clear();
+    vm_lift_target_.clear();
+    released_lift_buses_.clear();
+    released_lift_start_.clear();
+    // the one extension that reads the complex voltages when J is filled
+    BranchControl* ps = _find_extension<BranchControl>();
+    if (ps != nullptr) ps->bind_voltages(&V_);
+    ShuntControl* sc = _find_extension<ShuntControl>();
+    if (sc != nullptr) sc->bind_voltages(&V_);
 }
 
 // ---- Phase 2: build J sparsity + value maps -----------------------------------
@@ -118,6 +134,9 @@ inline void NRSystem<Base, Rest...>::build_J_sparsity()
 {
     const int nnz_Y = static_cast<int>(Ybus_ref_.nonZeros());
     const int dim_J = ledger_.size();
+    // the masked / pinned rows are positions in this pattern: found again in the new one
+    masked_dirty_ = true;
+    J_row_start_.clear();
 
     // generic dS pass: ONE loop over the Ybus nonzeros generates every
     // dS-derived entry, for all components at once. k is the running nnz index.
@@ -334,7 +353,7 @@ inline void NRSystem<Base, Rest...>::update_trailing_feature_values(int count, c
 }
 
 template <typename... Rest>
-inline void NRSystem<Base, Rest...>::fill_internal_variables()
+inline void NRSystem<Base, Rest...>::fill_internal_variables(bool reuse_ybus_v)
 {
     auto timer = CustTimer();
     const Eigen::Index size_dS = V_.size();
@@ -347,7 +366,14 @@ inline void NRSystem<Base, Rest...>::fill_internal_variables()
     // materialised -- each is used once per bus, on the diagonal, so building
     // them there costs the same arithmetic without more nb_bus vectors sitting
     // in cache for the whole solve.
-    Ibus_cache_.noalias() = Ybus_ref_ * V_;      // noalias: no product temporary
+    //
+    // Ybus . V is the product the residual at this V already computed: in the NR loop
+    // the fill always follows the residual it is about to solve (mismatch, or
+    // mismatch_into after the step), so it is taken from there rather than redone --
+    // the same product of the same operands, so the same bits.
+    const CplxVect & ybus_v = (ybus_v_ptr_ != nullptr) ? *ybus_v_ptr_ : ybus_v_own_;
+    const bool reuse = reuse_ybus_v && ybus_v_at_V_ && ybus_v.size() == size_dS;
+    if (!reuse) _ybus_times_into(Ibus_cache_, V_);
     // 1 / |V|, read off Vm_ rather than recomputed from V_. Vm_ IS |V_|: the two
     // writers of V_ keep it so -- update_state sets `Vm_ = |V_init|` next to
     // `V_ = V_init`, and apply_step rebuilds `V_ = Vm_ * exp(i.Va_)` then calls
@@ -371,7 +397,7 @@ inline void NRSystem<Base, Rest...>::fill_internal_variables()
     // prove the writes below do not reach them would reload each base address
     // on every nonzero
     const cplx_type * const v_ptr     = V_.data();
-    const cplx_type * const ibus_ptr  = Ibus_cache_.data();
+    const cplx_type * const ibus_ptr  = reuse ? ybus_v.data() : Ibus_cache_.data();
     const real_type * const invvm_ptr = inv_vm_cache_.data();
 
     // ---- the dS pass -------------------------------------------------------
@@ -461,6 +487,43 @@ inline RealVect NRSystem<Base, Rest...>::mismatch() const
 }
 
 template <typename... Rest>
+inline bool NRSystem<Base, Rest...>::calibrate_slack_absorbed(Eigen::Ref<RealVect> res)
+{
+    MultiSlack* ms = _find_extension<MultiSlack>();
+    if (ms == nullptr) return false;  // single-slack instantiation: no such unknown
+    assert(res.size() == static_cast<Eigen::Index>(total_state_variables()));
+
+    // The sum of every P equation IS the grid's global active power balance --
+    // every bus owns exactly one P row here (Base claims them all: with alpha
+    // every bus keeps its P equation, the reference's included), and a row
+    // index is handed out once, so this
+    // sums each bus' active mismatch exactly once. A masked bus contributes 0:
+    // _residual_into already forced its row to zero, which is what we want --
+    // an island the contingency stranded is not part of the balance.
+    real_type sum_p = static_cast<real_type>(0.);
+    const std::vector<int>& p_rows = ledger_.p_rows();
+    for (size_t k = 0; k < p_rows.size(); ++k) sum_p += res(p_rows[k]);
+
+    // The residual AND the per-bus mismatch it was assembled from are shifted
+    // together, by the component that owns the state -- whoever holds that buffer
+    // (see mis_own_), it is the one a caller reads through get_bus_mismatch().
+    CplxVect & mis = (mis_ptr_ != nullptr) ? *mis_ptr_ : mis_own_;
+    if (!ms->absorb_balance(sum_p, res, mis)) return false;
+
+    // A masked bus that kept a participation weight (nothing in-tree produces
+    // one -- the sweeps zero and renormalise those weights themselves, see
+    // BaseBatchSweep::_masked_slack_weights) would have had its pinned row
+    // written above. Restore the invariant the identity rows of J rely on.
+    if (!masked_buses_.empty()) {
+        for (int b : masked_buses_) {
+            const int pr = ledger_.p_row(b);
+            if (pr >= 0) res(pr) = static_cast<real_type>(0.);
+        }
+    }
+    return true;
+}
+
+template <typename... Rest>
 inline void NRSystem<Base, Rest...>::cpf_rhs_into(Eigen::Ref<RealVect> rhs,
                                                   const Eigen::Ref<const CplxVect>& dir) const
 {
@@ -517,8 +580,111 @@ inline void NRSystem<Base, Rest...>::cpf_predict_into(CplxVect& V_pred,
 }
 
 template <typename... Rest>
+inline bool NRSystem<Base, Rest...>::begin_vm_lift()
+{
+    const bool uniform = vm_lift_pending_;
+    if (!uniform && released_lift_buses_.empty()) return false;
+    vm_lift_pending_ = false;  // once per solve: an outer loop's next Newton resumes
+    vm_lift_buses_.clear();
+    vm_lift_target_.clear();
+    const Eigen::Index n = Vm_.size();
+    RealVect start;
+    if (uniform && base_.uniform_start_vm().size() == n) start = base_.uniform_start_vm();
+    else start = RealVect::Zero(n);  // not lifted (see below), unless back to PV
+    // the buses back to PV start from the magnitude they had, once
+    for (std::size_t k = 0; k < released_lift_buses_.size(); ++k) {
+        const int b = released_lift_buses_[k];
+        if (b >= 0 && b < n) start(b) = released_lift_start_[k];
+    }
+    released_lift_buses_.clear();
+    released_lift_start_.clear();
+
+    // A bus whose magnitude is an unknown is reached by the Newton from wherever it
+    // starts -- seeded at a target, it has a voltage row bringing it there -- so it
+    // simply starts from the caller's magnitude. Every other one (no Vm unknown, or one
+    // a masked / PV-pinned identity row keeps still) is lifted: started there too, and
+    // put at its target by the step.
+    std::vector<char> free_vm(static_cast<std::size_t>(n), 0);
+    for (int b : ledger_.vm_buses()) free_vm[static_cast<std::size_t>(b)] = 1;
+    for (int b : masked_buses_) free_vm[static_cast<std::size_t>(b)] = 0;
+    for (int b : pv_pinned_buses_) free_vm[static_cast<std::size_t>(b)] = 0;
+    bool moved = false;
+    for (Eigen::Index b = 0; b < n; ++b) {
+        const real_type vm0 = start(b);
+        if (!(vm0 > 0.) || !std::isfinite(vm0) || vm0 == Vm_(b)) continue;
+        if (!free_vm[static_cast<std::size_t>(b)]) {
+            vm_lift_buses_.push_back(static_cast<int>(b));
+            vm_lift_target_.push_back(Vm_(b));
+        }
+        Vm_(b) = vm0;
+        V_(b) = std::polar(vm0, Va_(b));
+        moved = true;
+    }
+    if (moved) ybus_v_at_V_ = false;
+    return moved;
+}
+
+template <typename... Rest>
+inline void NRSystem<Base, Rest...>::add_vm_lift_rhs(Eigen::Ref<RealVect> res) const
+{
+    assert(res.size() == static_cast<Eigen::Index>(total_state_variables()));
+    if (vm_lift_buses_.empty()) return;
+    // dS = dS/dVm . dVm, over the columns of the moved buses only. dS_dVm_vals_ holds
+    // the derivative at each nonzero of Ybus, in its compressed column-major order
+    // (see fill_internal_variables), so column b starts at outerIndexPtr()[b].
+    const Eigen::Index n = Vm_.size();
+    vm_lift_dS_ = CplxVect::Zero(n);
+    const auto * outer = Ybus_ref_.outerIndexPtr();
+    const auto * inner = Ybus_ref_.innerIndexPtr();
+    for (std::size_t k = 0; k < vm_lift_buses_.size(); ++k) {
+        const int b = vm_lift_buses_[k];
+        const real_type dvm = vm_lift_target_[k] - Vm_(b);
+        for (auto p = outer[b]; p < outer[b + 1]; ++p) {
+            vm_lift_dS_(inner[p]) += dS_dVm_vals_(p) * dvm;
+        }
+    }
+    // res is Sbus - Scomp (see cpf_rhs_into), so the coupling enters with a minus
+    // sign; accumulated over the ledger's pairs like the residual itself
+    const std::vector<int>& p_buses = ledger_.p_buses();
+    const std::vector<int>& p_rows  = ledger_.p_rows();
+    for (size_t k = 0; k < p_buses.size(); ++k) res(p_rows[k]) -= std::real(vm_lift_dS_(p_buses[k]));
+    const std::vector<int>& q_buses = ledger_.q_buses();
+    const std::vector<int>& q_rows  = ledger_.q_rows();
+    for (size_t k = 0; k < q_buses.size(); ++k) res(q_rows[k]) -= std::imag(vm_lift_dS_(q_buses[k]));
+    for (int b : masked_buses_) {
+        const int pr = ledger_.p_row(b);
+        if (pr >= 0) res(pr) = static_cast<real_type>(0.);
+        const int qr = ledger_.q_row(b);
+        if (qr >= 0) res(qr) = static_cast<real_type>(0.);
+    }
+    for (int b : pv_pinned_buses_) {
+        const int qr = ledger_.q_row(b);
+        if (qr >= 0) res(qr) = static_cast<real_type>(0.);
+    }
+}
+
+template <typename... Rest>
+inline void NRSystem<Base, Rest...>::end_vm_lift()
+{
+    // a Newton whose seeded voltage already converged took no lifted step: the buses back
+    // to PV stay at their set-points, and the next Newton does not lift them
+    released_lift_buses_.clear();
+    released_lift_start_.clear();
+    if (vm_lift_buses_.empty()) return;
+    for (std::size_t k = 0; k < vm_lift_buses_.size(); ++k) {
+        const int b = vm_lift_buses_[k];
+        Vm_(b) = vm_lift_target_[k];
+        V_(b) = std::polar(Vm_(b), Va_(b));
+    }
+    vm_lift_buses_.clear();
+    vm_lift_target_.clear();
+    ybus_v_at_V_ = false;
+}
+
+template <typename... Rest>
 inline void NRSystem<Base, Rest...>::apply_step(const Eigen::Ref<const RealVect>& dx)
 {
+    ybus_v_at_V_ = false;  // V moves, and a component may patch Ybus (a ratio unknown)
     // generic voltage updates, driven by the ledger's (bus, col) pair lists
     const std::vector<int>& theta_buses = ledger_.theta_buses();
     const std::vector<int>& theta_cols  = ledger_.theta_cols();
@@ -601,6 +767,30 @@ inline void NRSystem<Base, Rest...>::_compute_trial_V_into(CplxVect& V_out, cons
 }
 
 template <typename... Rest>
+inline void NRSystem<Base, Rest...>::_ybus_times_into(CplxVect & out, const Eigen::Ref<const CplxVect>& V) const
+{
+    // Eigen's sparse x dense product, with each complex product written out. Left to
+    // std::complex inside a loop, GCC evaluates the product both inline and through
+    // __muldc3 (its NaN-recovery routine) and then selects the inline result: a
+    // function call per Ybus nonzero, on the hottest product of the solve. The
+    // arithmetic is Eigen's own -- out(row) += Y(row, col) * V(col), column by column,
+    // the real part y_r.v_r - y_i.v_i and the imaginary part y_r.v_i + y_i.v_r -- and
+    // the NaN recovery it skips only differs on infinite operands, which a residual
+    // reports as non finite either way.
+    out.setZero(Ybus_ref_.rows());
+    cplx_type * const out_ptr = out.data();
+    const cplx_type * const v_ptr = V.data();
+    for (Eigen::Index col = 0; col < Ybus_ref_.outerSize(); ++col) {
+        const real_type v_r = std::real(v_ptr[col]), v_i = std::imag(v_ptr[col]);
+        for (EigenRefConstCplxSpMat::InnerIterator it(Ybus_ref_, col); it; ++it) {
+            const real_type y_r = std::real(it.value()), y_i = std::imag(it.value());
+            cplx_type & o = out_ptr[it.row()];
+            o = cplx_type(std::real(o) + (y_r * v_r - y_i * v_i), std::imag(o) + (y_r * v_i + y_i * v_r));
+        }
+    }
+}
+
+template <typename... Rest>
 inline void NRSystem<Base, Rest...>::_residual_into(
     Eigen::Ref<RealVect> res,
     const Eigen::Ref<const CplxVect>& V_t,
@@ -616,7 +806,8 @@ inline void NRSystem<Base, Rest...>::_residual_into(
     // whoever owns them, or our own if nobody claimed them (see mis_own_)
     CplxVect & ybus_v = (ybus_v_ptr_ != nullptr) ? *ybus_v_ptr_ : ybus_v_own_;
     CplxVect & mis    = (mis_ptr_    != nullptr) ? *mis_ptr_    : mis_own_;
-    ybus_v.noalias() = Ybus_ref_ * V_t;
+    _ybus_times_into(ybus_v, V_t);
+    ybus_v_at_V_ = V_t.data() == V_.data();
     mis = V_t.array() * ybus_v.array().conjugate()
                  - _Sbus_view().array();
     // components adjust the complex injection (e.g. + slack_absorbed * slack_weights,

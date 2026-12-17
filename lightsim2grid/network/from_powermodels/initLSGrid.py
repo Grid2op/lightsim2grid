@@ -33,6 +33,7 @@ from ._aux_add_gen import _aux_add_gen
 from ._aux_add_slack import _aux_add_slack
 from ._aux_add_dc_line import _aux_add_dc_line
 from ._my_const import NONE
+from lightsim2grid.network._default_algorithms import use_fastest_default_algorithms
 
 
 def init(network: dict,
@@ -133,7 +134,7 @@ def init(network: dict,
     _aux_add_slack(model, network, pm_to_ls, isolated_ls_bus)
 
     # init the HVDC lines, if any
-    _aux_add_dc_line(model, network, pm_to_ls, isolated_ls_bus)
+    dc_f_bus, dc_t_bus = _aux_add_dc_line(model, network, pm_to_ls, isolated_ls_bus)
 
     # tell the LSGrid which substation / voltage level each element belongs to.
     #
@@ -156,11 +157,15 @@ def init(network: dict,
     model.set_line_to_sub2_id(lex_bus)
     model.set_trafo_to_sub1_id(tor_bus)
     model.set_trafo_to_sub2_id(tex_bus)
+    model.set_dcline_to_sub1_id(dc_f_bus)
+    model.set_dcline_to_sub2_id(dc_t_bus)
 
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs).
     # This also covers grids loaded from matpower, which are converted to the
     # powermodels format and routed through this function.
     model.check_grid()
+    # KLU where this build has it (see use_fastest_default_algorithms)
+    use_fastest_default_algorithms(model)
 
     return model

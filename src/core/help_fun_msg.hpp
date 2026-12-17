@@ -26,11 +26,17 @@ struct LS2G_API DocSolver
     static const std::string get_Va;
     static const std::string get_Vm;
     static const std::string get_V;
+    // their `_internal` twins: the views, without the copy, at the caller's risk
+    static const std::string get_Va_internal;
+    static const std::string get_Vm_internal;
+    static const std::string get_V_internal;
+    static const std::string get_J_internal;
     static const std::string get_error;
     static const std::string get_nb_iter;
     static const std::string reset;
     static const std::string converged;
     static const std::string compute_pf;
+    static const std::string compute_pf_dc;
     static const std::string get_timers;
 
     // TimerJac: returned by get_timers_jacobian()
@@ -85,6 +91,10 @@ struct LS2G_API DocSolver
     static const std::string set_iw_mu_max;
     static const std::string get_refactor_every_n;
     static const std::string set_refactor_every_n;
+    static const std::string constrained_ordering;
+    static const std::string fill_reducing_ordering;
+    static const std::string rgrowth_threshold;
+    static const std::string min_rgrowth;
     static const std::string get_config;
     static const std::string set_config;
     static const std::string get_theta_to_J_col;
@@ -104,6 +114,19 @@ struct LS2G_API DocSolver
     static const std::string FDPF_XB_KLU;
     static const std::string FDPF_BX_KLU;
     static const std::string NRRefactorRetry_KLU;
+    static const std::string NR_KLUStaticPivot;
+    static const std::string NROuter;
+    static const std::string NROuterDist;
+    static const std::string OuterLoopStats;
+    static const std::string OuterResumePoint;
+    static const std::string OuterLoopDriverParams;
+    static const std::string OuterDecision;
+    static const std::string BaseOuterLoop;
+    static const std::string OuterLoopStatus;
+    static const std::string DistributedSlackLoop;
+    static const std::string HvdcAcEmulationLimitsLoop;
+    static const std::string VoltageMonitoringLoop;
+    static const std::string ReactiveLimitsLoop;
 
     static const std::string NR_NICSLU;
     static const std::string NRSing_NICSLU;
@@ -145,6 +168,27 @@ struct LS2G_API DocIterator
     static const std::string target_vm_pu;
     static const std::string target_q_mvar;
     static const std::string has_res;
+    // where the last solve left an element an outer loop can act on (see ResultStatus.hpp)
+    static const std::string res_voltage_control_status;
+    static const std::string res_slack_status;
+    static const std::string res_standby_status;
+    static const std::string gen_res_min_q_mvar;
+    static const std::string gen_res_max_q_mvar;
+    static const std::string svc_res_min_q_mvar;
+    static const std::string svc_res_max_q_mvar;
+    static const std::string res_status_droop;
+    static const std::string get_res_voltage_control_status;
+    static const std::string get_res_voltage_control_status_side_1;
+    static const std::string get_res_voltage_control_status_side_2;
+    static const std::string get_res_slack_status;
+    static const std::string get_res_standby_status;
+    static const std::string get_res_min_q_mvar;
+    static const std::string get_res_max_q_mvar;
+    static const std::string get_res_status_droop;
+    static const std::string VoltageControlStatus;
+    static const std::string SlackStatus;
+    static const std::string StandbyStatus;
+    static const std::string HvdcDroopStatus;
     static const std::string res_p_mw;
     static const std::string res_q_mvar;
     static const std::string res_theta_deg;
@@ -159,6 +203,7 @@ struct LS2G_API DocIterator
     static const std::string voltage_regulator_on;
     static const std::string regulated_bus_id;
     static const std::string reactive_key;
+    static const std::string can_be_pv;
     static const std::string line_model;
     static const std::string r_pu;
     static const std::string x_pu;
@@ -216,6 +261,15 @@ struct LS2G_API DocIterator
     static const std::string b_min;
     static const std::string b_max;
     static const std::string svc_regulated_bus_id;
+    static const std::string svc_standby;
+    static const std::string svc_can_be_pv;
+    static const std::string can_join_slack;
+    static const std::string slack_status;
+    static const std::string svc_standby_low_vm_pu;
+    static const std::string svc_standby_high_vm_pu;
+    static const std::string svc_standby_low_target_vm_pu;
+    static const std::string svc_standby_high_target_vm_pu;
+    static const std::string svc_b0_pu;
 
     // specific to loads (and storage units)
     static const std::string LoadContainer;
@@ -364,6 +418,8 @@ struct LS2G_API DocIterator
     static const std::string storage_target_vm_pu;
     static const std::string storage_min_q_mvar;
     static const std::string storage_max_q_mvar;
+    static const std::string storage_min_p_mw;
+    static const std::string storage_max_p_mw;
     static const std::string storage_regulated_bus_id;
     static const std::string storage_is_slack;
     static const std::string storage_slack_weight;
@@ -403,8 +459,6 @@ struct LS2G_API DocLSGrid
 {
     static const std::string _internal_do_not_use;
     static const std::string J_description;
-    // appended to the docstring of every getter that returns a numpy view on the grid's memory
-    static const std::string returns_view;
     
     static const std::string LSGrid;
 
@@ -417,6 +471,7 @@ struct LS2G_API DocLSGrid
     static const std::string get_dc_computation_time;
     static const std::string get_algo_type;
     static const std::string get_dc_algo_type;
+    static const std::string get_algo_name;
     static const std::string get_algo;
     static const std::string get_dc_algo;
 
@@ -459,8 +514,15 @@ struct LS2G_API DocLSGrid
     // slack / pv-pq bookkeeping
     static const std::string turnedoff_no_pv;
     static const std::string turnedoff_pv;
-    static const std::string set_reference_slack_bus;
-    static const std::string get_reference_slack_bus;
+    static const std::string set_angle_ref_bus;
+    static const std::string adopt_angle_ref_bus;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_angle_ref_bus_by_user;
+    static const std::string choose_angle_ref_bus;
+    static const std::string set_fixed_phasor_slack;
+    static const std::string get_active_power_balancing;
+    static const std::string get_active_power_mismatch;
+    static const std::string set_max_active_power_mismatch_mw;
     static const std::string set_ignore_status_global;
     static const std::string set_synch_status_both_side;
 
@@ -505,11 +567,26 @@ struct LS2G_API DocLSGrid
     // solver-internal state, for external solvers re-deriving the NR system
     // (distributed slack / VoltageControl / bordered-block bookkeeping)
     static const std::string get_slack_col_solver;
+    static const std::string dim_J;
+    static const std::string get_theta_col_of_bus;
+    static const std::string get_vm_col_of_bus;
+    static const std::string get_p_row_of_bus;
+    static const std::string get_q_row_of_bus;
+    static const std::string solve_JT;
+    static const std::string sensitivities_JT;
+    static const std::string gen_v_indirect_grad;
+    static const std::string gen_p_indirect_grad;
+    static const std::string load_p_indirect_grad;
+    static const std::string sgen_p_indirect_grad;
+    static const std::string get_gen_v_target_bus;
+    static const std::string get_gen_v_share;
+    static const std::string get_outer_trafo_admittances;
     static const std::string get_slack_absorbed_solver;
     static const std::string get_controller_q_solver;
     static const std::string get_controller_kind_solver;
     static const std::string get_controller_elem_id_solver;
     static const std::string get_controller_q_col_solver;
+    static const std::string get_controller_held_solver;
     static const std::string get_p_buses_solver;
     static const std::string get_p_rows_solver;
     static const std::string get_q_buses_solver;
@@ -527,8 +604,11 @@ struct LS2G_API DocLSGrid
     static const std::string get_turnedoff_gen_pv;
     static const std::string update_slack_weights;
     static const std::string update_slack_weights_by_id;
-    static const std::string assign_slack_to_most_connected;
     static const std::string consider_only_main_component;
+    static const std::string prebalance_active_power;
+    static const std::string get_physical_violations;
+    static const std::string cap_slack_at_active_limits;
+    static const std::string get_violations;
     static const std::string get_ignore_status_global;
     static const std::string get_synch_status_both_side;
     static const std::string set_line_names;
@@ -541,6 +621,9 @@ struct LS2G_API DocLSGrid
     static const std::string set_shunt_names;
     static const std::string set_svc_names;
     static const std::string change_ratio_trafo;
+    static const std::string update_powerlines_parameters;
+    static const std::string update_trafos_parameters;
+    static const std::string update_trafos_parameters_full;
 
     // retrieve the results
     static const std::string get_J_python;
@@ -558,7 +641,7 @@ struct LS2G_API DocLSGrid
     static const std::string total_bus;
     static const std::string nb_connected_bus;
 
-    // TODO doc: make more precise when things are copied and when things are not
+    // copies; the `_internal` twins of the solver ones, declared below, are the views
     static const std::string get_pv;
     static const std::string get_pq;
     static const std::string get_slack_ids;
@@ -588,6 +671,27 @@ struct LS2G_API DocLSGrid
     static const std::string get_lodf;
     static const std::string get_Bf;
     static const std::string get_Bf_solver;
+    // the `_internal` twins of the solver getters that copy: the views, without the copy, at
+    // the caller's risk (docs/security.rst)
+    static const std::string get_V_solver_internal;
+    static const std::string get_Va_solver_internal;
+    static const std::string get_Vm_solver_internal;
+    static const std::string get_Sbus_solver_internal;
+    static const std::string get_dcSbus_solver_internal;
+    static const std::string get_Ybus_solver_internal;
+    static const std::string get_dcYbus_solver_internal;
+    static const std::string get_pv_solver_internal;
+    static const std::string get_pq_solver_internal;
+    static const std::string get_ac_pv_solver_internal;
+    static const std::string get_dc_pv_solver_internal;
+    static const std::string get_ac_pq_solver_internal;
+    static const std::string get_dc_pq_solver_internal;
+    static const std::string get_slack_ids_solver_internal;
+    static const std::string get_slack_ids_dc_solver_internal;
+    static const std::string get_slack_weights_solver_internal;
+    static const std::string get_ac_slack_weights_solver_internal;
+    static const std::string get_dc_slack_weights_solver_internal;
+    static const std::string get_J_solver_internal;
 
     static const std::string check_solution;
 
@@ -603,6 +707,19 @@ struct LS2G_API DocLSGrid
     static const std::string reactivate_bus;
     static const std::string set_init_vm_pu;
     static const std::string get_init_vm_pu;
+    static const std::string set_keep_vinit_at_group_controlled_buses;
+    static const std::string set_outer_loop_driver_params;
+    static const std::string set_resume_outer_state;
+    static const std::string get_resume_outer_state;
+    static const std::string get_outer_resume_point;
+    static const std::string set_outer_resume_point;
+    static const std::string get_keep_vinit_at_group_controlled_buses;
+    static const std::string set_uniform_voltage_start;
+    static const std::string get_uniform_voltage_start;
+    static const std::string set_setpoint_change_tol;
+    static const std::string get_setpoint_change_tol;
+    static const std::string set_hold_frozen_regulators;
+    static const std::string get_hold_frozen_regulators;
     static const std::string set_sn_mva;
     static const std::string get_sn_mva;
     static const std::string set_n_sub;
@@ -623,10 +740,14 @@ struct LS2G_API DocLSGrid
     static const std::string prevent_cache_reuse;
 
     // slack designation
-    static const std::string add_gen_slackbus;
-    static const std::string remove_gen_slackbus;
-    static const std::string add_storage_slackbus;
-    static const std::string remove_storage_slackbus;
+    // how a unit takes part in balancing the active power (one doc per quantity, shared by the
+    // generators, storage units, loads and static generators): bind them through
+    // `with_id_name`, which names their `{id}` parameter as the binding does (gen_id, ...)
+    static const std::string set_can_join_slack;
+    static const std::string set_slack_weight;
+    static const std::string set_slack_status;
+    /// `doc` with each `{id}` replaced by `id_name`
+    static std::string with_id_name(const std::string & doc, const std::string & id_name);
 
     // substation names (bulk)
     static const std::string set_substation_names;
@@ -684,6 +805,9 @@ struct LS2G_API DocLSGrid
     static const std::string change_p_load;
     static const std::string change_q_load;
     static const std::string change_p_gen;
+    static const std::string change_p_gen_keep_slack;
+    static const std::string change_p_load_keep_slack;
+    static const std::string change_p_sgen_keep_slack;
     static const std::string change_v_gen;
     static const std::string change_p_shunt;
     static const std::string change_q_shunt;
@@ -762,10 +886,6 @@ struct LS2G_API DocLSGrid
     static const std::string set_line_to_sub2_id;
     static const std::string set_trafo_to_sub1_id;
     static const std::string set_trafo_to_sub2_id;
-    static const std::string set_sgen_to_subid;
-    static const std::string set_svc_to_subid;
-    static const std::string set_dcline_to_sub1_id;
-    static const std::string set_dcline_to_sub2_id;
     // detailed topology (switches inside each substation)
     static const std::string init_detailed_topology;
     static const std::string has_detailed_topology;
@@ -780,6 +900,10 @@ struct LS2G_API DocLSGrid
     static const std::string get_node_bus;
     static const std::string get_substation_topology;
     static const std::string set_storage_to_subid;
+    static const std::string set_sgen_to_subid;
+    static const std::string set_svc_to_subid;
+    static const std::string set_dcline_to_sub1_id;
+    static const std::string set_dcline_to_sub2_id;
 
     // bulk container constructors
     static const std::string init_powerlines;
@@ -809,6 +933,8 @@ struct LS2G_API DocTimeSeries
     static const std::string nb_solved;
     static const std::string nb_converged;
     static const std::string converged_mask;
+    static const std::string get_angle_ref_bus;
+    static const std::string get_row_angle_ref_bus;
     static const std::string get_status;
 
     static const std::string compute_Vs;
@@ -840,6 +966,8 @@ struct LS2G_API DocContingencyAnalysis
     static const std::string ContingencyAnalysis;
 
     static const std::string violation_threshold;
+    static const std::string violation_rel_tol;
+    static const std::string set_violation_increase_thresholds;
 
     static const std::string preprocessing_time;
     static const std::string modif_Ybus_time;
@@ -848,12 +976,18 @@ struct LS2G_API DocContingencyAnalysis
     static const std::string add_n1;
     static const std::string add_nk;
     static const std::string add_multiple_n1;
+    static const std::string add_contingency;
+    static const std::string add_contingency_shunt;
+    static const std::string add_contingency_load;
+    static const std::string add_contingency_gen;
     static const std::string clear;
     static const std::string remove_n1;
     static const std::string remove_nk;
     static const std::string remove_multiple_n1;
+    static const std::string remove_contingency;
 
     static const std::string my_defaults_vect;
+    static const std::string my_contingencies;
 
     static const std::string compute;
     static const std::string compute_flows;

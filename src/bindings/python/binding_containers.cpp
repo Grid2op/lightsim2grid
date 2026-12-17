@@ -18,19 +18,48 @@
 #include "element_container/TrafoContainer.hpp"
 #include "element_container/LineContainer.hpp"
 #include "element_container/HvdcLineContainer.hpp"
+#include "element_container/ResultStatus.hpp"
 #include "SubstationContainer.hpp"
 #include "help_fun_msg.hpp"
 
 using namespace ls2g;
 
 void bind_containers(py::module_& m) {
+    // where a solve left the elements an outer loop can act on (see ResultStatus.hpp): the
+    // values are those the get_res_*_status vectors hold
+    py::enum_<VoltageControlStatus>(m, "VoltageControlStatus", DocIterator::VoltageControlStatus.c_str(), py::arithmetic())
+        .value("NOT_REGULATING", VoltageControlStatus::NOT_REGULATING, "The solve held no voltage with it")
+        .value("REGULATING", VoltageControlStatus::REGULATING, "It held its (local or remote) voltage at the end of the solve")
+        .value("AT_MIN_Q", VoltageControlStatus::AT_MIN_Q, "Held at its lower reactive limit instead (ReactiveLimits outer loop)")
+        .value("AT_MAX_Q", VoltageControlStatus::AT_MAX_Q, "Held at its upper reactive limit instead (ReactiveLimits outer loop)")
+        .value("AT_TARGET_Q", VoltageControlStatus::AT_TARGET_Q, "Held at its target Q by the robust mode, not at a limit");
+    py::enum_<SlackStatus>(m, "SlackStatus", DocIterator::SlackStatus.c_str(), py::arithmetic())
+        .value("NO_SHARE", SlackStatus::NO_SHARE, "Took no share: cannot join, a weight of 0, disconnected, or left out")
+        .value("SHARING", SlackStatus::SHARING, "Took its share of the active imbalance")
+        .value("AT_LOWER_BOUND", SlackStatus::AT_LOWER_BOUND, "At its lower bound: parked there by the DistributedSlack outer loop (a result), held there (an input)")
+        .value("AT_UPPER_BOUND", SlackStatus::AT_UPPER_BOUND, "At its upper bound: parked there by the DistributedSlack outer loop (a result), held there (an input)");
+    py::enum_<StandbyStatus>(m, "StandbyStatus", DocIterator::StandbyStatus.c_str(), py::arithmetic())
+        .value("NO_STANDBY", StandbyStatus::NO_STANDBY, "No standby automaton")
+        .value("IDLE", StandbyStatus::IDLE, "In standby, not switched on")
+        .value("ON_AT_LOW_SETPOINT", StandbyStatus::ON_AT_LOW_SETPOINT, "Switched on below its low threshold, at standby_low_target_vm_pu")
+        .value("ON_AT_HIGH_SETPOINT", StandbyStatus::ON_AT_HIGH_SETPOINT, "Switched on above its high threshold, at standby_high_target_vm_pu");
+    py::enum_<HvdcDroopStatus>(m, "HvdcDroopStatus", DocIterator::HvdcDroopStatus.c_str(), py::arithmetic())
+        .value("SATURATED_2TO1", HvdcDroopStatus::SATURATED_2TO1, "The angle droop, saturated at pmax_2to1_mw (status_droop -1)")
+        .value("LINEAR", HvdcDroopStatus::LINEAR, "The angle droop, linear: AC emulation (status_droop 0)")
+        .value("SATURATED_1TO2", HvdcDroopStatus::SATURATED_1TO2, "The angle droop, saturated at pmax_1to2_mw (status_droop +1)")
+        .value("NO_DROOP", HvdcDroopStatus::NO_DROOP, "No angle droop in force (off, half-open or disconnected): the fixed set-point");
+
     auto gen_cls = py::class_<GeneratorContainer>(m, "GeneratorContainer", DocIterator::GeneratorContainer.c_str())
         .def("__len__", [](const GeneratorContainer & data) { return data.nb(); })
         .def("__getitem__", [](const GeneratorContainer & data, int k){return data[k]; } )
         .def("__iter__", [](const GeneratorContainer & data)  {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &GeneratorContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id", &GeneratorContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &GeneratorContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &GeneratorContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_min_q_mvar", &GeneratorContainer::get_res_min_q_mvar, DocIterator::get_res_min_q_mvar.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_max_q_mvar", &GeneratorContainer::get_res_max_q_mvar, DocIterator::get_res_max_q_mvar.c_str(), py::return_value_policy::reference_internal);
     add_pickle(gen_cls, "GeneratorContainer");
     add_binary_serialization(gen_cls);
 
@@ -43,7 +72,9 @@ void bind_containers(py::module_& m) {
         .def_readonly("connected", &GenInfo::connected, DocIterator::gen_connected.c_str())
         .def_readonly("bus_id", &GenInfo::bus_id, DocIterator::gen_bus_id.c_str())
         .def_readonly("is_slack", &GenInfo::is_slack, DocIterator::is_slack.c_str())
+        .def_readonly("can_join_slack", &GenInfo::can_join_slack, DocIterator::can_join_slack.c_str())
         .def_readonly("slack_weight", &GenInfo::slack_weight, DocIterator::slack_weight.c_str())
+        .def_readonly("slack_status", &GenInfo::slack_status, DocIterator::slack_status.c_str())
         .def_readonly("voltage_regulator_on", &GenInfo::voltage_regulator_on, DocIterator::voltage_regulator_on.c_str())
         .def_readonly("target_p_mw", &GenInfo::target_p_mw, DocIterator::gen_target_p_mw.c_str())
         .def_readonly("target_vm_pu", &GenInfo::target_vm_pu, DocIterator::gen_target_vm_pu.c_str())
@@ -58,6 +89,7 @@ void bind_containers(py::module_& m) {
                       "algorithms' `compute_physical_violations`).")
         .def_readonly("max_p_mw", &GenInfo::max_p_mw,
                       "Maximum active power, in MW -- OPTIONAL, see `min_p_mw`.")
+        .def_readonly("can_be_pv", &GenInfo::can_be_pv, DocIterator::can_be_pv.c_str())
         .def_readonly("regulated_bus_id", &GenInfo::regulated_bus_id, DocIterator::regulated_bus_id.c_str())
         .def_readonly("reactive_key", &GenInfo::reactive_key, DocIterator::reactive_key.c_str())
         .def_readonly("has_res", &GenInfo::has_res, DocIterator::has_res.c_str())
@@ -65,6 +97,10 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &GenInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &GenInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &GenInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &GenInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_slack_status", &GenInfo::res_slack_status, DocIterator::res_slack_status.c_str())
+        .def_readonly("res_min_q_mvar", &GenInfo::res_min_q_mvar, DocIterator::gen_res_min_q_mvar.c_str())
+        .def_readonly("res_max_q_mvar", &GenInfo::res_max_q_mvar, DocIterator::gen_res_max_q_mvar.c_str())
         .def_readonly("voltage_level_id", &GenInfo::sub_id, DocIterator::gen_sub_id.c_str());
 
     auto svc_cls = py::class_<SvcContainer>(m, "SvcContainer", DocIterator::SvcContainer.c_str())
@@ -72,7 +108,12 @@ void bind_containers(py::module_& m) {
         .def("__getitem__", [](const SvcContainer & data, int k){return data[k]; } )
         .def("__iter__", [](const SvcContainer & data)  {
                 return py::make_iterator(data.begin(), data.end());
-            }, py::keep_alive<0, 1>());
+            }, py::keep_alive<0, 1>())
+        .def("get_bus_id", &SvcContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &SvcContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_standby_status", &SvcContainer::get_res_standby_status, DocIterator::get_res_standby_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_min_q_mvar", &SvcContainer::get_res_min_q_mvar, DocIterator::get_res_min_q_mvar.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_max_q_mvar", &SvcContainer::get_res_max_q_mvar, DocIterator::get_res_max_q_mvar.c_str(), py::return_value_policy::reference_internal);
     add_pickle(svc_cls, "SvcContainer");
     add_binary_serialization(svc_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
@@ -97,11 +138,22 @@ void bind_containers(py::module_& m) {
         .def_readonly("b_min", &SvcInfo::b_min, DocIterator::b_min.c_str())
         .def_readonly("b_max", &SvcInfo::b_max, DocIterator::b_max.c_str())
         .def_readonly("regulated_bus_id", &SvcInfo::regulated_bus_id, DocIterator::svc_regulated_bus_id.c_str())
+        .def_readonly("standby", &SvcInfo::standby, DocIterator::svc_standby.c_str())
+        .def_readonly("can_be_pv", &SvcInfo::can_be_pv, DocIterator::svc_can_be_pv.c_str())
+        .def_readonly("standby_low_vm_pu", &SvcInfo::standby_low_vm_pu, DocIterator::svc_standby_low_vm_pu.c_str())
+        .def_readonly("standby_high_vm_pu", &SvcInfo::standby_high_vm_pu, DocIterator::svc_standby_high_vm_pu.c_str())
+        .def_readonly("standby_low_target_vm_pu", &SvcInfo::standby_low_target_vm_pu, DocIterator::svc_standby_low_target_vm_pu.c_str())
+        .def_readonly("standby_high_target_vm_pu", &SvcInfo::standby_high_target_vm_pu, DocIterator::svc_standby_high_target_vm_pu.c_str())
+        .def_readonly("b0_pu", &SvcInfo::b0_pu, DocIterator::svc_b0_pu.c_str())
         .def_readonly("has_res", &SvcInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &SvcInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &SvcInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &SvcInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &SvcInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &SvcInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_standby_status", &SvcInfo::res_standby_status, DocIterator::res_standby_status.c_str())
+        .def_readonly("res_min_q_mvar", &SvcInfo::res_min_q_mvar, DocIterator::svc_res_min_q_mvar.c_str())
+        .def_readonly("res_max_q_mvar", &SvcInfo::res_max_q_mvar, DocIterator::svc_res_max_q_mvar.c_str())
         .def_readonly("voltage_level_id", &SvcInfo::sub_id, DocIterator::svc_sub_id.c_str());
 
     auto sgen_cls = py::class_<SGenContainer>(m, "SGenContainer", DocIterator::SGenContainer.c_str())
@@ -110,7 +162,8 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const SGenContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &SGenContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id", &SGenContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &SGenContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(sgen_cls, "SGenContainer");
     add_binary_serialization(sgen_cls);
 
@@ -128,11 +181,16 @@ void bind_containers(py::module_& m) {
         .def_readonly("max_p_mw", &SGenInfo::max_p_mw, DocIterator::max_p_mw.c_str())
         .def_readonly("target_p_mw", &SGenInfo::target_p_mw, DocIterator::sgen_target_p_mw.c_str())
         .def_readonly("target_q_mvar", &SGenInfo::target_q_mvar, DocIterator::sgen_target_q_mvar.c_str())
+        .def_readonly("can_join_slack", &SGenInfo::can_join_slack, DocIterator::can_join_slack.c_str())
+        .def_readonly("slack_weight", &SGenInfo::slack_weight, DocIterator::slack_weight.c_str())
+        .def_readonly("slack_status", &SGenInfo::slack_status, DocIterator::slack_status.c_str())
+        .def_readonly("is_slack", &SGenInfo::is_slack, DocIterator::is_slack.c_str())
         .def_readonly("has_res", &SGenInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &SGenInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &SGenInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &SGenInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &SGenInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_slack_status", &SGenInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &SGenInfo::sub_id, DocIterator::sgen_sub_id.c_str());
 
     auto load_cls = py::class_<LoadContainer>(m, "LoadContainer", DocIterator::LoadContainer.c_str())
@@ -141,7 +199,8 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const LoadContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &LoadContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id", &LoadContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &LoadContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(load_cls, "LoadContainer");
     add_binary_serialization(load_cls);
 
@@ -155,11 +214,16 @@ void bind_containers(py::module_& m) {
         .def_readonly("bus_id", &LoadInfo::bus_id, DocIterator::load_bus_id.c_str())
         .def_readonly("target_p_mw", &LoadInfo::target_p_mw, DocIterator::load_target_p_mw.c_str())
         .def_readonly("target_q_mvar", &LoadInfo::target_q_mvar, DocIterator::load_target_q_mvar.c_str())
+        .def_readonly("can_join_slack", &LoadInfo::can_join_slack, DocIterator::can_join_slack.c_str())
+        .def_readonly("slack_weight", &LoadInfo::slack_weight, DocIterator::slack_weight.c_str())
+        .def_readonly("slack_status", &LoadInfo::slack_status, DocIterator::slack_status.c_str())
+        .def_readonly("is_slack", &LoadInfo::is_slack, DocIterator::is_slack.c_str())
         .def_readonly("has_res", &LoadInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &LoadInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &LoadInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &LoadInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &LoadInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_slack_status", &LoadInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &LoadInfo::sub_id, DocIterator::load_sub_id.c_str());
 
     // storage units share the LoadContainer / LoadInfo documentation (they are PQ
@@ -170,7 +234,9 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const StorageContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &StorageContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id", &StorageContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status", &StorageContainer::get_res_voltage_control_status, DocIterator::get_res_voltage_control_status.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_slack_status", &StorageContainer::get_res_slack_status, DocIterator::get_res_slack_status.c_str(), py::return_value_policy::reference_internal);
     add_pickle(storage_cls, "StorageContainer");
     add_binary_serialization(storage_cls);
 
@@ -188,14 +254,20 @@ void bind_containers(py::module_& m) {
         .def_readonly("target_vm_pu", &StorageInfo::target_vm_pu, DocIterator::storage_target_vm_pu.c_str())
         .def_readonly("min_q_mvar", &StorageInfo::min_q_mvar, DocIterator::storage_min_q_mvar.c_str())
         .def_readonly("max_q_mvar", &StorageInfo::max_q_mvar, DocIterator::storage_max_q_mvar.c_str())
+        .def_readonly("min_p_mw", &StorageInfo::min_p_mw, DocIterator::storage_min_p_mw.c_str())
+        .def_readonly("max_p_mw", &StorageInfo::max_p_mw, DocIterator::storage_max_p_mw.c_str())
         .def_readonly("regulated_bus_id", &StorageInfo::regulated_bus_id, DocIterator::storage_regulated_bus_id.c_str())
         .def_readonly("is_slack", &StorageInfo::is_slack, DocIterator::storage_is_slack.c_str())
+        .def_readonly("can_join_slack", &StorageInfo::can_join_slack, DocIterator::can_join_slack.c_str())
         .def_readonly("slack_weight", &StorageInfo::slack_weight, DocIterator::storage_slack_weight.c_str())
+        .def_readonly("slack_status", &StorageInfo::slack_status, DocIterator::slack_status.c_str())
         .def_readonly("has_res", &StorageInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &StorageInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &StorageInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &StorageInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &StorageInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &StorageInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
+        .def_readonly("res_slack_status", &StorageInfo::res_slack_status, DocIterator::res_slack_status.c_str())
         .def_readonly("voltage_level_id", &StorageInfo::sub_id, DocIterator::storage_sub_id.c_str());
 
     auto shunt_cls = py::class_<ShuntContainer>(m, "ShuntContainer", DocIterator::ShuntContainer.c_str())
@@ -204,9 +276,21 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const ShuntContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id", &ShuntContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id", &ShuntContainer::get_bus_id_numpy, DocIterator::get_bus_id.c_str(), py::return_value_policy::reference_internal);
     add_pickle(shunt_cls, "ShuntContainer");
     add_binary_serialization(shunt_cls);
+
+    py::enum_<RegulationMode>(m, "RegulationMode",
+        "What a discrete control (a transformer's tap changer, a shunt's sections) regulates; the "
+        "unit of its target and deadband follows.")
+        .value("FIXED", RegulationMode::FIXED, "Nothing: the position only moves when someone moves it.")
+        .value("VOLTAGE", RegulationMode::VOLTAGE,
+               "The voltage of a bus, target and deadband in pu of its nominal voltage.")
+        .value("REACTIVE_POWER", RegulationMode::REACTIVE_POWER,
+               "The reactive power through one side of the branch, MVar.")
+        .value("CURRENT_LIMITER", RegulationMode::CURRENT_LIMITER,
+               "The current through one side of the branch kept below the target, A.")
+        .value("ACTIVE_POWER", RegulationMode::ACTIVE_POWER, "The active power through one side of the branch, MW.");
 
     py::class_<ShuntInfo>(m, "ShuntInfo", DocIterator::ShuntInfo.c_str())
         .def_readonly("id", &ShuntInfo::id, DocIterator::id.c_str())
@@ -223,7 +307,22 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_q_mvar", &ShuntInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &ShuntInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &ShuntInfo::res_v_kv, DocIterator::res_v_kv.c_str())
-        .def_readonly("voltage_level_id", &ShuntInfo::sub_id, DocIterator::shunt_sub_id.c_str());
+        .def_readonly("voltage_level_id", &ShuntInfo::sub_id, DocIterator::shunt_sub_id.c_str())
+        .def_readonly("has_sections", &ShuntInfo::has_sections,
+             "Whether it has sections (LSGrid.set_shunt_sections); the next fields are meaningless otherwise.")
+        .def_readonly("section_count", &ShuntInfo::section_count, "The number of sections on.")
+        .def_readonly("max_section_count", &ShuntInfo::max_section_count, "Its number of sections.")
+        .def_readonly("min_section_count", &ShuntInfo::min_section_count,
+             "The fewest sections the ShuntVoltageControl outer loop may leave on.")
+        .def_readonly("regulating", &ShuntInfo::regulating,
+             "Whether its sections regulate a voltage (LSGrid.set_shunt_section_regulation).")
+        .def_readonly("target_vm_pu", &ShuntInfo::target_vm_pu,
+             "The voltage they regulate, in pu of the regulated bus' nominal voltage.")
+        .def_readonly("target_deadband_pu", &ShuntInfo::target_deadband_pu, "Its deadband, in the same pu.")
+        .def_readonly("regulated_bus", &ShuntInfo::regulated_bus, "The grid bus id they regulate, -1 for none.")
+        .def_readonly("res_section_count", &ShuntInfo::res_section_count,
+             "Its section count in the last results: the input one unless an outer loop (ShuntVoltageControl) "
+             "switched it, the flows being those at that count.");
 
     auto trafo_cls = py::class_<TrafoContainer>(m, "TrafoContainer", DocIterator::TrafoContainer.c_str())
         .def("__len__", [](const TrafoContainer & data) { return data.nb(); })
@@ -236,12 +335,54 @@ void bind_containers(py::module_& m) {
             Whether ignore the tap side is ignored when using the
             'shift' attribute (should be True for pandapower,
             where it is ignored and False otherwise).)mydelimiter")
-        .def("get_bus_id_side_1", &TrafoContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::keep_alive<0, 1>())
-        .def("get_bus_id_side_2", &TrafoContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_11", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_11(); }, DocIterator::get_yac_eff_11.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_12", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_12(); }, DocIterator::get_yac_eff_12.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_21", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_21(); }, DocIterator::get_yac_eff_21.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_22", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id_side_1", &TrafoContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::return_value_policy::reference_internal)
+        .def("get_bus_id_side_2", &TrafoContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_11", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_11(); }, DocIterator::get_yac_eff_11.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_12", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_12(); }, DocIterator::get_yac_eff_12.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_21", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_21(); }, DocIterator::get_yac_eff_21.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_22", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::return_value_policy::reference_internal)
+        // the neutral values the tap changers and the shift-dependent impedance apply to: what
+        // makes two transformers the same, whatever their taps (r_pu, x_pu... are at the taps)
+        .def("get_neutral_r_pu", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_r(); },
+             "The neutral resistance of each transformer, pu: before its tap changers and its shift-dependent correction (``r_pu`` is at its taps).",
+             py::return_value_policy::reference_internal)
+        .def("get_neutral_x_pu", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_x(); },
+             "The neutral reactance of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_h1_pu", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.get_base_h1(); },
+             "The neutral shunt admittance on side 1 of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_h2_pu", [](const TrafoContainer & t) -> Eigen::Ref<const CplxVect> { return t.get_base_h2(); },
+             "The neutral shunt admittance on side 2 of each transformer, pu (see ``get_neutral_r_pu``).", py::return_value_policy::reference_internal)
+        .def("get_neutral_ratio", [](const TrafoContainer & t) -> Eigen::Ref<const RealVect> { return t.get_base_ratio(); },
+             "The ratio of each transformer with no tap changer step (``ratio`` is at its taps).", py::return_value_policy::reference_internal)
+        .def_property_readonly("shift_dependent_rx", &TrafoContainer::get_shift_dependent_rx,
+             "Whether the impedance of a phase shifter follows its shift (see ``LSGrid.set_shift_dependent_rx``).")
+        .def("get_rx_correction", [](const TrafoContainer & t, int trafo_id) {
+                if(trafo_id < 0 || trafo_id >= static_cast<int>(t.nb())) throw std::out_of_range("TrafoContainer.get_rx_correction: no such transformer.");
+                const auto & a = t.get_rx_corr_alpha(trafo_id);
+                const auto & p = t.get_rx_corr_pct(trafo_id);
+                return py::make_tuple(RealVect(Eigen::Map<const RealVect>(a.data(), static_cast<Eigen::Index>(a.size()))),
+                                      RealVect(Eigen::Map<const RealVect>(p.data(), static_cast<Eigen::Index>(p.size()))));
+             }, py::arg("trafo_id"),
+             "The shift-dependent correction of a transformer's impedance: (shift points in rad, correction in percent), empty when it has none.")
+        .def("get_tap_table", [](const TrafoContainer & t, int trafo_id, bool phase) -> py::object {
+                if(trafo_id < 0 || trafo_id >= static_cast<int>(t.nb())) throw std::out_of_range("TrafoContainer.get_tap_table: no such transformer.");
+                const TapChangers & taps = t.get_tap_changers(phase);
+                if(!taps.has(trafo_id)) return py::none();
+                const int low = taps.low_tap(trafo_id), high = taps.high_tap(trafo_id);
+                RealMat table(high - low + 1, 6);
+                for(int pos = low; pos <= high; ++pos){
+                    const int row = pos - low;
+                    table(row, 0) = taps.rho_at(trafo_id, pos);
+                    table(row, 1) = taps.alpha_at(trafo_id, pos);
+                    table(row, 2) = taps.r_factor_at(trafo_id, pos);
+                    table(row, 3) = taps.x_factor_at(trafo_id, pos);
+                    table(row, 4) = taps.g_factor_at(trafo_id, pos);
+                    table(row, 5) = taps.b_factor_at(trafo_id, pos);
+                }
+                return py::make_tuple(low, table);
+             }, py::arg("trafo_id"), py::arg("phase"),
+             "The ratio (``phase=False``) or phase (``phase=True``) tap table of a transformer: ``None`` when it has none, "
+             "else (its lowest position, one row per position: ratio, shift in rad, then the factors on r, x, g and b).");
     add_pickle(trafo_cls, "TrafoContainer");
     add_binary_serialization(trafo_cls);
 
@@ -266,6 +407,39 @@ void bind_containers(py::module_& m) {
         .def_readonly("is_tap_side_1", &TrafoInfo::is_tap_side1, DocIterator::is_tap_hv_side.c_str())
         .def_readonly("ratio", &TrafoInfo::ratio, DocIterator::ratio.c_str())
         .def_readonly("shift_rad", &TrafoInfo::shift_rad, DocIterator::shift_rad.c_str())
+        .def_readonly("has_ratio_tap_changer", &TrafoInfo::has_ratio_tap_changer,
+             "Whether it has a ratio tap changer (LSGrid.set_trafo_ratio_tap_changer); its tap fields are "
+             "meaningless otherwise.")
+        .def_readonly("ratio_tap_position", &TrafoInfo::ratio_tap_position, "Its ratio tap changer's position.")
+        .def_readonly("ratio_low_tap", &TrafoInfo::ratio_low_tap, "Its lowest position.")
+        .def_readonly("ratio_high_tap", &TrafoInfo::ratio_high_tap, "Its highest position.")
+        .def_readonly("ratio_regulation_mode", &TrafoInfo::ratio_regulation_mode,
+             "What it regulates (RegulationMode.VOLTAGE once LSGrid.set_trafo_ratio_tap_regulation was called).")
+        .def_readonly("ratio_regulating", &TrafoInfo::ratio_regulating, "Whether it regulates.")
+        .def_readonly("ratio_target", &TrafoInfo::ratio_target,
+             "The voltage it regulates, in pu of the regulated bus' nominal voltage.")
+        .def_readonly("ratio_deadband", &TrafoInfo::ratio_deadband, "Its deadband, in the same pu.")
+        .def_readonly("ratio_regulated", &TrafoInfo::ratio_regulated, "The grid bus id it regulates, -1 for none.")
+        .def_readonly("has_phase_tap_changer", &TrafoInfo::has_phase_tap_changer,
+             "Whether it has a phase tap changer (LSGrid.set_trafo_phase_tap_changer); its tap fields are "
+             "meaningless otherwise.")
+        .def_readonly("phase_tap_position", &TrafoInfo::phase_tap_position, "Its phase tap changer's position.")
+        .def_readonly("phase_low_tap", &TrafoInfo::phase_low_tap, "Its lowest position.")
+        .def_readonly("phase_high_tap", &TrafoInfo::phase_high_tap, "Its highest position.")
+        .def_readonly("phase_regulation_mode", &TrafoInfo::phase_regulation_mode,
+             "What it regulates: RegulationMode.FIXED, ACTIVE_POWER or CURRENT_LIMITER.")
+        .def_readonly("phase_regulating", &TrafoInfo::phase_regulating, "Whether it regulates.")
+        .def_readonly("phase_target", &TrafoInfo::phase_target,
+             "Its target: MW for ACTIVE_POWER, A for CURRENT_LIMITER.")
+        .def_readonly("phase_deadband", &TrafoInfo::phase_deadband, "Its deadband, in the same unit.")
+        .def_readonly("phase_regulated", &TrafoInfo::phase_regulated,
+             "The side of the transformer (1 or 2) whose flow it regulates.")
+        .def_readonly("res_ratio_tap_position", &TrafoInfo::res_ratio_tap_position,
+             "Its ratio tap changer's position in the last results: the input one unless an outer "
+             "loop (TransformerVoltageControl) moved it, the flows being those at that position.")
+        .def_readonly("res_phase_tap_position", &TrafoInfo::res_phase_tap_position,
+             "Its phase tap changer's position in the last results: the input one unless an outer "
+             "loop (PhaseControl) moved it, the flows being those at that position.")
         .def_readonly("has_res", &TrafoInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p1_mw", &TrafoInfo::res_p1_mw, DocIterator::res_p_hv_mw.c_str())
         .def_readonly("res_q1_mvar", &TrafoInfo::res_q1_mvar, DocIterator::res_q_hv_mvar.c_str())
@@ -300,12 +474,12 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const LineContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id_side_1", &LineContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::keep_alive<0, 1>())
-        .def("get_bus_id_side_2", &LineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_11", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_11(); }, DocIterator::get_yac_eff_11.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_12", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_12(); }, DocIterator::get_yac_eff_12.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_21", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_21(); }, DocIterator::get_yac_eff_21.c_str(), py::keep_alive<0, 1>())
-        .def("get_yac_eff_22", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::keep_alive<0, 1>());
+        .def("get_bus_id_side_1", &LineContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::return_value_policy::reference_internal)
+        .def("get_bus_id_side_2", &LineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_11", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_11(); }, DocIterator::get_yac_eff_11.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_12", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_12(); }, DocIterator::get_yac_eff_12.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_21", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_21(); }, DocIterator::get_yac_eff_21.c_str(), py::return_value_policy::reference_internal)
+        .def("get_yac_eff_22", [](const LineContainer & l) -> Eigen::Ref<const CplxVect> { return l.yac_eff_22(); }, DocIterator::get_yac_eff_22.c_str(), py::return_value_policy::reference_internal);
     add_pickle(line_cls, "LineContainer");
     add_binary_serialization(line_cls);
 
@@ -378,11 +552,14 @@ void bind_containers(py::module_& m) {
         .def_readonly("min_q_mvar", &ConverterStationInfo::min_q_mvar, DocIterator::min_q_mvar.c_str())
         .def_readonly("max_q_mvar", &ConverterStationInfo::max_q_mvar, DocIterator::max_q_mvar.c_str())
         .def_readonly("power_factor", &ConverterStationInfo::power_factor, DocIterator::power_factor.c_str())
+        .def_readonly("can_be_pv", &ConverterStationInfo::can_be_pv,
+                      "Whether this VSC station is one an outer loop froze at a reactive limit (see LSGrid.set_hvdc_can_be_pv); False by default, never read by a powerflow.")
         .def_readonly("has_res", &ConverterStationInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_p_mw", &ConverterStationInfo::res_p_mw, DocIterator::res_p_mw.c_str())
         .def_readonly("res_q_mvar", &ConverterStationInfo::res_q_mvar, DocIterator::res_q_mvar.c_str())
         .def_readonly("res_theta_deg", &ConverterStationInfo::res_theta_deg, DocIterator::res_theta_deg.c_str())
         .def_readonly("res_v_kv", &ConverterStationInfo::res_v_kv, DocIterator::res_v_kv.c_str())
+        .def_readonly("res_voltage_control_status", &ConverterStationInfo::res_voltage_control_status, DocIterator::res_voltage_control_status.c_str())
         .def_readonly("voltage_level_id", &ConverterStationInfo::sub_id, DocIterator::sub_id.c_str());
 
     auto dcline_cls = py::class_<HvdcLineContainer>(m, "HvdcLineContainer", DocIterator::DCLineContainer.c_str())
@@ -391,8 +568,13 @@ void bind_containers(py::module_& m) {
         .def("__iter__", [](const HvdcLineContainer & data) {
                 return py::make_iterator(data.begin(), data.end());
             }, py::keep_alive<0, 1>())
-        .def("get_bus_id_side_1", &HvdcLineContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str())
-        .def("get_bus_id_side_2", &HvdcLineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str());
+        .def("get_bus_id_side_1", &HvdcLineContainer::get_bus_id_side_1_numpy, DocIterator::get_bus_id_side_1.c_str(), py::return_value_policy::reference_internal)
+        .def("get_bus_id_side_2", &HvdcLineContainer::get_bus_id_side_2_numpy, DocIterator::get_bus_id_side_2.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_status_droop", &HvdcLineContainer::get_res_status_droop, DocIterator::get_res_status_droop.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status_side_1", &HvdcLineContainer::get_res_voltage_control_status_side_1,
+             DocIterator::get_res_voltage_control_status_side_1.c_str(), py::return_value_policy::reference_internal)
+        .def("get_res_voltage_control_status_side_2", &HvdcLineContainer::get_res_voltage_control_status_side_2,
+             DocIterator::get_res_voltage_control_status_side_2.c_str(), py::return_value_policy::reference_internal);
     add_pickle(dcline_cls, "HvdcLineContainer");
     add_binary_serialization(dcline_cls);
     // exposed (also) so TestSerializedEnumValues can pin the integer values,
@@ -431,6 +613,11 @@ void bind_containers(py::module_& m) {
         .def_readonly("pmax_1to2_mw", &HvdcLineInfo::pmax_1to2_mw, DocIterator::pmax_1to2_mw.c_str())
         .def_readonly("pmax_2to1_mw", &HvdcLineInfo::pmax_2to1_mw, DocIterator::pmax_2to1_mw.c_str())
         .def_readonly("status_droop", &HvdcLineInfo::status_droop, DocIterator::status_droop.c_str())
+        .def_readonly("res_status_droop", &HvdcLineInfo::res_status_droop, DocIterator::res_status_droop.c_str())
+        .def_readonly("ac_emulation_frozen", &HvdcLineInfo::ac_emulation_frozen,
+                      "Whether an outer loop froze this angle-droop line at its active power limit "
+                      "(LSGrid.set_hvdc_ac_emulation_frozen): never read by a powerflow, it opens the "
+                      "line to the physical check of its release. False by default.")
         .def_readonly("station1", &HvdcLineInfo::station_side_1, DocIterator::station_side_1.c_str())
         .def_readonly("station2", &HvdcLineInfo::station_side_2, DocIterator::station_side_2.c_str())
         .def_readonly("has_res", &HvdcLineInfo::has_res, DocIterator::has_res.c_str())

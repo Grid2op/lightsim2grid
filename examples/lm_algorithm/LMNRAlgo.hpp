@@ -77,6 +77,10 @@ public:
     bool supports_hvdc_droop() const noexcept override { return SUPPORTS_HVDC_DROOP; }
     static constexpr bool SUPPORTS_REMOTE_VOLTAGE_CONTROL = true;
     bool supports_remote_voltage_control() const noexcept override { return SUPPORTS_REMOTE_VOLTAGE_CONTROL; }
+    // as NRAlgo: a distributed slack exactly when the system carries the MultiSlack
+    // extension (the registered NR_LM_* use SingleSlackNRSystem)
+    static constexpr bool DISTRIBUTES_SLACK = NRSystemT::HAS_MULTI_SLACK;
+    bool distributes_slack() const noexcept override { return DISTRIBUTES_SLACK; }
 
     // ----- Jacobian / VoltageControl introspection: forward to _system, same as NRAlgo -----
     Eigen::Ref<const Eigen::SparseMatrix<real_type>> get_J() const override { return _system.J(); }
@@ -99,6 +103,7 @@ public:
     IntVect  get_controller_q_col()     const override { return _system.controller_q_col(); }
     int      get_slack_col()            const override { return _system.slack_col(); }
     real_type get_slack_absorbed()      const override { return _system.slack_absorbed(); }
+    OrderingConstraints get_ordering_constraints() const override { return _system.ordering_constraints(); }
 
     TimerJac get_timers_jacobian() const override
     {
@@ -120,8 +125,20 @@ public:
     }
 
     bool supports_bus_masking() const override { return true; }
+    bool supports_tripped_hvdc_lines() const override { return true; }
+    void set_tripped_hvdc_lines(const std::vector<int>& hvdc_ids) override { _system.set_tripped_hvdc_lines(hvdc_ids); }
+    bool supports_tripped_voltage_controllers() const override { return true; }
+    void set_may_trip_voltage_controllers(bool val) override { _system.set_may_trip_voltage_controllers(val); }
+    void set_tripped_voltage_controllers(const std::vector<int>& controllers) override {
+        _system.set_tripped_voltage_controllers(controllers);
+    }
     void set_masked_buses(const std::vector<int>& solver_bus_ids) override {
         _system.set_masked_buses(solver_bus_ids);
+    }
+    // a batch row's set-points of the voltage-control groups (modify_gen_v on a
+    // generator that holds a bus remotely), as NRAlgo forwards them
+    void set_voltage_control_v_set(const Eigen::Ref<const RealVect> & v_set) override {
+        _system.set_voltage_control_v_set(v_set);
     }
 
     // ----- powerflow -------------------------------------------------------------

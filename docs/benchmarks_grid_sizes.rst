@@ -11,23 +11,23 @@ If you are interested in other type of benchmarks, let us know !
 TL;DR
 -------
 
-In summary, lightsim2grid (when using KLU linear solver) perfomances are:
+In summary, lightsim2grid (when using **NR single (KLU static pivot)** linear solver) perfomances are:
 
 ================  ===============  ==================  =====================  ====================  ==============================
 grid                size (nb bus)    time (recycling)    time (no recycling)    time (`TimeSerie`)    time (`ContingencyAnalysis`)
 ================  ===============  ==================  =====================  ====================  ==============================
-case14                         14           0.0151524              0.0393676            0.00546965                       0.0120966
-case118                       118           0.0907367              0.239201             0.0381798                        0.055575
-case_illinois200              200           0.163444               0.423087             0.0683476                        0.112028
-case300                       300           0.311167               0.704807             0.176352                         0.229164
-case1354pegase               1354           1.59221                3.11083              0.900187                         1.11285
-case1888rte                  1888           2.41214                4.32001              1.12627                          1.42144
-case2848rte                  2848           3.7678                 6.71873              1.74596                          2.21609
-case2869pegase               2869           3.78651                7.26164              2.08606                          2.42732
-case3120sp                   3120           4.26542                7.49865              1.6428                           2.48339
-case6495rte                  6495          11.5761                18.7157               4.78278                          5.74913
-case6515rte                  6515          12.9611                20.1715               4.91258                          5.81299
-case9241pegase               9241          17.4095                29.7788               8.40066                          9.6462
+case14                         14           0.0116285              0.0331272            0.00370593                      0.00939553
+case118                       118           0.0500972              0.179212             0.0207596                       0.0279161
+case_illinois200              200           0.100053               0.320804             0.0419561                       0.0663342
+case300                       300           0.184157               0.528749             0.0972608                       0.120505
+case1354pegase               1354           0.965259               2.25855              0.543894                        0.628038
+case1888rte                  1888           1.4195                 3.03025              0.66581                         0.781898
+case2848rte                  2848           2.2904                 4.74901              1.07445                         1.27269
+case2869pegase               2869           2.38781                5.25753              1.38257                         1.45124
+case3120sp                   3120           2.73694                5.5506               1.06867                         1.5095
+case6495rte                  6495           7.47197               13.4941               3.15193                         3.57874
+case6515rte                  6515           8.33229               14.377                3.26292                         3.60252
+case9241pegase               9241          11.5114                22.0521               5.70012                         6.02576
 ================  ===============  ==================  =====================  ====================  ==============================
    
 
@@ -70,16 +70,16 @@ counting 9241 buses).
 
 All of them has been run on a computer with a the following characteristics:
 
-- date: 2026-08-28 16:56  CEST
-- system: Linux 6.8.0-60-generic
+- date: 2026-12-17 10:55  CET
+- system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
 - python version: 3.12.8.final.0 (64 bit)
-- numpy version: 2.3.5
+- numpy version: 2.4.6
 - pandas version: 2.3.3
-- pandapower version: 3.4.0
+- pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.0.0
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -166,18 +166,18 @@ Results using grid2op.steps (288 consecutive steps, only measuring 'dc pf [init]
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
 grid                size (nb bus)    avg step duration (ms)    time [DC + AC] (ms / pf)    speed (pf / s)    time in 'solver' (ms / pf)    time in 'algo' (ms / pf)
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
-case14                         14                  0.320099                   0.0244134        40961.2                        0.0151524                   0.0117544
-case118                       118                  0.451427                   0.105576          9471.88                       0.0907367                   0.080653
-case_illinois200              200                  0.528523                   0.180514          5539.72                       0.163444                    0.150956
-case300                       300                  0.725959                   0.333054          3002.51                       0.311167                    0.292701
-case1354pegase               1354                  2.45353                    1.65307            604.936                      1.59221                     1.51582
-case1888rte                  1888                  3.15837                    2.48821            401.895                      2.41214                     2.32146
-case2848rte                  2848                  4.70391                    3.87832            257.843                      3.7678                      3.63089
-case2869pegase               2869                  5.2151                     3.90676            255.967                      3.78651                     3.61854
-case3120sp                   3120                  5.30337                    4.39481            227.541                      4.26542                     4.11986
-case6495rte                  6495                 13.403                     11.845               84.4239                    11.5761                     11.2339
-case6515rte                  6515                 14.7969                    13.225               75.6144                    12.9611                     12.6123
-case9241pegase               9241                 21.7958                    17.866               55.9721                    17.4095                     16.7472
+case14                         14                  0.313919                   0.0214359        46650.7                        0.0116285                   0.0073419
+case118                       118                  0.402267                   0.0652354        15329.1                        0.0500972                   0.04019
+case_illinois200              200                  0.462664                   0.118352          8449.37                       0.100053                    0.0891109
+case300                       300                  0.593289                   0.206857          4834.27                       0.184157                    0.168878
+case1354pegase               1354                  1.8168                     1.02601            974.646                      0.965259                    0.90968
+case1888rte                  1888                  2.15355                    1.49745            667.803                      1.4195                      1.34757
+case2848rte                  2848                  3.18516                    2.39765            417.076                      2.2904                      2.1885
+case2869pegase               2869                  3.7903                     2.51129            398.202                      2.38781                     2.26617
+case3120sp                   3120                  3.70278                    2.86248            349.347                      2.73694                     2.63119
+case6495rte                  6495                  9.17863                    7.74183            129.168                      7.47197                     7.24436
+case6515rte                  6515                 10.0624                     8.60154            116.258                      8.33229                     8.10067
+case9241pegase               9241                 15.7703                    11.9686              83.5519                    11.5114                     11.0506
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
 
 Results using grid2op.steps (288 consecutive steps, only measuring 'dc pf [init] + ac pf') (**no recycling allowed**, non default)
@@ -185,18 +185,18 @@ Results using grid2op.steps (288 consecutive steps, only measuring 'dc pf [init]
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
 grid name           size (nb bus)    avg step duration (ms)    time [DC + AC] (ms / pf)    speed (pf / s)    time in 'solver' (ms / pf)    time in 'algo' (ms / pf)
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
-case14                         14                  0.375508                   0.0636576        15709.1                        0.0393676                   0.0312537
-case118                       118                  0.701734                   0.327901          3049.7                        0.239201                    0.211855
-case_illinois200              200                  0.920673                   0.546093          1831.19                       0.423087                    0.387856
-case300                       300                  1.29638                    0.888698          1125.24                       0.704807                    0.650414
-case1354pegase               1354                  4.64983                    3.82789            261.24                       3.11083                     2.87081
-case1888rte                  1888                  5.89917                    5.20745            192.033                      4.32001                     4.04502
-case2848rte                  2848                  8.93703                    8.088              123.64                       6.71873                     6.3059
-case2869pegase               2869                 10.2971                     8.9443             111.803                      7.26164                     6.71196
-case3120sp                   3120                  9.92825                    9.01849            110.883                      7.49865                     7.09966
-case6495rte                  6495                 23.9327                    22.0092              45.4356                    18.7157                     17.7245
-case6515rte                  6515                 25.1584                    23.4604              42.625                     20.1715                     19.1766
-case9241pegase               9241                 39.761                     35.6363              28.0612                    29.7788                     27.8505
+case14                         14                  0.369788                   0.0578652        17281.5                        0.0331272                   0.0235244
+case118                       118                  0.631718                   0.261331          3826.57                       0.179212                    0.154158
+case_illinois200              200                  0.810175                   0.434093          2303.66                       0.320804                    0.291252
+case300                       300                  1.09815                    0.690903          1447.38                       0.528749                    0.48654
+case1354pegase               1354                  3.70405                    2.88925            346.11                       2.25855                     2.07438
+case1888rte                  1888                  4.4997                     3.81302            262.26                       3.03025                     2.81094
+case2848rte                  2848                  6.78377                    5.95083            168.044                      4.74901                     4.43486
+case2869pegase               2869                  8.03625                    6.70277            149.192                      5.25753                     4.85141
+case3120sp                   3120                  7.7944                     6.9124             144.668                      5.5506                      5.24426
+case6495rte                  6495                 18.1626                    16.4114              60.9332                    13.4941                     12.7436
+case6515rte                  6515                 19.0562                    17.2839              57.8573                    14.377                      13.6175
+case9241pegase               9241                 31.1581                    27.1611              36.8173                    22.0521                     20.5458
 ================  ===============  ========================  ==========================  ================  ============================  ==========================
 
 .. _bench_grid_size_ts:
@@ -227,18 +227,18 @@ table in the previous benchmark.
 ================  ===============  ================  ================
 grid                size (nb bus)    time (ms / pf)    speed (pf / s)
 ================  ===============  ================  ================
-case14                         14        0.00546965        182827
-case118                       118        0.0381798          26191.9
-case_illinois200              200        0.0683476          14631.1
-case300                       300        0.176352            5670.46
-case1354pegase               1354        0.900187            1110.88
-case1888rte                  1888        1.12627              887.888
-case2848rte                  2848        1.74596              572.75
-case2869pegase               2869        2.08606              479.372
-case3120sp                   3120        1.6428               608.716
-case6495rte                  6495        4.78278              209.083
-case6515rte                  6515        4.91258              203.559
-case9241pegase               9241        8.40066              119.038
+case14                         14        0.00370593        269838
+case118                       118        0.0207596          48170.4
+case_illinois200              200        0.0419561          23834.4
+case300                       300        0.0972608          10281.6
+case1354pegase               1354        0.543894            1838.59
+case1888rte                  1888        0.66581             1501.93
+case2848rte                  2848        1.07445              930.707
+case2869pegase               2869        1.38257              723.292
+case3120sp                   3120        1.06867              935.743
+case6495rte                  6495        3.15193              317.266
+case6515rte                  6515        3.26292              306.474
+case9241pegase               9241        5.70012              175.435
 ================  ===============  ================  ================
 
 .. _bench_grid_size_ca:
@@ -264,27 +264,25 @@ only 1000).
 ================  ===============  ===================  ===================
 grid                size (nb bus)    time (ms / cont.)    speed (cont. / s)
 ================  ===============  ===================  ===================
-case14                         14            0.0120966            82668
-case118                       118            0.055575             17993.7
-case_illinois200              200            0.112028              8926.3
-case300                       300            0.229164              4363.69
-case1354pegase               1354            1.11285                898.597
-case1888rte                  1888            1.42144                703.511
-case2848rte                  2848            2.21609                451.244
-case2869pegase               2869            2.42732                411.976
-case3120sp                   3120            2.48339                402.676
-case6495rte                  6495            5.74913                173.939
-case6515rte                  6515            5.81299                172.029
-case9241pegase               9241            9.6462                 103.668
+case14                         14           0.00939553           106434
+case118                       118           0.0279161             35821.6
+case_illinois200              200           0.0663342             15075.2
+case300                       300           0.120505               8298.41
+case1354pegase               1354           0.628038               1592.26
+case1888rte                  1888           0.781898               1278.94
+case2848rte                  2848           1.27269                 785.737
+case2869pegase               2869           1.45124                 689.065
+case3120sp                   3120           1.5095                  662.472
+case6495rte                  6495           3.57874                 279.428
+case6515rte                  6515           3.60252                 277.584
+case9241pegase               9241           6.02576                 165.954
 ================  ===============  ===================  ===================
 
 Comments
 --------
 
-This is the text printed by ``benchmark_grid_size.py`` (see the note above the TL;DR table) for the tables
-above, computed from the numbers actually measured during that run.
-Allowing lightsim2grid to "recycle" previous computation (column `avg step duration (ms)`, default behaviour) instead of restarting from scratch at every step makes grid2op between **~1.2x** (on `case14`) and **~2.0x** (on `case2869pegase`) faster, depending on the grid size.
+Allowing lightsim2grid to "recycle" previous computation (column `avg step duration (ms)`, default behaviour) instead of restarting from scratch at every step makes grid2op between **~1.2x** (on `case14`) and **~2.2x** (on `case1888rte`) faster, depending on the grid size.
 
-Compared to a regular grid2op step (with recycling), the `TimeSerie` module is between **~2.5x** (on `case2869pegase`) and **~58.5x** (on `case14`) faster.
+Compared to a regular grid2op step (with recycling), the `TimeSerie` module is between **~2.8x** (on `case9241pegase`) and **~90.9x** (on `case14`) faster.
 
-Similarly, the `ContingencyAnalysis` module is between **~2.1x** (on `case2848rte`) and **~26.5x** (on `case14`) faster than a regular grid2op step (with recycling) to evaluate one contingency.
+Similarly, the `ContingencyAnalysis` module is between **~2.6x** (on `case2848rte`) and **~37.5x** (on `case14`) faster than a regular grid2op step (with recycling) to evaluate one contingency.

@@ -16,6 +16,7 @@
 
 #include "Utils.hpp"
 #include "OneSideContainer_PQ.hpp"
+#include "ResultStatus.hpp"
 
 namespace ls2g {
 
@@ -101,6 +102,14 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         bool is_remote_voltage_controller(int el_id) const {
             return is_voltage_controller(el_id) && regulates_remote(el_id);
         }
+        // is_local_voltage_controller for an element that a caller is about to
+        // reconnect: the same test, status left out (a batch sweep that reactivates a
+        // generator for one row asks this of the base grid, where it is off)
+        bool would_be_local_voltage_controller(int el_id) const {
+            if(!voltage_regulator_on_[el_id]) return false;
+            if(leaf()._treated_as_off(el_id)) return false;
+            return !regulates_remote(el_id);
+        }
 
         /**
          * Is this element one of those that share the reactive residual of their bus?
@@ -121,6 +130,46 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         /// solved for, supplied by the VoltageControl extension (LSGrid::compute_results)
         void set_voltage_control_q(int el_id, real_type q_mvar) {res_q_(el_id) = q_mvar;}
 
+        // ---- where the last solve left its voltage control (a result) ----------------
+        /// one entry per element: a VoltageControlStatus, stored as an int
+        Eigen::Ref<const IntVect> get_res_voltage_control_status() const {return res_voltage_control_status_;}
+        /**
+         * Fill res_voltage_control_status from the last solve (LSGrid::compute_results).
+         * REGULATING: an active controller (see is_voltage_controller) whose voltage the solve
+         * held -- one the algorithm solved for (`solved_by_algo`, read off its controller list;
+         * empty: none) or a local one whose bus the solve pinned (`vm_pinned`, one entry per
+         * solver bus: a PV bus or a slack bus). NOT_REGULATING otherwise, and for every element
+         * after a DC solve (`ac` false), which holds no voltage.
+         */
+        void compute_res_voltage_control_status(const std::vector<bool> & vm_pinned,
+                                                const std::vector<bool> & solved_by_algo,
+                                                const SolverBusIdVect & id_grid_to_solver,
+                                                bool ac)
+        {
+            _reset_voltage_control_status();
+            if(!ac) return;
+            const int nb_el = nb();
+            const int nb_bus_solver = static_cast<int>(vm_pinned.size());
+            for(int el_id = 0; el_id < nb_el; ++el_id){
+                if(!is_voltage_controller(el_id)) continue;
+                const int bus_me = bus_id_(el_id).cast_int();
+                if(bus_me < 0 || bus_me >= static_cast<int>(id_grid_to_solver.size())) continue;
+                const int bus_solver = id_grid_to_solver[bus_me].cast_int();
+                if(bus_solver == _deactivated_bus_id) continue;  // out of the solved grid
+                bool held = _is_solved_by_algo(solved_by_algo, el_id);
+                if(!held && !regulates_remote(el_id)){
+                    held = bus_solver >= 0 && bus_solver < nb_bus_solver && vm_pinned[static_cast<std::size_t>(bus_solver)];
+                }
+                if(held) res_voltage_control_status_(el_id) = static_cast<int>(VoltageControlStatus::REGULATING);
+            }
+        }
+        /// what the outer loops left each element in, over compute_res_voltage_control_status's
+        /// reading (LSGrid::compute_results): one VoltageControlStatus per element, a negative
+        /// entry where the solve's reading stays (empty: nothing changed)
+        void override_res_voltage_control_status(const std::vector<int> & status){
+            _override_int_result(res_voltage_control_status_, status);
+        }
+
         // ---- setpoints ------------------------------------------------------------
         void set_regulated_bus(int el_id, int bus_id, DualAlgoControl & solver_control){
             // el_id indexes regulated_bus_id_ with an unchecked Eigen operator() below
@@ -129,16 +178,17 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             _check_in_range(el_id, regulated_bus_id_, "set_regulated_bus");
             if(regulated_bus_id_(el_id) != bus_id){
                 regulated_bus_id_(el_id) = bus_id;
-                // Only an element that actually regulates reads this field: it decides
-                // whether it pins its own bus (PV) or joins a control group at another
-                // one, which is the pv/pq split and, through it, the whole
-                // voltage-control plan. For a non-regulating element the value is
-                // stored and nothing else changes.
+                // Only a connected element that actually regulates reads this field: it
+                // decides whether it pins its own bus (PV) or joins a control group at
+                // another one, which is the pv/pq split and, through it, the whole
+                // voltage-control plan. For any other element the value is stored and
+                // nothing else changes: reconnecting it, or making it regulate, raises
+                // the flag by itself (_on_reactivate, set_voltage_regulator_on).
                 //
                 // No tell_recompute_sbus(): fillSbus never reads regulated_bus_id_, and
                 // what it does read of a regulating element -- target_p only, the
                 // reactive being free -- is the same either way.
-                if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+                if(voltage_regulator_on_[el_id] && status_[el_id]) solver_control.tell_pv_changed();
             }
         }
 
@@ -158,7 +208,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         void change_v_nothrow(int el_id, real_type new_v_pu, DualAlgoControl & solver_control)
         {
             _check_in_range(el_id, status_, "change_v");
-            if (std::abs(target_vm_pu_(el_id) - new_v_pu) > _tol_equal_float)
+            if (setpoint_changed(target_vm_pu_(el_id), new_v_pu))
             {
                 solver_control.tell_v_changed();
                 // A setpoint is the one input of the voltage-control plan the pv/pq split does
@@ -285,26 +335,100 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             }
             for(int el_id = 0; el_id < nb_el; ++el_id)
             {
-                if(!status_[el_id]){
-                    res_q_(el_id) = 0.;  // disconnected
-                    continue;
-                }
-                if (!voltage_regulator_on_[el_id]){
-                    // purposedly not pv, so output MVAr = input MVAr (just like a load)
-                    res_q_(el_id) = target_q_mvar_(el_id);
-                    continue;
-                }
-                if (leaf()._treated_as_off(el_id)) {
-                    // it's as if the element were turned off
-                    res_q_(el_id) = 0.;
-                    continue;
-                }
-                // a voltage-regulating element: left for LSGrid, see the note above
+                real_type q_mvar;
+                // a voltage-regulating element is left for LSGrid, see the note above
+                if(q_without_powerflow(el_id, q_mvar)) res_q_(el_id) = q_mvar;
             }
+        }
+
+        /**
+         * The AC reactive output (MVAr) of `el_id` when it is known without looking at the
+         * powerflow -- the rule set_q publishes by -- into `q_mvar`. False for a
+         * voltage-regulating element, whose value LSGrid computes (written back from the
+         * algorithm, or a share of its bus' reactive residual).
+         */
+        bool q_without_powerflow(int el_id, real_type & q_mvar) const
+        {
+            if(!status_[el_id]){
+                q_mvar = 0.;  // disconnected
+                return true;
+            }
+            if(!voltage_regulator_on_[el_id]){
+                // purposedly not pv, so output MVAr = input MVAr (just like a load)
+                q_mvar = target_q_mvar_(el_id);
+                return true;
+            }
+            if(leaf()._treated_as_off(el_id)){
+                // it's as if the element were turned off
+                q_mvar = 0.;
+                return true;
+            }
+            return false;
         }
 
     protected:
         const Leaf & leaf() const { return static_cast<const Leaf &>(*this); }
+
+        // a leaf adding results of its own overrides this and calls it first
+        void _reset_extra_results() override { _reset_voltage_control_status(); }
+        void _reset_voltage_control_status(){
+            _reset_int_result(res_voltage_control_status_, nb(), static_cast<int>(VoltageControlStatus::NOT_REGULATING));
+        }
+        /// el_id's res_voltage_control_status, NOT_REGULATING before any result (for the Info)
+        VoltageControlStatus _res_voltage_control_status_of(int el_id) const {
+            if(el_id < 0 || el_id >= res_voltage_control_status_.size()) return VoltageControlStatus::NOT_REGULATING;
+            return static_cast<VoltageControlStatus>(res_voltage_control_status_(el_id));
+        }
+
+        /**
+         * Switch the voltage regulation of `el_id` on or off: what `init_*` sets through
+         * `voltage_regulator_on`. Protected: a generator, a storage unit and a converter
+         * station expose it (a station refusing it for an LCC); an SVC derives it from its
+         * regulation mode instead.
+         *
+         * A regulating element pins a bus (or joins a control group) and injects no
+         * reactive setpoint; a non-regulating one injects `target_q_mvar`. So the switch
+         * moves the injections (Sbus), the pv/pq split and the voltage-control plan built
+         * on it (pv), and which buses `set_vm` seeds with a setpoint (v). A disconnected
+         * element is read by none of them, and its reconnection raises what it needs.
+         */
+        void _set_voltage_regulator_on(int el_id, bool on, DualAlgoControl & solver_control){
+            _check_in_range(el_id, status_, "set_voltage_regulator_on");
+            if(voltage_regulator_on_[el_id] == on) return;
+            voltage_regulator_on_[el_id] = on;
+            if(!status_[el_id]) return;
+            solver_control.tell_recompute_sbus();
+            solver_control.tell_pv_changed();
+            solver_control.tell_v_changed();
+        }
+
+        /**
+         * The reactive limits (MVAr) of `el_id`, kept by the leaf (`min_q` / `max_q`).
+         * Nothing enforces them inside a solve: the voltage-control plan shares reactive
+         * power by their range (AC only), the outer loops and the checks read them when
+         * they run. Refuses `min_q > max_q`, as `init_*` does.
+         */
+        static void _set_q_limits_impl(RealVect & min_q, RealVect & max_q, int el_id,
+                                       real_type new_min_q, real_type new_max_q,
+                                       DualAlgoControl & solver_control, const char * fun_name){
+            _check_in_range(el_id, min_q, fun_name);
+            if(new_min_q > new_max_q){
+                std::ostringstream exc_;
+                exc_ << fun_name << ": min_q (" << new_min_q << ") is above max_q (" << new_max_q
+                     << ") for " << Leaf::_element_name() << " " << el_id << ".";
+                throw std::runtime_error(exc_.str());
+            }
+            if(_same_value(min_q(el_id), new_min_q) && _same_value(max_q(el_id), new_max_q)) return;
+            min_q(el_id) = new_min_q;
+            max_q(el_id) = new_max_q;
+            // the sharing weights of the voltage-control plan; the pv/pq split does not read them
+            solver_control.ac_algo_controler().tell_voltage_control_changed();
+        }
+
+        // equal, NaN included (an unset limit written again is not a change)
+        static bool _same_value(real_type a, real_type b){
+            return (a == b) || (std::isnan(a) && std::isnan(b));
+        }
 
         /**
         THE walk: every element set_vm() would write, in the order it writes them, with
@@ -402,7 +526,14 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             const int nb_el = nb();
             for(int el_id = 0; el_id < nb_el; ++el_id){
                 if(!is_local_voltage_controller(el_id)) continue;
-                const SolverBusId bus_id_solver = _solver_bus(el_id, bus_id_(el_id), id_grid_to_solver, "VoltageSourceContainer::fillpv");
+                // Read straight off the labelling rather than through _solver_bus: the
+                // split is also built by the on-demand queries (LSGrid::
+                // get_pq_slack_solver_buses, fill_voltage_control_solver_data), against
+                // the last solve's labelling, which leaves out a bus a unit has moved onto
+                // since. Such a unit pins no bus of that labelling. In a solve the
+                // labelling is fresh, and fillSbus checks the same units in a debug build.
+                const SolverBusId bus_id_solver = id_grid_to_solver[bus_id_(el_id).cast_int()];
+                if(bus_id_solver.cast_int() == _deactivated_bus_id) continue;
                 if(is_in_vect(bus_id_solver.cast_int(), slack_bus_id_solver.to_int_vector())) continue;  // slack bus is not PV
                 if(has_bus_been_added[bus_id_solver.cast_int()]) continue; // i already added this bus
                 bus_pv.push_back(bus_id_solver.cast_int());
@@ -496,6 +627,9 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         RealVect target_vm_pu_;
         // grid bus id whose voltage is regulated (defaults to own bus = local control)
         Eigen::VectorXi regulated_bus_id_;
+
+        // results (not serialized, as res_p_ is not): see compute_res_voltage_control_status
+        IntVect res_voltage_control_status_;
 };
 
 } // namespace ls2g

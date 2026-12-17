@@ -99,6 +99,26 @@ Two things follow:
     away for independence -- and buys back much more than it costs as soon as you use
     several threads.
 
+.. note:: Changing branch parameters per scenario
+
+    `InjectionSweep` keeps the grid's branches as they are. To give some lines or
+    transformers their own `r`, `x`, `h`, ratio or shift in each scenario, use
+    :class:`lightsim2grid.scenarioSweep.ScenarioSweep` with the injections and the branch
+    parameters, and no contingency. It solves the same independent scenarios, from the
+    same starting voltage, on as many threads (see :ref:`sweep_branch_parameters_injections`):
+
+    .. code-block:: python
+
+        from lightsim2grid import ScenarioSweep
+
+        sweep = ScenarioSweep(env)
+        sweep.modify_gen_p(gen_p)    # (n_simul, n_gen)
+        sweep.modify_load_p(load_p)  # (n_simul, n_load)
+        sweep.modify_load_q(load_q)
+        sweep.set_line_parameters([7], x=line_7_x)  # (n_simul, 1): line 7's reactance, per scenario
+        sweep.nb_thread = 4
+        sweep.compute()
+
 .. note::
 
     `TimeSerie` / `InjectionSweep` also expose a newer, setter-based API
@@ -120,16 +140,16 @@ Benchmarks (Time Series)
 
 Here are some benchmarks made with:
 
-- date: 2026-08-28 16:57  CEST
-- system: Linux 6.8.0-60-generic
+- date: 2026-12-17 10:55  CET
+- system: Linux 6.8.0-138-generic
 - OS: ubuntu 22.04
 - processor: 13th Gen Intel(R) Core(TM) i7-13700H
 - python version: 3.12.8.final.0 (64 bit)
-- numpy version: 2.3.5
+- numpy version: 2.4.6
 - pandas version: 2.3.3
-- pandapower version: 3.4.0
+- pandapower version: 3.5.4
 - grid2op version: 1.12.5.dev0
-- lightsim2grid version: 1.0.0
+- lightsim2grid version: 1.4.0
 - lightsim2grid extra information: 
 
 	- klu_solver_available: True 
@@ -151,18 +171,18 @@ For this setting the outputs are:
 .. code-block:: bash
 
     For environment: l2rpn_neurips_2020_track2
-    Total time spent in "computer" to solve everything: 0.03s (20834 pf / s), 0.05 ms / pf)
+    Total time spent in "computer" to solve everything: 0.01s (40011 pf / s), 0.02 ms / pf)
         - time to pre process the injections: 0.00s
-        - time to perform powerflows: 0.03s (22437 pf / s, 0.04 ms / pf)
-    In addition, it took 0.00 s to retrieve the current from the complex voltages (in total 19934.2 pf /s, 0.05 ms / pf)
+        - time to perform powerflows: 0.01s (43775 pf / s, 0.02 ms / pf)
+    In addition, it took 0.00 s to retrieve the current from the complex voltages (in total 35532.7 pf /s, 0.03 ms / pf)
 
     Comparison with raw grid2op timings
-    It took grid2op (with lightsim2grid): 0.32s to perform the same computation
-        This is a 11.0 speed up from TimeSerie over raw grid2op (lightsim2grid)
-    It took grid2op (with pandapower): 6.56s to perform the same computation
-        This is a 227.1 speed up from TimeSerie over raw grid2op (pandapower)
+    It took grid2op (with lightsim2grid): 0.30s to perform the same computation
+        This is a 18.5 speed up from TimeSerie over raw grid2op (lightsim2grid)
+    It took grid2op (with pandapower): 7.70s to perform the same computation
+        This is a 475.2 speed up from TimeSerie over raw grid2op (pandapower)
 
-    In this case then, the `TimeSerie` module is 11 times faster than raw grid2op (lightsim2grid) and 227 times faster than raw grid2op (pandapower)
+    In this case then, the `TimeSerie` module is 19 times faster than raw grid2op (lightsim2grid) and 475 times faster than raw grid2op (pandapower)
     All results match !
 
 
@@ -176,6 +196,13 @@ Detailed usage
 .. automodule:: lightsim2grid.injectionSweep
     :members:
     :autosummary:
+
+OpenLoadFlow's outer loops
+--------------------------
+
+With an ``NROuter_*`` algorithm, each row is solved with the grid's outer loops, still with one
+symbolic analysis for the whole batch: see :ref:`batch_outer_loops`.
+
 
 * :ref:`genindex`
 * :ref:`modindex`

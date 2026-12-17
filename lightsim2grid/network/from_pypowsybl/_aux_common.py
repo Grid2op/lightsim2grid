@@ -8,7 +8,7 @@
 
 """Low-level helpers shared by two or more of the ``_aux_add_*.py`` element
 converters (bus resolution, current limits, per-unit view, transformer ratio /
-phase-shift, remote voltage-control bus resolution)."""
+phase-shift, remote voltage-control bus resolution, reactive limits)."""
 
 import copy
 import warnings
@@ -20,6 +20,16 @@ from packaging import version
 
 PP_BUG_RATIO_TAP_CHANGER = version.parse("1.9")
 PYPOWSYBL_VER = version.parse(pypo.__version__)
+
+
+def _aux_has_extension(name):
+    """Whether the installed pypowsybl knows the network extension ``name``. pypowsybl
+    1.17 folded some of them into columns of the element tables (``voltageRegulation``
+    of a battery, ``voltagePerReactivePowerControl`` of an SVC) and removed them."""
+    try:
+        return name in pypo.network.get_extensions_names()
+    except Exception:  # noqa: BLE001 - very old pypowsybl
+        return True
 
 
 def _aux_get_bus(vl_df, bus_df, first_bus_per_vl, el_type, df, conn_key="connected", bus_key="bus_id", vl_key="voltage_level_id"):
@@ -136,6 +146,49 @@ def _aux_get_2wt_all_attrs(net_like):
         return net_like.get_2_windings_transformers()
 
 
+def _aux_tap_changer_columns(phase, all_attributes):
+    """The columns of pypowsybl's ratio (or phase) tap changer table -- all of them,
+    or only those returned by default -- ``None`` if they cannot be listed."""
+    try:
+        from pypowsybl import _pypowsybl as _pp
+        el_type = _pp.ElementType.PHASE_TAP_CHANGER if phase else _pp.ElementType.RATIO_TAP_CHANGER
+        return [m.name for m in _pp.get_network_elements_dataframe_metadata(el_type)
+                if not m.is_index and (all_attributes or m.is_default)]
+    except Exception:  # noqa: BLE001 - internal API, absent or different on some versions
+        return None
+
+
+def _aux_get_tap_changers(net_like, phase=False, all_attributes=False):
+    """``get_ratio_tap_changers()`` (or ``get_phase_tap_changers()``), robust to a
+    column pypowsybl fails to compute.
+
+    pypowsybl 1.17 raises on the whole table as soon as one tap changer has no
+    regulating terminal: on ``regulated_element_id``, and in per unit on
+    ``regulation_value`` and ``target_deadband`` too (their per-unit base is the
+    regulated terminal's voltage). The table is then read one column at a time, and
+    a column that cannot be read is left empty -- NaN, or ``""`` for an ``_id`` column
+    -- for every tap changer: it carries no regulation data the converter could have
+    used for the changers lacking a terminal. Legacy pypowsybl versions without
+    ``all_attributes`` raise ``TypeError``, which is let through for the caller."""
+    getter = net_like.get_phase_tap_changers if phase else net_like.get_ratio_tap_changers
+    kwargs = {"all_attributes": True} if all_attributes else {}
+    try:
+        return getter(**kwargs)
+    except TypeError:
+        raise
+    except Exception:  # noqa: BLE001 - pypowsybl's error type is not public on every version
+        columns = _aux_tap_changer_columns(phase, all_attributes)
+        if columns is None:
+            raise
+    res = getter(attributes=[])
+    for col in columns:
+        try:
+            res[col] = getter(attributes=[col])[col]
+        except Exception:  # noqa: BLE001
+            res[col] = "" if col.endswith("_id") else np.nan
+    return res
+
+
 def _aux_trafo_alpha(df_trafo_pu, net):
     """Phase-shift angle, in **degree**, for every transformer in `df_trafo_pu`
     (a per-unit `get_2_windings_transformers()` table)."""
@@ -208,3 +261,26 @@ def _aux_regulated_bus_view_ids(net, regulated_ids):
                            "not be resolved (unknown or disconnected regulated element): "
                            f"{missing}. This is not supported at the moment.")
     return np.array([lookup[rid] for rid in regulated_ids], dtype=object)
+
+
+def _aux_reactive_limits_at_target_p(df):
+    """The reactive limits (MVAr) of the units of ``df`` (generators, VSC converter
+    stations), as two float arrays the caller may write to (under pandas copy-on-write,
+    ``to_numpy`` hands out read-only views).
+
+    ``min_q`` / ``max_q`` (the flat MIN_MAX box) are NaN for a unit whose
+    ``reactive_limits_kind`` is CURVE: pypowsybl only populates those through
+    ``min_q_at_target_p`` / ``max_q_at_target_p``, the capability curve evaluated at the
+    unit's own target P (available before any loadflow, unlike ``min_q_at_p``). Read
+    alone, such a unit was unlimited.
+
+    Malformed curve data (a point entered with min_q / max_q swapped) can make the
+    interpolation at the target P yield min_q > max_q: OpenLoadFlow tolerates it, the
+    containers refuse it, so the pair is sorted -- which only changes the width of the
+    interval, never whether a unit is limited. A NaN is left for the caller to bound."""
+    no_curve = pd.Series(np.nan, index=df.index)
+    min_q = df.get("min_q_at_target_p", no_curve).fillna(df["min_q"]).to_numpy(float, copy=True)
+    max_q = df.get("max_q_at_target_p", no_curve).fillna(df["max_q"]).to_numpy(float, copy=True)
+    swapped = min_q > max_q
+    min_q[swapped], max_q[swapped] = max_q[swapped], min_q[swapped].copy()
+    return min_q, max_q

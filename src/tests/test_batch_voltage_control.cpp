@@ -6,10 +6,10 @@
 // SPDX-License-Identifier: MPL-2.0
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-// The NR extensions (Base's free-Vm slack unknowns, Hvdc's angle droop,
+// The NR extensions (Base's Vm unknowns of the PQ slack buses, Hvdc's angle droop,
 // VoltageControl's remote regulation) are not built from the arguments handed to
 // the solver: they are pulled out of the LSGrid itself, through the `lsgrid_ptr`
-// the algorithm holds, by LSGrid::get_free_vm_slack_solver_buses /
+// the algorithm holds, by LSGrid::get_pq_slack_solver_buses /
 // fill_hvdc_droop_solver_data / fill_voltage_control_solver_data. Those three read
 // the grid's own AC cache (ac_cache_: id_me_to_solver, id_solver_to_me,
 // slack_bus_id_solver -- and bus_pq, which fill_voltage_control_solver_data needs
@@ -37,6 +37,7 @@
 
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Approx;
 using ls2g::AlgorithmType;
@@ -45,6 +46,7 @@ using ls2g::CplxVect;
 using ls2g::GlobalBusId;
 using ls2g::IntVect;
 using ls2g::LSGrid;
+using ls2g::LimitViolationType;
 using ls2g::RealVect;
 using ls2g::TimeSeries;
 using ls2g::cplx_type;
@@ -101,7 +103,7 @@ LSGrid make_remote_gen_grid()
     gen_bus << 0, 1;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.tell_solver_need_reset();
     return grid;
@@ -154,7 +156,7 @@ LSGrid make_leaf_remote_gen_grid()
     gen_bus << 0, LEAF_BUS_B;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, LEAF_BUS_D);
     grid.tell_solver_need_reset();
     return grid;
@@ -178,7 +180,7 @@ LSGrid make_shared_reg_bus_grid()
     gen_bus << 0, 1, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 3);
     grid.set_gen_regulated_bus(2, 3);
     grid.tell_solver_need_reset();
@@ -197,7 +199,7 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     RealVect target_vm(1), q_set(1), slope(1), b_min(1), b_max(1);
     target_vm << V_SET;
@@ -216,8 +218,8 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
 
 // NO voltage control at all: two DISTRIBUTED-SLACK generators, gen 0 (bus 0) a
 // local voltage regulator, gen 1 (bus 1) with voltage_regulator_on == false. Bus 1
-// is a slack participant that no local generator voltage-pins, so
-// LSGrid::get_free_vm_slack_solver_buses must give it a free Vm unknown + Q
+// is a slack participant that no local generator voltage-pins, so it is a PQ slack
+// bus (LSGrid::get_pq_slack_solver_buses) and must get a free Vm unknown + Q
 // equation -- the `Base` extension, which reads slack_bus_id_ac_solver_. Without
 // it bus 1 stays frozen at init_vm_pu.
 LSGrid make_free_vm_slack_grid()
@@ -234,8 +236,8 @@ LSGrid make_free_vm_slack_grid()
     const std::vector<bool> vreg_on{true, false};
     grid.init_generators_full(gen_p, gen_v, gen_q, vreg_on, gen_min_q, gen_max_q, gen_bus);
 
-    grid.add_gen_slackbus(0, 0.5);
-    grid.add_gen_slackbus(1, 0.5);
+    ls2g_test::join_slack_gen(grid, 0, 0.5);
+    ls2g_test::join_slack_gen(grid, 1, 0.5);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -254,7 +256,7 @@ LSGrid make_droop_hvdc_grid()
     gen_max_q << 1000.;
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi bus1(1), bus2(1);
     bus1 << 1;
@@ -438,7 +440,7 @@ TEST_CASE("a voltage-mode SVC regulates through the batch algorithms", "[batch][
 TEST_CASE("a free-Vm distributed-slack participant keeps its Vm unknown in a batch", "[batch][slack]")
 {
     // Same root cause as the voltage-control tests, different extension: `Base`
-    // reads slack_bus_id_ac_solver_ through get_free_vm_slack_solver_buses().
+    // reads slack_bus_id_ac_solver_ through get_pq_slack_solver_buses().
     LSGrid ref_grid = make_free_vm_slack_grid();
     const CplxVect ref = single_shot(ref_grid);
     // bus 1 is NOT pinned: it must have moved off the 1.0 pu flat start
@@ -471,13 +473,14 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
     // the very bus the generator controls.
     //
     // In the default mode such a contingency is skipped outright (zero voltages).
-    // In "handle disconnected grid" mode the stranded bus is masked -- its P/Q
-    // rows are replaced by identity rows -- but masking is deliberately a
-    // value-only change that must not touch the J pattern, so the VoltageControl
-    // extension keeps its bordered row `Vm(3) - v_set = 0` against a bus whose Vm
-    // the mask pins. That system has no solution and the contingency comes back as
-    // a DIVERGENCE. Not a good answer, but an honest one: what must never happen
-    // is a converged row computed with the regulation quietly dropped.
+    // In "handle disconnected grid" mode the stranded bus would be masked -- its P/Q
+    // rows replaced by identity rows -- but masking is deliberately a value-only
+    // change that must not touch the J pattern, so the VoltageControl extension
+    // would keep its bordered row `Vm(3) - v_set = 0` against a bus whose Vm the
+    // mask pins. That system has no solution: the row is skipped before the solve
+    // (NOT_SIMULATED, see BaseBatchSweep::_skip_rows_stranding_regulated_bus), where
+    // it used to run every iteration to a DIVERGENCE. What must never happen is a
+    // converged row computed with the regulation quietly dropped.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -489,6 +492,10 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
         REQUIRE(ca.get_voltages().rows() == 1);
         REQUIRE(ca.converged().size() == 1);
         CHECK(ca.converged()[0] == 0);
+        REQUIRE(ca.get_violations().size() == 1);
+        REQUIRE(ca.get_violations()[0].size() == 1);
+        CHECK(ca.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+        CHECK(ca.nb_solved() == 0);  // never reached the solver
         for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(0, b)) == 0.);
     }
 }
@@ -511,6 +518,97 @@ static std::vector<AlgorithmType> stranding_algos()
 static bool refactorize_is_a_factorize(AlgorithmType algo)
 {
     return algo == AlgorithmType::NR_SparseLU || algo == AlgorithmType::NRSing_SparseLU;
+}
+
+TEST_CASE("tripping a remote-regulating generator solves in the batch as a one-off ac_pf does", "[batch][vctrl]")
+{
+    LSGrid ref_grid = make_remote_gen_grid();
+    ref_grid.deactivate_gen(1);
+    const CplxVect ref = single_shot(ref_grid);
+
+    for (bool handle_disconnected : {false, true}) {
+        for (int nb_thread : {1, 2}) {
+            INFO("handle_disconnected_grid = " << handle_disconnected << ", nb_thread = " << nb_thread);
+            LSGrid grid = make_remote_gen_grid();
+            ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
+            ca.set_handle_disconnected_grid(handle_disconnected);
+            ca.set_nb_thread(nb_thread);
+            ca.add_contingency_gen({1});
+            ca.add_contingency_load({0});
+            ca.compute(flat_start(grid), 30, 1e-10);
+            const auto conts = ca.my_contingencies();
+            REQUIRE(conts.size() == 2);
+            for (size_t row = 0; row < conts.size(); ++row) {
+                const bool gen_trip = std::get<3>(conts[row]) == std::vector<int>{1};
+                INFO("row " << row);
+                CHECK(ca.converged()[row] == 1);
+                CHECK(ca.get_batch_unsupported_reasons()[row].empty());
+                if (gen_trip) {
+                    for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(row, b) - ref(b)) < 1e-9);
+                }
+            }
+            CHECK(ca.nb_solved() == 2);
+        }
+    }
+}
+
+TEST_CASE("batch_unsupported_fallback solves the unsupported row as a one-off ac_pf does", "[batch][vctrl]")
+{
+    // a standby SVC: what the batch does not take out of a row
+    auto with_svc = []() {
+        LSGrid grid = make_skeleton();
+        RealVect gen_p(1), gen_v(1), gen_min_q(1), gen_max_q(1);
+        Eigen::VectorXi gen_bus(1);
+        gen_p << 0.;
+        gen_v << 1.02;
+        gen_min_q << -1000.;
+        gen_max_q << 1000.;
+        gen_bus << 0;
+        grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
+        RealVect target_vm(1), q(1), slope(1), b_min(1), b_max(1), low(1), high(1), none(1);
+        target_vm << 1.;
+        q << 5.;
+        slope << 0.;
+        b_min << -0.5;
+        b_max << 0.5;
+        low << 0.5;
+        high << 1.5;
+        none << std::numeric_limits<real_type>::quiet_NaN();
+        Eigen::VectorXi bus(1);
+        bus << NB_BUS - 2;
+        grid.init_svcs(std::vector<int>{2}, target_vm, q, slope, b_min, b_max, bus, bus);
+        grid.set_svc_standby(std::vector<bool>{true}, low, high, none, none);
+        grid.tell_solver_need_reset();
+        return grid;
+    };
+    LSGrid ref_grid = with_svc();
+    ref_grid.deactivate_svc(0);
+    const CplxVect ref = single_shot(ref_grid);
+
+    for (int nb_thread : {1, 2}) {
+        INFO("nb_thread = " << nb_thread);
+        LSGrid grid = with_svc();
+        ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
+        ca.set_nb_thread(nb_thread);
+        ca.set_batch_unsupported_fallback(true);
+        ca.add_contingency({}, {}, {}, {}, {}, {}, {}, {}, {0});
+        ca.add_contingency_load({0});
+        ca.compute(flat_start(grid), 30, 1e-10);
+        const auto conts = ca.my_contingencies();
+        for (size_t row = 0; row < conts.size(); ++row) {
+            INFO("row " << row);
+            CHECK(ca.converged()[row] == 1);
+            CHECK(ca.get_violations()[row].empty());
+            const bool svc_trip = std::get<8>(conts[row]) == std::vector<int>{0};
+            // the reason stays: this row went through the fallback
+            CHECK(ca.get_batch_unsupported_reasons()[row].empty() == !svc_trip);
+            if (svc_trip) {
+                for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(row, b) - ref(b)) < 1e-9);
+            }
+        }
+        CHECK(ca.nb_solved() == 2);
+    }
 }
 
 TEST_CASE("a contingency stranding a lone controller's own bus falls back to plain PQ", "[batch][vctrl][mask]")
@@ -590,16 +688,24 @@ TEST_CASE("the fallback also works through the multi-threaded batch path", "[bat
         ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
         ca.set_handle_disconnected_grid(true);
         ca.set_nb_thread(2);
-        ca.add_n1(0);  // the line: no stranding, just here to force nb_thread == 2
+        ca.add_n1(0);  // the line: strands bus 0, just here to force nb_thread == 2
         ca.add_n1(1);  // the trafo: strands ctrl's own bus, as in the test above
         ca.compute(CplxVect::Constant(static_cast<Eigen::Index>(grid.total_bus()), cplx_type(1., 0.)), 30, 1e-10);
         REQUIRE(ca.get_voltages().rows() == 2);
         REQUIRE(ca.converged().size() == 2);
         CHECK(ca.converged()[1] == 1);
+        // the line strands bus 0: the batch measures its angles from bus D, which no
+        // contingency strands, where the one-off solve keeps bus 0 -- a rotation. A
+        // single-slack algorithm keeps a reference among the slack buses: bus 0, the line's
+        // row NOT_SIMULATED
+        const bool single_slack = algo == AlgorithmType::NRSing_KLU;
+        CHECK(ca.get_angle_ref_bus() == (single_slack ? 0 : LEAF_BUS_D));
+        CHECK(ca.converged()[0] == (single_slack ? 0 : 1));
         for (int b : {0, LEAF_BUS_D}) {
             INFO("bus " << b);
             CHECK(std::abs(ca.get_voltages()(1, b)) == Approx(std::abs(ref(b))).epsilon(1e-8));
-            CHECK(std::arg(ca.get_voltages()(1, b)) == Approx(std::arg(ref(b))).margin(1e-9));
+            CHECK(std::arg(ca.get_voltages()(1, b)) - std::arg(ca.get_voltages()(1, LEAF_BUS_D)) ==
+                  Approx(std::arg(ref(b)) - std::arg(ref(LEAF_BUS_D))).margin(1e-9));
         }
         CHECK(std::abs(ca.get_voltages()(1, LEAF_BUS_B)) == 0.);
     }
@@ -663,7 +769,7 @@ TEST_CASE("a stranded member of a SHARED control group is unaffected by the cnt=
     gen_max_q << 1000., 1000., 1000.;
     gen_bus << 0, 2, 3;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_regulated_bus(1, 1);  // gen on bus 2 regulates bus 1
     grid.set_gen_regulated_bus(2, 1);  // gen on bus 3 regulates bus 1 too
     grid.tell_solver_need_reset();
@@ -743,7 +849,7 @@ TEST_CASE("stale solver state on the source grid cannot leak into a batch", "[ba
         gqx << 1000., 1000.;
         gb << 0, 1;
         grid.init_generators(gp, gv, gqn, gqx, gb);
-        grid.add_gen_slackbus(0, 1.);
+        ls2g_test::join_slack_gen(grid, 0, 1.);
         grid.set_gen_regulated_bus(1, 3);   // remote control: needs id_ac_solver_to_me_
         grid.tell_solver_need_reset();
     };

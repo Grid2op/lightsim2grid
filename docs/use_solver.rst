@@ -14,6 +14,12 @@ Advanced usage
 
 LightSim2grid can be used as a specific implementation of the pandapower "newtonpf" function.
 
+.. seealso::
+
+    :ref:`slack_doc` for the model behind `ref` and `slack_weight`: `ref[0]` is the angle
+    reference, and the active power balancing is shared by `slack_weight`. Through a grid model
+    (:class:`~lightsim2grid.network.LSGrid`), both are set on the units, not on the buses.
+
 Suppose you somehow get:
 
 - `Ybus` the admittance matrix of your powersystem, for example given by pandapower
@@ -24,7 +30,9 @@ Suppose you somehow get:
 - `pv` list of PV buses
 - `pq` list of PQ buses
 - `ppci` a ppc internal pandapower test case (or dictionary, is used to retrieve the coefficients associated to each slack bus)
-- `options` list of pandapower "options" (or dictionary with keys `max_iteration` and `tolerance_mva`)
+- `options` list of pandapower "options" (or dictionary with keys `max_iteration` and `tolerance_mva`).
+  As pandapower's own `newtonpf` does, `tolerance_mva` is compared with the per-unit mismatch as
+  is, not divided by `baseMVA`.
 
 You can define replace the `newtonpf` function of `pandapower.pandapower.newtonpf` function with the following
 piece of code:
@@ -92,10 +100,10 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
   pv = ...  # a vector of integers giving the bus id of the PV bus
   pq = ...  # a vector of integers giving the bus id of the PQ bus
   max_it = ...  # a > 0 integer maximum number of iterations the solver is allowed to perform
-  tol = ...  # a > 0. real number giving the maximum KCL violation allowed for a all nodes
+  tol_pu = ...  # a > 0. real number giving the maximum KCL violation allowed for a all nodes, in per unit
 
   solver = NR_KLU()
-  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_it, tol)
+  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_iter=max_it, tol_pu=tol_pu)
 
   # to retrieve the voltages related information (in case converged is True)
   solver.get_Va()  # voltage angle
@@ -109,7 +117,8 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
   # the mappings below. Each returns a vector **indexed by the (solver) bus id**
   # -- ie the same indexing as `Ybus` / `V0` above -- giving the Jacobian column
   # of that bus' unknown, or -1 when the bus has no such unknown (eg. the
-  # voltage-angle column of a slack bus, or the voltage-magnitude of a PV bus):
+  # voltage-angle column of a slack bus -- with a distributed slack, of the reference
+  # alone -- or the voltage-magnitude of a PV bus):
   theta_col = solver.get_theta_to_J_col()  # bus id -> column of its voltage-angle (theta) unknown
   vm_col = solver.get_vm_to_J_col()         # bus id -> column of its voltage-magnitude (vm) unknown
   q_col = solver.get_q_to_J_col()           # bus id -> column of its reactive (q) unknown
@@ -121,8 +130,8 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
   # equations, one row per pq bus. So `J[theta_col[4], :]` is the P-mismatch equation
   # of (solver) bus 4, and `J[q_col[4], :]` (when not -1) is its Q-mismatch equation.
   # See the ``J_description`` note of :func:`lightsim2grid.network.LSGrid.get_J_solver`
-  # for the full block structure (including how the distributed-slack coupling row /
-  # column is inserted).
+  # for the full block structure (including the distributed slack's column, and the
+  # P equation the reference keeps with it).
 
   # all the ids above are in the *solver* bus numbering (see :ref:`bus-labelling`),
   # which is compact (0 ... nb_connected_bus() - 1) and can change with the topology.
@@ -147,7 +156,11 @@ All algorithms can be accessed with the same API (if you want to use the raw pyt
 (``RuntimeError`` or ``IndexError``) instead of crashing when they are not met. lightsim2grid
 expects:
 
-- `tol` to be a finite, strictly positive number (raises otherwise).
+- `tol_pu` to be a finite, strictly positive number (raises otherwise). The solver has
+  converged when the infinity norm of the mismatch vector is below it. It is **in per unit**,
+  not in MVA: a solver only sees per-unit inputs and has no notion of `sn_mva`. This differs
+  from the `tol` of :func:`lightsim2grid.network.LSGrid.ac_pf`, of the batch algorithms and of
+  :class:`lightsim2grid.lightSimBackend.LightSimBackend`, which is in MVA; pass `tol / sn_mva` to reproduce it.
 - `max_it` to be a non-negative integer (raises otherwise; `max_it = 0` is accepted -- it just
   means the solver stops immediately without converging).
 - `Ybus` to be a square matrix, with the same size as `Sbus` and `V0` (raises otherwise). `Ybus`
@@ -164,9 +177,9 @@ result if violated:
 
 - all buses should appear in the union `ref U pv U pq` (a bus missing from all three is silently
   dropped from the system of equations instead of raising an error).
-- `slack_weight[node id] > 0.` for all node id in `ref`, and `sum(slack_weight) = 1.` (an
-  inconsistent `slack_weight` will not raise, it will just distribute the slack power
-  differently than you might expect).
+- `sum(slack_weight) = 1.`, with a positive weight only on buses of `ref` (an inconsistent
+  `slack_weight` will not raise, it will just distribute the slack power differently than you
+  might expect). `ref[0]`, the angle reference, may carry a weight of 0.
 
 .. warning::
 
@@ -181,24 +194,14 @@ result if violated:
 AC solvers using Newton Raphson
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There are 8 solvers in this categorie. They can in turn, be split into two main sub categories. The first one (`NR_*`) allows
-for a distributed slack bus (but can be a bit slower); the other one (`NRSing_*`) does not distribute the slack according to
-`slack_weight` at all.
+There are 8 solvers in this categorie. They can in turn, be split into two main sub categories. The first one (`NR_*`)
+shares the active power balancing between the buses of `ref` according to `slack_weight` (a distributed slack); the
+other one (`NRSing_*`) puts it all on `ref[0]`.
 
-.. warning::
-
-   For `NRSing_*`, if `ref` contains more than one bus id, they are **not** converted to PV buses (unlike what a
-   quick reading of "single slack" might suggest): every bus in `ref` keeps both its voltage angle **and**
-   magnitude fixed (exactly like a lone slack bus would), `slack_weight` is entirely ignored, and there is no
-   equation coupling the buses in `ref` together. In practice this means each bus in `ref` independently absorbs
-   whatever active / reactive mismatch shows up locally at that bus -- it behaves like an (uncoordinated)
-   multi-reference powerflow, not like a single-slack powerflow with the extra buses silently downgraded to PV.
-   Verified empirically: with a second bus added to `ref` for a `NRSing_KLU` solve, that bus' resulting voltage
-   angle is exactly ``0.`` (the same as the "real" slack bus), whereas the Gauss-Seidel and Fast-Decoupled solvers
-   below, running on the very same grid, converge with that second bus' angle at a genuine, non-zero, solved
-   value (*ie* they do actually convert it to a PV bus). If you rely on "single slack" behaviour, make sure `ref`
-   truly contains a single bus id -- see the general recommendation at the end of the Gauss-Seidel section below
-   about removing all but one generator from the slack in the first place.
+In both, `ref[0]` alone has its voltage angle fixed: it is the angle reference. The other buses of `ref` are ordinary
+PV buses, which keep their active power equation (with `NR_*`, it carries their share of the balancing). With
+`NRSing_*`, `slack_weight` is not read: `ref[0]` takes all of the balancing, exactly as the lone slack bus of a
+textbook powerflow. See :ref:`slack_doc`.
 
 The list is:
 
@@ -210,13 +213,13 @@ The list is:
   fast `CKTSO` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
 - `NR_SparseLU`: implementation of the Newton Raphson algorithm supporting the distributed slack bus, where the
   Eigen default implementation is used to solve the linear system `J.dx = mismatch` at each iteration (instead of the faster `KLU`, `NICSLU` or `CKTSO`)
-- `NRSing_KLU` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_KLU` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `KLU` implementation is used to solve the linear system `J.dx = mismatch` at each iteration
-- `NRSing_NICSLU` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_NICSLU` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `NICSLU` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
-- `NRSing_CKTSO` \*: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_CKTSO` \*: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   fast `CKTSO` implementation is used to solve the linear system `J.dx = mismatch` at each iteration.
-- `NRSing_SparseLU`: implementation of the Newton Raphson algorithm ignoring `slack_weight` (see warning above), where the
+- `NRSing_SparseLU`: implementation of the Newton Raphson algorithm with the whole balancing on `ref[0]`, where the
   Eigen default implementation is used to solve the linear system `J.dx = mismatch` at each iteration (instead of the faster `KLU`, `NICSLU` or `CKTSO`)
 
 You can use them as:
@@ -227,7 +230,7 @@ You can use them as:
 
   # retrieve some Ybus, V0, etc. as above
   solver = NR_KLU()
-  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_it, tol)
+  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_iter=max_it, tol_pu=tol_pu)
   # process the results as above
 
 .. note::
@@ -239,19 +242,9 @@ You can use them as:
 AC solvers using Gauss Seidel method
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-There are 2 solvers in this categorie. Neither of them supports distributed slack bus [they both ignore `slack_weight` and
-assign all elements of `ref` into `pv` except the first one]. If a grid with more
-than 1 slack bus is provided, only the first one will be used as a slack bus, the others will be considered as "PV" nodes
-(verified empirically: unlike the `NRSing_*` solvers above, the "extra" buses in `ref` do get a genuine, non-zero solved
-voltage angle here, confirming they are indeed treated as PV and not kept fixed).
-
-.. warning::
-
-   In any case (whichever solver you use, `NRSing_*`, Gauss-Seidel or Fast-Decoupled), if your grid has more than
-   one generator tagged as slack, we advise removing all but one of them from `ref` beforehand (typically by
-   picking, among the generators tagged as slack, the one connected to a high voltage level, well connected, and
-   as "central" as possible in the powerflow graph) rather than relying on whichever of the two behaviours above
-   the algorithm you picked happens to implement.
+There are 2 solvers in this categorie. Neither of them distributes the slack: as `NRSing_*`, they ignore
+`slack_weight`, put the whole active power balancing on `ref[0]`, the angle reference, and treat the other buses of
+`ref` as PV buses.
 
 These solvers use the Gauss Seidel method to compute powerflows. This method will iteratively update the component
 of a bus based on the mismatch of the KCL. The "Gauss Seidel Synch" method is a custom implementation of this method
@@ -269,7 +262,8 @@ are often really fast compared to full AC powerflow.
 The DC equations comes from the linearization of the AC equation, and solving a DC powerflow is basically equivalent to 
 inverting a sparse matrix (or said differently solving for an equation of the sort `Ybus * Theta = Sbus` - strictly speaking 
 it's not exactly this equation as we need a slack bus, for various reasons out of the scope of this documentation). 
-In the current implementation it does not uses `slack_weight` and does not model distributed slack.
+The active power balancing is shared between the buses of `ref` according to `slack_weight`, `ref[0]` being the
+angle reference.
 
 There are 4 solvers of this type that are different in the way they solve `Ybus * Theta = Sbus`:
 
@@ -284,7 +278,7 @@ There are 4 solvers of this type that are different in the way they solve `Ybus 
 
   # retrieve some Ybus, V0, etc. as above
   dc_solver = DC_SparseLU()
-  converged = dc_solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_it, tol)
+  converged = dc_solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_iter=max_it, tol_pu=tol_pu)
   # process the results as above
 
 Fast Decoupled solvers
@@ -293,8 +287,10 @@ Fast Decoupled solvers
 There are 8 solvers of this type. The "Fast Decoupled Power Flow" (FDPF) method exploits the (approximate)
 decoupling between active power / voltage angle on one side, and reactive power / voltage magnitude on the
 other, to avoid rebuilding the full Newton-Raphson jacobian at each iteration. Two variants are available,
-`XB` and `BX`, that differ in which simplifying assumption is made on the B' / B'' matrices; neither supports
-distributed slack bus [ignores `slack_weight`, assign all elements of `ref` into `pv` except the first one].
+`XB` and `BX`, that differ in which simplifying assumption is made on the B' / B'' matrices. Both share the active
+power balancing according to `slack_weight`, `ref[0]` being the angle reference and the other buses of `ref` PV
+buses. They build B' / B'' from the grid data, so they only run through a grid model
+(``LSGrid.change_algorithm`` then ``ac_pf``), not standalone.
 
 The list is:
 
@@ -309,7 +305,7 @@ The list is:
 
   # retrieve some Ybus, V0, etc. as above
   solver = FDPF_XB_SparseLU()
-  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_it, tol)
+  converged = solver.solve(Ybus, V0, Sbus, ref, slack_weights, pv, pq, max_iter=max_it, tol_pu=tol_pu)
   # process the results as above
 
 .. note::

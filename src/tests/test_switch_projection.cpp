@@ -22,6 +22,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
+#include "slack_helpers.hpp"
 
 using Catch::Matchers::ContainsSubstring;
 using Catch::Matchers::MessageMatches;
@@ -84,7 +85,7 @@ LSGrid make_switch_grid()
     gen_min_q << -1000.;
     gen_max_q << 1000.;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, ivec({0}));
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     grid.set_load_to_subid(ivec({2}));
     grid.set_gen_to_subid(ivec({0}));

@@ -191,7 +191,11 @@ inline ls2g::LSGrid make_exotic_elements_grid()
     storage_bus_id << 4;
     grid.init_storages(storage_p, storage_q, storage_bus_id);
 
-    grid.add_gen_slackbus(0, 1.0);
+    grid.set_gen_slack_weight(0, 1.0);
+
+    grid.set_gen_can_join_slack(0, true);
+
+    grid.adopt_angle_ref_bus(0);
 
     grid.consider_only_main_component();
 

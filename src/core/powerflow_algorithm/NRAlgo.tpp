@@ -18,11 +18,34 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
         int                              max_iter,
         real_type                        tol)
 {
-    if (!is_linear_solver_valid()) return false;
+    if (!begin_solve()) return false;
+    auto timer = CustTimer();
 
-    reset_timer();
-    err_ = ErrorType::NoError;
-    auto timer     = CustTimer();
+    bool need_init = false;
+    if (!setup(Ybus, V, Sbus, slack_ids, slack_weights, pv, pq, need_init, [](){})) {
+        timer_total_nr_ += timer.duration();
+        return false;
+    }
+    const bool res = newton(max_iter, tol, need_init);
+    finalize();
+    timer_total_nr_ += timer.duration();
+    return res;
+}
+
+// Phases 1 and 2 of a solve, see the declaration.
+template<class LinearSolver, class NRSystem>
+template<class BeforeInitTopology>
+bool NRAlgo<LinearSolver, NRSystem>::setup(
+        const EigenRefConstCplxSpMat     & Ybus,
+        const Eigen::Ref<const CplxVect> & V,
+        const Eigen::Ref<const CplxVect> & Sbus,
+        const Eigen::Ref<const IntVect>  & slack_ids,
+        const Eigen::Ref<const RealVect> & slack_weights,
+        const Eigen::Ref<const IntVect>  & pv,
+        const Eigen::Ref<const IntVect>  & pq,
+        bool                             & need_init,
+        BeforeInitTopology               && before_init_topology)
+{
     auto timer_pre = CustTimer();
 
     // Determine whether topology rebuild is required.
@@ -33,10 +56,22 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
         _solver_control.has_slack_participate_changed() ||
         _solver_control.ybus_change_sparsity_pattern() ||
         _solver_control.has_ybus_some_coeffs_zero() ||
-        _solver_control.need_recompute_ybus() ||
+        // Ybus was recomputed (need_recompute_ybus) but NOT listed here on purpose: if it kept
+        // its sparsity pattern (only the VALUES of its coefficients changed, eg the impedance
+        // of a line) the pv/pq maps, the sparsity of J and the symbolic analysis of the linear
+        // solver are all still valid, and the first iteration below only refactorizes. A change
+        // of the pattern has to be flagged by whoever makes it (ybus_change_sparsity_pattern,
+        // has_ybus_some_coeffs_zero, ...), see the debug check right below.
         _solver_control.has_pv_changed() ||
         _solver_control.has_pq_changed()
     );
+#ifndef NDEBUG
+    // Nothing else tells this solver that Ybus changed its pattern, so check it: a Ybus
+    // recomputed with another number of coefficients whose change was not flagged would be
+    // read through the value maps of the previous one.
+    assert(!(_solver_control.need_recompute_ybus() && !need_rebuild && Ybus.nonZeros() != ybus_nnz_) &&
+           "Ybus changed its sparsity pattern without being flagged (tell_ybus_change_sparsity_pattern)");
+#endif
 
     if (need_rebuild) {
         // Reset linear solver state before re-initialization.
@@ -48,10 +83,8 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
     // without a explicit call to "reset"
     if (!((err_ == ErrorType::NotInitError) || (err_ == ErrorType::NoError))) {
         timer_pre_proc_ += timer_pre.duration();
-        timer_total_nr_ += timer.duration();
         return false;
     }
-    // std::cout << "Phase 1.5: update V/Sbus pointers and initial voltage state (cheap, always).\n";
     // The system fills OUR mismatch buffers -- it is ours, so it writes into the
     // members a caller reads through BaseAlgo::get_bus_mismatch(), the same two the
     // FDPF fills directly. Two pointer stores; done here rather than at construction
@@ -60,25 +93,51 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
 
     // Phase 1.5: update V/Sbus pointers and initial voltage state (cheap, always).
     _system.update_state(BaseAlgo::lsgrid_ptr_, Ybus, V, Sbus, slack_weights);
+    // a few comparisons, set before the first (re)factorization of this solve
+    detail::set_pivot_growth_guard_impl(_linear_solver, _system.has_voltage_controllers(), 0);
 
     // Phase 1: rebuild pvpq maps, lag, etc. (skipped when topology is unchanged).
-    // std::cout << "Phase 1: rebuild pvpq maps, lag, etc. (skipped when topology is unchanged).\n";
-    if (need_rebuild)
+    if (need_rebuild) {
+        before_init_topology();
         _system.init_topology(slack_ids, slack_weights, pv, pq);
+    }
 
     // Phase 2: rebuild J sparsity + value_map, then initialize linear solver.
-    // std::cout << "Phase 2: rebuild J sparsity + value_map, then initialize linear solver.\n";
-    bool need_init = need_rebuild;
+    need_init = need_rebuild;
     if (need_rebuild) {
         _system.build_J_sparsity();
         n_ = static_cast<int>(_system.J().cols());
+#ifndef NDEBUG
+        ybus_nnz_ = Ybus.nonZeros();  // only used by the debug check above
+#endif
     }
-    // std::cout << "need_init " << need_init << "\n";
+    timer_pre_proc_ += timer_pre.duration();
+    return true;
+}
 
+// The Newton iterations, from whatever state the system holds: the one setup put it in,
+// or -- for an outer loop resuming the solve -- the one the previous call left, possibly
+// edited by value. Always factorizes on its first iteration: analyze + factorize if
+// `need_init`, factorize if asked (request_factorize), refactorize otherwise.
+template<class LinearSolver, class NRSystem>
+bool NRAlgo<LinearSolver, NRSystem>::newton(int max_iter, real_type tol, bool need_init)
+{
+    auto timer_pre = CustTimer();
 
     // Initial mismatch (negated: Sbus - Scomp)
     RealVect F = _system.mismatch();
-    timer_pre_proc_ += timer_pre.duration(); 
+
+    // Distributed slack: the per-solve initial guess for `slack_absorbed` is
+    // `Re(sum(Sbus))`, which is the right answer only at a flat start of a
+    // lossless grid whose entire right-hand side is Sbus. Now that the residual
+    // is on the table, the exact value follows from it -- the sum of the P
+    // equations is affine in `slack_absorbed` and in nothing else -- and the
+    // residual is corrected in place rather than re-evaluated. A seed that
+    // already satisfies the KCL (another powerflow's output) then converges in
+    // zero iterations instead of one. No-op for the single-slack systems.
+    _system.calibrate_slack_absorbed(F);
+
+    timer_pre_proc_ += timer_pre.duration();
     bool converged = _check_for_convergence(F, tol);  // counted in timer_check_
     nr_iter_       = 0;
     bool res       = true;
@@ -86,43 +145,58 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
 
     while ((!converged) & (nr_iter_ < max_iter)) {
         nr_iter_++;
-        // std::cout << "=================================\n";
-        // std::cout << "start iter " << nr_iter_ << std::endl;
+
+        // LSGrid::set_uniform_voltage_start: the first step is taken from the caller's
+        // magnitudes at the held buses (see NRSystem::begin_vm_lift). Only once the
+        // seeded voltage failed the test above, so a start that already converges is
+        // left alone, and the residual is re-evaluated at that point.
+        const bool lifting = (nr_iter_ == 1) && _system.begin_vm_lift();
+        if (lifting) {
+            _system.mismatch_into(F);
+            _system.calibrate_slack_absorbed(F);
+        }
 
         need_factorize = (need_factorize || should_refactor_policy(nr_iter_));
         if (need_factorize) {
             // Phase 3: fill J numerically with current V.
-            // std::cout << "fill_internal_variables\n";
-            _system.fill_internal_variables();  // timer_dSbus_
-            // std::cout << "fill_J\n";
+            _system.fill_internal_variables(true);  // timer_dSbus_ (Ybus . V: the residual's)
             _system.fill_J();  // timer_fillJ_
 
             if (need_init) {
-                // New sparsity pattern: analyze (structure) then factorize (values).
+                // New sparsity pattern: analyze (structure) then factorize (values). A
+                // solver that orders with constraints gets the system's first (or none,
+                // see set_constrained_ordering).
+                detail::set_ordering_constraints_impl(_linear_solver, _system, constrained_ordering_, 0);
+                detail::set_fill_reducing_ordering_impl(_linear_solver, fill_reducing_ordering_, 0);
                 err_ = _linear_solver.analyze(_system.J());
                 if (err_ == ErrorType::NoError) {
                     err_ = _linear_solver.factorize(_system.J());
                 }
                 need_init = false;
                 need_factorize_ = false;
+            } else if (need_numeric_factorize_) {
+                err_ = _linear_solver.factorize(_system.J());
             } else {
                 err_ = _linear_solver.refactorize(_system.J());
             }
+            need_numeric_factorize_ = false;
             if (err_ != ErrorType::NoError) { res = false; break; }
             need_factorize = false;
         }
 
+        if (lifting) _system.add_vm_lift_rhs(F);  // J was filled at the lifted point
+
         // Solve J * dx = F  (F = mismatch, negated convention; F overwritten with dx)
-        // std::cout << "_linear_solver.solve(F);\n";
         err_ = _linear_solver.solve(F);
         if (err_ != ErrorType::NoError) {
             res = false; break;
         }
 
-        // Apply scaling policy (runtime dispatch)
-        // std::cout << "scaling_policy_->scale(_system, F);\n";
+        // Apply scaling policy (runtime dispatch). Not on the lifted step: the held
+        // magnitudes reach their targets in full, so the rest of the step must too --
+        // and a line search would measure it at magnitudes the step assumed moved.
         auto timer_sc = CustTimer();
-        real_type coeff = scaling_policy_->scale(_system, F);
+        real_type coeff = lifting ? static_cast<real_type>(1.) : scaling_policy_->scale(_system, F);
         // scale F in place rather than passing the `coeff * F` expression:
         // binding it to apply_step's Eigen::Ref<const RealVect> parameter made
         // Eigen materialise the expression into a heap temporary on every
@@ -139,11 +213,11 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
         // now counts where the policy itself does.
         auto timer_va_vm = CustTimer();
         _system.apply_step(F);
+        if (lifting) _system.end_vm_lift();
         timer_Va_Vm_ += timer_va_vm.duration();
 
         // New mismatch (written into F's existing buffer: its dimension cannot
         // change inside the loop)
-        // std::cout << "mismatch\n";
         auto timer_mis = CustTimer();
         _system.mismatch_into(F);
         timer_mismatch_ += timer_mis.duration();
@@ -152,11 +226,21 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
         need_factorize = false;
     }
 
+    // a factorization or a solve that failed on the lifted step: the held buses are
+    // put back at their targets, which is where every other path leaves them
+    _system.end_vm_lift();
+
     if (!converged) {
         if (err_ == ErrorType::NoError) err_ = ErrorType::TooManyIterations;
         res = false;
     }
+    return res;
+}
 
+// After the last Newton iterations of a solve: publish the voltages and fold the timers.
+template<class LinearSolver, class NRSystem>
+void NRAlgo<LinearSolver, NRSystem>::finalize()
+{
     // Synchronise BaseAlgo's voltage state
     V_  = _system.V();
     Vm_ = _system.Vm();
@@ -179,11 +263,9 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
     wrap_va(Va_);
 
     // Propagate NRSystem timers to NRAlgo
-    // std::cout << "timers\n";
     timer_dSbus_ += _system.timer_dSbus();
     timer_fillJ_ += _system.timer_fillJ();
     _system.reset_timers();
-    timer_total_nr_ += timer.duration();
 
     #ifdef __COUT_TIMES
         {
@@ -199,7 +281,6 @@ bool NRAlgo<LinearSolver, NRSystem>::compute_pf(
                       << "\n\n";
         }
     #endif
-    return res;
 }
 
 template<class LinearSolver, class NRSystem>
@@ -208,6 +289,7 @@ void NRAlgo<LinearSolver, NRSystem>::reset()
     BaseAlgo::reset();
     _system.clear_jacobian();
     need_factorize_ = true;
+    need_numeric_factorize_ = false;
     n_ = -1;
     ErrorType reset_status = _linear_solver.reset();
     if (reset_status != ErrorType::NoError) err_ = reset_status;

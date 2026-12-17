@@ -55,19 +55,28 @@ This is a work in progress at the moment
    :caption: Technical Documentation
 
    network
+   from_pandapower
    detailed_topology
    install_from_source
    lightsimbackend
    solvers
+   slack
    algorithm_names
+   outer_loops
+   physical_violations
+   main_component
+   result_views
    time_series
    security_analysis
    scenario_sweep
+   light_env
    continuation_powerflow
    differentiable
    cpp_library
    solver_plugin
+   add_linear_solver
    binary_serialization
+   grid_delta
    security
 
 

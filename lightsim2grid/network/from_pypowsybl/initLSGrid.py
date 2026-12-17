@@ -16,6 +16,7 @@ elements' buses), then generators, loads, lines, transformers, shunts, SVCs,
 HVDC lines, storage units, and finally slack assignment.
 """
 
+import warnings
 from typing import Dict, Iterable, Optional, Union
 
 import numpy as np
@@ -27,6 +28,11 @@ from ...lightsim2grid_cpp import LSGrid  # type: ignore
 from ._aux_common import _aux_ensure_net_pu, _aux_get_operational_limits_current
 from ._aux_add_buses import _aux_add_buses
 from ._aux_add_generators import _aux_add_generators
+from . import _olf_rules
+from ._olf_rules import OlfLoadingParameters
+from ._olf_outer_loops import set_olf_outer_loops
+from ._olf_algo_config import set_olf_algo_config
+from ._aux_add_slack import _aux_olf_slack_participation
 from ._aux_add_loads import _aux_add_loads
 from ._aux_add_lines import _aux_add_lines
 from ._aux_add_trafos import _aux_add_trafos
@@ -38,6 +44,10 @@ from ._aux_add_slack import _aux_add_slack
 from ._aux_add_detailed_topology import (_aux_detailed_topology_wanted,
                                          _aux_scan_detailed_topology,
                                          _aux_add_detailed_topology)
+from lightsim2grid.network._default_algorithms import use_fastest_default_algorithms
+
+# tells "not given" apart from an explicit None (which 1.2.0 read as "check nothing")
+_NOT_GIVEN = object()
 
 
 def init(net : pypo.network.Network,
@@ -57,6 +67,13 @@ def init(net : pypo.network.Network,
          fuse_zero_impedance_branches: bool=False,
          zero_impedance_threshold_pu: float=1e-8,
          battery_active_power_control: str="auto",
+         can_be_pv=None,
+         slack_held_at_limit=None,
+         slack_held_at_limit_overshoot=None,
+         hvdc_ac_emulation_frozen=None,
+         olf_rules=False,
+         olf_parameters=None,
+         remote_voltage_control_vm_range=_NOT_GIVEN,  # deprecated in 1.3.0, ignored
          detailed_topology: Union[bool, str]=False,
          ) -> LSGrid:
     """
@@ -73,12 +90,18 @@ def init(net : pypo.network.Network,
     :param net: The pypowsybl network
     :type net: pypo.network.Network
 
-    :param gen_slack_id: The id of the generator that should be used as the slack
-                         (either it's given by id (int) or by name (str))
+    :param gen_slack_id: The generator(s) that can join the active power balancing (by id
+        (int) or by name (str)), a list of them, or a ``{name: weight}`` dict, a
+        ``(name, weight)`` tuple. The bus of the first one is the angle reference. ``None``
+        (default, with ``slack_bus_id`` ``None`` too): OpenLoadFlow's distributed slack, its
+        participants (generators and batteries) with its key, the angle reference on its slack
+        bus (the network's ``slackTerminal`` extension, else the grid's rule,
+        ``LSGrid.choose_angle_ref_bus``).
     :type gen_slack_id: Union[int, str]
 
     :param slack_bus_id: If you don't provide a generator ID as a slack bus, you can
-            provide a bus id (int). We do not recommend setting the slack this way.
+            provide a bus id (int): the generators on it join with equal weights, and it is
+            the angle reference. We do not recommend setting the slack this way.
     :type slack_bus_id: int
 
     :param sn_mva: The nominal apparent power used when converting the grid to
@@ -213,11 +236,93 @@ def init(net : pypo.network.Network,
         extension is read from, when the default distributed slack (no ``gen_slack_id``
         nor ``slack_bus_id``) also distributes on the batteries, as OpenLoadFlow does.
         ``"auto"`` (default) reads it off pypowsybl when it lists batteries there, else
-        off an XIIDM export of ``net`` (pypowsybl <= 1.16.1 does not list them; the
-        export costs about the size of the network file); ``"extension"`` never exports
+        off a JIIDM export of ``net`` (pypowsybl <= 1.16.1 does not list them; the
+        export serializes the whole network); ``"extension"`` never exports
         the network; ``"default"`` gives every battery OpenLoadFlow's defaults
         (participating, droop 4).
     :type battery_active_power_control: str
+
+    :param can_be_pv: The elements an outer loop froze out of voltage control and would
+        switch (back) to it: the ids ``bake_outer_loops`` returns, or any iterable of
+        generator / static var compensator ids, or a boolean ``pandas.Series`` indexed by
+        id, or a boolean array in the order of ``net.get_generators()`` (sorted when
+        ``sort_index``; it flags generators only). ``None`` (default) flags nothing. A
+        generator is flagged as "pinned at a reactive limit" (``LSGrid.set_gen_can_be_pv``
+        / ``GenInfo.can_be_pv``); a static var compensator whose ``standbyAutomaton`` says
+        ``standby`` as a standby SVC left idle, its thresholds handed to
+        ``LSGrid.set_svc_standby``; any other static var compensator as frozen at a reactive
+        limit (``LSGrid.set_svc_can_be_pv`` / ``SvcInfo.can_be_pv``); a VSC converter station as
+        frozen at a reactive limit (``LSGrid.set_hvdc_can_be_pv`` / ``ConverterStationInfo.can_be_pv``,
+        per hvdc line and side). Nothing in a powerflow reads it: it only opens those elements to
+        the physical check of that switch (``LOW_VOLTAGE_AT_MIN_Q`` / ``HIGH_VOLTAGE_AT_MAX_Q`` on
+        a generator, a frozen SVC or the hvdc line of a frozen station,
+        ``LOW_VOLTAGE_SVC_STANDBY`` / ``HIGH_VOLTAGE_SVC_STANDBY`` on an idle standby SVC, see
+        ``LSGrid.get_physical_violations``). An unknown id raises.
+    :type can_be_pv: None, Iterable[str], pandas.Series or numpy.ndarray
+
+    :param slack_held_at_limit: The generators and batteries an outer loop left out of the
+        distributed slack ONLY because they sat at an active limit in the reference solve --
+        the ids ``bake_outer_loops(..., return_details=True).slack_held_at_limit`` returns.
+        They can join the slack, with the weight OpenLoadFlow's rule gives a participant
+        (``LSGrid.set_gen_can_join_slack``, ``LSGrid.set_gen_slack_weight``), and are
+        held at the limit they sit at (``slack_status`` ``AT_LOWER_BOUND`` /
+        ``AT_UPPER_BOUND``, see ``LSGrid.set_gen_slack_status``): the bounded redistribution
+        pre-pass (``consider_only_main_component(True)``, the batch algorithms'
+        ``prebalance_active_power``) counts them within their ``[min_p, max_p]``, so they only move
+        away from that limit, as OpenLoadFlow lets them. Held, they take no share in the
+        Newton solve until released. Needs OpenLoadFlow's default distributed slack
+        (``gen_slack_id`` and ``slack_bus_id`` left to ``None``). ``None`` (default) flags
+        nothing. An unknown id raises.
+    :type slack_held_at_limit: None or Iterable[str]
+
+    :param slack_held_at_limit_overshoot: For the units of ``slack_held_at_limit``: how
+        far beyond the limit it sits at each one was in the reference distribution, in MW (> 0
+        above its upper limit, < 0 below its lower one) --
+        what ``bake_outer_loops(..., return_details=True).slack_held_at_limit_overshoot``
+        returns. Only its sign is read: the bound each unit is held at. ``None`` (default):
+        the bound its target sits at (the upper one at its ``max_p``, the lower one
+        otherwise). A held unit leaves its limit at once on a mismatch of the other sign.
+    :type slack_held_at_limit_overshoot: None or pandas.Series
+
+    :param hvdc_ac_emulation_frozen: The angle-droop ("AC emulation") hvdc lines an outer loop
+        froze at their active power limit -- the ids
+        ``bake_outer_loops(..., return_details=True).hvdc_ac_emulation_frozen`` returns. Flagged
+        with ``LSGrid.set_hvdc_ac_emulation_frozen`` (their droop parameters kept although it is
+        disabled), so that the physical checks report one whose droop would ask for less than
+        that limit (``HVDC_AC_EMULATION_RELEASE``). Never read by a powerflow. ``None``
+        (default) flags nothing. An unknown id raises.
+    :type hvdc_ac_emulation_frozen: None or Iterable[str]
+
+    :param olf_rules: Apply OpenLoadFlow's network-loading rules (``_olf_rules``): a
+        generator OpenLoadFlow would not let regulate a voltage (not started, too small a
+        reactive range, an unreachable regulated bus, an implausible target, inconsistent
+        controls on its bus) is added without voltage control, and a non-regulating
+        generator injects its target Q clamped into its reactive limits at its target P. Every
+        generator and battery OpenLoadFlow's distributed slack would share on can join the
+        active power balancing with OpenLoadFlow's key, and no other unit (an explicit
+        ``gen_slack_id`` then only sets the angle reference), and its active power limits are
+        its ``activePowerControl`` target range: what the ``DistributedSlack`` outer loop of
+        the ``NROuter_*`` algorithms reads. A line or transformer with both ends on the same bus
+        is disconnected, as OpenLoadFlow discards it. ``True`` uses the default parameters (``OlfLoadingParameters()``), an
+        ``OlfLoadingParameters`` is used as is. ``False`` (default) reads the network as it
+        is written.
+    :type olf_rules: bool or OlfLoadingParameters
+
+    :param olf_parameters: The OpenLoadFlow parameters whose outer loops the ``NROuter_*``
+        algorithms run on this grid: the grid's list of outer loops, their order and their
+        parameters, and the driver's, are OpenLoadFlow's for them (see
+        :func:`lightsim2grid.network.olf_outer_loops`). The AC algorithm also scales its
+        Newton steps as OpenLoadFlow would (``stateVectorScalingMode`` and its parameters, see
+        :func:`lightsim2grid.network.olf_step_scaling`); that setting belongs to the
+        algorithm, so after a ``change_algorithm`` call
+        :func:`lightsim2grid.network.set_olf_algo_config` again. ``None`` (default) uses the
+        defaults of the installed pypowsybl, which differ between its builds.
+    :type olf_parameters: None or pypowsybl.loadflow.Parameters
+
+    :param remote_voltage_control_vm_range: **Deprecated, ignored** (it emits a
+        ``DeprecationWarning``). A generator regulating a remote bus is now checked against the
+        realistic voltage range of the ``ReactiveLimits`` outer loop, which ``olf_parameters``
+        sets (``OuterLoopDriverParams.min_realistic_voltage`` / ``max_realistic_voltage``).
 
     :param detailed_topology: Whether to read the switches of the grid (pypowsybl's
         node-breaker view: connectivity nodes, busbar sections, breakers, disconnectors,
@@ -237,6 +342,20 @@ def init(net : pypo.network.Network,
     :return: The properly initialized network.
     :rtype: :class:`LSGrid`
     """
+    if remote_voltage_control_vm_range is not _NOT_GIVEN:
+        warnings.warn("init_from_pypowsybl: `remote_voltage_control_vm_range` is deprecated and ignored. "
+                      "A generator regulating a remote bus is checked against the realistic voltage range "
+                      "of the ReactiveLimits outer loop, which `olf_parameters` sets "
+                      "(OuterLoopDriverParams.min_realistic_voltage / max_realistic_voltage).",
+                      DeprecationWarning,
+                      stacklevel=2)
+    if olf_rules is True:
+        olf_rules = OlfLoadingParameters()
+    elif olf_rules is False:
+        olf_rules = None
+    elif not isinstance(olf_rules, OlfLoadingParameters):
+        raise TypeError(f"olf_rules: expected a bool or an OlfLoadingParameters, got {type(olf_rules).__name__}")
+
     model = LSGrid()
     if hasattr(net, "_nominal_apparent_power"):
         sn_mva_used = getattr(net, "_nominal_apparent_power")
@@ -267,8 +386,15 @@ def init(net : pypo.network.Network,
         topo_scan=topo_scan,
     )
 
-    # generators
-    df_gen, gen_sub = _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl)
+    # generators (`can_be_pv` may also hold static var compensator ids, see _aux_add_svc)
+    # (and VSC converter station ids, see _aux_add_hvdc)
+    svc_ids = None
+    if can_be_pv is not None:
+        svc_ids = net.get_static_var_compensators(attributes=["connected"]).index.append(
+            net.get_vsc_converter_stations(attributes=["connected"]).index)
+    df_gen, gen_sub = _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+                                          can_be_pv=can_be_pv, can_be_pv_other_ids=svc_ids,
+                                          olf_rules=olf_rules)
 
     # loads
     df_load, load_sub = _aux_add_loads(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, df_dl)
@@ -284,32 +410,50 @@ def init(net : pypo.network.Network,
     df_line, lor_sub, lex_sub = _aux_add_lines(
         model, net, net_pu, sort_index, voltage_levels, bus_df, first_bus_per_vl,
         df_dl, ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_line_ids,
+        olf_rules=olf_rules,
     )
 
     # trafos
     df_trafo, tor_sub, tex_sub = _aux_add_trafos(
         model, net, net_pu, sort_index, voltage_levels, bus_df, first_bus_per_vl,
         ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_trafo_ids,
+        olf_rules=olf_rules,
     )
 
+    # OpenLoadFlow's voltage-control loading rules, over every kind of unit at once
+    olf_vc = _olf_rules.voltage_controllers(net, olf_rules) if olf_rules is not None else None
+
     # shunts
-    df_shunt, sh_sub = _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl)
+    df_shunt, sh_sub = _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+                                       olf_rules=olf_rules)
 
     # SVCs
-    df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used)
+    df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
+                          can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
 
     # HVDC lines
     df_dc, hvdc_sub_from_id, hvdc_sub_to_id = _aux_add_hvdc(
         model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+        can_be_pv=can_be_pv,
+        ac_emulation_frozen=hvdc_ac_emulation_frozen,
+        olf_vc=olf_vc,
+        olf_rules=olf_rules,
     )
 
     # storage units
-    df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl)
+    df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+                                         olf_vc=olf_vc, olf_rules=olf_rules)
 
     # slack bus(es)
     gen_slack_ids_int = _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                                        df_batt=df_batt,
-                                       battery_active_power_control=battery_active_power_control)
+                                       battery_active_power_control=battery_active_power_control,
+                                       slack_held_at_limit=slack_held_at_limit,
+                                       slack_held_at_limit_overshoot=slack_held_at_limit_overshoot,
+                                       bus_df=bus_df)
+    if olf_rules is not None:
+        # who OpenLoadFlow's DistributedSlack outer loop shares the slack on, and within what
+        _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control)
 
     # TODO checks
     # no 3windings trafo and other exotic stuff
@@ -326,6 +470,8 @@ def init(net : pypo.network.Network,
     model.set_line_to_sub2_id(np.asarray(lex_sub, dtype=np.int32))
     model.set_trafo_to_sub1_id(np.asarray(tor_sub, dtype=np.int32))
     model.set_trafo_to_sub2_id(np.asarray(tex_sub, dtype=np.int32))
+    model.set_dcline_to_sub1_id(np.asarray(hvdc_sub_from_id, dtype=np.int32))
+    model.set_dcline_to_sub2_id(np.asarray(hvdc_sub_to_id, dtype=np.int32))
 
     # the switches: declared, then projected onto the elements, which must move
     # nothing (the bus view already put every element where the switches say)
@@ -335,7 +481,9 @@ def init(net : pypo.network.Network,
 
     # and now deactivate all elements and nodes not in the main component
     if only_main_component:
-        model.consider_only_main_component()
+        # the set-points stay the file's: no redistribution of what is outside the main
+        # component (it was never solved by the file's own powerflow either)
+        model.consider_only_main_component(False)
     else:
         # automatically disconnect non connected buses
         # (this is automatically done by consider_only_main_component)
@@ -357,6 +505,10 @@ def init(net : pypo.network.Network,
     # make sure the grid we just built is internally consistent (bus / substation
     # / topology-vector indices in range, no NaN/Inf in the physical inputs)
     model.check_grid()
+    # KLU where this build has it (see use_fastest_default_algorithms)
+    use_fastest_default_algorithms(model)
+    set_olf_outer_loops(model, olf_parameters)
+    set_olf_algo_config(model, olf_parameters)
 
     if not return_sub_id:
         return model

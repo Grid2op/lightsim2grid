@@ -37,6 +37,13 @@ with warnings.catch_warnings():
 from lightsim2grid import AlgorithmType
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.continuationPowerflow import ContinuationPowerFlow, run_cpf
+from lightsim2grid.tests._slack_helpers import join_slack_gen
+
+try:
+    from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
+    OUTER = "NROuter_KLU"
+except ImportError:
+    OUTER = "NROuter_SparseLU"
 
 
 def _case14():
@@ -234,7 +241,7 @@ class TestContinuationPowerFlow(unittest.TestCase):
 
         def solve(scale):
             grid = _case14()
-            grid.add_gen_slackbus(1, 0.5)  # a second participant -> distributed slack
+            join_slack_gen(grid, 1, 0.5)  # a second participant -> distributed slack
             if scale:
                 grid.change_p_gen(slack_id, 2.0 * self.base_gen_p[slack_id])
             return grid.ac_pf(self.v_init, 30, 1e-11)
@@ -304,6 +311,30 @@ class TestContinuationPowerFlow(unittest.TestCase):
         # and that point is a real solution
         V = self._solve_at(0.5, 2.0)
         np.testing.assert_allclose(V, res.V[-1], atol=1e-8)
+
+    def test_tol_is_in_mva_for_every_corrector(self):
+        """`tol` is in MVA, as for ac_pf, for the correctors as much as for the base case:
+        no traced point may leave a larger active power mismatch than `tol` MW. Read in
+        per unit, a loose `tol` lets a corrector accept points sn_mva times further off."""
+        self.assertGreater(self.grid.get_sn_mva(), 1.)  # or MVA and per unit would agree
+        k, tol = 2.0, 0.5
+        res = ContinuationPowerFlow(_case14()).run(loading_factor=k, stop_at_lam=0.5, tol=tol)
+        self.assertTrue(res.success, res.msg)
+        self.assertGreater(res.lam.size, 2)
+        for i in range(1, res.lam.size):
+            lam = res.lam[i]
+            grid = _case14()
+            for l_id, val in enumerate(self.base_load_p * (1.0 + lam * (k - 1.0))):
+                grid.change_p_load(l_id, val)
+            for l_id, val in enumerate(self.base_load_q * (1.0 + lam * (k - 1.0))):
+                grid.change_q_load(l_id, val)
+            for g_id, val in enumerate(self.base_gen_p * (1.0 + lam * (k - 1.0))):
+                grid.change_p_gen(g_id, val)
+            grid.ac_pf(self.v_init, 100, 1e-10)  # builds what check_solution reads
+            mismatch_p = np.abs(grid.check_solution(res.V[i], False).real)
+            mismatch_p[np.array(grid.get_slack_ids())] = 0.  # the slack balances the rest
+            self.assertLessEqual(mismatch_p.max(), tol,
+                                 f"traced point {i} (lam={lam}) is not converged to {tol} MW")
 
     def test_max_steps_stops_the_curve(self):
         res = ContinuationPowerFlow(_case14()).run(loading_factor=4.0, max_steps=5)
@@ -386,6 +417,36 @@ class TestContinuationPowerFlow(unittest.TestCase):
         np.testing.assert_array_equal(first.V, V_before)
 
 
+class TestContinuationPowerFlowOuterLoops(unittest.TestCase):
+    """A continuation corrects at a fixed lambda on one system; the outer loops (NROuter_*)
+    change that system between two correctors -- DistributedSlack moves the units' targets
+    off the curve's injection, ReactiveLimits switches buses between PV and PQ. The C++ class
+    refuses them; the wrapper, on a grid that runs them, solves with the plain Newton."""
+
+    def _outer_grid(self):
+        grid = _case14()
+        self.assertGreater(len(grid.get_outer_loops()), 0)
+        grid.change_algorithm(OUTER)
+        return grid
+
+    def test_the_cpp_class_refuses_outer_loops(self):
+        cpf = ContinuationPowerFlow(_case14(), algorithm=OUTER)
+        with self.assertRaises(RuntimeError) as ctx:
+            cpf.run(loading_factor=2.0)
+        self.assertIn("outer loops", str(ctx.exception))
+
+    def test_the_wrapper_traces_the_plain_newton_curve(self):
+        k = 2.0
+        cpf = ContinuationPowerFlow(self._outer_grid())
+        res = cpf.run(loading_factor=k)
+        ref = ContinuationPowerFlow(_case14()).run(loading_factor=k)
+        self.assertTrue(ref.success, ref.msg)
+        self.assertEqual(res.msg, ref.msg)
+        np.testing.assert_allclose(res.lam, ref.lam, rtol=0., atol=1e-12)
+        np.testing.assert_allclose(res.V, ref.V, rtol=0., atol=1e-12)
+        self.assertNotIn("Outer", cpf.cpp.get_algo_name())
+
+
 class TestContinuationPowerFlowMultiSlack(unittest.TestCase):
     """
     The tangent's right-hand side is built from the NRLedger, so it must be right for a
@@ -432,6 +493,42 @@ class TestContinuationPowerFlowMultiSlack(unittest.TestCase):
             V = grid.ac_pf(self.v_init, 100, 1e-10)
             self.assertGreater(V.shape[0], 0, f"reference solve diverged at lam={lam}")
             np.testing.assert_allclose(V, res.V[i], atol=1e-8)
+
+
+
+class TestContinuationRefSlackBus(unittest.TestCase):
+    """issue #326: the continuation gives the bus its angles are measured from (the grid's
+    angle reference, the rule's or the one forced on the grid), as the batch classes do."""
+    def setUp(self):
+        self.grid = _case14()
+        self.grid.change_algorithm(AlgorithmType.NR_SparseLU)
+        # a second participant, listed before the grid's slack: the angle reference stays where
+        # it was (SLACK REFACTOR, step 2b), it no longer follows the first slack unit
+        self.ref_before = self.grid.get_angle_ref_bus()
+        join_slack_gen(self.grid, 1, 0.5)
+        self.v_init = np.full(self.grid.total_bus(), 1.04, dtype=complex)
+
+    def _check(self, grid, expected_ref):
+        cpf = ContinuationPowerFlow(grid)
+        self.assertEqual(cpf.get_angle_ref_bus(), -1)
+        res = cpf.run(loading_factor=1.5, stop_at_lam=1.0)
+        self.assertTrue(res.success, res.msg)
+        self.assertEqual(res.angle_ref_bus, expected_ref)
+        self.assertEqual(cpf.get_angle_ref_bus(), expected_ref)
+        np.testing.assert_allclose(np.angle(res.V[:, expected_ref]), 0., atol=1e-12)
+        # the base point is the grid's own ac_pf, angles included
+        V_ref = grid.copy().ac_pf(self.v_init, 30, 1e-10)
+        np.testing.assert_allclose(res.V[0], V_ref, atol=1e-8)
+
+    def test_angle_reference(self):
+        self.assertNotEqual(self.ref_before, self.grid.get_generators()[1].bus_id)
+        self.assertEqual(self.grid.get_angle_ref_bus(), self.ref_before)
+        self._check(self.grid, self.ref_before)
+
+    def test_forced_reference(self):
+        slack_gen = [el for el in self.grid.get_generators() if el.is_slack and el.id != 1][0]
+        self.grid.set_angle_ref_bus(slack_gen.bus_id)
+        self._check(self.grid, slack_gen.bus_id)
 
 
 if __name__ == "__main__":

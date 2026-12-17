@@ -33,6 +33,7 @@
 
 #include "LSGrid.hpp"
 #include "case_exotic_elements.hpp"
+#include "slack_helpers.hpp"
 
 using ls2g::CplxVect;
 using ls2g::LSGrid;
@@ -373,7 +374,7 @@ LSGrid make_two_busbar_grid()
     Eigen::VectorXi gen_bus(1);
     gen_bus << 0;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
-    grid.add_gen_slackbus(0, 1.);
+    ls2g_test::join_slack_gen(grid, 0, 1.);
 
     Eigen::VectorXi load_sub(1); load_sub << 2;
     Eigen::VectorXi gen_sub(1);  gen_sub  << 0;
@@ -614,9 +615,9 @@ TEST_CASE("every bus-membership mutator keeps the counts exact with synch_status
     // Lines and transformers default to `synch_status_both_side_ == true`: opening one
     // side drags the other with it, inside resolve_status. With it false a branch is
     // allowed to sit HALF-OPEN -- one side on its bus, the other off -- and
-    // resolve_status takes a different path: it never touches the opposite side, and it
-    // only moves `status_global_` when the two sides agree. That is a different
-    // sequence of contributions to count, so it needs the same sweep.
+    // resolve_status takes a different path: it never touches the opposite side, and
+    // `status_global_` follows the two sides (on while one of them is). That is a
+    // different sequence of contributions to count, so it needs the same sweep.
     //
     // HvdcLineContainer hard-codes false in its constructor, so the sweep above already
     // covers this path for HVDC. What it never reaches is a LINE or a TRANSFORMER that

@@ -12,6 +12,9 @@
 #include "LSGrid.hpp"
 
 #include <sstream>
+#include <memory>
+
+#include "SharedMat.hpp"
 
 namespace ls2g {
 
@@ -68,7 +71,8 @@ struct LS2G_API SbusPolicy
         // row loop never reads it: it builds each row into its own buffer as it
         // goes (fill_row), so a year of hourly rows on a 9241-bus grid does not
         // hold 1.3 GB of injections that are read once. Mutable: a cache.
-        mutable CplxMat sbuses;
+        // A SharedMat: the array get_sbuses() returns to python co-owns it.
+        mutable SharedMat<CplxMat> sbuses;
 
         // per-step raw injection inputs, as set by the modify_gen_p/modify_sgen_p/
         // modify_load_p/modify_load_q setters (one row per step, one column per grid
@@ -106,13 +110,81 @@ struct LS2G_API SbusPolicy
         // BaseBatchSweep drives through the algorithm's set_pv_pinned_buses.
         BoolMat gen_off;
 
+        // per-step load contingency mask, one row per step, one column per load: true
+        // means "this load is disconnected for this step" (ScenarioSweep only, see
+        // BaseBatchSweep::set_contingency_loads). Empty (0 rows) means "never set". An
+        // injection only: fill_row gives the row's p and q back, nothing to relabel.
+        BoolMat load_off;
+        // whether row i disconnects load l through the mask
+        bool load_off_in(Eigen::Index i, Eigen::Index l) const {
+            return load_off.rows() > 0 && i < load_off.rows() && l < load_off.cols() && load_off(i, l);
+        }
+
+        // per-step static generator contingency mask, one row per step, one column per
+        // static generator (ScenarioSweep only, see BaseBatchSweep::set_contingency_sgens).
+        // An injection only, as load_off: fill_row takes the row's p and the q back.
+        BoolMat sgen_off;
+        bool sgen_off_in(Eigen::Index i, Eigen::Index s) const {
+            return sgen_off.rows() > 0 && i < sgen_off.rows() && s < sgen_off.cols() && sgen_off(i, s);
+        }
+
+        // ---- what a row's topological action disconnects (ScenarioSweep
+        // set_topo_actions; filled once per compute() by
+        // BaseBatchSweep::_maybe_resolve_topology, empty otherwise) ----------------
+        // generators, same shape and meaning as gen_off (a generator a row names in both
+        // is dropped from the action upstream -- the contingency wins, see
+        // BaseBatchSweep::_contingency_wins -- so the two never overlap)
+        BoolMat topo_gen_off;
+        // per row, the loads / storage units (ids, sorted) the row disconnects: their
+        // injection is taken back out of the row (a load's p and q; a storage unit's
+        // constant share, see storage_pu_)
+        std::vector<std::vector<int> > topo_loads_off;
+        std::vector<std::vector<int> > topo_storages_off;
+        // per row, the generators (id, solver bus) the row reactivates on a bus of the
+        // layout: their active power (and, for one that does not regulate voltage,
+        // their reactive setpoint) is added to the row -- the gen pass skips them,
+        // they are off in the base grid
+        struct GenOn { int gen_id; int bus_solver; int bus_me; };
+        std::vector<std::vector<GenOn> > topo_gens_on;
+        // per row, the loads / storage units (id, solver bus) the row places on a bus:
+        // a move (the element is also in topo_loads_off / topo_storages_off for the
+        // row) or the reconnection of one off in the base grid
+        std::vector<std::vector<std::pair<int, int> > > topo_loads_on;
+        std::vector<std::vector<std::pair<int, int> > > topo_storages_on;
+
+        // whether ANY row disconnects a generator, by either axis
+        bool has_gen_off() const { return gen_off.rows() > 0 || topo_gen_off.rows() > 0; }
+        // whether ANY row reactivates a generator
+        bool has_gens_on() const {
+            for(const auto & row : topo_gens_on) if(!row.empty()) return true;
+            return false;
+        }
+        // whether row i disconnects generator g, by either axis
+        bool gen_off_in(Eigen::Index i, Eigen::Index g) const {
+            if(gen_off.rows() > 0 && i < gen_off.rows() && g < gen_off.cols() && gen_off(i, g)) return true;
+            if(topo_gen_off.rows() > 0 && i < topo_gen_off.rows() && g < topo_gen_off.cols() && topo_gen_off(i, g)) return true;
+            return false;
+        }
+        void clear_topo() {
+            topo_gen_off = BoolMat();
+            topo_loads_off.clear();
+            topo_storages_off.clear();
+            topo_gens_on.clear();
+            topo_loads_on.clear();
+            topo_storages_on.clear();
+        }
+
         void clear() {
             gen_p = RealMat(); sgen_p = RealMat(); load_p = RealMat(); load_q = RealMat();
             gen_v = RealMat();
             gen_off = BoolMat();
-            sbuses = CplxMat();
-            gen_bus_.clear(); sgen_bus_.clear(); load_bus_.clear();
-            gen_target_p_ = RealVect(); sgen_target_p_ = RealVect();
+            load_off = BoolMat();
+            sgen_off = BoolMat();
+            clear_topo();
+            storage_pu_ = CplxVect();
+            sbuses.reset();
+            gen_bus_.clear(); sgen_bus_.clear(); load_bus_.clear(); storage_bus_.clear();
+            gen_target_p_ = RealVect(); sgen_target_p_ = RealVect(); sgen_target_q_ = RealVect();
             load_target_p_ = RealVect(); load_target_q_ = RealVect();
             gen_target_q_ = RealVect(); gen_vreg_.clear();
             constant_pu_ = CplxVect();
@@ -142,9 +214,17 @@ struct LS2G_API SbusPolicy
         // row of that matrix, bit for bit.
         void fill_row(Eigen::Index i, CplxVect & row) const;
 
+        // How much row `i` changes the active injection of the solved system
+        // against the grid's own targets, in MW (generator convention): the sum of
+        // (row - target) over the generators and static generators, minus the same
+        // over the loads, for the elements fill_row routes (the generators the row
+        // disconnects included). Exactly 0 when no active-power axis was set.
+        real_type row_p_change_mw(Eigen::Index i) const;
+
         // the whole matrix, for whoever wants it (get_sbuses()): every row through
         // fill_row, built at most once per prepare().
         const CplxMat & materialize() const;
+        std::shared_ptr<const CplxMat> share_materialized() const { materialize(); return sbuses.share(); }
 
         /**
          * Per-unit injection that the four per-step matrices (gen_p/sgen_p/load_p/
@@ -172,12 +252,18 @@ struct LS2G_API SbusPolicy
                                   const char * algo_name) const;
 
         // ---- what prepare() leaves for fill_row() ---------------------------------
-        std::vector<int> gen_bus_, sgen_bus_, load_bus_;   // solver bus per element, -1 if inactive
+        std::vector<int> gen_bus_, sgen_bus_, load_bus_, storage_bus_;   // solver bus per element, -1 if inactive
         RealVect gen_target_p_, sgen_target_p_, load_target_p_, load_target_q_;  // the grid's own
         RealVect gen_target_q_;          // a non-regulating generator's reactive setpoint
+        RealVect sgen_target_q_;         // a static generator's: constant_pu_ carries it
         std::vector<char> gen_vreg_;     // whether each generator regulates voltage
         CplxVect constant_pu_;
+        // each storage unit's own per-unit injection (StorageContainer::_fillSbus,
+        // active or not): what a row disconnecting it takes back out of constant_pu_,
+        // what a row placing it adds
+        CplxVect storage_pu_;
         real_type sn_mva_ = 1.;
+        bool ac_solver_used_ = true;
         int nb_buses_solver_ = 0;
         Eigen::Index nb_steps_ = 0;
 

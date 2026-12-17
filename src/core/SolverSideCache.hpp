@@ -92,10 +92,10 @@ struct SolverBusLayout
      * built against are one picture of the grid, and mixing two of them is not stale
      * data, it is a different grid.
      *
-     * Both families carry the group layout -- the pv/pq split is one rule and its
-     * rule is the same either way -- but only the AC family fills the two
-     * solver-side layers: a DC solve has no voltage control, so nothing reads a DC
-     * plan's free-Vm slack set or its controller list.
+     * Both families carry the group layout and the pv/pq split, with the slack buses
+     * it finds PQ -- the split is one rule and its rule is the same either way -- but
+     * only the AC family fills the controller list: a DC solve has no voltage
+     * control, so nothing reads a DC plan's PQ slack buses or its controller list.
      */
     VoltageControlPlan voltage_control;
 
@@ -195,6 +195,10 @@ struct SolverSideCache final : SolverBusLayout
     Matrix mat;
     /// Sbus (AC, complex) / Pbus (DC, real), per unit, nb_bus_solver()
     InjVect inj;
+    /// the starting magnitudes as the caller passed them, before the voltage
+    /// targets were written in (LSGrid::set_uniform_voltage_start); empty when
+    /// that option is off, and always for the DC family
+    RealVect uniform_start_vm;
 
     /// Back to "this family has never solved". Everything that describes a built
     /// system goes, the two policy flags stay: `allow_reuse` is the caller's
@@ -204,6 +208,7 @@ struct SolverSideCache final : SolverBusLayout
         clear_layout();
         mat = Matrix();
         inj = InjVect();
+        uniform_start_vm = RealVect();
     }
 
     /**

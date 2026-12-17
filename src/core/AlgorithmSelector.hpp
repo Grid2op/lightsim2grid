@@ -142,6 +142,9 @@ class LS2G_API AlgorithmSelector final
         bool supports_remote_voltage_control() const {
             return get_prt_solver("supports_remote_voltage_control", false)->supports_remote_voltage_control();
         }
+        bool distributes_slack() const {
+            return get_prt_solver("distributes_slack", false)->distributes_slack();
+        }
         // The no-argument form of is_fdpf(AlgorithmType) above. The type-keyed one
         // cannot answer for a solver selected BY NAME -- an FDPF built-in reached
         // through the registry, or a plugin implementing the method -- because their
@@ -150,6 +153,12 @@ class LS2G_API AlgorithmSelector final
         // LSGrid::init_fdpf_coeffs() fills, and without it the first solve throws.
         bool is_fdpf() const {
             return get_prt_solver("is_fdpf", false)->is_fdpf();
+        }
+        // The same for is_dc(AlgorithmType): get_ptdf, get_lodf and update_internal_Ybus
+        // (the DC contingency analysis) ask the solver itself, so a DC algorithm selected
+        // by name -- a plugin, or a built-in with no AlgorithmType value -- is not refused.
+        bool is_dc() const {
+            return get_prt_solver("is_dc", false)->is_dc();
         }
 
         // Convenience accessors for the two FDPF SparseLU variants.
@@ -173,6 +182,14 @@ class LS2G_API AlgorithmSelector final
 
         // Change solver by registry name (primary API; supports plugin solvers).
         void change_algorithm(const std::string& name);
+
+        // Whether change_algorithm(name) would keep the algorithm in place: it is that
+        // built-in one already (a plugin is made anew each time, to pick up a re-registered
+        // factory). Nothing of it is then reset -- its configuration, the state its outer
+        // loops carry from one solve to the next.
+        bool is_current(const std::string& name) const;
+        // the same for change_algorithm(type); false for AlgorithmType::Custom
+        bool is_current(const AlgorithmType& type) const;
 
         void reset() {
             get_prt_solver("reset", false)->reset();
@@ -224,21 +241,21 @@ class LS2G_API AlgorithmSelector final
         }
 
         RealMat get_ptdf() {
-            if (!is_dc(_algo_type)) {
+            if (!is_dc()) {
                 throw std::runtime_error("AlgorithmSelector::get_ptdf: cannot get ptdf for a solver that is not DC.");
             }
             return get_prt_solver("get_ptdf", true)->get_ptdf();
         }
 
         RealMat get_lodf(const Eigen::Ref<const IntVect>& from_bus, const Eigen::Ref<const IntVect>& to_bus) {
-            if (!is_dc(_algo_type)) {
+            if (!is_dc()) {
                 throw std::runtime_error("AlgorithmSelector::get_lodf: cannot get lodf for a solver that is not DC.");
             }
             return get_prt_solver("get_lodf", true)->get_lodf(from_bus, to_bus);
         }
 
         void update_internal_Ybus(const Coeff& new_coeffs, bool add) {
-            if (!is_dc(_algo_type)) {
+            if (!is_dc()) {
                 throw std::runtime_error("AlgorithmSelector::update_internal_Ybus: cannot update internal Ybus for a solver that is not DC.");
             }
             get_prt_solver("update_internal_Ybus", true)->update_internal_Ybus(new_coeffs, add);
@@ -270,13 +287,37 @@ class LS2G_API AlgorithmSelector final
         void refresh_J_at_solution() {
             get_prt_solver("refresh_J_at_solution", false)->refresh_J_at_solution();
         }
+        bool refactorize_J_at_solution() {
+            return get_prt_solver("refactorize_J_at_solution", false)->refactorize_J_at_solution();
+        }
+        bool solve_J_transpose(Eigen::Ref<RealMat> B) {
+            return get_prt_solver("solve_J_transpose", false)->solve_J_transpose(B);
+        }
+        void get_adjoint_solve_info(const std::vector<int> & vm_buses, AdjointSolveInfo & out) const {
+            get_prt_solver("get_adjoint_solve_info", false)->get_adjoint_solve_info(vm_buses, out);
+        }
         void set_masked_buses(const std::vector<int>& solver_bus_ids) {
             get_prt_solver("set_masked_buses", false)->set_masked_buses(solver_bus_ids);
+        }
+        bool supports_tripped_hvdc_lines() const {
+            return get_prt_solver("supports_tripped_hvdc_lines", false)->supports_tripped_hvdc_lines();
+        }
+        void set_tripped_hvdc_lines(const std::vector<int> & hvdc_ids) {
+            get_prt_solver("set_tripped_hvdc_lines", false)->set_tripped_hvdc_lines(hvdc_ids);
+        }
+        bool supports_tripped_voltage_controllers() const {
+            return get_prt_solver("supports_tripped_voltage_controllers", false)->supports_tripped_voltage_controllers();
+        }
+        void set_may_trip_voltage_controllers(bool val) {
+            get_prt_solver("set_may_trip_voltage_controllers", false)->set_may_trip_voltage_controllers(val);
+        }
+        void set_tripped_voltage_controllers(const std::vector<int> & controllers) {
+            get_prt_solver("set_tripped_voltage_controllers", false)->set_tripped_voltage_controllers(controllers);
         }
         void set_may_mask_voltage_control(bool val) {
             get_prt_solver("set_may_mask_voltage_control", false)->set_may_mask_voltage_control(val);
         }
-        void set_voltage_control_v_set(const RealVect & v_set) {
+        void set_voltage_control_v_set(const Eigen::Ref<const RealVect> & v_set) {
             get_prt_solver("set_voltage_control_v_set", false)->set_voltage_control_v_set(v_set);
         }
         void set_refactor_fallback(bool val) {
@@ -293,6 +334,30 @@ class LS2G_API AlgorithmSelector final
         }
         void set_pv_pinned_buses(const std::vector<int>& solver_bus_ids) {
             get_prt_solver("set_pv_pinned_buses", false)->set_pv_pinned_buses(solver_bus_ids);
+        }
+
+        // OpenLoadFlow-style outer loops (NROuter_*), see BaseAlgo::set_outer_loops
+        bool supports_outer_loops() const {
+            return get_prt_solver("supports_outer_loops", false)->supports_outer_loops();
+        }
+        void set_outer_loops(const std::vector<std::shared_ptr<const BaseOuterLoop> > & loops,
+                             const OuterLoopDriverParams & driver) {
+            get_prt_solver("set_outer_loops", false)->set_outer_loops(loops, driver);
+        }
+        void set_outer_row_view(const OuterRowView * row) {
+            get_prt_solver("set_outer_row_view", false)->set_outer_row_view(row);
+        }
+        OuterLoopStats get_outer_loop_stats() const {
+            return get_prt_solver("get_outer_loop_stats", false)->get_outer_loop_stats();
+        }
+        void get_outer_end_state(OuterEndState & out) const {
+            get_prt_solver("get_outer_end_state", false)->get_outer_end_state(out);
+        }
+        std::shared_ptr<const OuterResumePoint> get_outer_resume_point() const {
+            return get_prt_solver("get_outer_resume_point", false)->get_outer_resume_point();
+        }
+        OuterControlLayout get_outer_control_layout() const {
+            return get_prt_solver("get_outer_control_layout", false)->get_outer_control_layout();
         }
 
         // continuation powerflow primitives (ContinuationSweep) -- NR-based
@@ -392,6 +457,9 @@ class LS2G_API AlgorithmSelector final
         IntVect get_group_v_row() const {
             return get_prt_solver("get_group_v_row", false)->get_group_v_row();
         }
+        OrderingConstraints get_ordering_constraints() const {
+            return get_prt_solver("get_ordering_constraints", false)->get_ordering_constraints();
+        }
         int get_slack_col() const {
             return get_prt_solver("get_slack_col", false)->get_slack_col();
         }
@@ -425,6 +493,11 @@ class LS2G_API AlgorithmSelector final
 
         LinearSolverStats get_linear_solver_stats() const {
             return get_prt_solver("get_linear_solver_stats", true)->get_linear_solver_stats();
+        }
+        // the same, whichever algorithm solved last, or none yet (its counters still 0):
+        // what to read before a solve, to tell what that solve ran
+        LinearSolverStats get_linear_solver_stats_before_solve() const {
+            return get_prt_solver("get_linear_solver_stats_before_solve", false)->get_linear_solver_stats();
         }
 
         ErrorType get_error() const {

@@ -10,6 +10,7 @@
 #define GENERIC_CONTAINER_H
 
 #include <algorithm>  // for std::find
+#include <limits>
 #include <sstream>
 
 #include "Eigen/Core"
@@ -226,6 +227,17 @@ class LS2G_API GenericContainer : public BaseConstants
         const std::vector<std::string> & get_names() const {
             return names_;
         }
+
+        // ---- "has this set-point changed" ---------------------------------------
+        // A setter writes a new value, and raises its AlgoControl flag, only when it differs
+        // from the stored one by more than this tolerance (see setpoint_changed). It keeps
+        // float noise from rebuilding Ybus; 0 makes every change count. The grid's value,
+        // pushed to every container by LSGrid::set_setpoint_change_tol.
+        void set_setpoint_change_tol(real_type tol){
+            setpoint_change_tol_ = tol;
+            _on_setpoint_change_tol(tol);
+        }
+        real_type get_setpoint_change_tol() const {return setpoint_change_tol_;}
 
         // ---- static utilities (also used by LSGrid and VoltageControlPlan) -----
         static const int _deactivated_bus_id;
@@ -538,6 +550,34 @@ class LS2G_API GenericContainer : public BaseConstants
         }
 
         /**
+        Size a result vector to `nb_el` and fill it with NaN: no result. Its buffer is kept
+        while the size does not change, because the python getters hand the result vectors out
+        as views. `res = RealVect(nb_el)` reallocates: the move assignment takes the temporary's
+        buffer, and the temporary frees the old one, which every such view still reads.
+        **/
+        static void _reset_result(RealVect & res, int nb_el)
+        {
+            if(res.size() != nb_el) res.resize(nb_el);
+            res.setConstant(std::numeric_limits<real_type>::quiet_NaN());
+        }
+        /// the same for an integer result (a status), filled with `value`
+        static void _reset_int_result(IntVect & res, int nb_el, int value)
+        {
+            if(res.size() != nb_el) res.resize(nb_el);
+            res.setConstant(value);
+        }
+        /// an integer result (a status) overwritten where `values` gives one (>= 0), kept where
+        /// it is negative or has no entry: what an outer loop reported over a solve's reading
+        static void _override_int_result(IntVect & res, const std::vector<int> & values)
+        {
+            const Eigen::Index nb_el = std::min(res.size(), static_cast<Eigen::Index>(values.size()));
+            for(Eigen::Index el_id = 0; el_id < nb_el; ++el_id){
+                const int value = values[static_cast<std::size_t>(el_id)];
+                if(value >= 0) res(el_id) = value;
+            }
+        }
+
+        /**
         compute the amps from the p, the q and the v (v should NOT be pair unit)
         **/
         static void _get_amps(Eigen::Ref<RealVect> a,
@@ -566,7 +606,19 @@ class LS2G_API GenericContainer : public BaseConstants
                                         Eigen::Ref<RealVect> theta);
 
     protected:
+        // a container holding others (the sides of a two-sided element) passes it on
+        virtual void _on_setpoint_change_tol(real_type /*tol*/) {}
+
+        /// whether a setter replacing `old_v` by `new_v` changes anything (see
+        /// BaseConstants::setpoint_differs). The value written and the flag raised must both
+        /// follow this, or a solve uses a stale cache.
+        bool setpoint_changed(real_type old_v, real_type new_v) const {
+            return setpoint_differs(old_v, new_v, setpoint_change_tol_);
+        }
+
+    protected:
         std::vector<std::string> names_;
+        real_type setpoint_change_tol_ = _tol_equal_float;
 };
 
 
