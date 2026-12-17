@@ -398,6 +398,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   each thread zeroes the rows it takes.
 - [ADDED] matpower loader: reads the ``mpc.storage`` table PowerModels.jl adds to the format, so a
   ``grid.m`` / ``grid.mat`` environment can have storage units.
+- [FIXED] matpower loader: an ``mpc.dcline`` or ``mpc.storage`` table whose rows differ in length is
+  refused with an error naming it, not numpy's.
 
 
 [1.3.2] 2026-12-03

@@ -27,14 +27,22 @@ def _as_array(obj):
     return arr
 
 
-def _as_optional_array(obj, n_cols):
+def _as_optional_array(obj, n_cols, name):
     """Like `_as_array`, but for an optional table (`mpc.dcline`, `mpc.storage`: most
     matpower cases have neither): missing / empty input becomes a (0, n_cols) array
     instead of an error or a malformed (1, 0) reshape.
+
+    Rows of different lengths are refused here, naming the table: such a table can
+    come from a ".m" file (`parse_file` returns the rows as written, unlike
+    `CaseFrames`, which pads its own tables) or a hand-built dict.
     """
     if obj is None:
         return np.zeros((0, n_cols))
-    arr = np.asarray(obj.values) if hasattr(obj, "values") else np.asarray(obj)
+    try:
+        arr = np.asarray(obj.values) if hasattr(obj, "values") else np.asarray(obj)
+    except ValueError as exc_:
+        raise RuntimeError(f"`mpc.{name}` is not a table: its rows do not all have "
+                           "the same number of columns.") from exc_
     if arr.size == 0:
         return np.zeros((0, n_cols))
     if arr.ndim == 1:
@@ -43,11 +51,11 @@ def _as_optional_array(obj, n_cols):
 
 
 def _as_dcline_array(obj):
-    return _as_optional_array(obj, MIN_DCLINE_COLS)
+    return _as_optional_array(obj, MIN_DCLINE_COLS, "dcline")
 
 
 def _as_storage_array(obj):
-    return _as_optional_array(obj, MIN_STORAGE_COLS)
+    return _as_optional_array(obj, MIN_STORAGE_COLS, "storage")
 
 
 def _load_from_m(path):

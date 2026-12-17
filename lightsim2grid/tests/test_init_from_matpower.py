@@ -211,6 +211,14 @@ class TestInitFromMatpowerDCLine(unittest.TestCase):
         return [20, 40, status, 10., 9.5, 0., 0., 1.0, 1.0, -100, 100,
                 -10, 10, -10, 10, 0.5, 0.05]
 
+    def test_ragged_table_raises(self):
+        # PR #361: rows of different lengths failed deep in numpy with an
+        # "inhomogeneous shape" ValueError naming no table; refused with one that does
+        raw = _toy_mpc()
+        raw["dcline"] = [self._dcline_row(), self._dcline_row()[:-1]]
+        with self.assertRaisesRegex(RuntimeError, "mpc.dcline"):
+            init_from_matpower(raw)
+
     def test_no_dcline_key_at_all(self):
         raw = _toy_mpc()
         self.assertNotIn("dcline", raw)
@@ -319,6 +327,16 @@ class TestInitFromMatpowerStorage(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             init_from_matpower(raw)
 
+    def test_ragged_table_raises(self):
+        # PR #361: a `mpc.storage` whose rows do not all have the same number of
+        # columns (one row missing its status, say) failed deep in numpy with an
+        # "inhomogeneous shape" ValueError naming no table. It is refused like the
+        # other malformed tables, with an error that says which one.
+        raw = _toy_mpc()
+        raw["storage"] = [_storage_row(bus=20), _storage_row(bus=40)[:-1]]
+        with self.assertRaisesRegex(RuntimeError, "mpc.storage"):
+            init_from_matpower(raw)
+
 
 class TestInitFromMatpowerFile(unittest.TestCase):
     """Tests for the file-path dispatch (".m" via matpowercaseframes, ".mat" via scipy)."""
@@ -385,6 +403,22 @@ class TestInitFromMatpowerFile(unittest.TestCase):
         storages = init_from_matpower(path).get_storages()
         self.assertEqual([el.bus_id for el in storages], [1, 3])
         self.assertEqual([el.target_p_mw for el in storages], [10., -3.])
+
+    def test_m_file_ragged_storage_raises(self):
+        # PR #361: the same ragged table, read from a ".m" file (`parse_file` returns
+        # the rows as they are written, unlike `CaseFrames` which pads its own tables)
+        try:
+            import matpowercaseframes  # noqa
+        except ImportError:
+            self.skipTest("matpowercaseframes is not installed")
+        lines = _TOY_M_STORAGE_BLOCK.splitlines(keepends=True)
+        row_idx = next(i for i, l in enumerate(lines) if l.startswith("\t40"))
+        lines[row_idx] = lines[row_idx].replace("\t1;", ";")  # drop the status column
+        path = os.path.join(self.tmpdir.name, "case_test_ragged_storage.m")
+        with open(path, "w") as f:
+            f.write(_TOY_M_FILE + "".join(lines))
+        with self.assertRaisesRegex(RuntimeError, "mpc.storage"):
+            init_from_matpower(path)
 
     def test_mat_file_with_storage(self):
         try:
