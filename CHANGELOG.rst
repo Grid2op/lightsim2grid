@@ -389,6 +389,13 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   generator's target P and voltage set-point, in one call.
 - [IMPROVED] (C++) KLU with static pivots solves a block of transposed systems on its own factors in
   chunks of right-hand sides, each factor entry read once per chunk.
+- [IMPROVED] multi-threaded batches hand their rows to the threads from a shared queue instead of
+  contiguous ranges: a thread drawing expensive rows no longer holds the others back. The results stay
+  equivalent but are no longer bit-identical between two calls with the same ``nb_thread``.
+- [FIXED] multi-threaded ``InjectionSweep``: a worker whose algorithm could not be built (a plugin's
+  factory throwing) terminated the process; the batch throws instead, as ``ContingencyAnalysis`` does.
+- [IMPROVED] the batches no longer zero their result matrix on the calling thread before solving:
+  each thread zeroes the rows it takes.
 
 
 [1.3.2] 2026-12-03

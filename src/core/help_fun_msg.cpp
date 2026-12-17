@@ -8671,9 +8671,17 @@ const std::string DocTimeSeries::nb_thread = R"mydelimiter(
     Number of OS threads used to compute the steps (default ``1``).
 
     With ``nb_thread == 1`` the behaviour is the legacy sequential one. With
-    ``nb_thread > 1`` the steps are split into contiguous ranges, each solved by its own
-    thread (each with its own solver), writing to disjoint rows of the result matrix: the
-    results do NOT depend on the number of threads. Values ``< 1`` are clamped to ``1``.
+    ``nb_thread > 1`` each thread (each with its own solver) solves one step, then takes the
+    next one nobody has taken yet, writing to disjoint rows of the result matrix: a thread
+    drawing expensive steps does not hold the others back. Each step starts from the same
+    state, so the results are equivalent (within the solver's tolerance) whatever the
+    number of threads, but not bit-identical: a thread's solver keeps the pivot order of its
+    last full factorization, which depends on the steps that thread solved before, and so on
+    the number of threads and on the timing of each call. Two calls can differ in the last
+    digits, and a step at a near-tie may end one iteration apart. An exception in one step
+    (or in setting up a thread's solver) fails the whole batch: the other threads take no new
+    step, the steps left unsolved read zeros, and ``compute`` raises it (a step that does not
+    converge is not an exception). Values ``< 1`` are clamped to ``1``.
 
     .. warning::
         This is only available on :class:`lightsim2grid.injectionSweep.InjectionSweepCPP`

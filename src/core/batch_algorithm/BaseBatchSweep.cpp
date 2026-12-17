@@ -9,6 +9,7 @@
 #include "BaseBatchSweep.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -149,7 +150,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_one_step(
 
 template<class YbusPolicy, class SbusPolicy, BatchInitKind INIT>
 void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
-    size_t step_begin, size_t step_end,
+    RowSource & rows,
     AlgorithmSelector & algo, AlgoControl & control,
     Eigen::SparseMatrix<cplx_type> & Ybus,
     const Eigen::Ref<const CplxVect> & Vinit_solver,
@@ -172,7 +173,12 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
         // that only a row that flips one touches the pinning (see _row_flips_pv)
         if(_has_pv_switching()) algo.set_pv_pinned_buses(_switchable_buses_);
 
-        for(size_t i = step_begin; i < step_end; ++i){
+        bool first_row = true;
+        size_t i = 0;
+        while(rows.next(i)){
+            _zero_result_row(i);
+            const bool is_first_row = first_row;
+            first_row = false;
             // this single line is the whole difference between the FromSeed and
             // FromPreviousStep instantiations (chained vs. independent steps) --
             // INIT is a compile time constant, only one branch is ever taken.
@@ -190,7 +196,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
             // a chained row starts from the previous one's solution (TimeSeries, single
             // threaded): only the first takes the uniform start, if it was not withdrawn
             // already (init_from_n_powerflow)
-            if(INIT == BatchInitKind::FromPreviousStep && i == step_begin){
+            if(INIT == BatchInitKind::FromPreviousStep && is_first_row){
                 _grid_model.set_ac_uniform_start_vm(RealVect());
             }
 
@@ -229,8 +235,12 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
                 // would silently leave every later row as an unattempted zero row,
                 // indistinguishable from an actual divergence. A skip is just one more
                 // zero row / NOT_SIMULATED-or-DIVERGENCE violation, already recorded
-                // above by _store_row_status.
-                if(INIT == BatchInitKind::FromPreviousStep) return;
+                // above by _store_row_status. The rows left in the range read back as
+                // not computed.
+                if(INIT == BatchInitKind::FromPreviousStep){
+                    _zero_result_rows_left(rows);
+                    break;
+                }
                 continue;
             }
             if(_dc_lazy_storage_used_){
@@ -247,6 +257,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_run_range(
     } catch(...) {
         err = std::current_exception();
     }
+    if(err) _zero_result_rows_left(rows);
     // the view dies here: the algorithm must not keep pointing at it
     if(outer_view != nullptr) algo.set_outer_row_view(&_base_row_view_);
 }
@@ -274,7 +285,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
         _algo.set_start_polar_cache(INIT == BatchInitKind::FromSeed);
         int step_diverge = -1;
         std::exception_ptr err;
-        _run_range(0, nb_steps, _algo, _algo_controler, ac_cache_.mat, Vinit_solver,
+        RowSource rows(0, nb_steps);
+        _run_range(rows, _algo, _algo_controler, ac_cache_.mat, Vinit_solver,
                   ac_solver_used, max_iter, tol_, _nb_solved, _nb_converged, _timer_solver, _timer_modif_Ybus,
                   step_diverge, err, false);
         if(err) std::rethrow_exception(err);
@@ -311,12 +323,29 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
         controls[t] = _algo_controler;
     };
 
-    // one worker's whole share, whichever thread ends up running it
-    auto body = [&](int t){
+    // the rows are handed out one at a time from a queue all the workers share (see
+    // RowSource); a chained batch (TimeSeries, which refuses nb_thread > 1 anyway) would
+    // keep contiguous ranges, its rows depending on the previous one
+    std::atomic<size_t> next_row(static_cast<size_t>(nb_thread));
+    auto rows_of = [&](int t){
+        if(INIT == BatchInitKind::FromSeed) return RowSource(next_row, static_cast<size_t>(t), nb_steps);
         size_t b, e;
-        split_range(nb_steps, nb_thread, static_cast<int>(t), b, e);
-        init_thread(t);
-        _run_range(b, e, *algos[t], controls[t], ac_cache_.mat, Vinit_solver, ac_solver_used, max_iter, tol_,
+        split_range(nb_steps, nb_thread, t, b, e);
+        return RowSource(b, e);
+    };
+    // one worker, whichever thread ends up running it
+    auto body = [&](int t){
+        RowSource rows = rows_of(t);
+        // building the worker's algorithm: an exception must reach th_err, not a worker's
+        // std::thread (which would terminate the process), nor leave the calling thread
+        // with the others still joinable (same). The batch throws then; the rows read back
+        // as not computed.
+        try { init_thread(t); } catch(...) {
+            th_err[t] = std::current_exception();
+            _zero_result_rows_left(rows);
+            return;
+        }
+        _run_range(rows, *algos[t], controls[t], ac_cache_.mat, Vinit_solver, ac_solver_used, max_iter, tol_,
                   th_nb_solved[t], th_nb_converged[t], th_timer_solver[t], th_timer_modif_ybus[t], th_diverge[t], th_err[t],
                   !reuse_workers);
     };
@@ -379,12 +408,13 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
         _algo.set_start_polar_cache(INIT == BatchInitKind::FromSeed);
         std::exception_ptr err;
         int step_diverge = -1;
+        RowSource rows(0, nb_steps);
         if(mask_mode){
-            _maybe_run_range_masked(0, nb_steps, _algo, _algo_controler, ac_cache_.mat, Vinit_solver,
+            _maybe_run_range_masked(rows, _algo, _algo_controler, ac_cache_.mat, Vinit_solver,
                                     ac_solver_used, max_iter, tol, sn_mva,
                                     _timer_modif_Ybus, _nb_solved, _nb_converged, _timer_solver, step_diverge, err, false);
         } else {
-            _run_range(0, nb_steps, _algo, _algo_controler, ac_cache_.mat, Vinit_solver, ac_solver_used,
+            _run_range(rows, _algo, _algo_controler, ac_cache_.mat, Vinit_solver, ac_solver_used,
                       max_iter, tol_, _nb_solved, _nb_converged, _timer_solver, _timer_modif_Ybus, step_diverge, err, false);
         }
         if(err) std::rethrow_exception(err);
@@ -471,19 +501,32 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
     };
 
     auto timer_thread = CustTimer();
-    // one worker's whole share, whichever thread ends up running it
-    auto body = [&](int t){
+    // the rows are handed out one at a time from a queue all the workers share (see
+    // RowSource): which worker solves which row then depends on timing, not on nb_thread
+    std::atomic<size_t> next_row(static_cast<size_t>(nb_thread));
+    auto rows_of = [&](int t){
+        if(INIT == BatchInitKind::FromSeed) return RowSource(next_row, static_cast<size_t>(t), nb_steps);
         size_t b, e;
-        split_range(nb_steps, nb_thread, static_cast<int>(t), b, e);
+        split_range(nb_steps, nb_thread, t, b, e);
+        return RowSource(b, e);
+    };
+    // one worker, whichever thread ends up running it
+    auto body = [&](int t){
+        RowSource rows = rows_of(t);
         // the DC warm-up solves: an exception must reach th_err, not a worker's
-        // std::thread (which would terminate the process)
-        try { init_thread(t); } catch(...) { th_err[t] = std::current_exception(); return; }
+        // std::thread (which would terminate the process). The batch throws then; the
+        // rows read back as not computed.
+        try { init_thread(t); } catch(...) {
+            th_err[t] = std::current_exception();
+            _zero_result_rows_left(rows);
+            return;
+        }
         if(mask_mode){
-            _maybe_run_range_masked(b, e, *algos[t], controls[t], ybus_copies[t], Vinit_solver, ac_solver_used,
+            _maybe_run_range_masked(rows, *algos[t], controls[t], ybus_copies[t], Vinit_solver, ac_solver_used,
                                     max_iter, tol, sn_mva, th_timer_modif[t], th_nb_solved[t], th_nb_converged[t], th_timer_solver[t],
                                     th_diverge[t], th_err[t], th_needs_init[t] != 0);
         } else {
-            _run_range(b, e, *algos[t], controls[t], ybus_copies[t], Vinit_solver, ac_solver_used, max_iter, tol_,
+            _run_range(rows, *algos[t], controls[t], ybus_copies[t], Vinit_solver, ac_solver_used, max_iter, tol_,
                       th_nb_solved[t], th_nb_converged[t], th_timer_solver[t], th_timer_modif[t], th_diverge[t], th_err[t],
                       th_needs_init[t] != 0);
         }
@@ -736,6 +779,11 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v
     );
+    // the result matrix is sized, not zeroed: its rows zero themselves once handed out
+    // (_compute_threaded). Until then, a throw must leave it reading zeros, not the memory
+    // it was sized on. A base case that did not converge has zeroed it already.
+    ResultMatrixGuard result_guard(*this);
+    if(!n_powerflow_has_conv) result_guard.release();
     // the rows' own seeds on this labelling (set_row_seeds; nothing without), filled with the
     // batch's seed where they give no value: after the "n" solve, which init_from_n_powerflow
     // makes that seed
@@ -837,6 +885,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     // compute the powerflows, possibly split across several threads
     // the contingency rows the strategies resume from keep their loops' state (ContingencyAnalysis)
     _prepare_strategies(nb_steps);
+    result_guard.release();
     _compute_threaded(nb_steps, Vinit_solver, ac_solver_used, max_iter, tol, sn_mva, _timer_thread_init);
     _record_rows_angle_ref_bus();
     // ... and, where asked, the rows the batch does not support -- and the ones that strand its
