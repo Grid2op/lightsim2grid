@@ -289,16 +289,28 @@ view read back and compared voltage level by voltage level. A second, harder rou
 voltage levels whose layout itself changed between A and B (switches added or removed), with B's
 grouping mapped onto A's layout by element id.
 
-**Results** (several pairs of one day, both directions):
+**Results** (pairs within each of several days, and the same time on consecutive days, both
+directions):
 
-- every request was solved, the layout-changed ones included, and pypowsybl's bus view agreed
-  with every answer: the bus validity rule is reproduced exactly;
-- the solver usually changes fewer switches than the snapshots did between A and B, never more
-  once the two details above were in;
+- every request was solved, the layout-changed ones included (on one day the modelling itself
+  changed in many voltage levels), and pypowsybl's bus view agreed with every answer, the
+  layout-changed ones included: the bus validity rule is reproduced exactly;
+- the solver changes fewer switches than the snapshots did between A and B in a sizeable share of
+  the cases, the same number otherwise, never more;
 - an exhaustive search over every smaller set of switch changes (where small enough to enumerate)
-  found the answer minimal in all but a few cases, each off by one switch;
-- all the voltage levels of a snapshot are solved in seconds, in pure Python;
+  found the answer minimal in all but a handful of cases, each off by one switch;
 - the integer program of step 3 was never needed.
+
+**Time.** In pure Python a voltage level takes a fraction of a millisecond in the typical case and
+a few milliseconds in the largest ones; a whole-snapshot difference (hundreds to a thousand
+voltage levels) about a second. The tail is the multi-section voltage levels, where step 1 yields
+many candidates and each is routed and checked: keeping only the first couple of candidates cuts
+the tail several-fold and changes the answer in a few voltage levels only, by a switch. Counting
+the elementary operations (an edge visited, a switch checked) and pricing them at what a tight
+loop over small integer arrays costs puts a C++ version at microseconds per voltage level, tens of
+microseconds in the largest ones (an estimate, not measured). Negligible next to a power flow for
+an action touching a few substations, even in Python; C++ pays off for large differences or a
+batch running it on every row.
 
 **What each step is worth.** Shortest paths alone (step 2 with free trees) fail on multi-section
 layouts: following closed switches costs nothing, so the first bus walks across the couplers and
@@ -313,7 +325,8 @@ operable switches), only the final state was sought (no switching sequence), and
 in only one snapshot were left free. The lightsim2grid loader was not involved: the same check
 through `init_from_pypowsybl(detailed_topology=True)` is the next step before an implementation.
 
-**Recommendation.** Implement steps 1 and 2 as above, with the projection check, in Python first
+**Recommendation.** Implement steps 1 and 2 as above (step 1 capped at a couple of candidates),
+with the projection check, in Python first
 on top of `get_switches` / `get_busbar_sections` / the element node ids (no C++ needed), and the
 snapshot-pair test as its validation, with B's switches as the oracle. Move it into C++ only once
 the preview projection of section 4 exists and a batch needs it. Keep step 3 as an option, not a
