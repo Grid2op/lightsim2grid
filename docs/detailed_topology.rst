@@ -122,7 +122,8 @@ substations whose switches moved: their components are labelled again and every 
 goes where its component says -- through the same mutators a topology-vector action uses
 (:func:`~lightsim2grid.network.LSGrid.update_topo`), so the change flags the solvers read, the
 per-bus element counts and the powerflow are exactly what that action would have produced. A
-terminal already where it should be costs nothing; a substation whose switches did not move is
+unit held at a bound of the active power balancing that a switch reconnects is released as that
+action releases it (see :doc:`slack`). A terminal already where it should be costs nothing; a substation whose switches did not move is
 not touched. An internal connection cannot be operated.
 
 :func:`~lightsim2grid.network.LSGrid.project_switches` projects every substation at once.

@@ -4037,6 +4037,10 @@ class LS2G_API LSGrid final
         void _require_detailed_topology(const char * fun_name) const;
         /// project the switch positions of ONE substation onto its terminals
         void _project_substation(int sub_id);
+        /// project the substations flagged in `dirty` (one entry per substation), then release
+        /// the held units the projection reconnected, as update_topo does (and as
+        /// reactivate_sgen does for the static generators, which only a projection moves)
+        void _project_substations(const std::vector<char> & dirty);
         /// the grid bus a node of `sub_id` maps to under its current labels (labelled
         /// first if stale), or the disconnected marker
         GridModelBusId _node_target(int sub_id, int node);

@@ -24,7 +24,7 @@ import pypowsybl.network as pn
 from lightsim2grid.network import init_from_pypowsybl, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.network.from_pypowsybl._aux_add_detailed_topology import _aux_scan_detailed_topology
-from lightsim2grid.elements import SwitchKind
+from lightsim2grid.elements import SlackStatus, SwitchKind
 
 
 def _load(net, **kwargs):
@@ -328,6 +328,61 @@ class TestBusBreakerGrids(unittest.TestCase):
             _load(net, detailed_topology="yes")
         # "auto" with a refused option silently stays off
         assert not _load(net, detailed_topology="auto", buses_for_sub=True).has_detailed_topology()
+
+
+class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):
+    """A unit held at a bound of the active power balancing, its set-point strictly inside its
+    range, is released when a switch reconnects it -- as reactivate_gen and update_topo
+    release it."""
+
+    def _held_gen(self):
+        grid = _load(pn.create_four_substations_node_breaker_network(), detailed_topology=True,
+                     only_main_component=False)
+        gen_id = [g.id for g in grid.get_generators() if g.name == "GH2"][0]
+        nb_gen = len(grid.get_generators())
+        grid.set_gen_p_limits(np.zeros(nb_gen), np.full(nb_gen, 1e4))
+        grid.set_gen_can_join_slack(gen_id, True)
+        grid.set_gen_slack_weight(gen_id, 1.)
+        grid.set_gen_slack_status(gen_id, SlackStatus.AT_UPPER_BOUND)
+        sw = [s for s in grid.get_switches() if s.name == "S1VL2_GH2_BREAKER"][0]
+        return grid, gen_id, sw.id
+
+    def test_reference_reactivate_gen(self):
+        grid, gen_id, _ = self._held_gen()
+        grid.deactivate_gen(gen_id)
+        grid.reactivate_gen(gen_id)
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.NO_SHARE
+
+    def test_set_switch_open(self):
+        grid, gen_id, sw_id = self._held_gen()
+        grid.set_switch_open(sw_id, True)
+        assert not grid.get_generators()[gen_id].connected
+        # disconnected, a held unit stays held
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.AT_UPPER_BOUND
+        grid.set_switch_open(sw_id, False)
+        assert grid.get_generators()[gen_id].connected
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.NO_SHARE
+
+    def test_update_switches(self):
+        grid, gen_id, sw_id = self._held_gen()
+        nb_sw = len(grid.get_switches())
+        has_changed = np.zeros(nb_sw, dtype=bool)
+        has_changed[sw_id] = True
+        grid.update_switches(has_changed, np.ones(nb_sw, dtype=bool))
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.AT_UPPER_BOUND
+        grid.update_switches(has_changed, np.zeros(nb_sw, dtype=bool))
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.NO_SHARE
+
+    def test_a_connected_unit_stays_held(self):
+        """A switch that leaves the unit connected (another feeder's breaker) releases nothing."""
+        grid, gen_id, sw_id = self._held_gen()
+        other = [s for s in grid.get_switches()
+                 if s.sub_id == grid.get_generators()[gen_id].sub_id and s.id != sw_id
+                 and s.kind == SwitchKind.BREAKER and not s.open and "GH2" not in s.name][0]
+        grid.set_switch_open(other.id, True)
+        grid.set_switch_open(other.id, False)
+        assert grid.get_generators()[gen_id].connected
+        assert grid.get_generators()[gen_id].slack_status == SlackStatus.AT_UPPER_BOUND
 
 
 class TestBackendPassThrough(unittest.TestCase):

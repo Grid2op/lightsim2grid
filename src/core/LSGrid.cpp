@@ -4555,11 +4555,28 @@ void LSGrid::_project_substation(int sub_id)
     }
 }
 
+void LSGrid::_project_substations(const std::vector<char> & dirty)
+{
+    // the held units a projection reconnects are released, as a topology-vector action
+    // releases them (see _release_slack_if_reconnected)
+    const std::vector<bool> gen_status_before = generators_.get_status();
+    const std::vector<bool> storage_status_before = storages_.get_status();
+    const std::vector<bool> load_status_before = loads_.get_status();
+    const std::vector<bool> sgen_status_before = sgens_.get_status();
+    for(std::size_t sub_id = 0; sub_id < dirty.size(); ++sub_id){
+        if(dirty[sub_id]) _project_substation(static_cast<int>(sub_id));
+    }
+    _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
+    const std::vector<bool> & sgen_status = sgens_.get_status();
+    for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
+        if(sgen_status[sgen_id] && !sgen_status_before[sgen_id]) sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+    }
+}
+
 void LSGrid::project_switches()
 {
     _require_detailed_topology("project_switches");
-    const int n_sub = substations_.nb_sub();
-    for(int sub_id = 0; sub_id < n_sub; ++sub_id) _project_substation(sub_id);
+    _project_substations(std::vector<char>(static_cast<std::size_t>(substations_.nb_sub()), 1));
 }
 
 bool LSGrid::set_switch_open(int switch_id, bool open)
@@ -4568,7 +4585,11 @@ bool LSGrid::set_switch_open(int switch_id, bool open)
     const int sub_id = substations_.switch_sub(switch_id);  // range-checked
     const int local_id = substations_.switch_local(switch_id);
     const bool changed = substations_.topology(sub_id).set_open(local_id, open);
-    if(changed) _project_substation(sub_id);
+    if(changed){
+        std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
+        dirty[static_cast<std::size_t>(sub_id)] = 1;
+        _project_substations(dirty);
+    }
     return changed;
 }
 
@@ -4592,9 +4613,7 @@ void LSGrid::update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dy
         const int local_id = substations_.switch_local(static_cast<int>(switch_id));
         if(substations_.topology(sub_id).set_open(local_id, new_open(switch_id))) dirty[static_cast<std::size_t>(sub_id)] = 1;
     }
-    for(std::size_t sub_id = 0; sub_id < dirty.size(); ++sub_id){
-        if(dirty[sub_id]) _project_substation(static_cast<int>(sub_id));
-    }
+    _project_substations(dirty);
 }
 
 // for FDPF (implementation of the alg 2 method FDBX (FDXB will follow)  // TODO FDPF
