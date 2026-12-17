@@ -35,7 +35,7 @@ BUCKETS = [
     ("other", "Build / other"),
 ]
 
-DEFAULT_BASE = "origin/dev_1.3.3"
+DEFAULT_BASE = "origin/dev_1.4.1"
 
 
 def bucket_of(path):

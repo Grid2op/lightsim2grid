@@ -216,6 +216,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
       injection profile").
 
 
+[1.4.1] 20xx-xx-xx
+--------------------
+
+
 [1.4.0] 2026-12-17
 --------------------
 - [BREAKING] ``ScenarioSweep``: an element both in a row's ``set_contingency_*`` mask and in its
