@@ -26,6 +26,7 @@ import numpy as np
 
 import grid2op
 from grid2op.Action import PlayableAction
+from grid2op.Chronics import FromNPY
 from grid2op.Runner import Runner
 
 from lightsim2grid import LightSimBackend
@@ -571,9 +572,28 @@ mpc.storage = [
             f.write(self.PRODS_CHARAC)
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
+            # A storage action makes grid2op redispatch the generators, and grid2op
+            # adds that dispatch to the generators' setpoints of the step. The config's
+            # `ChangeNothing` chronics never set them, so grid2op would add it to an
+            # uninitialised buffer (`np.empty`): garbage, NaN on some runs. So the
+            # environment plays the base case through `FromNPY` instead, read off a
+            # first `ChangeNothing` build of the same environment.
+            env_base = grid2op.make(env_dir,
+                                    backend=LightSimBackend(loader_method="matpower"),
+                                    test=True,
+                                    _add_to_name=type(self).__name__ + "_base")
+            obs = env_base.reset(seed=0)
+            n_step = 10
+            chronics_kwargs = {key: np.tile(val, (n_step, 1))
+                               for key, val in (("load_p", obs.load_p), ("load_q", obs.load_q),
+                                                ("prod_p", obs.gen_p), ("prod_v", obs.gen_v))}
+            env_base.close()
+            self.base_gen_p = obs.gen_p.copy()
             self.env = grid2op.make(env_dir,
                                     backend=LightSimBackend(loader_method="matpower"),
                                     action_class=PlayableAction,
+                                    chronics_class=FromNPY,
+                                    data_feeding_kwargs=chronics_kwargs,
                                     test=True,
                                     _add_to_name=type(self).__name__)
         super().setUp()
@@ -604,6 +624,13 @@ mpc.storage = [
         # what the powerflow actually injected at the storage buses
         res_p = [el.res_p_mw for el in self.env.backend._grid.get_storages()]
         np.testing.assert_allclose(res_p, [5., -3.], atol=1e-4)
+        # the generators the slack does not balance keep their base setpoint, moved
+        # by the dispatch grid2op gave them (not that dispatch alone)
+        not_slack = np.array([not el.is_slack for el in self.env.backend._grid.get_generators()])
+        assert not_slack.any() and not not_slack.all()
+        np.testing.assert_allclose(obs.gen_p[not_slack],
+                                   self.base_gen_p[not_slack] + obs.actual_dispatch[not_slack],
+                                   atol=1e-3)
         # the generators make up for the net 2 MW the storage units take, plus losses
         losses = obs.gen_p.sum() - obs.load_p.sum() - obs.storage_power.sum()
         assert 0. < losses < 0.1 * obs.load_p.sum(), f"unbalanced grid: losses = {losses}"
