@@ -659,8 +659,9 @@ if CAN_DO_TEST_SUITE and CAN_READ_DOT_M:
             grid2op's own `educ_case14_storage` ("This test will NOT pass if the grid
             is not the educ_case14_storage file", says its docstring): 6 generators and
             2 storage units. `case_14_matpower/grid.m` is the IEEE 14 bus case, which
-            has 5 machines and no storage unit (no `mpc.storage` table). `TestLoadGridMatpower` above checks the same thing against the shape
-            this grid actually has. Every other test of the suite runs.
+            has 5 machines and no storage unit (no `mpc.storage` table).
+            `TestLoadGridMatpower` above checks the same thing against the shape this
+            grid actually has. Every other test of the suite runs.
             """
             self.skipTest("the grid is not grid2op's educ_case14_storage, which this "
                           "particular test of the suite hard-codes the shape of")
