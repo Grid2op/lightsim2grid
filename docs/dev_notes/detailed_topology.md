@@ -5,7 +5,8 @@
 date with `dev_1.4.1` (December 2026): the detailed topology was written before the outer loops,
 the slack refactor, `GridDelta`, the topology actions of the batches and of `LightEnv`, the
 remedial actions of `ContingencyAnalysis` and `ContingencyPropagator`, and does not interact with
-them yet. The list of what the first version deliberately leaves out (grid2op switch support, the
+them yet (sections 1-5), and two design ideas for mixing switch and bus actions on one grid
+(sections 6-7). The list of what the first version deliberately leaves out (grid2op switch support, the
 buses -> switches direction, compacting the per-bus storage, ...) is the `[TODO]` entry of
 `CHANGELOG.rst`; it is not repeated here.
 
@@ -93,7 +94,8 @@ only, and nothing in them knows about switches or node ids.
 - After `update_topo`, a `TopoAction` applied by `LightEnv`, or any direct mutator, the grid's
   switch positions are stale and nothing checks it (documented in `docs/detailed_topology.rst`).
   A "this substation is off its switches" flag, or the buses -> switches direction, is needed
-  before switch and bus actions can be mixed on one grid.
+  before switch and bus actions can be mixed on one grid: section 6 proposes the flag, section 7
+  the buses -> switches direction.
 - `topo_action_from_grid2op` (`lightsim2grid/lightEnv.py`) refuses the action types listed in
   `_UNSUPPORTED_MODIF` and silently drops any other: a switch modification added to grid2op
   would be ignored. Make it an allow-list, or add the switch flag to the list.
@@ -123,3 +125,130 @@ Running the propagator off an `LSGrid` would need, at least, the fictitious flag
 binding for the node -> terminals index (`SubstationTopology::terminals()` is not bound). The
 propagator already turns a busbar-section contingency into the list of what it trips; a breaker
 contingency is refused (`add_contingencies` rejects switch names).
+
+## 6. Proposal: a per-substation view, so that switch and bus actions can be mixed
+
+**Idea (to be designed, nothing implemented).** Each substation (a voltage level in powsybl)
+carries a tag saying which description of its topology is authoritative:
+
+- `NODE_BREAKER`: the switches are. Element buses are what the projection of the switch
+  positions gives (what the detailed topology does today for every described substation).
+- `BUS_BREAKER`: the element buses are. Each element keeps only its bus (`-1` disconnected, as
+  always); the switches of the substation are kept but no longer used, neither projected nor
+  trusted.
+
+A substation without a detailed topology is `BUS_BREAKER` and stays so.
+
+**Transitions.**
+
+- A *bus-breaker action* on a `NODE_BREAKER` substation is always allowed and turns it
+  `BUS_BREAKER`: `update_topo`, `change_bus_*`, `deactivate_*` / `reactivate_*` (a status change
+  is a bus action: `-1`), `TopoAction::apply_to_gridmodel` (hence `LightEnv`), `GridDelta.apply`.
+  Every element of the substation keeps the bus it had and the action is applied on top. A
+  branch is touched at both its substations when its global status changes, at one when only one
+  end moves. Changing an injection (p, q, v set-point) is not a topology action and changes no
+  tag.
+- A *switch action* (`set_switch_open`, `update_switches`) on a `NODE_BREAKER` substation works as
+  today: move the switches, project the substation.
+- A *switch action* on a `BUS_BREAKER` substation (one with switches, that a bus action took off
+  them) is refused, as a first step, **unless it sets every switch of that substation** (decided). That
+  gives a complete switch state again: the substation goes back to `NODE_BREAKER` and is
+  projected. Later this could be relaxed, e.g. by first computing switches matching the current
+  buses (section 7) and then applying a partial switch action on top.
+
+To decide: the exact reading of "every switch". Every operable switch of the substation, or the
+retained ones only? Internal connections cannot be operated and stay out of it.
+
+**What it fixes, and what it touches.**
+
+- Section 4's stale-switch problem disappears: a grid never holds switch positions that
+  silently contradict its element buses. The mode says which of the two is true, and a
+  projection never undoes a bus action, because it skips `BUS_BREAKER` substations.
+- `project_switches` projects the `NODE_BREAKER` substations only. Is there an explicit "back to
+  node breaker from the current switch positions" call, i.e. accept losing the bus action?
+- The tag is grid state: copy, pickle, binary format (a format bump), `check_grid`, and the
+  Python surface (`SubstationInfo`, a getter / setter per substation).
+- `GridDelta` (section 2): the tag per substation, and the switch positions of the
+  `NODE_BREAKER` ones, become delta fields. The bus fields of the elements in `NODE_BREAKER`
+  substations are then derived from the switches.
+- Bus labels (section 3): in `BUS_BREAKER` the local bus ids are the action's. Going back to
+  `NODE_BREAKER` relabels, which is where the stored bus ids (regulated buses, angle reference)
+  must be re-resolved.
+- Cost: every direct mutator gains one branch on the substation's tag, and only when the grid has
+  a detailed topology. `update_topo` sits on grid2op's hot path, so measure it, A/B on a grid
+  without a detailed topology, which must not move at all.
+- Batches: rows never mutate the grid, so a `TopoAction` row does not flip the base grid's tags.
+  A switch action per row would go through the preview of section 4, which only makes sense on a
+  `NODE_BREAKER` substation (or with the full switch state, as above).
+- pypowsybl's own bus-breaker voltage levels (today: one synthetic node per bus, one synthetic
+  breaker per terminal) could simply load as `BUS_BREAKER`. Their bus-breaker switches (between
+  buses) are then the open question: keep the synthetic model, or treat those switches as the
+  substation's switches in its own view.
+
+## 7. Buses -> switches: which switches give a requested bus assignment
+
+**A separate problem from section 6** (grid2op's `compute_switches_position`, in the `[TODO]` of
+`CHANGELOG.rst`). Given a `NODE_BREAKER` substation and a target bus for each of its terminals,
+find switch positions whose projection gives that assignment. Preferably the fewest changes
+from the current positions, and preferably only switches one is allowed to operate.
+
+**The target is a partition, not labels.** Local bus ids are labels that depend on the switch
+positions (section 3). What the switches must produce is the grouping of terminals into buses
+plus the disconnected ones; the numbering then follows from `label`. A solution is checked by
+projecting it (the preview of section 4) and comparing the partitions. Comparing ids would
+reject correct answers.
+
+**Constraints to respect.**
+
+- Every terminal on a bus must reach, through closed switches, the other terminals of that bus,
+  and no terminal of another bus. A disconnected terminal must not end up in a component that is
+  a bus.
+- The resulting component must be a valid bus by powsybl's rule (`SubstationTopology::label`):
+  a busbar section with a feeder, or a branch with at least two feeders. Otherwise its terminals
+  come out disconnected.
+- Internal connections are always closed. `retained` switches are the ones a bus-breaker view
+  keeps: they are the natural candidates to operate.
+- Practical operation: a feeder moves between sections through its disconnectors, sections are
+  split or joined by couplers, and a terminal is disconnected by its breaker. Whether to model
+  "a breaker for load, a disconnector off load" (switching sequences) or only the final state is
+  a scope decision. The final state is enough for a power flow.
+
+**Approach.** In general this is hard: building one connected set of closed switches per bus,
+pairwise disjoint, is a disjoint Steiner tree problem, NP-hard on an arbitrary graph. It stays
+cheap here, and needs no advanced numerical solver:
+
+- one substation at a time, and a substation is a small graph (tens of nodes, at most a few
+  hundred switches);
+- separating two buses is always possible (open more switches), so the only real work is
+  connecting each bus; a disconnected terminal is its breaker opened;
+- the objective is simple: a switch that does not merge two buses keeps its position, so "fewest
+  changes" is "close only what a connection needs, open only what separates".
+
+The plan, in order:
+
+1. **Busbar layouts, direct, no solver** (single, double, multiple busbars with couplers): give
+   each target bus a set of busbar sections; close the couplers inside a bus and open those
+   between buses; route each feeder to a section of its bus through one disconnector (the one
+   already closed if any) and close its breaker. Plain loops, exact for these layouts.
+2. **Anything else, shortest paths with backtracking, no solver**: weight a closed switch 0 and an
+   open one 1, connect each bus's terminals by shortest paths through nodes no other bus uses (a
+   Steiner tree heuristic); if a node conflict blocks a later bus, try another order of the buses.
+   The graphs are small enough for this backtracking.
+3. **Exact fallback, only if a real substation defeats step 2**: a small integer program. A 0/1
+   variable per switch and per (node, bus), a flow per bus for the connectivity, the number of
+   switches changed as the objective, and the bus validity rule as a few linear constraints.
+   Milliseconds with any off-the-shelf solver, e.g. `scipy.optimize.milp` (HiGHS, scipy >= 1.9).
+   scipy is only an optional dependency of lightsim2grid today (the `matpower` extra), so this path
+   adds an optional dependency; nothing goes into the C++ core.
+
+Whatever the method, the answer is checked the same way: project it (the preview of section 4)
+and compare the partitions with the target, so a search bug can never return a wrong answer
+silently. An infeasible request raises with the reason, and naming the terminal: a feeder with no
+disconnector to any section of its target bus, or a bus with no busbar section that does not meet
+the branch rule. Never a partial answer.
+
+**Output and uses.** The switch changes, as `(switch id, open)` pairs or the `has_changed` /
+`new_open` arrays of `update_switches`. It is what section 6 needs to bring a `BUS_BREAKER`
+substation back to `NODE_BREAKER` without losing its buses. It is also what grid2op's switch
+support (`get_switches_position` after a bus action) needs, and a way to describe a
+`TopoAction` in switch terms.
