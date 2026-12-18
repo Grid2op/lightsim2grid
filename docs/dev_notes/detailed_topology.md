@@ -62,18 +62,352 @@ their lowest terminal node (`SubstationTopology::label`). Opening a coupler, or 
 its last feeder, renumbers the buses. Every stored bus id then silently designates other
 equipment:
 
-- the regulated bus of a remote voltage regulator (generators, SVCs, converter stations; a
-  local one follows its own bus, `VoltageSourceContainer::_on_change_bus`, whose TODO already
-  describes the remote case);
+- the regulated bus of a remote voltage regulator (generators and SVCs; a local one follows its
+  own bus, `VoltageSourceContainer::_on_change_bus`, whose TODO already describes the remote
+  case). Converter stations and storage units only regulate their own bus today, so they are
+  safe;
 - the voltage-regulation target of the ratio tap changers and of the shunt sections;
 - the angle reference (`angle_ref_bus_`), whether the user's choice or the rule's: it is only
   re-chosen when its bus leaves the grid (`_resolve_angle_ref_bus`);
 - `GridDelta`'s bus entries (own busbar, `regulated_bus`, `ratio_regulated_bus`,
   `angle_ref_bus`, the per-bus voltage limits) and `GridDelta.to_topo_action`'s busbars.
 
-The detailed topology is what makes a fix possible: a regulated *node* (or element) instead of
-a regulated bus, resolved to a bus after each projection. The same holds for the angle
-reference.
+"Local" is itself decided by comparing bus ids (`regulated_bus_id_ == bus_id_`). A unit that
+regulates another element standing on its own bus is therefore taken for a local one: when a
+switch splits that bus, its target follows the unit instead of staying with the regulated
+element.
+
+The problem is wider than the switches. Without a detailed topology no bus is renumbered, but a
+regulated element that moves to another bus (`change_bus_*`, `update_topo`) leaves its remote
+regulators behind, on the bus it stood on. The fix must hold for local and remote regulation, in
+bus-breaker and in node-breaker substations: what is stored is the regulated *element*, see the
+proposal below.
+
+Today, checked on small pypowsybl networks (a generator regulating; the bus lightsim2grid stores
+after the change against the bus of the regulated element):
+
+| what is regulated, and what changes | bus-breaker | node-breaker |
+|---|---|---|
+| itself; the unit changes bus / a coupler opens | right | right |
+| another element, which changes bus / is on the other side of the coupler | **wrong** | **wrong** |
+| another element on the unit's own bus; the two are separated | **wrong** | **wrong** |
+| another element, which is disconnected | **keeps its bus** | **keeps its bus** |
+| a busbar section whose bus is renumbered | (no section) | **wrong** |
+
+With a coupler, "right" can also be luck: the target on the side that keeps its number.
+
+### How OpenLoadFlow avoids it
+
+Read in the OpenLoadFlow sources (`4b21d7a4`, shortly after v2.3.0), not run. The IIDM grid never
+stores a regulated bus: a regulator points at a *terminal*, the connection point of an equipment,
+and OpenLoadFlow turns it into a bus when it builds its own network. It has two modes.
+
+**Default: the network is rebuilt at each run.**
+
+- `AbstractLfGenerator.setVoltageControl` (generators, batteries, SVCs, VSC stations) reads the
+  bus of the regulating terminal, and the bus id lives only as long as that `LfNetwork`. Tap
+  changers and shunts do the same through `LfNetworkLoaderImpl.getLfBus`. A bus renumbered by a
+  switch has no effect: the next run resolves the terminal again.
+- A regulating terminal on no bus: the voltage control is discarded with a warning. For the units
+  of `setVoltageControl`, so it is when the terminal is in another synchronous component.
+- The angle reference is chosen by a `ReferenceBusSelector` on each `LfNetwork`, never read from
+  a stored bus id.
+
+**Switches operated without a rebuild** (security analysis, or the network cache with
+`actionableSwitchesIds`).
+
+- The switches that may move are declared up front, and only those are `retained`; the ones to
+  close later are closed first, so that they exist in the model
+  (`Networks.retainAndCloseNecessarySwitches`). The network is built on the bus-breaker view.
+- Each of them is an `LfSwitch`, a zero-impedance branch between two buses that stay distinct.
+  Opening a coupler removes a branch and renumbers nothing. While it is closed, the voltage
+  controls of both sides are merged through the zero-impedance network; a control whose
+  controlled buses are all disabled is disabled (`VoltageControl.isDisabled`).
+
+### Proposal: regulate an element, not a bus
+
+**Idea (nothing implemented).** A regulator stores *what* it regulates, something physical, and
+never a bus. The bus is derived from it, by one rule that does not depend on the kind of
+topology. The regulated object is one of:
+
+- **itself** (local regulation), said explicitly and no longer guessed by comparing bus ids;
+- **another element**: a load, a generator, a storage unit, a shunt, an SVC, an HVDC end, ... as
+  (kind, id), the kinds of `TerminalKind`. For a tap changer, usually one side of its own
+  transformer;
+- **a busbar section**.
+
+This is IIDM's regulating terminal. pypowsybl accepts an injection or a busbar section as a
+generator's `regulated_element_id`, and gives no regulated bus when that element is disconnected,
+in both kinds of voltage level.
+
+The regulated bus is then:
+
+| regulated object | `BUS_BREAKER` substation, or no detailed topology | `NODE_BREAKER` substation |
+|---|---|---|
+| itself | the bus of the unit | the bus of the unit |
+| another element | the bus of that element | the bus of that element |
+| a busbar section | see below | the bus of its node |
+
+The first two rows need no node: the projection already gives every element its bus, so reading
+the element's bus is right in both columns. It is the kind of the *regulated* substation that
+counts, not that of the regulator: both may live on one grid (section 6).
+
+**Busbar sections without switches.** An IIDM bus-breaker voltage level has no busbar section, so
+the empty cell only arises in two cases:
+
+- a substation taken off its switches (section 6): the section keeps the bus it had, as every
+  element of the substation does, until the substation goes back to `NODE_BREAKER`;
+- a node-breaker network loaded with `detailed_topology=False`: the sections are not in the grid
+  today. As a bus cannot be regulated any more (next paragraph), the loader has to declare at least
+  the sections something regulates, each with its name and the bus it is on at load time. No bus is
+  renumbered there and no action can move a section, so this is exact.
+
+**Setters (decided).** The `set_xxx_regulated_bus` family goes away on every grid, whatever its
+topology: those setters raise, naming the replacement. The new ones take what is regulated: the
+unit itself, an element, or a busbar section (interface below). The regulated-bus arguments of
+`set_trafo_ratio_tap_regulation`, of the shunt-section regulation and of `init_svcs` follow.
+The getters stay: the resolved bus is a result. This is a `[BREAKING]` change; the callers in the
+package (the pypowsybl and pandapower loaders, `GridDelta`, the tests) move with it.
+
+**Where it is resolved.** The resolved bus stays stored, as what the solver, the voltage-control
+plan and the batches read. `LSGrid` refreshes it in one place, after any change of bus or status
+(`change_bus_*`, `update_topo`, `deactivate_*` / `reactivate_*`, a projection), once all the
+elements have moved, and raises `tell_pv_changed` only for a generator or an SVC whose regulated
+bus really changed. The bus comparison in `VoltageSourceContainer::_on_change_bus` goes away. The
+solver may still treat a remote regulator whose target stands on its own bus as a plain PV unit:
+that is a fact about the resolved buses, not about what is regulated.
+
+**What it touches.** Every element that regulates a voltage (see "Shared" below). The loader keeps
+`regulated_element_id` instead of resolving it (`_aux_regulated_bus_view_ids`). It is grid state:
+copy, pickle, binary format (a format bump), `check_grid`, and `GridDelta`, where the regulated
+element becomes the field and the bus is derived. A grid with local regulation only must give the
+same results, at the same speed, as before.
+
+**What pypowsybl says, and does not.** Generators, SVCs and VSC stations have a
+`regulated_element_id`. The ratio tap changers and the shunts only have a `regulating_bus_id`
+(pypowsybl 1.15 and 1.16.1), plus a `regulated_side` when a changer regulates its own transformer:
+that case is loaded exactly, any other target is only known as a bus. Three ways out:
+
+- upstream, a `regulated_element_id` on both tables: the clean one;
+- the XIIDM export of the network, which has it (seen for a tap changer, whose `terminalRef` gives
+  the element and the side; to be checked on a shunt regulating remotely). A whole export and parse
+  at load, so only when a changer or a shunt regulates a bus that is neither its own nor one of its
+  transformer's;
+- a guess from the bus: a busbar section of it if there is one, else any injection there. Right
+  until that bus is split.
+
+**Shared by everything that regulates a voltage (decided).** Local and remote regulation are
+written once, not per element type. There are two things to share, at two levels, because the
+regulating elements are of two sorts:
+
+| | what is regulated | how the solver holds it |
+|---|---|---|
+| generators, SVCs, storage units, VSC stations | shared helper | continuous: PV bus or control group |
+| shunt sections, ratio tap changers | shared helper | discrete: their outer loop |
+
+1. **What is regulated**: one small class (the object, the rule giving its bus, "suspended", the
+   state, the checks), used by all six. This is what makes each of them follow its target.
+2. **How the solver holds it**, for the first row only. The four containers already derive from
+   `VoltageSourceContainer`, which already stores a regulated bus for each; what is per type is
+   `VoltageControlPlan`: `build_groups` looks for remote regulators among the generators and the
+   SVCs only, and there is one `_collect_xxx_controllers` per type, with near-identical bodies. One
+   templated collection over `VoltageSourceContainer` replaces them, the leaf giving only what
+   differs: its reactive range and sharing key, the slope (SVC), what makes it a controller (an
+   LCC station never is, a voltage-mode SVC always is).
+
+This gives storage units and VSC stations the remote regulation they lack (#282, and the right fix
+for #368). The SVCs have it already. Shunts and tap changers already regulate remotely too, in
+`ShuntVoltageControl` / `TransformerVoltageControl` (an `NROuter_*` algorithm is needed): they gain
+the first level only, and must not join the control groups, as they move by steps and OpenLoadFlow
+gives them a lower priority than the units.
+
+What still depends on the type after the plan, and has to be gone through: the code switching on
+`VoltageControlSolverData::Kind` (the reactive output written back by `LSGrid`, the
+`ReactiveLimits` loop, `BusQCheck`, the batches, `PowerFlowAdjoint`). `STORAGE` exists there, but
+as a unit pinning its own bus, never as a controller, and its reactive power is in the load
+convention. Today `check_grid` refuses a remote storage unit, and a station has no regulated bus in
+its state. A grid without remote regulation must keep the same controllers in the same order, hence
+the same Jacobian and the same results to the last bit.
+
+In two steps, each with its tests against OpenLoadFlow: the shared helper first (no new
+capability, the wrong cases of the table above fixed), then the shared collection.
+
+**The angle reference** can follow the same rule: an element or a section for the user's choice. The
+rule's own choice is simply made again when its bus is renumbered.
+
+OpenLoadFlow's second mode is not a good fit: it needs zero-impedance switch equations in the
+Newton, and the list of the switches that may move before the grid is built.
+
+**The regulated element is disconnected**, or its section is on no bus (decided). As in
+OpenLoadFlow, the control is suspended: the unit is PQ, at its reactive set-point. As the grid
+outlives a solve here, it resumes by itself when the element is back. "Suspended" is derived from
+the regulated element, so it is not confused with a regulator the user turned off. Today a
+generator keeps the stored bus, and the solve raises if that bus is out of service (`_set_vm_impl`,
+`set_vm_throws_on_unresolved`).
+
+The loader has to follow (#369). For a regulated element out of service, busbar section or not, it
+falls back to *local* regulation by default (`_aux_add_generators.py`, `_aux_add_svc.py`), on the
+belief that OpenLoadFlow does. It does not: it discards the control (checked by a run).
+`olf_rules=True` already does the same.
+
+**Batches (decided: follow the element, do not refuse the row).** A row that moves or trips the
+regulated element changes the regulated bus for that row only. The batches already have most of what
+it takes, at the value level and in a fixed pattern:
+
+- *tripped*: the control is suspended for the row. Holding a controller at a given reactive power
+  (`set_held_controllers`) and freeing the regulated bus when no controller is left
+  (`set_tripped_controllers`) exist;
+- *moved*: the voltage equation of a group has a single entry on its regulated bus,
+  `(v_row, vm_col)`. Reserve one per bus the rows may send the element to, as
+  `set_switchable_vm_buses` does for the PV / PQ switches, and move the 1. The new bus needs its
+  `|V|` unknown;
+- *a unit that becomes remote in a row only* (it regulates another element of its own bus, and the
+  row separates them): it is a plain PV unit in the base grid, so its group has to be declared up
+  front, for the units whose target some row moves. This is the one new piece.
+
+The rows left to `BATCH_UNSUPPORTED` at first: the new bus is already held by another control (two
+groups to merge, a PV bus), it is the angle reference, or the algorithm has no such capability (a
+plugin). The test is the usual one: each row against a one-off solve of the same grid.
+
+To decide: a *contingency* that trips the regulated element itself. A one-off solve suspends the
+control, and so does OpenLoadFlow's power flow. Its security analysis does not: it keeps the
+control on the bus it was built on (checked by tripping the regulated load, the bus stays at its
+set-point). Proposed: match the one-off solve, as everywhere else in the batches, and document the
+difference.
+
+### Interface, checks and cache of the regulated element
+
+**Interface.** What is regulated is a pair `(type, id)`, for every regulating element:
+
+```python
+grid.set_gen_regulated_element(gen_id, TerminalKind.LOAD, load_id, target_vm_pu=1.02)
+grid.set_gen_regulated_element(gen_id, TerminalKind.ITSELF)
+gen = grid.get_generators()[gen_id]
+gen.regulated_type, gen.regulated_id   # what is stored (the id is -1 for ITSELF)
+gen.regulated_bus_id                   # derived, read only, -1 when the control is suspended
+gen.voltage_regulator_state            # OFF, ON or SUSPENDED, see below
+```
+
+- *Local regulation* is the type `ITSELF` (decided), the default: one integer test, the fast path of
+  everything below. There is one way to write it: a setter given the unit's own `(type, id)`, as
+  IIDM does, stores `ITSELF`. It replaces no solver test: whether the regulated *bus* is the
+  unit's own (a plain PV unit) is still asked of the resolved buses.
+- *`ITSELF` is for one-sided elements only* (decided): generators, SVCs, storage units, shunts, and
+  each converter station, which is one side of its HVDC line. A two-sided element always regulates
+  "remotely": a tap changer regulates a side, `(TRAFO_SIDE_1 or TRAFO_SIDE_2, trafo_id)`, its own
+  transformer's most of the time, and `ITSELF` is refused there. It comes with rules of its own: a
+  transformer open at *either* end controls nothing (OpenLoadFlow drops its control then), even
+  when the end it regulates still has a bus. Such rules have no place in local regulation, which is
+  the fast path. This one is about the controller, not its target: it is not `SUSPENDED`, and stays
+  the outer loop's own test (`TransformerVoltageControlLoop` already skips a transformer not closed
+  at both ends).
+- *The type* is `TerminalKind` (a load, a generator, side 1 of a line, ...) with `ITSELF`,
+  `BUSBAR_SECTION` and `NONE` added. It has the right list already and no release has it, so it is
+  better made public and serialized than doubled by one more element enum. It needs explicit
+  values, and its "never serialized" comment goes away. As it becomes public, its sides are better
+  spelled out, as `VoltageControlSolverData` does: `LINE_SIDE_1`, `TRAFO_SIDE_1`, `HVDC_SIDE_1`
+  (`LINE_1`, `TRAFO_1`, `HVDC_1` today, which read like an element's name). `NONE` is for a tap
+  changer or a shunt without a target.
+- *The id* is the position in the container of that type, or the grid-wide busbar section id.
+- *The set-point* is in pu of the nominal voltage of the regulated bus. An element never leaves its
+  substation, so following it never changes that base. Pointing at an element of another nominal
+  voltage does: the setter then requires the new target rather than reinterpret the old one.
+
+**State of the regulator (decided).** Three values in place of the `voltage_regulator_on_` boolean:
+
+| `VoltageRegulatorState` | meaning | who sets it |
+|---|---|---|
+| `OFF` | does not regulate | the user |
+| `ON` | regulates | the user, if the target has a bus |
+| `SUSPENDED` | asked to regulate, its target has no bus for now | the refresh only |
+
+- The user turns a regulator on or off, and never asks for `SUSPENDED` (refused by the setters):
+  "on" gives `ON` or `SUSPENDED` according to the target. The refresh moves between these two only,
+  so a regulator the user turned off stays off when the target comes back.
+- Local regulation is never `SUSPENDED`: a unit without a bus is disconnected, which its own status
+  says already. So `ITSELF` needs no refresh for this either.
+- As an `enum class` it does not convert to a boolean: the compiler points at every reader of the
+  old flag, and each has to say whether it means "asked to regulate" or "regulates now". What
+  decides the solve tests `== ON`. This is the main reason to prefer it to a second boolean.
+- `voltage_regulator_on` stays in Python, as what the user asked (true for `ON` and `SUSPENDED`).
+  The saved state keeps that boolean too: `SUSPENDED` follows from the elements, and is found again
+  on load.
+- It is an input state, not to be confused with `VoltageControlStatus`, the *result* of a solve (a
+  suspended unit reads `NOT_REGULATING` there), nor with an SVC's standby, hence neither "status"
+  nor "standby" in the names. An SVC is suspended in its voltage mode only. The shunt sections and
+  the ratio tap changers get the same three values for their own `regulating` flag.
+
+**Serialization.** Each regulating container's `StateRes` carries two integer vectors (type, id) in
+place of the regulated bus. The resolved bus and the cache below are never saved: they are a second
+copy of what the elements say, rebuilt on load as all derived state is. The same `StateRes` serves
+pickle and the binary format. `LSGrid::copy` does not go through it: its copy constructor lists the
+members by hand, so anything new held by `LSGrid` itself has to be added there too (the batches work
+on such a copy).
+
+- The layout changes: format 28. The grid and `GridDelta` fixtures are regenerated.
+- The enum values are guarded as `SwitchKind`'s are: a comment on the enum, and its entry in the
+  test of the serialized enum values (`test_binary_serialization.py`). *Renumbering* or removing a
+  value needs a new format that no longer reads the old one. *Appending* one needs a new format
+  too, as an older version cannot read it, but the previous format can stay readable
+  (`SUPPORTED_BINARY_FORMATS`, as format 23 did for 22).
+
+**Checks**, at the level that can make them:
+
+| where | what |
+|---|---|
+| `set_state` of a container | both vectors have one entry per element; each type is a known value, checked as an integer *before* the cast to the enum |
+| setters, and `check_grid` | the id exists in the container of that type; a busbar section exists (none in a grid without sections: said as such, not as an id out of range); `NONE` only if the regulator is off; an LCC station regulates nothing; `ITSELF` is refused for a tap changer |
+| loader | the element named by the source exists in the grid, else an error naming both |
+
+`check_grid` already runs at the end of `LSGrid::set_state` (so for a pickle and a file), and
+before the first solve after an `init_*`, which covers a container replaced after a target was set.
+The setters need the target's container to exist: the loaders set the targets last, as they do the
+switches. A target that is *disconnected* is valid: the control is suspended.
+
+**Cache.** Two things are cached: the resolved bus of each regulator (what the solver reads), and
+which elements are regulated by something else than themselves.
+
+- *Detection.* Every change of the bus an element holds (moved, connected, disconnected, a topology
+  vector, a projection) goes through `GenericContainer::_apply_and_track_buses`. Each container
+  gets an `is_regulated_` flag per element, left empty when none of its elements is a remote
+  target. The bracket tests it and raises one "regulated buses are stale" flag. A busbar section
+  has no such bracket: the projection of its substation raises the flag.
+- *Local regulation never enters this.* For `ITSELF`, the unit's own bus is at hand in its own
+  `_on_change_bus`, as today. A grid without remote regulation pays one test on an empty vector per
+  element moved.
+- *A setter* (`set_xxx_regulated_element`) changes the target and raises the "stale" flag, nothing
+  more. Pointing at another element of the same bus is thus free for the solver.
+- *Refresh.* All the remote regulators are resolved again, at the end of the `LSGrid` call that
+  raised the flag: once per `update_topo` or projection, however many elements moved, and nobody
+  can read a stale bus. The solver input is built from refreshed buses in any case (the flag is
+  tested there too). Refreshing only the regulators of the moved element can come later.
+- *What it raises.* The refresh itself is cheap: one array read per remote regulator. The costly
+  part is `tell_pv_changed`, which leads to a new symbolic analysis, so it is raised only if the
+  resolved bus of a connected, regulating unit really changed. Suspending or resuming also raises
+  `tell_recompute_sbus`, as the unit's reactive set-point enters or leaves the injection. For
+  shunts and tap changers it is `_tell_outer_regulation_changed`.
+- *Rebuilt entirely* after `set_state`, an `init_*` or a change of target.
+- *Batches.* Rows never change the grid, so nothing above runs for them. They need the reverse map,
+  "who regulates this element", built at the same time as the flags.
+
+**A trap.** The bracket is hot and delicate: a comment there records that an exception path in it
+slowed `fillYbus` down. The test must not throw, and has to be measured (instruction count, on
+`update_topo` and on a rebuild).
+
+**Busbar sections without switches.** They only exist within a detailed topology today.
+`SubstationContainer` needs a light form: name, substation and a fixed bus, filled by the loader
+when a node-breaker network is read with `detailed_topology=False`.
+
+**Order of the work.** On top of `dev-switches`, not of `dev_1.4.1`: `TerminalKind`, the sections
+and the node ids are only there, and writing a first version without them would mean two formats
+and two ways to name a section. #369 and a warning for #368 do not depend on any of this.
+
+1. the `(type, id)` state, its checks and serialization, the resolution and its cache; the old
+   setters refused; the loaders and `GridDelta` moved over;
+2. `VoltageRegulatorState`, and the suspended controls;
+3. the shared collection of the voltage-control plan: storage units and stations (#282, #368);
+4. the batches: a row moving or tripping a regulated element. Until then such a row must be
+   *refused*, or it would silently regulate the bus of the base grid.
 
 ## 4. No path for switch actions in the batches, `LightEnv` and remedial actions
 
