@@ -128,6 +128,11 @@ not touched. An internal connection cannot be operated.
 
 :func:`~lightsim2grid.network.LSGrid.project_switches` projects every substation at once.
 
+A grid loaded with ``olf_rules`` leaves out a line or transformer with both ends on the same bus,
+as OpenLoadFlow does. The projections apply that rule too
+(:func:`~lightsim2grid.network.LSGrid.set_projection_discards_same_bus_branches`): opening the
+coupler between the two ends of such a line connects it, closing it again disconnects it.
+
 The direct mutators (``deactivate_load``, ``change_bus_gen``, ``update_topo``, ...) stay usable
 on a grid with a detailed topology. They are the escape hatch: they change the elements without
 telling the switches, and the next projection of that substation puts its elements back where

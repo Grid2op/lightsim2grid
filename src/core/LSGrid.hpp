@@ -134,7 +134,7 @@ class LS2G_API LSGrid final
                 // back solves differently: keep_vinit_at_group_controlled_buses,
                 // hold_frozen_regulators, reactive_dispatch_olf (0 / 1), the angle reference
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
-                // user's choice, fixed_phasor_slack (0 / 1)
+                // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches (0 / 1)
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -3231,6 +3231,15 @@ class LS2G_API LSGrid final
          */
         void project_switches();
         /**
+         * Whether a projection leaves a line or a transformer whose two ends come out on the same
+         * bus disconnected (at both ends, its switches untouched), as OpenLoadFlow discards such a
+         * branch. It is a property of the buses, which only a projection knows: applied there, the
+         * branch is back as soon as its ends are separated. Set by init_from_pypowsybl with its
+         * `olf_rules`; read by the projections only, the next one applies a change.
+         */
+        void set_projection_discards_same_bus_branches(bool value) noexcept {projection_discards_same_bus_branches_ = value;}
+        [[nodiscard]] bool get_projection_discards_same_bus_branches() const noexcept {return projection_discards_same_bus_branches_;}
+        /**
          * Open (`open == true`) or close one switch, by grid-wide id, and project
          * its substation. Returns whether the switch actually moved. Throws on an
          * internal connection (always closed) or a bad id, leaving the grid as it
@@ -4048,6 +4057,10 @@ class LS2G_API LSGrid final
         /// when it is described, its current state otherwise
         template<class TwoSided>
         GridModelBusId _end_target(const TwoSided & container, bool side_1, int el_id);
+        /// put both ends of a line or transformer where the projection says, under the rule of
+        /// set_projection_discards_same_bus_branches
+        template<class Branch>
+        void _project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2);
         /**
          * Refuse, by name, a grid whose voltage control the selected algorithm cannot
          * honour. Called by `ac_pf` when `_algo.supports_remote_voltage_control()` is
@@ -4457,6 +4470,7 @@ class LS2G_API LSGrid final
         int angle_ref_bus_ = -1;
         bool angle_ref_by_user_ = false;
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
+        bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
         real_type max_active_power_mismatch_mw_ = 0.;  // see set_max_active_power_mismatch_mw
         // what the last converged solve left (see get_active_power_balancing): results, copied
         // with the containers' but not saved

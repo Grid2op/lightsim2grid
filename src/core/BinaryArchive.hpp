@@ -169,7 +169,10 @@ namespace ls2g {
 //     OneSideContainer::StateRes carries the OPTIONAL node id of every terminal
 //     -- hence every container that embeds a terminal changes layout too.
 //     Format 26 is no longer read.
-constexpr std::uint32_t BINARY_FORMAT_VERSION = 27;
+// v28: LSGrid::StateRes's grid-level flags carry what a projection of the switches applies on top
+//     of them (see LSGrid::set_projection_discards_same_bus_branches).
+//     Format 27 is no longer read.
+constexpr std::uint32_t BINARY_FORMAT_VERSION = 28;
 
 class LS2G_API BinaryArchive
 {

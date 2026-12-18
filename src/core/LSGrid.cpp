@@ -54,6 +54,7 @@ LSGrid::LSGrid(const LSGrid & other)
     angle_ref_bus_ = other.angle_ref_bus_;
     angle_ref_by_user_ = other.angle_ref_by_user_;
     fixed_phasor_slack_ = other.fixed_phasor_slack_;
+    projection_discards_same_bus_branches_ = other.projection_discards_same_bus_branches_;
     max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
     active_power_balancing_mw_ = other.active_power_balancing_mw_;
     active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
@@ -273,7 +274,8 @@ LSGrid::StateRes LSGrid::get_state() const
                                       angle_ref_bus_,
                                       uniform_voltage_start_ ? 1 : 0,
                                       angle_ref_by_user_ ? 1 : 0,
-                                      fixed_phasor_slack_ ? 1 : 0};
+                                      fixed_phasor_slack_ ? 1 : 0,
+                                      projection_discards_same_bus_branches_ ? 1 : 0};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -516,9 +518,9 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 7) {
+        if (settings.size() != 8) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 3 flags, the angle reference bus and 3 flags).");
+                                     "(expected 3 flags, the angle reference bus and 4 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -534,6 +536,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         }
         set_uniform_voltage_start(settings[4] != 0);
         set_fixed_phasor_slack(settings[6] != 0);
+        set_projection_discards_same_bus_branches(settings[7] != 0);
 
         const auto to_eigen = [](const std::vector<double> & vect) {
             RealVect res_(static_cast<Eigen::Index>(vect.size()));
@@ -4506,6 +4509,16 @@ GridModelBusId LSGrid::_end_target(const TwoSided & container, bool side_1, int 
     return _node_target(subid(el_id), node);
 }
 
+template<class Branch>
+void LSGrid::_project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2)
+{
+    if(projection_discards_same_bus_branches_ && bus1 == bus2){
+        bus1 = GridModelBusId(GenericContainer::_deactivated_bus_id);
+        bus2 = bus1;
+    }
+    container.set_terminals(el_id, bus1, bus2, algo_controler_, substations_);
+}
+
 void LSGrid::_project_substation(int sub_id)
 {
     SubstationTopology & topo = substations_.topology(sub_id);
@@ -4534,16 +4547,16 @@ void LSGrid::_project_substation(int sub_id)
                 svcs_.set_terminal(term.el_id, bus, algo_controler_, substations_);
                 break;
             case TerminalKind::LINE_1:
-                powerlines_.set_terminals(term.el_id, bus, _end_target(powerlines_, false, term.el_id), algo_controler_, substations_);
+                _project_branch(powerlines_, term.el_id, bus, _end_target(powerlines_, false, term.el_id));
                 break;
             case TerminalKind::LINE_2:
-                powerlines_.set_terminals(term.el_id, _end_target(powerlines_, true, term.el_id), bus, algo_controler_, substations_);
+                _project_branch(powerlines_, term.el_id, _end_target(powerlines_, true, term.el_id), bus);
                 break;
             case TerminalKind::TRAFO_1:
-                trafos_.set_terminals(term.el_id, bus, _end_target(trafos_, false, term.el_id), algo_controler_, substations_);
+                _project_branch(trafos_, term.el_id, bus, _end_target(trafos_, false, term.el_id));
                 break;
             case TerminalKind::TRAFO_2:
-                trafos_.set_terminals(term.el_id, _end_target(trafos_, true, term.el_id), bus, algo_controler_, substations_);
+                _project_branch(trafos_, term.el_id, _end_target(trafos_, true, term.el_id), bus);
                 break;
             case TerminalKind::HVDC_1:
                 hvdc_lines_.set_terminals(term.el_id, bus, _end_target(hvdc_lines_, false, term.el_id), algo_controler_, substations_);

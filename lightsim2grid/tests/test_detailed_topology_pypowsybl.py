@@ -330,6 +330,128 @@ class TestBusBreakerGrids(unittest.TestCase):
         assert not _load(net, detailed_topology="auto", buses_for_sub=True).has_detailed_topology()
 
 
+def _element_state(grid):
+    """{kind: [(connected, bus) of every terminal]}, the bus of a disconnected one being -1"""
+    res = {kind: [(el.connected, el.bus_id) for el in els]
+           for kind, els in (("gen", grid.get_generators()), ("load", grid.get_loads()),
+                             ("shunt", grid.get_shunts()), ("svc", grid.get_svcs()),
+                             ("storage", grid.get_storages()))}
+    for kind, els in (("line", grid.get_lines()), ("trafo", grid.get_trafos()), ("hvdc", grid.get_dclines())):
+        res[kind] = [(el.connected1, el.bus1_id, el.connected2, el.bus2_id) for el in els]
+    return res
+
+
+def _check_like_a_fresh_load(test, grid, net, what="", **kwargs):
+    """Whatever the switch changes it went through, the grid is the one a fresh load of the same
+    network gives: the same statuses and buses, and the same powerflow."""
+    fresh = _load(net, detailed_topology=True, **kwargs)
+    state, expected = _element_state(grid), _element_state(fresh)
+    for kind in expected:
+        test.assertEqual(state[kind], expected[kind], f"{what}: the {kind}s differ from a fresh load")
+    V, V_fresh = grid.ac_pf(_flat(grid), 30, 1e-8), fresh.ac_pf(_flat(fresh), 30, 1e-8)
+    test.assertEqual(len(V), len(V_fresh), f"{what}: one powerflow converges, not the other")
+    if len(V):
+        test.assertLess(np.abs(V - V_fresh).max(), 1e-8, f"{what}: the voltages differ from a fresh load")
+
+
+def _operate(grid, net, names, is_open):
+    """Operate the same switches in the grid and in the network."""
+    ids = {sw.name: sw.id for sw in grid.get_switches()}
+    for name in names:
+        grid.set_switch_open(ids[name], is_open)
+    net.update_switches(id=list(names), open=[is_open] * len(names))
+
+
+class TestBranchOnOneBus(unittest.TestCase):
+    """With ``olf_rules``, a line or a transformer with both ends on the same bus is disconnected,
+    as OpenLoadFlow discards it. The switches still connect it: their projection undid the rule,
+    which made the load itself fail (the loader checks that the projection moves nothing)."""
+
+    COUPLER = "S1VL2_COUPLER"
+    KWARGS = {"olf_rules": True, "only_main_component": False}
+
+    @staticmethod
+    def _net():
+        """A line between the two busbar sections of a voltage level, whose coupler is closed.
+        And another one so that the whole network is a single synchronous component."""
+        net = pn.create_four_substations_node_breaker_network()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pn.create_line_bays(net, id="LOOP", r=1., x=10., g1=0., b1=1e-5, g2=0., b2=1e-5,
+                                bus_or_busbar_section_id_1="S1VL2_BBS1", position_order_1=200, direction_1="TOP",
+                                bus_or_busbar_section_id_2="S1VL2_BBS2", position_order_2=210, direction_2="TOP")
+            pn.create_line_bays(net, id="TIE", r=1., x=20., g1=0., b1=1e-5, g2=0., b2=1e-5,
+                                bus_or_busbar_section_id_1="S1VL2_BBS1", position_order_1=220, direction_1="TOP",
+                                bus_or_busbar_section_id_2="S2VL1_BBS", position_order_2=200, direction_2="TOP")
+        return net
+
+    @staticmethod
+    def _loop(grid):
+        return [el for el in grid.get_lines() if el.name == "LOOP"][0]
+
+    def test_bus_breaker(self):
+        net = pn.create_ieee14()
+        line = net.get_lines(all_attributes=True).iloc[0]
+        vl, bus = line["voltage_level1_id"], line["bus_breaker_bus1_id"]
+        net.create_lines(id="LOOP", voltage_level1_id=vl, voltage_level2_id=vl, bus1_id=bus, bus2_id=bus,
+                         r=1., x=10., g1=0., b1=1e-5, g2=0., b2=1e-5)
+        net.create_2_windings_transformers(id="LOOP_T", voltage_level1_id=vl, voltage_level2_id=vl,
+                                           bus1_id=bus, bus2_id=bus, rated_u1=135., rated_u2=135.,
+                                           r=1., x=10., g=0., b=0.)
+        grid = _load(net, detailed_topology=True, **self.KWARGS)
+        loop_t = [el for el in grid.get_trafos() if el.name == "LOOP_T"][0]
+        for el in (self._loop(grid), loop_t):
+            assert not el.connected_global and not el.connected1 and not el.connected2
+        plain = _load(net, **self.KWARGS)
+        assert _element_state(grid) == _element_state(plain)
+        # another switch of the voltage level moves: its projection leaves them disconnected
+        sw = [s for s in grid.get_switches() if s.sub_id == loop_t.sub1_id and "LOOP" not in s.name][0]
+        grid.set_switch_open(sw.id, True)
+        grid.set_switch_open(sw.id, False)
+        assert _element_state(grid) == _element_state(plain)
+
+    def test_follows_the_switches(self):
+        """Disconnected while its ends are on one bus, connected when the coupler separates them."""
+        for half_open in (False, True):
+            with self.subTest(keep_half_open_lines=half_open):
+                kwargs = dict(self.KWARGS, keep_half_open_lines=half_open)
+                net = self._net()
+                grid = _load(net, detailed_topology=True, **kwargs)
+                for names, is_open, connected in [([], True, False),
+                                                  (["S1VL2_LD2_BREAKER"], True, False),
+                                                  (["S1VL2_LD2_BREAKER"], False, False),
+                                                  ([self.COUPLER], True, True),
+                                                  ([self.COUPLER], False, False)]:
+                    if names:
+                        _operate(grid, net, names, is_open)
+                    what = f"{names} {'open' if is_open else 'closed'}"
+                    loop = self._loop(grid)
+                    assert (loop.connected1, loop.connected2) == (connected, connected), what
+                    # the rule moves the line, never its switches
+                    assert all(not sw.open for sw in grid.get_switches()
+                               if sw.name in ("LOOP1_BREAKER", "LOOP2_BREAKER"))
+                    _check_like_a_fresh_load(self, grid, net, what, **kwargs)
+
+    def test_only_with_olf_rules(self):
+        grid = _load(self._net(), detailed_topology=True, only_main_component=False)
+        assert not grid.get_projection_discards_same_bus_branches()
+        loop = self._loop(grid)
+        assert loop.connected1 and loop.connected2 and loop.bus1_id == loop.bus2_id
+
+    def test_part_of_the_state(self):
+        net = self._net()
+        grid = _load(net, detailed_topology=True, **self.KWARGS)
+        assert grid.get_projection_discards_same_bus_branches()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "grid.lsb")
+            grid.save_binary(path)
+            others = [pickle.loads(pickle.dumps(grid)), LSGrid.load_binary(path), grid.copy()]
+        for other in others:
+            assert other.get_projection_discards_same_bus_branches()
+            other.project_switches()
+            assert not self._loop(other).connected_global
+
+
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):
     """A unit held at a bound of the active power balancing, its set-point strictly inside its
     range, is released when a switch reconnects it -- as reactivate_gen and update_topo

@@ -964,6 +964,10 @@ void bind_gridmodel(py::module_& m) {
         .def("set_dcline_to_node1_id", &LSGrid::set_dcline_to_node1_id, DocLSGrid::set_to_node_id.c_str())
         .def("set_dcline_to_node2_id", &LSGrid::set_dcline_to_node2_id, DocLSGrid::set_to_node_id.c_str())
         .def("project_switches", &LSGrid::project_switches, DocLSGrid::project_switches.c_str())
+        .def("set_projection_discards_same_bus_branches", &LSGrid::set_projection_discards_same_bus_branches,
+             py::arg("value"), DocLSGrid::set_projection_discards_same_bus_branches.c_str())
+        .def("get_projection_discards_same_bus_branches", &LSGrid::get_projection_discards_same_bus_branches,
+             "See set_projection_discards_same_bus_branches.")
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
         // returned by value, but they point into the grid's substations: keep the grid alive
