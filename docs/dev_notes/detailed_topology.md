@@ -1,34 +1,70 @@
 # Detailed topology: what the rest of the library has not caught up with
 
 **Design note, not documentation.** It is not part of the built documentation (the user page is
-`docs/detailed_topology.rst`). It records the gaps found when `dev-switches` was brought up to
-date with `dev_1.4.1` (December 2026): the detailed topology was written before the outer loops,
-the slack refactor, `GridDelta`, the topology actions of the batches and of `LightEnv`, the
-remedial actions of `ContingencyAnalysis` and `ContingencyPropagator`, and does not interact with
-them yet (sections 1-5), and two design ideas for mixing switch and bus actions on one grid
-(sections 6-7). The list of what the first version deliberately leaves out (grid2op switch support, the
-buses -> switches direction, compacting the per-bus storage, ...) is the `[TODO]` entry of
-`CHANGELOG.rst`; it is not repeated here.
+`docs/detailed_topology.rst`). It records the gaps found when `dev-switches` was brought up to date
+with `dev_1.4.1` (December 2026): the detailed topology was written before the outer loops, the
+slack refactor, `GridDelta`, the topology actions of the batches and of `LightEnv`, the remedial
+actions of `ContingencyAnalysis` and `ContingencyPropagator`, and does not interact with them yet
+(sections 1-5), and two design ideas for mixing switch and bus actions on one grid (sections 6-7),
+then the order of the work (section 8). The list of what the first version deliberately leaves out
+(grid2op switch support, the buses -> switches direction, compacting the per-bus storage, ...) is
+the `[TODO]` entry of `CHANGELOG.rst`; it is not repeated here.
 
 Already fixed during the sync: a switch reconnecting a unit held at a bound of the active power
 balancing now releases it, as `update_topo` and `reactivate_*` do (`LSGrid::_project_substations`).
 
-## 1. `init_from_pypowsybl(detailed_topology=True, olf_rules=True)` can fail to load
+## 1. A projection undoes what the loader switched off
 
-With `olf_rules`, a line or transformer with both ends on the same bus is disconnected, as
-OpenLoadFlow discards it (`_olf_rules.branch_on_same_bus`, `_aux_add_lines.py`,
-`_aux_add_trafos.py`). The switches still connect it, so the loader's own check that the
-projection moves nothing (`_aux_add_detailed_topology.py`, after `project_switches`) raises, and
-its message wrongly asks the user to report a disagreement between the loader and pypowsybl.
-Reproduced on `create_ieee14()` plus a line with both ends on one bus-breaker bus.
+The loader disconnects some elements by a rule of its own, not because of a switch. The projection
+only knows the switches, so it connects them again. Two rules are in that case.
 
-To decide: refuse `olf_rules` with `detailed_topology` (as `fuse_zero_impedance_branches` is),
-or make the rule survive a projection -- it is a property of the buses, so a later switch change
-would have to apply it again (and undo it when the two ends separate).
+**A branch with both ends on one bus (`olf_rules`).** OpenLoadFlow discards it, so the loader
+disconnects it (`_olf_rules.branch_on_same_bus`, `_aux_add_lines.py`, `_aux_add_trafos.py`). The
+loader's own check that the projection moves nothing (`_aux_add_detailed_topology.py`, after
+`project_switches`) then raises: `init_from_pypowsybl(detailed_topology=True, olf_rules=True)` fails
+to load, with a message that wrongly asks the user to report a disagreement with pypowsybl.
 
-Also worth a look: whatever else `olf_rules` (or any loader rule) turns off or on per element
-(generators without voltage control are not a topology change, but any rule that disconnects an
-element is in the same situation as the branch above).
+The fix is to let the projection apply the rule, as it is a property of the buses and the projection
+is what computes them: with the rule on, a line or transformer whose two ends come out on the same
+bus is disconnected at both, the switches being left alone (`LSGrid::_project_substation`). When the
+ends separate, the next projection connects it, with nothing to remember. Both ends are then in the
+same substation, so they are always projected together. The rule is a flag of the grid, set by the
+loader with `olf_rules`, copied and saved with it (format 28).
+
+Tried on a scratch copy (a few lines): a bus-breaker and a node-breaker network with such a line
+load, and opening then closing the coupler between its ends, or another breaker of the substation,
+gives the statuses, flows and voltages of a grid freshly loaded from the same switches. In a
+`BUS_BREAKER` substation (section 6) nothing is projected, so the rule stays what it is without
+switches: applied once, at load.
+
+**What is outside the main component (`only_main_component`, on by default).** The elements out of
+the main component are disconnected after the detailed topology is declared and checked, so the load
+succeeds. But the next switch change in one of their substations connects them again, or
+`project_switches` all of them, and the power flow then diverges. Reproduced without `olf_rules`, on
+pypowsybl's four substations network.
+
+The fix: a grid loaded with `only_main_component` remembers it (a flag, copied and saved like the
+other one), and a switch change then ends with the clean-up the loader does,
+`consider_only_main_component(false)`. The clean-up alone is not enough. It only removes, and a
+projection only visits the substations whose switches moved, so what was cut off *elsewhere* would
+never come back when the switch that isolated it closes again. The substations holding something
+the clean-up took out have to be projected too, before it runs again.
+
+Tried from Python on that network, every switch opened then closed, each time against a fresh load:
+
+- `project_switches()` then the clean-up gives the same statuses, buses and voltages, and closing a
+  switch again always restores the grid. The clean-up alone does not;
+- two differences remain, both expected. When an opening leaves two largest components of the same
+  size, the grid keeps the one of its angle reference, where a fresh load has no past to go by. And
+  a unit that is disconnected keeps its slack weight, which has no effect until it is back.
+
+To be measured: the traversal of the grid this adds to each switch change, for the grids loaded with
+`only_main_component` only. Several switches should go through one `update_switches`, which pays it
+once.
+
+**Tests.** For both rules: after each switch change, compare with a fresh load from the same
+switches, over the loader's options. Neither bug exists without the detailed topology, as both come
+from the projection: nothing to fix on `dev_1.4.1`.
 
 ## 2. `GridDelta` knows nothing of the switches
 
@@ -49,10 +85,25 @@ element is in the same situation as the branch above).
   `detailed_topology=True`: a delta between a grid loaded with it and one loaded without is
   refused, and nothing in the header says whether a grid has a detailed topology.
 
-To decide: switch positions as a delta field (then `apply` sets them and projects, and the bus
-fields of the described elements become derived), or `from_grids` / `apply` refuse a grid with a
-detailed topology until that is done. `docs/grid_delta.rst` and `docs/detailed_topology.rst`
-mention each other nowhere.
+**To implement, in the same format change as the rest** (decided; not refused in the meantime). It
+relies on the tag of section 6:
+
+- A delta carries, per substation that differs, its tag and its switch positions. `apply` sets them,
+  projects these substations once, then writes the set-points. The buses and statuses of the
+  elements of a `NODE_BREAKER` substation are derived, so they are not written. Those of a
+  `BUS_BREAKER` one are, as today, and its (unused) switch positions are stored too, or
+  `apply(g1, diff(g1, g2))` would not give g2.
+- The header says whether the grids have a detailed topology. The structure check compares the node
+  ids and the switch graph, `compare_network_input` the tags and the switch positions.
+- The regulated elements are stored as `(type, id)` (section 3), so `regulated_bus` and
+  `ratio_regulated_bus` leave the delta.
+- *A part of a delta* (decided): `select`, `drop` and `without` work per element, and a switch
+  belongs to a substation, not to an element. The topology of a `NODE_BREAKER` substation is taken
+  or left as a whole, and asking for the topology of one of its elements alone is refused.
+- `to_topo_action` speaks of buses: for a `NODE_BREAKER` substation it gives the ones the switches
+  of the delta lead to (the preview of section 4).
+
+`docs/grid_delta.rst` and `docs/detailed_topology.rst` mention each other nowhere.
 
 ## 3. Bus labels move with the switches
 
@@ -237,8 +288,8 @@ the same Jacobian and the same results to the last bit.
 In two steps, each with its tests against OpenLoadFlow: the shared helper first (no new
 capability, the wrong cases of the table above fixed), then the shared collection.
 
-**The angle reference** can follow the same rule: an element or a section for the user's choice. The
-rule's own choice is simply made again when its bus is renumbered.
+**The angle reference** follows the same rule (decided): an element or a section for the user's
+choice. The rule's own choice is simply made again when its bus is renumbered.
 
 OpenLoadFlow's second mode is not a good fit: it needs zero-impedance switch equations in the
 Newton, and the list of the switches that may move before the grid is built.
@@ -491,31 +542,71 @@ A substation without a detailed topology is `BUS_BREAKER` and stays so.
 
 **Transitions.**
 
-- A *bus-breaker action* on a `NODE_BREAKER` substation is always allowed and turns it
-  `BUS_BREAKER`: `update_topo`, `change_bus_*`, `deactivate_*` / `reactivate_*` (a status change
-  is a bus action: `-1`), `TopoAction::apply_to_gridmodel` (hence `LightEnv`), `GridDelta.apply`.
-  Every element of the substation keeps the bus it had and the action is applied on top. A
-  branch is touched at both its substations when its global status changes, at one when only one
-  end moves. Changing an injection (p, q, v set-point) is not a topology action and changes no
-  tag.
+- A *disconnection*, or the reconnection that undoes it, keeps a substation `NODE_BREAKER`: it opens
+  or closes the breakers of the element, if it has its own (decided), see below.
+- Any other *bus-breaker action* on a `NODE_BREAKER` substation is always allowed and turns it
+  `BUS_BREAKER`: `update_topo`, `change_bus_*`, `TopoAction::apply_to_gridmodel` (hence
+  `LightEnv`), `GridDelta.apply`. Every element of the substation keeps the bus it had and the
+  action is applied on top. A branch is touched at both its substations when its global status
+  changes, at one when only one end moves. Changing an injection (p, q, v set-point) is not a
+  topology action and changes no tag.
 - A *switch action* (`set_switch_open`, `update_switches`) on a `NODE_BREAKER` substation works as
   today: move the switches, project the substation.
 - A *switch action* on a `BUS_BREAKER` substation (one with switches, that a bus action took off
-  them) is refused, as a first step, **unless it sets every switch of that substation** (decided). That
-  gives a complete switch state again: the substation goes back to `NODE_BREAKER` and is
+  them) is refused, as a first step, **unless it sets every switch of that substation** (decided).
+  That gives a complete switch state again: the substation goes back to `NODE_BREAKER` and is
   projected. Later this could be relaxed, e.g. by first computing switches matching the current
   buses (section 7) and then applying a partial switch action on top.
 
-To decide: the exact reading of "every switch". Every operable switch of the substation, or the
-retained ones only? Internal connections cannot be operated and stay out of it.
+"Every switch" means all of them (decided), the internal connections aside, which are not switches
+one can move. IIDM's `retained` mark plays no part in any rule here: it only says which switches its
+bus-breaker view shows.
+
+**Disconnecting opens the breaker.** Setting a terminal to `-1` on a `NODE_BREAKER` substation
+(`deactivate_*`, or `update_topo` and `TopoAction` with `-1`) has a direct translation in switches,
+so there is no reason to give up on them:
+
+- *Which switches*: walk from the terminal's node, through everything but the breakers and whatever
+  the positions, and stop at the breakers. If the walk met no busbar section and no other terminal,
+  the breakers it stopped at isolate this terminal and nothing else: one usually, two or more when
+  the feeder sits between breakers. This depends on the declaration only, so it is computed once,
+  with the topology, and kept per terminal.
+- *Fictitious breakers are opened like the others* (decided), unlike powsybl, which never opens
+  them: on real grid snapshots they are what separates the units and loads behind one real breaker.
+  The walk stops at them too, so it finds the nearest breaker, real or not.
+- *Disconnectors are never opened* (decided). A terminal with no breaker of its own takes its
+  substation to `BUS_BREAKER`. On real grid snapshots this is mostly the tee points (a fictitious
+  voltage level joining three line segments, without any breaker), then small substations and low
+  voltage levels modelled with disconnectors only.
+- *A line or a transformer is taken as a whole* (decided): disconnecting it opens the breakers of
+  both ends if both have one, else both substations go `BUS_BREAKER`. Opening one end only concerns
+  that end. Whether an element has its breakers is thus one boolean, known from the start.
+- The substation is then projected like after any switch change. The terminal comes out
+  disconnected, alone and on no section. The others keep their grouping, but may be *renumbered* (a
+  section losing its last feeder), or disconnected when what is left is no longer a valid bus: a
+  plain deactivation does neither.
+- *Reconnecting* (`reactivate_*`) closes the same breakers, and the substation stays `NODE_BREAKER`
+  whatever comes out (decided): someone who disconnects an element, then moves other switches, gets
+  what the switches say. The element may come back on another bus than the one it left, or stay
+  disconnected if its disconnectors are open. With several breakers all are closed, even one that
+  was open before the disconnection.
+- *A reconnection that names a bus* (`update_topo`, `TopoAction`, `change_bus_*`) is another matter:
+  it asks for a bus, so it is a bus action and goes `BUS_BREAKER` (decided). Closing the breaker
+  instead could silently give another bus than the one asked.
+- An action that mixes disconnections and bus changes in one substation is a bus action there.
+- Batch rows do not change the grid, so no tag moves. But a row that trips a feeder may now differ
+  from the one-off solve: on a bus without busbar section, held by two feeders, the projection
+  disconnects the one that is left, the row keeps it. Such buses exist on real grid snapshots, and
+  are few. The row has to do the same (decided).
 
 **What it fixes, and what it touches.**
 
 - Section 4's stale-switch problem disappears: a grid never holds switch positions that
   silently contradict its element buses. The mode says which of the two is true, and a
   projection never undoes a bus action, because it skips `BUS_BREAKER` substations.
-- `project_switches` projects the `NODE_BREAKER` substations only. Is there an explicit "back to
-  node breaker from the current switch positions" call, i.e. accept losing the bus action?
+- `project_switches` projects the `NODE_BREAKER` substations only. An explicit call takes a
+  `BUS_BREAKER` substation back to its switches as they are, which drops the bus actions made on it
+  (decided), the disconnections included: its breakers did not move while it was off them.
 - The tag is grid state: copy, pickle, binary format (a format bump), `check_grid`, and the
   Python surface (`SubstationInfo`, a getter / setter per substation).
 - `GridDelta` (section 2): the tag per substation, and the switch positions of the
@@ -530,10 +621,27 @@ retained ones only? Internal connections cannot be operated and stay out of it.
 - Batches: rows never mutate the grid, so a `TopoAction` row does not flip the base grid's tags.
   A switch action per row would go through the preview of section 4, which only makes sense on a
   `NODE_BREAKER` substation (or with the full switch state, as above).
-- pypowsybl's own bus-breaker voltage levels (today: one synthetic node per bus, one synthetic
-  breaker per terminal) could simply load as `BUS_BREAKER`. Their bus-breaker switches (between
-  buses) are then the open question: keep the synthetic model, or treat those switches as the
-  substation's switches in its own view.
+- pypowsybl's own bus-breaker voltage levels load as `BUS_BREAKER` (decided): no more synthetic
+  node per bus nor synthetic breaker per terminal, and their switches between buses are ignored. If
+  no voltage level of the grid is node-breaker, `detailed_topology=True` raises, as there is
+  nothing to read, and `"auto"` loads without.
+
+### One format change for everything
+
+The sections above all add to the saved state. They go in together, as format 28:
+
+| what | where | section |
+|---|---|---|
+| regulated element `(type, id)`, in place of the regulated bus | voltage sources, shunts, ratio tap changers | 3 |
+| light busbar sections: name, substation, fixed bus | `SubstationContainer` | 3 |
+| angle reference chosen by the user, as `(type, id)` | `LSGrid` | 3 |
+| tag `NODE_BREAKER` / `BUS_BREAKER` | per substation | 6 |
+| the two rules a projection applies again: same bus, main component | `LSGrid` | 1 |
+| `fictitious` flag of a switch (only section 5 needs it, but not worth a format change later) | `SubstationTopology` | 5 |
+| tags, switch positions and regulated elements in a delta | `GridDelta` | 2 |
+
+Not saved, as they follow from the rest: the resolved buses, the suspended regulators, the breakers
+of each element.
 
 ## 7. Buses -> switches: which switches give a requested bus assignment
 
@@ -556,8 +664,7 @@ reject correct answers.
 - The resulting component must be a valid bus by powsybl's rule (`SubstationTopology::label`):
   a busbar section with a feeder, or a branch with at least two feeders. Otherwise its terminals
   come out disconnected.
-- Internal connections are always closed. `retained` switches are the ones a bus-breaker view
-  keeps: they are the natural candidates to operate.
+- Internal connections are always closed. Every other switch may move.
 - Practical operation: a feeder moves between sections through its disconnectors, sections are
   split or joined by couplers, and a terminal is disconnected by its breaker. Whether to model
   "a breaker for load, a disconnector off load" (switching sequences) or only the final state is
@@ -670,8 +777,8 @@ ones, where it then fails; the reduced-graph backtracking of step 1 never failed
 of the two. Step 1 alone costs slightly more switches than step 1 plus free trees; with the free
 trees added, the two ways of producing sections give the same answers.
 
-**Not covered by the test**: every switch was allowed to move (no restriction to `retained` or
-operable switches), only the final state was sought (no switching sequence), and terminals present
+**Not covered by the test**: every switch was allowed to move (no restriction to the ones an
+operator would use), only the final state was sought (no switching sequence), and terminals present
 in only one snapshot were left free. The lightsim2grid loader was not involved: the same check
 through `init_from_pypowsybl(detailed_topology=True)` is the next step before an implementation.
 
@@ -682,3 +789,28 @@ snapshot-pair test as its validation, with B's switches as the oracle. Move it i
 the preview projection of section 4 exists and a batch needs it. Keep step 3 as an option, not a
 dependency.
 
+## 8. Order of the work
+
+One pull request per step, into `dev-switches`. The format number changes once, at the first step
+that touches the saved state, and the fixtures are regenerated at each.
+
+1. **Section 1**: the projection keeps what the loader switched off. Small, and it brings the test
+   every later step relies on: after a switch change, the grid is the one a fresh load gives.
+2. **Section 6**: the tag, disconnecting through the breakers, the way back to the switches, the
+   bus-breaker voltage levels. `_project_substation` is split here into "targets" and "apply",
+   which gives the preview of section 4. Every topology change gains a test, `update_topo`
+   included: measure it before and after, a grid without switches must not slow down.
+3. **Section 3**: the regulated elements, in the order given there (its batches come at step 5).
+4. **Section 2**: `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
+5. **The batches**: a row that moves or trips a regulated element (refused until then), or that
+   leaves a feeder alone on a bus without section.
+6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
+   (section 4), the grid2op backend, the propagator (section 5), buses -> switches (section 7).
+
+Why 6 before 3: the tag decides what a busbar section resolves to, and what a delta holds. The cost
+is that between steps 2 and 3 more actions renumber buses (a disconnection projects its
+substation), while the regulated buses are still stored as labels: **the branch must not be merged
+in between**.
+
+Apart, on `dev_1.4.1`: #369 and a warning for #368. They touch the same loader code as step 3, so
+before it.
