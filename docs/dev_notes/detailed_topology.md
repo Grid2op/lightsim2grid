@@ -186,15 +186,20 @@ same results, at the same speed, as before.
 **What pypowsybl says, and does not.** Generators, SVCs and VSC stations have a
 `regulated_element_id`. The ratio tap changers and the shunts only have a `regulating_bus_id`
 (pypowsybl 1.15 and 1.16.1), plus a `regulated_side` when a changer regulates its own transformer:
-that case is loaded exactly, any other target is only known as a bus. Three ways out:
+that case is loaded exactly, any other target is only known as a bus. Two ways to get the element:
 
 - upstream, a `regulated_element_id` on both tables: the clean one;
-- the XIIDM export of the network, which has it (seen for a tap changer, whose `terminalRef` gives
-  the element and the side; to be checked on a shunt regulating remotely). A whole export and parse
-  at load, so only when a changer or a shunt regulates a bus that is neither its own nor one of its
-  transformer's;
-- a guess from the bus: a busbar section of it if there is one, else any injection there. Right
-  until that bus is split.
+- the XIIDM export of the network, which names it (checked on a tap changer, whose `terminalRef`
+  gives the element and the side, and on a shunt, whose `regulatingTerminal` does). A whole export
+  and parse at load, so only when a changer or a shunt regulates a bus that is neither its own nor
+  one of its transformer's.
+
+**Nothing is inferred (decided).** What is regulated is data: the model does what the source says,
+and does not look for what was probably meant. No element is picked on a bus because the source only
+names the bus, no busbar section stands for a tripped load because the sensor is probably there, and
+a control whose target is out of service is not turned into a local one. A sensor on a busbar is
+described by regulating the busbar section. If a source leaves no other way than to infer, it is an
+option the user asks for, never a silent default.
 
 **Shared by everything that regulates a voltage (decided).** Local and remote regulation are
 written once, not per element type. There are two things to share, at two levels, because the
@@ -269,11 +274,22 @@ The rows left to `BATCH_UNSUPPORTED` at first: the new bus is already held by an
 groups to merge, a PV bus), it is the angle reference, or the algorithm has no such capability (a
 plugin). The test is the usual one: each row against a one-off solve of the same grid.
 
-To decide: a *contingency* that trips the regulated element itself. A one-off solve suspends the
-control, and so does OpenLoadFlow's power flow. Its security analysis does not: it keeps the
-control on the bus it was built on (checked by tripping the regulated load, the bus stays at its
-set-point). Proposed: match the one-off solve, as everywhere else in the batches, and document the
-difference.
+**A contingency that trips the regulated element itself (decided): the row matches the one-off
+solve**, the control is suspended, as everywhere else in the batches. OpenLoadFlow's power flow does
+the same, but its security analysis does not for a tripped injection: it keeps the control on the
+bus it was built on (checked by tripping the regulated load, the bus stays at its set-point). No
+reason for it is stated in its documentation or in the issues found. It reads as a consequence of
+its design rather than a choice:
+
+- one `LfNetwork` is built for all the contingencies, for speed (its issue 129), and a voltage
+  control only keeps the *bus* its regulating terminal was on at that time. The terminal is not
+  looked at again;
+- losing a load only shifts the power of its bus (`LfContingency.processLostLoads`), which does not
+  reach the voltage controls. They are dropped with the controlled bus, or the last controller;
+- where the model does keep the regulated *element*, its loss counts: a phase shifter stops
+  regulating the flow of a line that is tripped (`testWithControlledBranchContingency`).
+
+The difference with its security analysis is to be documented.
 
 ### Interface, checks and cache of the regulated element
 
