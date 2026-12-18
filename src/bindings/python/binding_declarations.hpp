@@ -24,5 +24,6 @@ void bind_gridmodel(py::module_& m);
 void bind_batch(py::module_& m);
 void bind_light_env(py::module_& m);
 void bind_grid_delta(py::module_& m);
+void bind_inzor7pf(py::module_& m);
 
 #endif // BINDING_DECLARATIONS_HPP

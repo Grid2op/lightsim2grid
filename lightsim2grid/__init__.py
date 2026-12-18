@@ -254,6 +254,28 @@ except ImportError as exc_:  # noqa: F841
     # grid2op is not installed, the SecurtiyAnalysis module will not be available
     pass
 
+from lightsim2grid.inZOR7PF import (  # noqa: F401
+    inZOR7PFParams,
+    inZOR7PFRouter,
+    make_inzor7pf_router,
+    inZOR7PFContingencyAnalysis,
+    run_contingency_analysis_inzor7pf,
+)
+__all__.extend([
+    "inZOR7PFParams",
+    "inZOR7PFRouter",
+    "make_inzor7pf_router",
+    "inZOR7PFContingencyAnalysis",
+    "run_contingency_analysis_inzor7pf",
+])
+
+try:
+    from lightsim2grid.inZOR7PF import inZOR7PFBackend  # noqa: F401
+    __all__.append("inZOR7PFBackend")
+except ImportError as exc_:  # noqa: F841
+    # grid2op is not installed, the Backend will not be available
+    pass
+
 
 def _installed_pkg_dir() -> str:
     """Return the *installed* package directory (site-packages/lightsim2grid/).
