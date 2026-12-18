@@ -477,12 +477,16 @@ def init(net : pypo.network.Network,
     # nothing (the bus view already put every element where the switches say)
     if topo_scan is not None:
         _aux_add_detailed_topology(model, topo_scan, df_gen, df_load, df_line, df_trafo, df_shunt,
-                                   df_svc, df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id)
+                                   df_svc, df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
+                                   discard_same_bus_branches=olf_rules is not None)
 
     # and now deactivate all elements and nodes not in the main component
     if only_main_component:
         # the set-points stay the file's: no redistribution of what is outside the main
         # component (it was never solved by the file's own powerflow either)
+        if topo_scan is not None:
+            # or the next switch change would connect again what is cut off here
+            model.set_projection_keeps_main_component(True)
         model.consider_only_main_component(False)
     else:
         # automatically disconnect non connected buses

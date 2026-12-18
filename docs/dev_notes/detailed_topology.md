@@ -15,8 +15,11 @@ balancing now releases it, as `update_topo` and `reactivate_*` do (`LSGrid::_pro
 
 ## 1. A projection undoes what the loader switched off
 
+**Done** (step 1 of section 8): `set_projection_discards_same_bus_branches` and
+`set_projection_keeps_main_component`. What follows is the problem and the reasoning.
+
 The loader disconnects some elements by a rule of its own, not because of a switch. The projection
-only knows the switches, so it connects them again. Two rules are in that case.
+only knows the switches, so it connected them again. Two rules are in that case.
 
 **A branch with both ends on one bus (`olf_rules`).** OpenLoadFlow discards it, so the loader
 disconnects it (`_olf_rules.branch_on_same_bus`, `_aux_add_lines.py`, `_aux_add_trafos.py`). The
@@ -58,9 +61,14 @@ Tried from Python on that network, every switch opened then closed, each time ag
   size, the grid keeps the one of its angle reference, where a fresh load has no past to go by. And
   a unit that is disconnected keeps its slack weight, which has no effect until it is back.
 
-To be measured: the traversal of the grid this adds to each switch change, for the grids loaded with
-`only_main_component` only. Several switches should go through one `update_switches`, which pays it
-once.
+As implemented, only the substations where the clean-up cut something off are projected again (the
+grid keeps their list, `cut_off_subs_`), so a bus action made elsewhere is not undone.
+
+The cost is for the grids loaded with `only_main_component` only: each switch change traverses the
+grid, so several switches should go through one `update_switches`. The solve that follows is slower
+too. Connecting again what was cut off, then cutting it again, flags the matrix pattern as changed
+even when nothing differs in the end, hence most likely a symbolic analysis. The preview of
+section 4 (targets computed without applying them) would avoid it: look at it in step 2.
 
 **Tests.** For both rules: after each switch change, compare with a fresh load from the same
 switches, over the loader's options. Neither bug exists without the detailed topology, as both come
@@ -794,7 +802,7 @@ dependency.
 One pull request per step, into `dev-switches`. The format number changes once, at the first step
 that touches the saved state, and the fixtures are regenerated at each.
 
-1. **Section 1**: the projection keeps what the loader switched off. Small, and it brings the test
+1. **Section 1** (done): the projection keeps what the loader switched off. Small, and it brings the test
    every later step relies on: after a switch change, the grid is the one a fresh load gives.
 2. **Section 6**: the tag, disconnecting through the breakers, the way back to the switches, the
    bus-breaker voltage levels. `_project_substation` is split here into "targets" and "apply",

@@ -9877,6 +9877,39 @@ const std::string DocLSGrid::project_switches = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_projection_discards_same_bus_branches = R"mydelimiter(
+    Whether a projection of the switches (:func:`set_switch_open`, :func:`update_switches`,
+    :func:`project_switches`) leaves a line or a transformer disconnected when its two ends come out
+    on the same bus, as OpenLoadFlow discards such a branch. ``False`` by default.
+
+    Its switches are not touched, so the branch is connected again by the projection that puts its
+    ends on two buses. A bus action (:func:`change_bus1_powerline`, :func:`update_topo`, ...) does
+    not apply the rule.
+
+    :func:`lightsim2grid.network.init_from_pypowsybl` sets it with ``olf_rules``. It is part of the
+    state of the grid (copy, pickle, binary format), and takes effect at the next projection.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_projection_keeps_main_component = R"mydelimiter(
+    Whether a projection of the switches (:func:`set_switch_open`, :func:`update_switches`,
+    :func:`project_switches`) that changes something ends with
+    ``consider_only_main_component(False)``. ``False`` by default.
+
+    The switches know nothing of the main component. Without this, a projection connects again what
+    :func:`consider_only_main_component` disconnected in the substations it visits. With it, the
+    grid also remembers the substations where that clean-up disconnected something and projects them
+    again, so that a part of the grid comes back when the switch that isolated it is closed. A bus
+    action made in one of these substations is then overwritten. When two components are the
+    largest, the one of the angle reference is kept.
+
+    Set it before the first call to :func:`consider_only_main_component`, as
+    :func:`lightsim2grid.network.init_from_pypowsybl` does with ``only_main_component``. It is part
+    of the state of the grid (copy, pickle, binary format). Each call that moves a switch then
+    visits the whole grid: prefer one :func:`update_switches` to many :func:`set_switch_open`.
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_switch_open = R"mydelimiter(
     Open (``open=True``) or close (``open=False``) one switch, by grid-wide id (see
     :func:`get_switches`), and project the switches of its substation onto the elements (see
