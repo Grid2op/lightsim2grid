@@ -134,7 +134,8 @@ class LS2G_API LSGrid final
                 // back solves differently: keep_vinit_at_group_controlled_buses,
                 // hold_frozen_regulators, reactive_dispatch_olf (0 / 1), the angle reference
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
-                // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches (0 / 1)
+                // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches,
+                // projection_keeps_main_component (0 / 1)
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -150,7 +151,10 @@ class LS2G_API LSGrid final
                 std::vector<double>,
                 // the grid-level real settings (appended in binary format 23, empty in a file of
                 // format 22 and read as the defaults): setpoint_change_tol
-                std::vector<double>
+                std::vector<double>,
+                // the substations the main-component clean-up cut something off in (appended), see
+                // set_projection_keeps_main_component
+                std::vector<int>
                 >;
 
         // named indices into the StateRes tuple above (get_state()/set_state()
@@ -195,6 +199,7 @@ class LS2G_API LSGrid final
         static const std::size_t GEN_CURVE_MIN_Q_ID = 36;
         static const std::size_t GEN_CURVE_MAX_Q_ID = 37;
         static const std::size_t GRID_REAL_SETTINGS_ID = 38;
+        static const std::size_t CUT_OFF_SUBS_ID = 39;
 
         LSGrid():
           timer_last_ac_pf_(0.),
@@ -3240,6 +3245,19 @@ class LS2G_API LSGrid final
         void set_projection_discards_same_bus_branches(bool value) noexcept {projection_discards_same_bus_branches_ = value;}
         [[nodiscard]] bool get_projection_discards_same_bus_branches() const noexcept {return projection_discards_same_bus_branches_;}
         /**
+         * Whether a projection ends with `consider_only_main_component(false)`. A grid whose loader
+         * did that clean-up needs it: the switches know nothing of it, and would connect again what
+         * it cut off. Set by init_from_pypowsybl with its `only_main_component`, BEFORE the first
+         * clean-up: from then on the substations where a clean-up cuts something off are
+         * remembered, and projected with the ones whose switches moved. That is what brings an
+         * element back when the switch that isolated it, in another substation, is closed again.
+         */
+        void set_projection_keeps_main_component(bool value) {
+            projection_keeps_main_component_ = value;
+            if(!value) cut_off_subs_.clear();
+        }
+        [[nodiscard]] bool get_projection_keeps_main_component() const noexcept {return projection_keeps_main_component_;}
+        /**
          * Open (`open == true`) or close one switch, by grid-wide id, and project
          * its substation. Returns whether the switch actually moved. Throws on an
          * internal connection (always closed) or a bad id, leaving the grid as it
@@ -4044,10 +4062,12 @@ class LS2G_API LSGrid final
         void _on_terminal_layout_changed(){ if(substations_.has_detailed_topology()) _rebuild_terminal_lists(); }
         /// throw unless the grid has a detailed topology (`fun_name` names the caller)
         void _require_detailed_topology(const char * fun_name) const;
-        /// project the switch positions of ONE substation onto its terminals
-        void _project_substation(int sub_id);
-        /// project the substations flagged in `dirty` (one entry per substation), then release
-        /// the held units the projection reconnected, as update_topo does (and as
+        /// project the switch positions of ONE substation onto its terminals, returns whether any
+        /// of them changed
+        bool _project_substation(int sub_id);
+        /// project the substations flagged in `dirty` (one entry per substation), clean up what is
+        /// outside the main component if asked to (set_projection_keeps_main_component), then
+        /// release the held units the projection reconnected, as update_topo does (and as
         /// reactivate_sgen does for the static generators, which only a projection moves)
         void _project_substations(const std::vector<char> & dirty);
         /// the grid bus a node of `sub_id` maps to under its current labels (labelled
@@ -4060,7 +4080,7 @@ class LS2G_API LSGrid final
         /// put both ends of a line or transformer where the projection says, under the rule of
         /// set_projection_discards_same_bus_branches
         template<class Branch>
-        void _project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2);
+        bool _project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2);
         /**
          * Refuse, by name, a grid whose voltage control the selected algorithm cannot
          * honour. Called by `ac_pf` when `_algo.supports_remote_voltage_control()` is
@@ -4471,6 +4491,10 @@ class LS2G_API LSGrid final
         bool angle_ref_by_user_ = false;
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
         bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
+        bool projection_keeps_main_component_ = false;  // see the setter of that name
+        // the substations holding something consider_only_main_component cut off, sorted (only
+        // filled with projection_keeps_main_component_)
+        std::vector<int> cut_off_subs_;
         real_type max_active_power_mismatch_mw_ = 0.;  // see set_max_active_power_mismatch_mw
         // what the last converged solve left (see get_active_power_balancing): results, copied
         // with the containers' but not saved

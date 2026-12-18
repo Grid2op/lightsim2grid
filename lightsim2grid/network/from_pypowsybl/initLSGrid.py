@@ -484,6 +484,9 @@ def init(net : pypo.network.Network,
     if only_main_component:
         # the set-points stay the file's: no redistribution of what is outside the main
         # component (it was never solved by the file's own powerflow either)
+        if topo_scan is not None:
+            # or the next switch change would connect again what is cut off here
+            model.set_projection_keeps_main_component(True)
         model.consider_only_main_component(False)
     else:
         # automatically disconnect non connected buses

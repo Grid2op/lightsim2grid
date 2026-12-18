@@ -249,6 +249,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   and the rules a projection of the switches applies are part of the state.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True, olf_rules=True)`` failed when a branch has both ends
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.
+- [FIXED] a switch change no longer connects again what ``only_main_component`` (the default) left out of a grid
+  loaded with ``detailed_topology=True``; the powerflow then diverged.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with

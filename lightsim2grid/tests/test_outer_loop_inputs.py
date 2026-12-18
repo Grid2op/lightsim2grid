@@ -35,6 +35,7 @@ TRAFO_ID = 9
 OUTER_LOOP_NAMES_ID = 24
 OUTER_LOOP_INT_PARAMS_ID = 25
 GRID_SETTINGS_ID = 29
+CUT_OFF_SUBS_ID = 39
 GEN_REACTIVE_RANGE_MAX_ID = 30
 GEN_RAW_TARGET_Q_ID = 33
 GEN_CURVE_GEN_ID_ID = 34
@@ -367,6 +368,18 @@ class TestPoisonedOuterState(unittest.TestCase):
         for bad in (settings[:-2], settings + [0], []):
             with self.assertRaises(RuntimeError):
                 _rebuild(self._replace((GRID_SETTINGS_ID,), bad))
+
+    def test_cut_off_substations_are_checked(self):
+        """The substations a projection of the switches puts back first (see
+        LSGrid.set_projection_keeps_main_component) index the grid's substations."""
+        settings = list(_get_at(self.state, (STATE, GRID_SETTINGS_ID)))
+        with self.assertRaises(RuntimeError):  # the grid does not keep track of any
+            _rebuild(self._replace((CUT_OFF_SUBS_ID,), [0]))
+        tracked = self._replace((GRID_SETTINGS_ID,), settings[:-1] + [1])
+        _rebuild(tracked)
+        for bad in (-1, 10**6):
+            with self.assertRaises(RuntimeError):
+                _rebuild(_set_at(tracked, (STATE, CUT_OFF_SUBS_ID), [bad]))
 
     def test_per_generator_vectors_of_the_wrong_size_are_rejected(self):
         for idx in (GEN_REACTIVE_RANGE_MAX_ID, GEN_RAW_TARGET_Q_ID):

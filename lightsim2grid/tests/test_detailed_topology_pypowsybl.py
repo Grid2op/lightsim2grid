@@ -452,6 +452,111 @@ class TestBranchOnOneBus(unittest.TestCase):
             assert not self._loop(other).connected_global
 
 
+class TestMainComponent(unittest.TestCase):
+    """A grid loaded with ``only_main_component`` (the default) has everything outside its main
+    component disconnected. A switch change used to connect again what is in its substation (and
+    ``project_switches`` the whole grid), and the powerflow then diverged."""
+
+    def setUp(self):
+        # two synchronous components: the first two voltage levels are out of the main one
+        self.net = pn.create_four_substations_node_breaker_network()
+        self.grid = _load(self.net, detailed_topology=True)
+
+    def _tie(self):
+        """Whether the two largest components have the same size: the grid then keeps the one of
+        its angle reference, where a fresh load has no reference yet."""
+        sizes = self.net.get_buses()["synchronous_component"].value_counts().to_numpy()
+        return len(sizes) > 1 and sizes[0] == sizes[1]
+
+    def test_a_switch_outside_the_main_component(self):
+        before = _element_state(self.grid)
+        assert not [el for el in self.grid.get_loads() if el.name == "LD2"][0].connected
+        _operate(self.grid, self.net, ["S1VL2_LD2_BREAKER"], True)
+        _check_like_a_fresh_load(self, self.grid, self.net, "open")
+        _operate(self.grid, self.net, ["S1VL2_LD2_BREAKER"], False)
+        assert _element_state(self.grid) == before
+        assert len(self.grid.ac_pf(_flat(self.grid), 30, 1e-8)) > 0
+
+    def test_project_switches(self):
+        before = _element_state(self.grid)
+        self.grid.project_switches()
+        assert _element_state(self.grid) == before
+        assert len(self.grid.ac_pf(_flat(self.grid), 30, 1e-8)) > 0
+
+    def test_every_switch(self):
+        """Each switch opened then closed: what it isolates, in its substation or in others, is
+        cut off, and is back once it is closed."""
+        before = _element_state(self.grid)
+        compared = 0
+        for sw in _operable(self.grid):
+            if sw.open:
+                continue
+            _operate(self.grid, self.net, [sw.name], True)
+            if not self._tie():
+                _check_like_a_fresh_load(self, self.grid, self.net, f"{sw.name} open")
+                compared += 1
+            _operate(self.grid, self.net, [sw.name], False)
+            assert _element_state(self.grid) == before, f"{sw.name} closed again"
+        assert compared > 20
+
+    def test_bulk_update(self):
+        """Two switches in one call, each cutting a part of the grid off."""
+        names = ["S3VL1_LINES3S4_BREAKER", "S2VL1_GTH1_BREAKER"]
+        before = _element_state(self.grid)
+        ids = [sw.id for sw in self.grid.get_switches() if sw.name in names]
+        has_changed = np.zeros(len(self.grid.get_switches()), dtype=bool)
+        has_changed[ids] = True
+        self.grid.update_switches(has_changed, has_changed)
+        assert _element_state(self.grid) != before
+        self.grid.update_switches(has_changed, ~has_changed)
+        assert _element_state(self.grid) == before
+
+    def test_part_of_the_state(self):
+        """The copies know what was cut off before they were made, and bring it back."""
+        before = _element_state(self.grid)
+        _operate(self.grid, self.net, ["S3VL1_LINES3S4_BREAKER"], True)
+        assert _element_state(self.grid) != before
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "grid.lsb")
+            self.grid.save_binary(path)
+            others = [pickle.loads(pickle.dumps(self.grid)), LSGrid.load_binary(path), self.grid.copy()]
+        _operate(self.grid, self.net, ["S3VL1_LINES3S4_BREAKER"], False)
+        ids = {sw.name: sw.id for sw in self.grid.get_switches()}
+        for other in others:
+            assert other.get_projection_keeps_main_component()
+            other.set_switch_open(ids["S3VL1_LINES3S4_BREAKER"], False)
+            assert _element_state(other) == before
+
+    def test_bus_actions_elsewhere_are_kept(self):
+        """Only what the clean-up cut off is projected again: an element the user disconnected in
+        a substation of the main component stays so when a switch moves in another one."""
+        load = [el for el in self.grid.get_loads() if el.name == "LD6"][0]
+        assert load.connected
+        self.grid.deactivate_load(load.id)
+        _operate(self.grid, self.net, ["S1VL2_LD2_BREAKER"], True)
+        _operate(self.grid, self.net, ["S1VL2_LD2_BREAKER"], False)
+        assert not self.grid.get_loads()[load.id].connected
+
+    def test_only_with_only_main_component(self):
+        grid = _load(self.net, detailed_topology=True, only_main_component=False)
+        assert not grid.get_projection_keeps_main_component()
+        before = _element_state(grid)
+        grid.project_switches()
+        assert _element_state(grid) == before
+        assert [el for el in grid.get_loads() if el.name == "LD2"][0].connected
+
+    def test_everything_open(self):
+        """Opening every switch leaves no main component: the grid is empty, nothing raises, and it
+        is whole again once they are closed."""
+        before = _element_state(self.grid)
+        moved = np.zeros(len(self.grid.get_switches()), dtype=bool)
+        moved[[sw.id for sw in _operable(self.grid) if not sw.open]] = True
+        self.grid.update_switches(moved, moved)
+        assert not any(el.connected for el in self.grid.get_loads())
+        self.grid.update_switches(moved, ~moved)
+        assert _element_state(self.grid) == before
+
+
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):
     """A unit held at a bound of the active power balancing, its set-point strictly inside its
     range, is released when a switch reconnects it -- as reactivate_gen and update_topo

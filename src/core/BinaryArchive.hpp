@@ -170,7 +170,9 @@ namespace ls2g {
 //     -- hence every container that embeds a terminal changes layout too.
 //     Format 26 is no longer read.
 // v28: LSGrid::StateRes's grid-level flags carry what a projection of the switches applies on top
-//     of them (see LSGrid::set_projection_discards_same_bus_branches).
+//     of them (see LSGrid::set_projection_discards_same_bus_branches and
+//     LSGrid::set_projection_keeps_main_component), and LSGrid::StateRes the substations cut
+//     off from the main component. Appended.
 //     Format 27 is no longer read.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 28;
 
