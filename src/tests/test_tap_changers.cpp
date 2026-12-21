@@ -133,6 +133,27 @@ TEST_CASE("a ratio tap changer's step gives the pi model", "[tap_changer]")
     CHECK_THROWS(grid.change_trafo_phase_tap(0, 0));  // no phase changer
 }
 
+TEST_CASE("a neutral ratio given exactly is the one every tap applies to", "[tap_changer]")
+{
+    // given at its taps, 0.95 * 0.95: the neutral recovered from it is off in its last bit
+    LSGrid grid = make_grid(R0, X0, B0, 0.95 * 0.95, 0.);
+    grid.set_trafo_ratio_tap_changer(0, 0, 1, {1.1, 0.95}, {0., 0.}, {0., 0.}, {0., 0.}, {0., 0.});
+    REQUIRE(grid.get_trafos().get_base_ratio(0) != 0.95);
+
+    grid.change_trafo_neutral_ratio(0, 0.95);
+    CHECK(grid.get_trafos().get_base_ratio(0) == 0.95);
+    CHECK(grid.get_trafos()[0].ratio == 0.95 * 0.95);
+    grid.change_trafo_ratio_tap(0, 0);
+    CHECK(grid.get_trafos()[0].ratio == 0.95 * 1.1);
+    const CplxVect V = solve(grid);
+    REQUIRE(V.size() == 3);
+    LSGrid ref = make_grid(R0, X0, B0, 0.95 * 1.1, 0.);
+    CHECK((V - solve(ref)).cwiseAbs().maxCoeff() < 1e-12);
+
+    CHECK_THROWS_AS(grid.change_trafo_neutral_ratio(1, 1.), std::out_of_range);
+    CHECK_THROWS_AS(grid.change_trafo_neutral_ratio(-1, 1.), std::out_of_range);
+}
+
 TEST_CASE("a phase tap changer's step gives the shift", "[tap_changer]")
 {
     LSGrid grid = make_grid(R0, X0, 0., 1., 10.);

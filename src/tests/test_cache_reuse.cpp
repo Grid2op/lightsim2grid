@@ -149,6 +149,7 @@ std::vector<NamedMutation> all_mutations()
         {"change_bus1_trafo",      [](LSGrid & g){ g.change_bus1_trafo_python(0, 3); }},
         // --- branch characteristics -----------------------------------------
         {"change_ratio_trafo",     [](LSGrid & g){ g.change_ratio_trafo(0, 1.05); }},
+        {"change_trafo_neutral_ratio", [](LSGrid & g){ g.change_trafo_neutral_ratio(0, 1.05); }},
         {"change_shift_trafo_deg", [](LSGrid & g){ g.change_shift_trafo_deg(2, 4.); }},
         {"update_powerlines_parameters", [](LSGrid & g){ update_all_powerlines(g); }},
         {"update_trafos_parameters",     [](LSGrid & g){ update_all_trafos(g); }},
