@@ -153,6 +153,18 @@ std::vector<NamedMutation> all_mutations()
         {"change_shift_trafo_deg", [](LSGrid & g){ g.change_shift_trafo_deg(2, 4.); }},
         {"update_powerlines_parameters", [](LSGrid & g){ update_all_powerlines(g); }},
         {"update_trafos_parameters",     [](LSGrid & g){ update_all_trafos(g); }},
+        {"update_one_powerline_parameters", [](LSGrid & g){
+            g.update_one_powerline_parameters(3, 0.02, 0.08, cplx_type(1e-4, 2e-3), cplx_type(0., 1e-3)); }},
+        {"update_one_trafo_parameters_full", [](LSGrid & g){
+            g.update_one_trafo_parameters_full(1, 0.004, 0.3, cplx_type(1e-4, 2e-3), cplx_type(0., 0.)); }},
+        {"update_one_trafo_parameters_full, with tap changers", [](LSGrid & g){
+            const std::vector<real_type> pct = {-5., 0., 5.};
+            g.set_trafo_ratio_tap_changer(0, -1, 1, {0.98, 1., 1.02}, pct, pct, pct, pct);
+            g.update_one_trafo_parameters_full(0, 0.004, 0.3, cplx_type(1e-4, 2e-3), cplx_type(0., 1e-3)); }},
+        {"change_trafo_neutral_ratio, with tap changers", [](LSGrid & g){
+            const std::vector<real_type> pct = {-5., 0., 5.};
+            g.set_trafo_ratio_tap_changer(0, -1, 1, {0.98, 1., 1.02}, pct, pct, pct, pct);
+            g.change_trafo_neutral_ratio(0, 1.03); }},
         // --- slack ----------------------------------------------------------
         {"set_gen_can_join_slack",     [](LSGrid & g){ g.set_gen_can_join_slack(1, true); g.set_gen_slack_weight(1, 1.); }},
         {"a gen joining then leaving the slack",

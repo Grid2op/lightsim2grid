@@ -24,9 +24,10 @@ namespace ls2g {
 class LSGrid;
 
 /**
- * The difference between two grids with the same elements and the same physical parameters:
- * their statuses, buses, set-points, limits and control modes. Applied to the first grid, it
- * gives the second, field for field:
+ * The difference between two grids with the same elements and the same structure: their
+ * statuses, buses, set-points, limits, control modes, and their branches' impedances and shunt
+ * admittances (a transformer's neutral ones, which its taps apply to, and its neutral ratio).
+ * Applied to the first grid, it gives the second, field for field:
  *
  *     GridDelta d = GridDelta::from_grids(g1, g2);
  *     d.apply(g1);   // g1 now equals g2
@@ -125,11 +126,14 @@ class LS2G_API GridDelta
         static std::map<std::string, std::pair<IntVect, RealVect> > read_arrays(const LSGrid & grid);
 
         /**
-         * Per kind, the physical parameters of its elements, which a delta cannot change and
-         * from_grids requires the same (impedances, tap tables, capability curves, shunt
-         * sections, a bus's nominal voltage, the grid's base power): those of element `id` are
-         * `values[offsets[id]:offsets[id + 1]]`, as {kind: (offsets, values)}. The substations
-         * of the elements are not among them: the grid gives those.
+         * Per kind, the physical parameters of its elements which a delta cannot change and
+         * from_grids requires the same (a transformer's tap side and tap tables, its
+         * shift-dependent impedance, a generator's capability curve, a shunt's sections, an
+         * HVDC line's losses and its stations' types, a bus's nominal voltage, the grid's base
+         * power): those of element `id` are `values[offsets[id]:offsets[id + 1]]`, as {kind:
+         * (offsets, values)}. Neither the substations of the elements (the grid gives those) nor
+         * a branch's impedance and shunt admittances, nor a transformer's neutral ratio, which
+         * are fields of a delta, are among them.
          */
         static std::map<std::string, std::pair<IntVect, RealVect> > parameters(const LSGrid & grid);
 

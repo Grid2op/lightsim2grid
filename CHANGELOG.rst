@@ -230,6 +230,13 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``LSGrid.change_trafo_neutral_ratio``: a transformer's neutral ratio, set exactly. The tap
   changer setters take it from the ratio at the taps divided by their rho, off in its last bit for
   some steps, so two grids at different taps could differ in it.
+- [ADDED] ``GridDelta``: a branch's impedance and shunt admittances (``line_r`` ... ``trafo_b2``, a
+  transformer's neutral ones) and a transformer's neutral ratio are fields, no longer structure,
+  and the ``parameters`` switch covers them.
+- [BREAKING] ``compare_network_input``: those are reported under ``"setpoints"``, not
+  ``"structure"``, and a line's admittances are derived (compared under ``"all"`` only).
+- [FIXED] ``GridDelta.apply``: its ``grid`` argument is positional only, so that the switch of the
+  grid-level fields (``grid=False``) can be given.
 
 
 [1.4.0] 2026-12-17

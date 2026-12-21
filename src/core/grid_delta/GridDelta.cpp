@@ -37,10 +37,14 @@ namespace ls2g {
 //
 // apply writes phase by phase, in the order of the Phase enum, and within a phase in the
 // order of the table: busbars first (a disconnected element can be moved), then statuses (a
-// reconnection lands on the busbar just written), tap positions (they set a ratio, written
-// after), set-points and limits, control modes (which may check the limits), the slack (each
-// of its fields through its own setter, the weights last), and last what a set-point clears
-// (an HVDC line's frozen flag, its droop regime).
+// reconnection lands on the busbar just written), a branch's physical parameters (a
+// transformer's neutral values, which its taps apply to), tap positions (they set a ratio,
+// written after), set-points and limits, control modes (which may check the limits), the slack
+// (each of its fields through its own setter, the weights last), and last what a set-point
+// clears (an HVDC line's frozen flag, its droop regime).
+//
+// A field is appended to its kind's list, never inserted: a section names its field by its
+// index in the list, in a pickle and in a file.
 // ---------------------------------------------------------------------------------------
 
 // The few setters LSGrid does not offer in the form apply needs, reached through the
@@ -104,7 +108,7 @@ bool same_cell(VT vtype, const Cell & x, const Cell & y)
     }
 }
 
-enum Phase : int {PH_BUS = 0, PH_STATUS, PH_TAP, PH_SETPOINT, PH_MODE, PH_SLACK, PH_SLACK_WEIGHT,
+enum Phase : int {PH_BUS = 0, PH_STATUS, PH_PARAMETER, PH_TAP, PH_SETPOINT, PH_MODE, PH_SLACK, PH_SLACK_WEIGHT,
                   PH_AFTER, PH_GRID, NB_PHASES};
 
 constexpr real_type NaN = std::numeric_limits<real_type>::quiet_NaN();
@@ -269,8 +273,6 @@ int missing_two_sides(const Container & cont)
     if(m1 >= 0) return m1;
     return first_missing(cont.get_subid_side_2(), nb);
 }
-
-void push(std::vector<real_type> & out, cplx_type v) { out.push_back(std::real(v)); out.push_back(std::imag(v)); }
 
 // a KindT check: nothing if `value` is one of [low, high], else `what` and the two bounds
 std::string in_range(int value, int low, int high, const char * what)
@@ -853,6 +855,46 @@ void add_branch_limits(KindT<Info> & k,
           });
 }
 
+// ... and the physical parameters of a line or a transformer, from field `f_r` on: r, x and the
+// shunt admittances of each end (g1, b1, g2, b2), pu, written together by `write` (r, x, h1, h2).
+// `values` reads them (a transformer's neutral ones). Any real is taken, as the grid's setters
+// take it (a NaN or a zero impedance leaves the solver a Ybus it fails on).
+template<class Info>
+void add_branch_parameters(KindT<Info> & k, int f_r,
+                           std::function<void(const Info &, const LSGrid &, int, real_type &, real_type &, cplx_type &, cplx_type &)> values,
+                           std::function<void(LSGrid &, int, real_type, real_type, cplx_type, cplx_type)> write)
+{
+    enum {P_R, P_X, P_G1, P_B1, P_G2, P_B2};
+    auto reader = [values](int which){
+        return [values, which](const Info & info, const LSGrid & g, int id){
+            real_type r, x;
+            cplx_type h1, h2;
+            values(info, g, id, r, x, h1, h2);
+            switch(which){
+                case P_R: return R(r);
+                case P_X: return R(x);
+                case P_G1: return R(std::real(h1));
+                case P_B1: return R(std::imag(h1));
+                case P_G2: return R(std::real(h2));
+                default: return R(std::imag(h2));
+            }
+        };
+    };
+    k.add(f_r + P_R, "r", VT::REAL, PH_PARAMETER, reader(P_R),
+          [f_r, write](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+              for(std::size_t n = 0; n < ids.size(); ++n){
+                  const Row & row = *rows[n];
+                  const auto at = [&row, f_r](int which){ return row[static_cast<std::size_t>(f_r + which)].r; };
+                  write(g, ids[n], at(P_R), at(P_X), cplx_type(at(P_G1), at(P_B1)), cplx_type(at(P_G2), at(P_B2)));
+              }
+          });
+    k.follow(f_r + P_X, "x", VT::REAL, f_r, reader(P_X));
+    k.follow(f_r + P_G1, "g1", VT::REAL, f_r, reader(P_G1));
+    k.follow(f_r + P_B1, "b1", VT::REAL, f_r, reader(P_B1));
+    k.follow(f_r + P_G2, "g2", VT::REAL, f_r, reader(P_G2));
+    k.follow(f_r + P_B2, "b2", VT::REAL, f_r, reader(P_B2));
+}
+
 std::unique_ptr<KindDef> make_line()
 {
     auto k = std::unique_ptr<KindT<LineInfo> >(new KindT<LineInfo>());
@@ -874,13 +916,15 @@ std::unique_ptr<KindDef> make_line()
     add_branch_limits<LineInfo, LineContainer>(*k, cont,
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side1(lim); },
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side2(lim); });
+    add_branch_parameters<LineInfo>(*k, BF_END,
+        [](const LineInfo & info, const LSGrid &, int, real_type & r, real_type & x, cplx_type & h1, cplx_type & h2){
+            r = info.r_pu; x = info.x_pu; h1 = info.h1_pu; h2 = info.h2_pu;
+        },
+        [](LSGrid & g, int id, real_type r, real_type x, cplx_type h1, cplx_type h2){ g.update_one_powerline_parameters(id, r, x, h1, h2); });
     k->nb_where = 4;
+    // the impedance and the shunt admittances are fields: only where the line is
     k->structure_fun = [](const LineInfo & info, const LSGrid &, int, std::vector<real_type> & out){
         two_sides_structure(info, out);
-        out.push_back(info.r_pu);
-        out.push_back(info.x_pu);
-        push(out, info.h1_pu);
-        push(out, info.h2_pu);
     };
     return std::unique_ptr<KindDef>(k.release());
 }
@@ -890,7 +934,7 @@ std::unique_ptr<KindDef> make_trafo()
     auto k = std::unique_ptr<KindT<TrafoInfo> >(new KindT<TrafoInfo>());
     enum {F_RATIO_TAP = BF_END, F_PHASE_TAP, F_RATIO, F_SHIFT, F_RATIO_REGULATING, F_RATIO_TARGET, F_RATIO_DEADBAND,
           F_RATIO_REGULATED_BUS, F_PHASE_REGULATION_MODE, F_PHASE_REGULATING, F_PHASE_TARGET, F_PHASE_DEADBAND,
-          F_PHASE_REGULATED_SIDE};
+          F_PHASE_REGULATED_SIDE, F_R, F_X, F_G1, F_B1, F_G2, F_B2, F_NEUTRAL_RATIO};
     k->name = "trafo";
     std::function<const TrafoContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const TrafoContainer & { return g.get_trafos(); };
     add_branch_fields<TrafoInfo, TrafoContainer>(*k, cont,
@@ -913,12 +957,7 @@ std::unique_ptr<KindDef> make_trafo()
     k->structure_fun = [](const TrafoInfo & info, const LSGrid & g, int id, std::vector<real_type> & out){
         two_sides_structure(info, out);
         const TrafoContainer & trafos = g.get_trafos();
-        // the neutral impedance the taps and the shift apply to, not the one at the taps
-        out.push_back(trafos.get_base_r(id));
-        out.push_back(trafos.get_base_x(id));
-        push(out, trafos.get_base_h1(id));
-        push(out, trafos.get_base_h2(id));
-        out.push_back(trafos.get_base_ratio(id));
+        // (the neutral impedance, admittances and ratio the taps apply to are fields)
         out.push_back(info.is_tap_side1 ? 1. : 0.);
         out.push_back(trafos.ignore_tap_side_for_shift() ? 1. : 0.);
         // the tap tables
@@ -994,6 +1033,21 @@ std::unique_ptr<KindDef> make_trafo()
         return known ? std::string() : std::string("a phase tap changer is FIXED, ACTIVE_POWER or CURRENT_LIMITER.");
     });
     k->check(F_PHASE_REGULATED_SIDE, [](const TrafoInfo &, const Row & row){ return in_range(row[F_PHASE_REGULATED_SIDE].a, 1, 2, "the sides go"); });
+    // the neutral values, which the tap changers (and the shift-dependent impedance) apply to,
+    // not those at the taps: a delta moving a tap and changing an impedance gives both, in any
+    // order. Written before the taps and the ratio and shift set-points: a new neutral ratio
+    // sets the ratio at the taps, which the ratio set-point, written after, then overrides
+    add_branch_parameters<TrafoInfo>(*k, F_R,
+        [](const TrafoInfo &, const LSGrid & g, int id, real_type & r, real_type & x, cplx_type & h1, cplx_type & h2){
+            const TrafoContainer & trafos = g.get_trafos();
+            r = trafos.get_base_r(id); x = trafos.get_base_x(id); h1 = trafos.get_base_h1(id); h2 = trafos.get_base_h2(id);
+        },
+        [](LSGrid & g, int id, real_type r, real_type x, cplx_type h1, cplx_type h2){ g.update_one_trafo_parameters_full(id, r, x, h1, h2); });
+    k->add(F_NEUTRAL_RATIO, "neutral_ratio", VT::REAL, PH_PARAMETER,
+           [](const TrafoInfo &, const LSGrid & g, int id){ return R(g.get_trafos().get_base_ratio(id)); },
+           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+               for(std::size_t n = 0; n < ids.size(); ++n) g.change_trafo_neutral_ratio(ids[n], (*rows[n])[F_NEUTRAL_RATIO].r);
+           });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -1296,8 +1350,15 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "dcline_pmax_1to2", "dcline_pmax_2to1", "dcline_station1_min_q", "dcline_station1_max_q", "dcline_station2_min_q",
             "dcline_station2_max_q", "dcline_station1_reactive_range_max", "dcline_station2_reactive_range_max",
             "bus_vmin", "bus_vmax"};
+        // a branch's impedance and shunt admittances, a transformer's neutral ratio
+        std::vector<std::string> parameters;
+        for(const char * kind : {"line", "trafo"}){
+            for(const char * field : {"r", "x", "g1", "b1", "g2", "b2"}) parameters.push_back(std::string(kind) + "_" + field);
+        }
+        parameters.push_back("trafo_neutral_ratio");
         std::vector<std::pair<std::string, std::vector<std::string> > > tmp = {
-            {"topology", topology}, {"status", status}, {"injections", injections}, {"slack", slack}, {"limits", limits}};
+            {"topology", topology}, {"status", status}, {"injections", injections}, {"slack", slack}, {"limits", limits},
+            {"parameters", parameters}};
         // a group names fields that exist
         const std::vector<std::string> fields = GridDelta::all_fields();
         for(const auto & group : tmp){

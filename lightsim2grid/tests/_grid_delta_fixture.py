@@ -412,6 +412,38 @@ def _tap(attr, changer, trafo_id, has):
     return fun
 
 
+def _line_parameter(attr):
+    """r_pu, x_pu, h1_pu or h2_pu of a line, through update_one_powerline_parameters"""
+    def fun(grid, rng):
+        i = int(rng.integers(len(grid.get_lines())))
+        el = grid.get_lines()[i]
+        values = {"r_pu": el.r_pu, "x_pu": el.x_pu, "h1_pu": el.h1_pu, "h2_pu": el.h2_pu}
+        values[attr] = values[attr] * 1.1 + (complex(1e-4, 1e-3) if attr.startswith("h") else 1e-3)
+        grid.update_one_powerline_parameters(i, values["r_pu"], values["x_pu"], values["h1_pu"], values["h2_pu"])
+        return True
+    return fun
+
+
+def _trafo_neutral(attr, trafo_id=None):
+    """a neutral value of a transformer (the one its taps apply to): its impedance through
+    update_one_trafo_parameters_full, its ratio through change_trafo_neutral_ratio. On a
+    transformer with tap changers when `trafo_id` is given"""
+    def fun(grid, rng):
+        trafos = grid.get_trafos()
+        i = int(rng.integers(len(trafos))) if trafo_id is None else trafo_id
+        if trafo_id is not None and not (trafos[i].has_ratio_tap_changer or trafos[i].has_phase_tap_changer):
+            return False
+        if attr == "neutral_ratio":
+            grid.change_trafo_neutral_ratio(i, trafos.get_neutral_ratio()[i] * 1.01)
+            return True
+        values = {nm: getattr(trafos, f"get_{nm}")()[i] for nm in ("neutral_r_pu", "neutral_x_pu", "neutral_h1_pu", "neutral_h2_pu")}
+        values[attr] = values[attr] * 1.1 + (complex(1e-4, 1e-3) if "_h" in attr else 1e-3)
+        grid.update_one_trafo_parameters_full(i, values["neutral_r_pu"], values["neutral_x_pu"],
+                                              values["neutral_h1_pu"], values["neutral_h2_pu"])
+        return True
+    return fun
+
+
 def _hvdc_setpoint(field):
     def fun(grid, rng):
         i = _pick(rng, grid.get_dclines())
@@ -681,7 +713,7 @@ MUTATIONS = (
     _two_sides_mutations("lines", "get_lines", "powerline") + [
         ("lines", "limit_a1_ka", _vector("get_lines", "limit_a1_ka", lambda g, v: g.set_line_current_limit_side1(np.array(v)), lambda el, r: el.limit_a1_ka + 0.1)),
         ("lines", "limit_a2_ka", _vector("get_lines", "limit_a2_ka", lambda g, v: g.set_line_current_limit_side2(np.array(v)), lambda el, r: el.limit_a2_ka + 0.1)),
-    ] +
+    ] + [("lines", attr, _line_parameter(attr)) for attr in ("r_pu", "x_pu", "h1_pu", "h2_pu")] +
     _two_sides_mutations("trafos", "get_trafos", "trafo") + [
         ("trafos", "limit_a1_ka", _vector("get_trafos", "limit_a1_ka", lambda g, v: g.set_trafo_current_limit_side1(np.array(v)), lambda el, r: el.limit_a1_ka + 0.1)),
         ("trafos", "limit_a2_ka", _vector("get_trafos", "limit_a2_ka", lambda g, v: g.set_trafo_current_limit_side2(np.array(v)), lambda el, r: el.limit_a2_ka + 0.1)),
@@ -693,6 +725,11 @@ MUTATIONS = (
                                                                          "ratio_deadband", "ratio_regulated")] +
     [("trafos", field, _trafo_phase_regulation(field)) for field in ("phase_regulation_mode", "phase_regulating",
                                                                      "phase_target", "phase_deadband", "phase_regulated")] +
+    [("trafos", attr, _trafo_neutral(attr)) for attr in ("neutral_r_pu", "neutral_x_pu", "neutral_h1_pu",
+                                                         "neutral_h2_pu", "neutral_ratio")] +
+    # on the transformers with tap changers (the taps apply to the neutral values)
+    [("trafos", attr, _trafo_neutral(attr, trafo_id)) for trafo_id in (RATIO_TAP_TRAFO, PHASE_TAP_TRAFO)
+     for attr in ("neutral_x_pu", "neutral_ratio")] +
     _two_sides_mutations("dclines", "get_dclines", "dcline") + [
         ("dclines", "converters_mode", _hvdc_setpoint("converters_mode")),
         ("dclines", "p_setpoint_mw", _hvdc_setpoint("p_setpoint_mw")),
