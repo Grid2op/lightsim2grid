@@ -2113,6 +2113,10 @@ class LS2G_API LSGrid final
         void change_trafo_phase_tap(int trafo_id, int position){
             trafos_.change_tap_position(true, trafo_id, position, algo_controler_);
         }
+        /// the neutral ratio of transformer `trafo_id`, exactly: see TrafoContainer::change_neutral_ratio
+        void change_trafo_neutral_ratio(int trafo_id, real_type ratio){
+            trafos_.change_neutral_ratio(trafo_id, ratio, algo_controler_);
+        }
         /// the position of its ratio tap changer whose ratio is the closest to `ratio`, see
         /// TrafoContainer::closest_tap_position
         int closest_trafo_ratio_tap(int trafo_id, real_type ratio) const {

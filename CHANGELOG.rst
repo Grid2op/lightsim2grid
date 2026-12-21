@@ -224,6 +224,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   is refused with the grid as it was, instead of leaving it partly written.
 - [IMPROVED] ``GridDelta.apply`` reads an element again only after a setter wrote it (it read every
   touched element once per field written), and writes the current limits from their vectors.
+- [ADDED] ``LSGrid.change_trafo_neutral_ratio``: a transformer's neutral ratio, set exactly. The tap
+  changer setters take it from the ratio at the taps divided by their rho, off in its last bit for
+  some steps, so two grids at different taps could differ in it.
 
 
 [1.4.0] 2026-12-17

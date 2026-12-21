@@ -501,7 +501,7 @@ void bind_gridmodel(py::module_& m) {
              "changer's alpha. The neutral values are the r, x, h given to init_trafo and the ratio the "
              "transformer has when this is called divided by its changers' rho: that ratio is taken to "
              "be at the taps already, this changer's included when it is its first of that kind (as "
-             "pypowsybl's rho).")
+             "pypowsybl's rho); change_trafo_neutral_ratio sets it exactly.")
         .def("set_trafo_phase_tap_changer", &LSGrid::set_trafo_phase_tap_changer,
              py::arg("trafo_id"), py::arg("low_tap"), py::arg("position"), py::arg("rho"), py::arg("alpha_deg"),
              py::arg("r_pct"), py::arg("x_pct"), py::arg("g_pct"), py::arg("b_pct"),
@@ -522,6 +522,11 @@ void bind_gridmodel(py::module_& m) {
              "Move the ratio tap changer of a transformer: its pi model, ratio included, follows.")
         .def("change_trafo_phase_tap", &LSGrid::change_trafo_phase_tap, py::arg("trafo_id"), py::arg("position"),
              "Move its phase tap changer: its pi model, shift included, follows.")
+        .def("change_trafo_neutral_ratio", &LSGrid::change_trafo_neutral_ratio, py::arg("trafo_id"),
+             py::arg("ratio"),
+             "The neutral ratio of a transformer, the one its tap changers' rho apply to (without changers, "
+             "its ratio), set exactly: set_trafo_*_tap_changer takes it from the ratio at the taps divided "
+             "by their rho, which can be off in its last bit. Its ratio at the taps follows.")
         .def("closest_trafo_ratio_tap", &LSGrid::closest_trafo_ratio_tap, py::arg("trafo_id"), py::arg("ratio"),
              "The position of its ratio tap changer whose ratio is the closest to `ratio` (OpenLoadFlow's "
              "rounding: the current position unless another is strictly closer).")

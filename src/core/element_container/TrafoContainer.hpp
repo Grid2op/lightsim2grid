@@ -355,6 +355,21 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
         }
         
         /**
+         * The neutral ratio of transformer `el_id`, the one its tap changers' rho apply to
+         * (without changers, its ratio). set_tap_changer takes it from the ratio at the taps
+         * divided by their rho, which can be off in its last bit: this sets it exactly, so
+         * compared exactly (not within the set-point tolerance), and the ratio follows.
+         */
+        void change_neutral_ratio(int el_id, real_type ratio, DualAlgoControl & solver_control){
+            _check_in_range(el_id, ratio_, "change_neutral_ratio");
+            if(base_ratio_(el_id) == ratio) return;
+            base_ratio_(el_id) = ratio;
+            _apply_tap_position(el_id);
+            _update_internal_coeffs(el_id);
+            solver_control.tell_recompute_ybus();
+        }
+
+        /**
          * The shift is in radian (not degree !)
          * 
          * It is the shift on the "side 1" (regardless of the value of "is_tap_hv_side").
