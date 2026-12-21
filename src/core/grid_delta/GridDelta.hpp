@@ -118,6 +118,22 @@ class LS2G_API GridDelta
                                      const std::map<std::string, std::pair<IntVect, RealVect> > & values);
 
         /**
+         * Every field of every element of `grid`, as from_arrays takes them: per field, the ids
+         * 0 to n - 1 and their values. `from_arrays(g1, read_arrays(g2))` turns g1 into g2 when
+         * the two grids share their structure (see from_grids).
+         */
+        static std::map<std::string, std::pair<IntVect, RealVect> > read_arrays(const LSGrid & grid);
+
+        /**
+         * Per kind, the physical parameters of its elements, which a delta cannot change and
+         * from_grids requires the same (impedances, tap tables, capability curves, shunt
+         * sections, a bus's nominal voltage, the grid's base power): those of element `id` are
+         * `values[offsets[id]:offsets[id + 1]]`, as {kind: (offsets, values)}. The substations
+         * of the elements are not among them: the grid gives those.
+         */
+        static std::map<std::string, std::pair<IntVect, RealVect> > parameters(const LSGrid & grid);
+
+        /**
          * Write the delta into `grid`. Everything is checked first, and nothing is written
          * unless every check passes: the element counts, substations and busbars per
          * substation of the header, the grid's line-status flags (equal to those of the grid

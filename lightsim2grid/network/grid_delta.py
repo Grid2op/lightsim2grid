@@ -6,7 +6,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-from typing import Mapping, Optional, Tuple
+from typing import Dict, Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -118,6 +118,28 @@ class GridDelta:
                     raise RuntimeError(f"GridDelta: from_arrays: {name} names id {bad[0]}, out of range.")
             arrays[name] = (ids.astype(np.int32), np.asarray(vals, dtype=np.float64).reshape(-1))
         return cls(GridDeltaCPP.from_arrays(grid, arrays))
+
+    @staticmethod
+    def read_arrays(grid: LSGrid) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """
+        Every field of every element of `grid`, as :func:`from_arrays` takes them: per field,
+        the ids ``0`` to ``n - 1`` and their values. ``from_arrays(g1, read_arrays(g2))`` turns
+        ``g1`` into ``g2`` when the two grids share their structure (see :func:`parameters`):
+        what a caller who builds the grid of each state on its own gives to a single grid.
+        """
+        return GridDeltaCPP.read_arrays(grid)
+
+    @staticmethod
+    def parameters(grid: LSGrid) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """
+        Per kind (``"load"``, ``"line"``, ...), the physical parameters of its elements, which a delta
+        cannot change and :func:`from_grids` requires the same: the impedances, the tap tables,
+        the capability curves, the shunt sections, a bus's nominal voltage, the grid's base
+        power. Those of element ``id`` are ``values[offsets[id]:offsets[id + 1]]``, as
+        ``{kind: (offsets, values)}``. The substations of the elements are not among them: the
+        grid gives those.
+        """
+        return GridDeltaCPP.parameters(grid)
 
     # ---- using one -------------------------------------------------------------------
     def apply(self, grid: LSGrid, copy: bool = False, names_robust: bool = False, **switches) -> LSGrid:

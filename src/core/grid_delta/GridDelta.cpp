@@ -146,6 +146,8 @@ class KindDef
         std::string name;
         std::vector<FieldMeta> fields;
         std::vector<Writer> writers;  // empty for a follower
+        // the first entries of the structure: the substations and topology positions
+        int nb_where = 0;
 
         virtual int nb(const LSGrid & grid) const = 0;
         virtual void read(const LSGrid & grid, int id, Row & row) const = 0;
@@ -352,6 +354,7 @@ std::unique_ptr<KindDef> make_load()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_loads()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_loads().get_subid()(id); };
     k->structure_fun = [](const LoadInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
+    k->nb_where = 2;
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const LoadInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_load(ids[n]);
@@ -388,6 +391,7 @@ std::unique_ptr<KindDef> make_sgen()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_static_generators()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_static_generators().get_subid()(id); };
     k->structure_fun = [](const SGenInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
+    k->nb_where = 2;
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SGenInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_sgen(ids[n]);
@@ -435,6 +439,7 @@ std::unique_ptr<KindDef> make_gen()
     k->names_fun = [](const LSGrid & g){ return &g.get_generators().get_names(); };
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_generators()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_generators().get_subid()(id); };
+    k->nb_where = 2;
     k->structure_fun = [](const GenInfo & info, const LSGrid & g, int id, std::vector<real_type> & out){
         one_side_structure(info, out);
         // the capability curve: its points
@@ -542,6 +547,7 @@ std::unique_ptr<KindDef> make_storage()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_storages()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_storages().get_subid()(id); };
     k->structure_fun = [](const StorageInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
+    k->nb_where = 2;
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const StorageInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_storage_keep_slack(ids[n]);
@@ -602,6 +608,7 @@ std::unique_ptr<KindDef> make_shunt()
     k->names_fun = [](const LSGrid & g){ return &g.get_shunts().get_names(); };
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_shunts()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_shunts().get_subid()(id); };
+    k->nb_where = 2;
     k->structure_fun = [](const ShuntInfo & info, const LSGrid & g, int id, std::vector<real_type> & out){
         one_side_structure(info, out);
         // the section table
@@ -670,6 +677,7 @@ std::unique_ptr<KindDef> make_svc()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_svcs()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_svcs().get_subid()(id); };
     k->structure_fun = [](const SvcInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
+    k->nb_where = 2;
     k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SvcInfo & i, const LSGrid &, int){ return B(i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){
@@ -866,6 +874,7 @@ std::unique_ptr<KindDef> make_line()
     add_branch_limits<LineInfo, LineContainer>(*k, cont,
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side1(lim); },
         [](LSGrid & g, const RealVect & lim){ g.set_line_current_limit_side2(lim); });
+    k->nb_where = 4;
     k->structure_fun = [](const LineInfo & info, const LSGrid &, int, std::vector<real_type> & out){
         two_sides_structure(info, out);
         out.push_back(info.r_pu);
@@ -900,6 +909,7 @@ std::unique_ptr<KindDef> make_trafo()
     add_branch_limits<TrafoInfo, TrafoContainer>(*k, cont,
         [](LSGrid & g, const RealVect & lim){ g.set_trafo_current_limit_side1(lim); },
         [](LSGrid & g, const RealVect & lim){ g.set_trafo_current_limit_side2(lim); });
+    k->nb_where = 4;
     k->structure_fun = [](const TrafoInfo & info, const LSGrid & g, int id, std::vector<real_type> & out){
         two_sides_structure(info, out);
         const TrafoContainer & trafos = g.get_trafos();
@@ -1011,6 +1021,7 @@ std::unique_ptr<KindDef> make_dcline()
         [](LSGrid & g, int id, int bus){ g.change_bus1_dcline(id, GridModelBusId(bus)); },
         [](LSGrid & g, int id, int bus){ g.change_bus2_dcline(id, GridModelBusId(bus)); },
         [](LSGrid & g, int id, bool side_1){ GridDeltaAccess::forget_bus_dcline(g, id, side_1); });
+    k->nb_where = 4;
     k->structure_fun = [](const HvdcLineInfo & info, const LSGrid &, int, std::vector<real_type> & out){
         two_sides_structure(info, out);
         out.push_back(info.loss_pct);
@@ -2343,6 +2354,70 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
         }
     }
     res.has_names_ = store_names;
+    return res;
+}
+
+// ---- read_arrays, parameters -----------------------------------------------------------------
+
+namespace {
+
+// a cell as from_arrays takes it: the inverse of cell_from
+real_type value_of(VT vtype, const Cell & cell, int n_sub)
+{
+    switch(vtype){
+        case VT::REAL: return cell.r;
+        case VT::BUS: return bus_of(cell, n_sub);
+        default: return cell.a;
+    }
+}
+
+IntVect zero_to(int nb)
+{
+    IntVect res(nb);
+    for(int id = 0; id < nb; ++id) res(id) = id;
+    return res;
+}
+
+}  // namespace
+
+std::map<std::string, std::pair<IntVect, RealVect> > GridDelta::read_arrays(const LSGrid & grid)
+{
+    std::map<std::string, std::pair<IntVect, RealVect> > res;
+    const int n_sub = grid.get_n_sub();
+    Row row;
+    for(const auto & kind : kinds()){
+        const KindDef & def = *kind;
+        const int nb = def.nb(grid);
+        std::vector<RealVect> values(def.fields.size(), RealVect(nb));
+        for(int id = 0; id < nb; ++id){
+            def.read(grid, id, row);
+            for(std::size_t f = 0; f < def.fields.size(); ++f) values[f](id) = value_of(def.fields[f].vtype, row[f], n_sub);
+        }
+        const IntVect ids = zero_to(nb);
+        for(std::size_t f = 0; f < def.fields.size(); ++f){
+            res[def.name + "_" + def.fields[f].name] = std::make_pair(ids, std::move(values[f]));
+        }
+    }
+    return res;
+}
+
+std::map<std::string, std::pair<IntVect, RealVect> > GridDelta::parameters(const LSGrid & grid)
+{
+    std::map<std::string, std::pair<IntVect, RealVect> > res;
+    std::vector<real_type> one, all;
+    for(const auto & kind : kinds()){
+        const KindDef & def = *kind;
+        const int nb = def.nb(grid);
+        IntVect offsets(nb + 1);
+        offsets(0) = 0;
+        all.clear();
+        for(int id = 0; id < nb; ++id){
+            def.structure(grid, id, one);
+            all.insert(all.end(), one.begin() + std::min<std::size_t>(def.nb_where, one.size()), one.end());
+            offsets(id + 1) = static_cast<int>(all.size());
+        }
+        res[def.name] = std::make_pair(offsets, Eigen::Map<const RealVect>(all.data(), static_cast<Eigen::Index>(all.size())));
+    }
     return res;
 }
 

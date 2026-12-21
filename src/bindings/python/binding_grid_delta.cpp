@@ -41,6 +41,10 @@ void bind_grid_delta(py::module_& m)
         .def_static("from_arrays", &GridDelta::from_arrays, py::arg("grid"), py::arg("values"),
                     "The delta giving elements of `grid` the values of `values` ({field: (ids, values)}), see "
                     ":func:`lightsim2grid.network.GridDelta.from_arrays`.")
+        .def_static("read_arrays", &GridDelta::read_arrays, py::arg("grid"),
+                    "Every field of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.read_arrays`.")
+        .def_static("parameters", &GridDelta::parameters, py::arg("grid"),
+                    "The parameters of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.parameters`.")
         .def("apply", &GridDelta::apply, py::arg("grid"), py::arg("names_robust") = false,
              "Write the delta into `grid`, in place, see :func:`lightsim2grid.network.GridDelta.apply`.")
         .def("filtered", &GridDelta::filtered, py::arg("switches"),

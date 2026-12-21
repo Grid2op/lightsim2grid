@@ -84,6 +84,14 @@ generator's reactive limits...) given alone keeps the grid's values for the othe
 make a combination the setters do not reach: :func:`GridDelta.apply` then refuses it, with the
 grid as it was (see below). Give such fields together.
 
+:func:`GridDelta.read_arrays` reads every field of every element of a grid in that form, so that
+a state built as a grid of its own can be given to another grid with the same structure:
+``GridDelta.from_arrays(g1, GridDelta.read_arrays(g2))`` turns ``g1`` into ``g2``. Whether two
+grids share their structure is for :func:`GridDelta.parameters` to tell: per kind and element,
+the physical parameters a delta cannot change (impedances, tap tables, capability curves, shunt
+sections...), as ``{kind: (offsets, values)}``, those of element ``id`` being
+``values[offsets[id]:offsets[id + 1]]``.
+
 Applying it
 -----------
 

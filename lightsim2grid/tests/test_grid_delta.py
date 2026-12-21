@@ -15,7 +15,7 @@ import unittest
 
 import numpy as np
 
-from lightsim2grid.lightsim2grid_cpp import SlackStatus
+from lightsim2grid.lightsim2grid_cpp import GridDeltaCPP, SlackStatus
 from lightsim2grid.network import GridDelta
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
@@ -1503,6 +1503,119 @@ class TestFromArrays(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "cannot be given the ratio_tap 1000"):
             delta.apply(grid)
         self.assertEqual(compare_network_input(grid, before, tol=0.), {})
+
+
+class TestReadArrays(unittest.TestCase):
+    """GridDelta.read_arrays: every field of every element, as from_arrays takes them"""
+
+    def test_every_field_of_every_element(self):
+        grid = build_exotic_full()
+        values = GridDelta.read_arrays(grid)
+        self.assertEqual(sorted(values), sorted(GridDelta.all_fields()))
+        for kind in GridDeltaCPP.kind_names():
+            sizes = {len(values[f"{kind}_{field}"][0]) for field in GridDeltaCPP.kind_fields(kind)}
+            self.assertEqual(len(sizes), 1, kind)
+            for field in GridDeltaCPP.kind_fields(kind):
+                ids, vals = values[f"{kind}_{field}"]
+                np.testing.assert_array_equal(ids, np.arange(len(ids)))
+                self.assertEqual(len(vals), len(ids))
+
+    def test_the_values_from_grids_finds(self):
+        """the values a delta from_grids(g1, g2) holds are those read_arrays reads in g2"""
+        for base in (build_case14_full(), build_exotic_full()):
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                with self.subTest(key=key, field=field):
+                    read = GridDelta.read_arrays(g2)
+                    for name, (ids, vals) in _as_arrays(GridDelta.from_grids(base, g2)).items():
+                        np.testing.assert_array_equal(read[name][1][ids], vals, err_msg=name)
+
+    def _check(self, g1, g2):
+        delta = GridDelta.from_arrays(g1, GridDelta.read_arrays(g2))
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def test_from_arrays_of_a_grid_turns_another_into_it(self):
+        for base in (build_case14_full(), build_exotic_full()):
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                with self.subTest(key=key, field=field):
+                    self._check(base, g2)
+                    self._check(g2, base)
+
+    def test_random(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(30):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    rng = np.random.default_rng(seed)
+                    g1, _ = _random_grid(base, rng, 4)
+                    g2, _ = _random_grid(g1, rng, 10)
+                    self._check(g1, g2)
+                    self._check(g2, g1)
+
+    def test_its_own_values_change_nothing(self):
+        grid = build_exotic_full()
+        before = grid.copy()
+        GridDelta.from_arrays(grid, GridDelta.read_arrays(grid)).apply(grid)
+        self.assertEqual(compare_network_input(grid, before, tol=0.), {})
+
+
+class TestParameters(unittest.TestCase):
+    """GridDelta.parameters: per element, what a delta cannot change and from_grids requires the same"""
+
+    def test_one_entry_per_element(self):
+        grid = build_exotic_full()
+        values = GridDelta.read_arrays(grid)
+        parameters = GridDelta.parameters(grid)
+        self.assertEqual(sorted(parameters), sorted(GridDeltaCPP.kind_names()))
+        for kind, (offsets, vals) in parameters.items():
+            nb = len(values[f"{kind}_{GridDeltaCPP.kind_fields(kind)[0]}"][0])
+            self.assertEqual(len(offsets), nb + 1, kind)
+            self.assertEqual(offsets[0], 0)
+            self.assertTrue((np.diff(offsets) >= 0).all())
+            self.assertEqual(offsets[-1], len(vals))
+
+    def _differ(self, g1, g2):
+        """{kind: elements whose parameters differ}"""
+        res = {}
+        p1, p2 = GridDelta.parameters(g1), GridDelta.parameters(g2)
+        for kind, (o1, v1) in p1.items():
+            o2, v2 = p2[kind]
+            ids = [i for i in range(len(o1) - 1)
+                   if not np.array_equal(v1[o1[i]:o1[i + 1]], v2[o2[i]:o2[i + 1]], equal_nan=True)]
+            if ids:
+                res[kind] = ids
+        return res
+
+    def test_set_points_are_not_parameters(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(10):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    g2, _ = _random_grid(base, np.random.default_rng(seed), 10)
+                    self.assertEqual(self._differ(base, g2), {})
+
+    def test_what_from_grids_refuses(self):
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        el = g2.get_lines()[3]
+        g2.update_one_powerline_parameters(3, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
+        with self.assertRaisesRegex(RuntimeError, "structure of line 3"):
+            GridDelta.from_grids(g1, g2, tol=0.)
+        self.assertEqual(self._differ(g1, g2), {"line": [3]})
+
+    def test_without_substations(self):
+        """the substations are the grid's to give (get_subid ...): not among the parameters"""
+        grid = build_case14_full()
+        offsets, vals = GridDelta.parameters(grid)["load"]
+        self.assertEqual(len(vals), 0)
+        self.assertEqual(offsets.tolist(), [0] * (len(grid.get_loads()) + 1))
 
 
 if __name__ == "__main__":

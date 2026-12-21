@@ -222,6 +222,9 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   building the second grid.
 - [FIXED] ``GridDelta.apply``: a delta its setters cannot reach, or connecting an end without a busbar,
   is refused with the grid as it was, instead of leaving it partly written.
+- [ADDED] ``GridDelta.read_arrays``: every field of every element of a grid, as ``from_arrays``
+  takes them, and ``GridDelta.parameters``: per element, the physical parameters a delta cannot
+  change, to tell whether two grids share their structure.
 - [IMPROVED] ``GridDelta.apply`` reads an element again only after a setter wrote it (it read every
   touched element once per field written), and writes the current limits from their vectors.
 
