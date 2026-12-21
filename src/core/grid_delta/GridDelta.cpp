@@ -157,9 +157,9 @@ class KindDef
         virtual int missing_subid(const LSGrid & grid) const = 0;
         // the substation of the end `side` (1 or 2; 1 for a one-sided element)
         virtual int subid(const LSGrid & grid, int id, int side) const = 0;
-        // why the element cannot end with `row` -- a field holds a value its setter refuses --
-        // or nothing if it can: asked before anything is written
-        virtual std::string refusal(const LSGrid & grid, int id, const Row & row) const = 0;
+        // why the element, holding `now`, cannot end with `row` -- a field holds a value its
+        // setter refuses -- or nothing if it can: asked before anything is written
+        virtual std::string refusal(const LSGrid & grid, int id, const Row & now, const Row & row) const = 0;
 
         int index(const std::string & field_name) const {
             for(std::size_t f = 0; f < fields.size(); ++f) if(fields[f].name == field_name) return static_cast<int>(f);
@@ -195,7 +195,6 @@ class KindT final : public KindDef
         /// or a mode, and its setter refuses the others
         void check(int field, Check fun){
             checks.at(static_cast<std::size_t>(field)) = std::move(fun);
-            has_checks_ = true;
         }
         /// a field written by the writer of `leader` (same phase)
         void follow(int expected, const char * field_name, VT vtype, int leader, Reader reader){
@@ -225,14 +224,15 @@ class KindT final : public KindDef
         int subid(const LSGrid & grid, int id, int side) const override {
             return subid_fun ? subid_fun(grid, id, side) : -1;
         }
-        std::string refusal(const LSGrid & grid, int id, const Row & row) const override {
-            if(!has_checks_) return std::string();
+        std::string refusal(const LSGrid & grid, int id, const Row & now, const Row & row) const override {
+            // the value the element already has is not written: a field the element has no
+            // use for (the tap of a transformer without a changer) stays as it is
+            bool changes = false;
+            for(std::size_t f = 0; f < checks.size() && !changes; ++f) changes = checks[f] && now[f].a != row[f].a;
+            if(!changes) return std::string();
             const Info info = info_fun(grid, id);
             for(std::size_t f = 0; f < checks.size(); ++f){
-                if(!checks[f]) continue;
-                // the value the element already has is not written: a field the element has
-                // no use for (the tap of a transformer without a changer) stays as it is
-                if(readers[f](info, grid, id).a == row[f].a) continue;
+                if(!checks[f] || now[f].a == row[f].a) continue;
                 const std::string reason = checks[f](info, row);
                 if(!reason.empty()) return "the " + fields[f].name + " " + std::to_string(row[f].a) + ": " + reason;
             }
@@ -240,7 +240,6 @@ class KindT final : public KindDef
         }
 
     private:
-        bool has_checks_ = false;
         void _check_index(int expected, const char * field_name) const {
             if(expected != static_cast<int>(fields.size())){
                 throw std::logic_error(std::string("GridDelta: field table out of order at ") + name + "." + field_name);
@@ -832,17 +831,15 @@ void add_branch_limits(KindT<Info> & k,
 {
     k.add(BF_LIMIT1, "limit1", VT::REAL, PH_SETPOINT, [](const Info & i, const LSGrid &, int){ return R(i.limit_a1_ka); },
           [cont, limit1](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-              const int nb = static_cast<int>(cont(g).nb());
-              RealVect lim(nb);
-              for(int i = 0; i < nb; ++i) lim(i) = cont(g)[i].limit_a1_ka;
+              const Eigen::Ref<const RealVect> now = cont(g).get_limit_a1_ka();  // empty: none set, NaN
+              RealVect lim = now.size() == 0 ? RealVect::Constant(cont(g).nb(), NaN) : RealVect(now);
               for(std::size_t n = 0; n < ids.size(); ++n) lim(ids[n]) = (*rows[n])[BF_LIMIT1].r;
               limit1(g, lim);
           });
     k.add(BF_LIMIT2, "limit2", VT::REAL, PH_SETPOINT, [](const Info & i, const LSGrid &, int){ return R(i.limit_a2_ka); },
           [cont, limit2](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-              const int nb = static_cast<int>(cont(g).nb());
-              RealVect lim(nb);
-              for(int i = 0; i < nb; ++i) lim(i) = cont(g)[i].limit_a2_ka;
+              const Eigen::Ref<const RealVect> now = cont(g).get_limit_a2_ka();  // empty: none set, NaN
+              RealVect lim = now.size() == 0 ? RealVect::Constant(cont(g).nb(), NaN) : RealVect(now);
               for(std::size_t n = 0; n < ids.size(); ++n) lim(ids[n]) = (*rows[n])[BF_LIMIT2].r;
               limit2(g, lim);
           });
@@ -2566,13 +2563,23 @@ std::vector<std::pair<int, int> > connections(const KindDef & def)
 
 // writes `rows` (per kind, those of the elements `touched`) through the grid's setters, phase
 // by phase; what went wrong (a setter refusing, or an element not ending with its row), or
-// nothing when every element holds its row
+// nothing when every element holds its row. `held`: what the elements hold now, if known.
 std::string write_rows(LSGrid & grid, const std::array<std::vector<int>, GridDelta::NB_KINDS> & touched,
-                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> & rows)
+                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> & rows,
+                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> * held)
 {
     const auto & all = kinds();
     Row current;
     try{
+        // what each element holds: `held` until a writer is given the element, then read again
+        // (only then: a setter changes only the element it is given)
+        enum : char {HELD, READ, STALE};
+        std::array<std::vector<char>, GridDelta::NB_KINDS> state;
+        std::array<std::vector<Row>, GridDelta::NB_KINDS> read;
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            state[kind].assign(touched[kind].size(), held ? HELD : STALE);
+            read[kind].resize(touched[kind].size());
+        }
         for(int phase = 0; phase < NB_PHASES; ++phase){
             for(std::size_t kind = 0; kind < all.size(); ++kind){
                 const KindDef & def = *all[kind];
@@ -2580,23 +2587,32 @@ std::string write_rows(LSGrid & grid, const std::array<std::vector<int>, GridDel
                 for(std::size_t f = 0; f < def.fields.size(); ++f){
                     const FieldMeta & meta = def.fields[f];
                     if(meta.phase != phase || meta.leader != static_cast<int>(f)) continue;
+                    std::vector<std::size_t> group;  // the field and those its writer writes with it
+                    for(std::size_t g = f; g < def.fields.size(); ++g) if(def.fields[g].leader == static_cast<int>(f)) group.push_back(g);
                     // the elements where this field, or one its writer writes with it, is not yet
-                    // what it must be (read now: an earlier writer may have changed it)
+                    // what it must be
                     std::vector<int> ids;
+                    std::vector<std::size_t> written;
                     Rows to_write;
                     for(std::size_t t = 0; t < touched[kind].size(); ++t){
-                        def.read(grid, touched[kind][t], current);
+                        if(state[kind][t] == STALE){
+                            def.read(grid, touched[kind][t], read[kind][t]);
+                            state[kind][t] = READ;
+                        }
+                        const Row & now = state[kind][t] == HELD ? (*held)[kind][t] : read[kind][t];
                         bool differs = false;
-                        for(std::size_t g = f; g < def.fields.size() && !differs; ++g){
-                            if(def.fields[g].leader != static_cast<int>(f)) continue;
-                            differs = !same_cell(def.fields[g].vtype, current[g], rows[kind][t][g]);
+                        for(std::size_t n = 0; n < group.size() && !differs; ++n){
+                            differs = !same_cell(def.fields[group[n]].vtype, now[group[n]], rows[kind][t][group[n]]);
                         }
                         if(differs){
                             ids.push_back(touched[kind][t]);
+                            written.push_back(t);
                             to_write.push_back(&rows[kind][t]);
                         }
                     }
-                    if(!ids.empty()) def.writers[f](grid, ids, to_write);
+                    if(ids.empty()) continue;
+                    def.writers[f](grid, ids, to_write);
+                    for(std::size_t t : written) state[kind][t] = STALE;
                 }
             }
         }
@@ -2662,7 +2678,7 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
     // which time the earlier fields are on the grid: refused here, the grid is still as it was
     for(std::size_t kind = 0; kind < all.size(); ++kind){
         for(std::size_t t = 0; t < touched[kind].size(); ++t){
-            const std::string refusal = all[kind]->refusal(grid, touched[kind][t], desired[kind][t]);
+            const std::string refusal = all[kind]->refusal(grid, touched[kind][t], original[kind][t], desired[kind][t]);
             if(!refusal.empty()){
                 throw_delta("apply: " + where(static_cast<int>(kind), touched[kind][t]) + " cannot be given " + refusal);
             }
@@ -2688,12 +2704,12 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
 
     // exact: every change counts, whatever the grid's tolerance (put back on the way out)
     SetpointTolGuard guard(grid, 0.);
-    const std::string failure = write_rows(grid, touched, desired);
+    const std::string failure = write_rows(grid, touched, desired, &original);
     if(failure.empty()) return;
     // a combination of values the grid's setters cannot reach from its state (a field given
     // without the others its setter writes, ...): the elements get their own values back,
     // which the setters reached before
-    const std::string back = write_rows(grid, touched, original);
+    const std::string back = write_rows(grid, touched, original, nullptr);
     if(!back.empty()){
         throw_delta("apply: " + failure + ", and writing back what the grid held failed too (" + back +
                     "): the grid was left partly modified.");
