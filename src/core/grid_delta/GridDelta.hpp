@@ -24,9 +24,10 @@ namespace ls2g {
 class LSGrid;
 
 /**
- * The difference between two grids with the same elements and the same physical parameters:
- * their statuses, buses, set-points, limits and control modes. Applied to the first grid, it
- * gives the second, field for field:
+ * The difference between two grids with the same elements and the same structure: their
+ * statuses, buses, set-points, limits, control modes, and their branches' impedances and shunt
+ * admittances (a transformer's neutral ones, which its taps apply to, and its neutral ratio).
+ * Applied to the first grid, it gives the second, field for field:
  *
  *     GridDelta d = GridDelta::from_grids(g1, g2);
  *     d.apply(g1);   // g1 now equals g2

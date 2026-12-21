@@ -634,7 +634,8 @@ void bind_gridmodel(py::module_& m) {
              "``update_powerlines_parameters`` for one powerline (pu).")
         .def("update_one_trafo_parameters_full", &LSGrid::update_one_trafo_parameters_full,
              py::arg("trafo_id"), py::arg("r"), py::arg("x"), py::arg("h1"), py::arg("h2"),
-             "``update_trafos_parameters_full`` for one transformer (pu; side 1: the high voltage one).")
+             "``update_trafos_parameters_full`` for one transformer (pu; side 1: the high voltage one): its "
+             "neutral values, which its tap changers apply to (see ``get_trafos().get_neutral_r_pu()``).")
         .def("deactivate_svc", &LSGrid::deactivate_svc, DocLSGrid::deactivate_svc.c_str())
         .def("reactivate_svc", &LSGrid::reactivate_svc, DocLSGrid::reactivate_svc.c_str())
         .def("change_bus_svc", &LSGrid::change_bus_svc_python, DocLSGrid::change_bus_svc.c_str())
