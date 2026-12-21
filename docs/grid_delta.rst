@@ -56,6 +56,34 @@ Every element needs a substation id, the busbar of an element being stored as "b
 its substation". Every converter sets them; :func:`GridDelta.from_grids` refuses a grid that has
 an element without one.
 
+Made from arrays
+----------------
+
+A caller who holds the next state of a grid as arrays (a time series, a scenario) need not build
+that state as a second grid: :func:`GridDelta.from_arrays` makes the delta from the values
+themselves, per field, the elements and their values:
+
+.. code-block:: python
+
+    delta = GridDelta.from_arrays(grid, {
+        "load_p": (load_ids, p_mw),               # numpy arrays, or anything numpy reads
+        "gen_status": (gen_ids, connected),
+        "trafo_ratio_tap": (trafo_ids, positions),
+    })
+    delta.apply(grid)
+
+The fields are those of :func:`GridDelta.all_fields`. Every value is read as a float and must
+fit its field exactly: a boolean is 0 or 1, an integer has no fractional part, a busbar field
+(``load_bus``, ``line_bus1``, ...) takes the busbar of the element's end in its substation (from
+1, -1 for none), a bus field (a regulated bus, ``grid_angle_ref_bus``) a bus id of the grid (-1
+for none). The ids come in any order, each once per field. The delta is made for ``grid``: its
+header is ``grid``'s, as ``from_grids(grid, grid)`` makes it.
+
+A field a setter writes with others (a branch's ``status``, ``status1`` and ``status2``, a
+generator's reactive limits...) given alone keeps the grid's values for the others, which can
+make a combination the setters do not reach: :func:`GridDelta.apply` then refuses it, with the
+grid as it was (see below). Give such fields together.
+
 Applying it
 -----------
 
@@ -74,6 +102,14 @@ It checks, before writing anything:
   decided yet;
 - with ``names_robust=True``, that every element it writes has the name it had when the delta
   was made (which needs a delta made with ``store_names=True``).
+- that every value can be given to its element: a tap position its changer has, a number of
+  sections its shunt has, a mode it knows;
+- that no end is left connected without a busbar (a reconnection without one, or a busbar of
+  ``-1`` on a connected end, which :func:`GridDelta.from_arrays` can be given).
+
+When the setters still cannot give the elements the delta's values (fields that one setter
+writes together, given apart), the elements it touched get their own values back and the delta
+is refused: the grid holds what it held before.
 
 Anything else is trusted: the delta stores no structure, which would cost much of its size and
 of its load and apply time. Applied to a grid with another structure than the one it was made

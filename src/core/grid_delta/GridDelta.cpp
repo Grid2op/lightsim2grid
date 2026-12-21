@@ -2349,6 +2349,128 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
     return res;
 }
 
+// ---- from_arrays ---------------------------------------------------------------------------
+
+namespace {
+
+// the cell a value given to from_arrays stands for, or why it cannot be one
+std::string cell_from(VT vtype, real_type value, int n_sub, int n_busbar, Cell & cell)
+{
+    if(vtype == VT::REAL){ cell = R(value); return std::string(); }
+    // every other value type holds an int32
+    if(!(value == std::floor(value)) || value < std::numeric_limits<std::int32_t>::min() ||
+       value > std::numeric_limits<std::int32_t>::max()){
+        return "is not an integer";
+    }
+    const int v = static_cast<int>(value);
+    switch(vtype){
+        case VT::BOOL:
+            if(v != 0 && v != 1) return "is not a boolean (0 or 1)";
+            cell = B(v == 1);
+            return std::string();
+        case VT::BUSBAR:
+            if(v != -1 && (v < 1 || v > n_busbar)){
+                return "is not a busbar (1 to " + std::to_string(n_busbar) + ", or -1 for none)";
+            }
+            cell = I(v);
+            return std::string();
+        case VT::BUS:
+            if(v < -1 || v >= n_sub * n_busbar){
+                return "is not a bus of the grid (0 to " + std::to_string(n_sub * n_busbar - 1) + ", or -1 for none)";
+            }
+            cell = bus_cell(v, n_sub);
+            return std::string();
+        default:
+            cell = I(v);
+            return std::string();
+    }
+}
+
+}  // namespace
+
+GridDelta GridDelta::from_arrays(const LSGrid & grid,
+                                 const std::map<std::string, std::pair<IntVect, RealVect> > & values)
+{
+    GridDelta res;
+    Header & header = res.header_;
+    header.n_sub = grid.get_n_sub();
+    header.n_busbar_per_sub = grid.get_max_nb_bus_per_sub();
+    header.ignore_status_global_1 = header.ignore_status_global_2 = grid.get_ignore_status_global();
+    header.synch_status_both_side_1 = header.synch_status_both_side_2 = grid.get_synch_status_both_side();
+    const auto & all = kinds();
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        const KindDef & def = *all[kind];
+        header.counts[kind] = def.nb(grid);
+        const int missing = def.missing_subid(grid);
+        if(missing >= 0){
+            throw_delta("from_arrays: " + def.name + " " + std::to_string(missing) + " of the grid has no substation "
+                        "id. Reload the grid with an up-to-date converter, which sets one for every element.");
+        }
+    }
+
+    // in the order of the field table, as from_grids lays its sections out
+    std::size_t found = 0;
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        const KindDef & def = *all[kind];
+        const int nb = header.counts[kind];
+        for(std::size_t f = 0; f < def.fields.size(); ++f){
+            const FieldMeta & meta = def.fields[f];
+            const std::string name = def.name + "_" + meta.name;
+            const auto it = values.find(name);
+            if(it == values.end()) continue;
+            ++found;
+            const IntVect & ids = it->second.first;
+            const RealVect & vals = it->second.second;
+            if(ids.size() != vals.size()){
+                throw_delta("from_arrays: " + name + " has " + std::to_string(ids.size()) + " ids and " +
+                            std::to_string(vals.size()) + " values.");
+            }
+            if(ids.size() == 0) continue;
+            std::vector<int> order(static_cast<std::size_t>(ids.size()));
+            for(std::size_t k = 0; k < order.size(); ++k) order[k] = static_cast<int>(k);
+            std::stable_sort(order.begin(), order.end(), [&ids](int a, int b){ return ids(a) < ids(b); });
+            Section s;
+            s.kind = static_cast<int>(kind);
+            s.field = static_cast<int>(f);
+            s.vtype = meta.vtype;
+            // every element given: dense, as from_grids would store it; a status or an own
+            // busbar stays sparse (see from_grids)
+            s.dense = order.size() == static_cast<std::size_t>(nb) && meta.vtype != VT::BUSBAR && !is_status(meta);
+            for(std::size_t k = 0; k < order.size(); ++k){
+                const int id = ids(order[k]);
+                if(id < 0 || id >= nb){
+                    throw_delta("from_arrays: " + name + " names " + def.name + " " + std::to_string(id) + ", the grid has " +
+                                std::to_string(nb) + ".");
+                }
+                if(k > 0 && id == ids(order[k - 1])){
+                    throw_delta("from_arrays: " + name + " gives " + where(static_cast<int>(kind), id) + " twice.");
+                }
+                Cell cell;
+                const real_type value = vals(order[k]);
+                const std::string refusal = cell_from(meta.vtype, value, header.n_sub, header.n_busbar_per_sub, cell);
+                if(!refusal.empty()){
+                    std::ostringstream str;
+                    str << value;
+                    throw_delta("from_arrays: the " + name + " of " + where(static_cast<int>(kind), id) + ", " + str.str() +
+                                ", " + refusal + ".");
+                }
+                if(!s.dense) s.ids.push_back(id);
+                push_cell(s, cell);
+            }
+            res.sections_.push_back(std::move(s));
+        }
+    }
+    if(found != values.size()){
+        const std::vector<std::string> known = all_fields();
+        for(const auto & item : values){
+            if(std::find(known.begin(), known.end(), item.first) == known.end()){
+                throw_delta("from_arrays: no field is named '" + item.first + "' (see GridDelta.all_fields()).");
+            }
+        }
+    }
+    return res;
+}
+
 // ---- apply ---------------------------------------------------------------------------------
 
 void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
@@ -2427,6 +2549,80 @@ void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
     }
 }
 
+namespace {
+
+// the (status, busbar) field pairs of the ends of a kind: (status, bus) for a one-sided
+// element, (status1, bus1) and (status2, bus2) for a branch
+std::vector<std::pair<int, int> > connections(const KindDef & def)
+{
+    std::vector<std::pair<int, int> > res;
+    for(const auto & names : {std::make_pair("status", "bus"), std::make_pair("status1", "bus1"),
+                              std::make_pair("status2", "bus2")}){
+        const int status = def.index(names.first), bus = def.index(names.second);
+        if(status >= 0 && bus >= 0) res.emplace_back(status, bus);
+    }
+    return res;
+}
+
+// writes `rows` (per kind, those of the elements `touched`) through the grid's setters, phase
+// by phase; what went wrong (a setter refusing, or an element not ending with its row), or
+// nothing when every element holds its row
+std::string write_rows(LSGrid & grid, const std::array<std::vector<int>, GridDelta::NB_KINDS> & touched,
+                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> & rows)
+{
+    const auto & all = kinds();
+    Row current;
+    try{
+        for(int phase = 0; phase < NB_PHASES; ++phase){
+            for(std::size_t kind = 0; kind < all.size(); ++kind){
+                const KindDef & def = *all[kind];
+                if(touched[kind].empty()) continue;
+                for(std::size_t f = 0; f < def.fields.size(); ++f){
+                    const FieldMeta & meta = def.fields[f];
+                    if(meta.phase != phase || meta.leader != static_cast<int>(f)) continue;
+                    // the elements where this field, or one its writer writes with it, is not yet
+                    // what it must be (read now: an earlier writer may have changed it)
+                    std::vector<int> ids;
+                    Rows to_write;
+                    for(std::size_t t = 0; t < touched[kind].size(); ++t){
+                        def.read(grid, touched[kind][t], current);
+                        bool differs = false;
+                        for(std::size_t g = f; g < def.fields.size() && !differs; ++g){
+                            if(def.fields[g].leader != static_cast<int>(f)) continue;
+                            differs = !same_cell(def.fields[g].vtype, current[g], rows[kind][t][g]);
+                        }
+                        if(differs){
+                            ids.push_back(touched[kind][t]);
+                            to_write.push_back(&rows[kind][t]);
+                        }
+                    }
+                    if(!ids.empty()) def.writers[f](grid, ids, to_write);
+                }
+            }
+        }
+    }catch(const std::exception & e){
+        return std::string("a setter refused it (") + e.what() + ")";
+    }
+    // every touched element must now hold its row: a field the setters could not reach from
+    // the grid's state, or one a later setter changed back
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        const KindDef & def = *all[kind];
+        for(std::size_t t = 0; t < touched[kind].size(); ++t){
+            def.read(grid, touched[kind][t], current);
+            for(std::size_t f = 0; f < def.fields.size(); ++f){
+                if(!same_cell(def.fields[f].vtype, current[f], rows[kind][t][f])){
+                    return "the field '" + def.fields[f].name + "' of " + where(static_cast<int>(kind), touched[kind][t]) +
+                           " could not be given its value (the grid's setters do not reach it from the grid's state: a "
+                           "field written together with others given alone?)";
+                }
+            }
+        }
+    }
+    return std::string();
+}
+
+}  // namespace
+
 void GridDelta::apply(LSGrid & grid, bool names_robust) const
 {
     // everything is checked before anything is written
@@ -2453,6 +2649,8 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
         desired[kind].resize(touched[kind].size());
         for(std::size_t t = 0; t < touched[kind].size(); ++t) all[kind]->read(grid, touched[kind][t], desired[kind][t]);
     }
+    // what each touched element holds now: written back if the delta cannot be
+    const std::array<std::vector<Row>, NB_KINDS> original = desired;
     for(const Section & s : sections_){
         const std::size_t kind = static_cast<std::size_t>(s.kind);
         for(std::size_t e = 0; e < s.nb_entries(); ++e){
@@ -2470,52 +2668,37 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
             }
         }
     }
+    // an end connected with no busbar: a reconnection would connect it nowhere, and a busbar
+    // of -1 is not written on a connected end (from_grids never makes either, given values can)
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        const KindDef & def = *all[kind];
+        const int global = def.index("status");
+        for(const auto & end : connections(def)){
+            for(std::size_t t = 0; t < touched[kind].size(); ++t){
+                const Row & row = desired[kind][t];
+                const bool connected = row[static_cast<std::size_t>(end.first)].a != 0 &&
+                                       (end.first == global || global < 0 || row[static_cast<std::size_t>(global)].a != 0);
+                if(connected && row[static_cast<std::size_t>(end.second)].a < 0){
+                    throw_delta("apply: " + where(static_cast<int>(kind), touched[kind][t]) + " would be connected with no "
+                                "busbar (its " + def.fields[static_cast<std::size_t>(end.second)].name + " is -1).");
+                }
+            }
+        }
+    }
 
     // exact: every change counts, whatever the grid's tolerance (put back on the way out)
     SetpointTolGuard guard(grid, 0.);
-    Row current;
-    for(int phase = 0; phase < NB_PHASES; ++phase){
-        for(std::size_t kind = 0; kind < all.size(); ++kind){
-            const KindDef & def = *all[kind];
-            if(touched[kind].empty()) continue;
-            for(std::size_t f = 0; f < def.fields.size(); ++f){
-                const FieldMeta & meta = def.fields[f];
-                if(meta.phase != phase || meta.leader != static_cast<int>(f)) continue;
-                // the elements where this field, or one its writer writes with it, is not yet
-                // what it must be (read now: an earlier writer may have changed it)
-                std::vector<int> ids;
-                Rows rows;
-                for(std::size_t t = 0; t < touched[kind].size(); ++t){
-                    def.read(grid, touched[kind][t], current);
-                    bool differs = false;
-                    for(std::size_t g = f; g < def.fields.size() && !differs; ++g){
-                        if(def.fields[g].leader != static_cast<int>(f)) continue;
-                        differs = !same_cell(def.fields[g].vtype, current[g], desired[kind][t][g]);
-                    }
-                    if(differs){
-                        ids.push_back(touched[kind][t]);
-                        rows.push_back(&desired[kind][t]);
-                    }
-                }
-                if(!ids.empty()) def.writers[f](grid, ids, rows);
-            }
-        }
+    const std::string failure = write_rows(grid, touched, desired);
+    if(failure.empty()) return;
+    // a combination of values the grid's setters cannot reach from its state (a field given
+    // without the others its setter writes, ...): the elements get their own values back,
+    // which the setters reached before
+    const std::string back = write_rows(grid, touched, original);
+    if(!back.empty()){
+        throw_delta("apply: " + failure + ", and writing back what the grid held failed too (" + back +
+                    "): the grid was left partly modified.");
     }
-
-    // every touched element now holds what it must: a field a setter could not reach (or one
-    // a later setter changed back) is a bug of the table above, not of the caller
-    for(std::size_t kind = 0; kind < all.size(); ++kind){
-        const KindDef & def = *all[kind];
-        for(std::size_t t = 0; t < touched[kind].size(); ++t){
-            def.read(grid, touched[kind][t], current);
-            for(std::size_t f = 0; f < def.fields.size(); ++f){
-                if(!same_cell(def.fields[f].vtype, current[f], desired[kind][t][f])){
-                    throw_delta("apply: the field '" + def.fields[f].name + "' of " + where(static_cast<int>(kind), touched[kind][t]) +
-                                " could not be given the value of the delta: the grid was left partly modified.");
-                }
-            }
-        }
-    }
+    throw_delta("apply: " + failure + ". Nothing was changed.");
 }
 
 }  // namespace ls2g

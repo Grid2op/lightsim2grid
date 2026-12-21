@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -311,4 +312,60 @@ TEST_CASE("GridDelta: switches, as a filter", "[grid_delta]")
         }
         CHECK(GridDelta::switch_fields("line").size() == 7);
     }
+}
+
+TEST_CASE("GridDelta: from arrays, the delta from_grids makes", "[grid_delta]")
+{
+    const LSGrid g1 = make_grid();
+    LSGrid g2 = g1;
+    g2.change_p_load(3, 12.5);
+    g2.change_p_load(1, 7.);
+    g2.deactivate_gen(2);
+    g2.change_ratio_trafo(0, 0.97);
+
+    std::map<std::string, std::pair<ls2g::IntVect, ls2g::RealVect> > values;
+    ls2g::IntVect ids(2);
+    ls2g::RealVect vals(2);
+    ids << 3, 1;            // any order
+    vals << 12.5, 7.;
+    values["load_p"] = {ids, vals};
+    ids.resize(1);
+    vals.resize(1);
+    ids << 2;
+    vals << 0.;
+    values["gen_status"] = {ids, vals};
+    ids << 0;
+    vals << 0.97;
+    values["trafo_ratio"] = {ids, vals};
+
+    const GridDelta delta = GridDelta::from_arrays(g1, values);
+    CHECK(delta == GridDelta::from_grids(g1, g2));
+    LSGrid g = g1;
+    delta.apply(g);
+    CHECK(GridDelta::from_grids(g, g2).empty());
+}
+
+TEST_CASE("GridDelta: from arrays, the refusals", "[grid_delta]")
+{
+    const LSGrid grid = make_grid();
+    auto one = [&grid](const std::string & field, int id, ls2g::real_type value){
+        ls2g::IntVect ids(1);
+        ls2g::RealVect vals(1);
+        ids << id;
+        vals << value;
+        std::map<std::string, std::pair<ls2g::IntVect, ls2g::RealVect> > values;
+        values[field] = {ids, vals};
+        return GridDelta::from_arrays(grid, values);
+    };
+    const int n_load = static_cast<int>(grid.get_loads().nb());
+    CHECK_THROWS_WITH(one("load_x", 0, 1.), ContainsSubstring("no field is named 'load_x'"));
+    CHECK_THROWS_WITH(one("load_p", n_load, 1.), ContainsSubstring("the grid has"));
+    CHECK_THROWS_WITH(one("load_status", 0, 2.), ContainsSubstring("is not a boolean"));
+    CHECK_THROWS_WITH(one("shunt_section_count", 0, 1.5), ContainsSubstring("is not an integer"));
+    CHECK_THROWS_WITH(one("load_bus", 0, 0.), ContainsSubstring("is not a busbar"));
+
+    // a connected load given no busbar: refused by apply, the grid as it was
+    LSGrid g = grid;
+    CHECK_THROWS_WITH(one("load_bus", 0, -1.).apply(g), ContainsSubstring("would be connected with no busbar"));
+    CHECK(GridDelta::from_grids(g, grid).empty());
 }

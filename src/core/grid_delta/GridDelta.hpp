@@ -101,6 +101,23 @@ class LS2G_API GridDelta
                                     bool store_names = false);
 
         /**
+         * The delta that gives elements of `grid` the values of `values`, without a second grid:
+         * per field (`<kind>_<field>`, as all_fields names it), the ids of the elements and their
+         * values, in any order. The values are real numbers whatever the field: an integer, a
+         * boolean (0 or 1), a busbar of the element's own end (1-based, -1 none) or a grid bus id
+         * (a regulated bus, the angle reference; -1 none) must be one exactly. The header is
+         * `grid`'s, as `from_grids(grid, grid)` makes it, and every element of `grid` needs a
+         * substation id. A delta made from the values that `from_grids(g1, g2)` holds equals it.
+         *
+         * Throws, before anything is built, for an unknown field, an id out of range or given
+         * twice in a field, ids and values of different sizes, or a value its field cannot hold.
+         * What the values mean for the elements (a tap position the changer has, ...) is checked
+         * by apply, as for any delta.
+         */
+        static GridDelta from_arrays(const LSGrid & grid,
+                                     const std::map<std::string, std::pair<IntVect, RealVect> > & values);
+
+        /**
          * Write the delta into `grid`. Everything is checked first, and nothing is written
          * unless every check passes: the element counts, substations and busbars per
          * substation of the header, the grid's line-status flags (equal to those of the grid

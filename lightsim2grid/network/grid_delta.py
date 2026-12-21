@@ -6,7 +6,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-from typing import Optional
+from typing import Mapping, Optional, Tuple
+
+import numpy as np
 
 from ..lightsim2grid_cpp import GridDeltaCPP, LSGrid  # type: ignore
 
@@ -59,6 +61,63 @@ class GridDelta:
             elements, or when their structure differs by more than `tol`.
         """
         return cls(GridDeltaCPP.from_grids(g1, g2, tol, store_names))
+
+    @classmethod
+    def from_arrays(cls, grid: LSGrid, values: Mapping[str, Tuple]) -> "GridDelta":
+        """
+        The delta that gives elements of `grid` the values given, without a second grid: what
+        a caller who holds the next state as arrays (a time series, a scenario) applies in one
+        call, instead of one setter call per element.
+
+        .. code-block:: python
+
+            delta = GridDelta.from_arrays(grid, {
+                "load_p": (load_ids, p_mw),
+                "gen_status": (gen_ids, connected),
+                "trafo_ratio_tap": (trafo_ids, positions),
+            })
+            delta.apply(grid)
+
+        Parameters
+        ----------
+        grid: :class:`~lightsim2grid.network.LSGrid`
+            The grid the delta is made for: its element counts, substations and line-status
+            flags are the delta's (as for ``from_grids(grid, grid)``). Every element needs a
+            substation id.
+        values: ``dict``
+            Per field, named as in :func:`all_fields` (``"load_p"``, ``"line_status1"``, ...):
+            the ids of the elements, in any order but each once, and their values. Every value
+            is read as a float, and in an integer field must be an integer exactly: a boolean
+            field takes 0 or 1, a busbar field (``*_bus``, ``*_bus1``, ``*_bus2``) the busbar of
+            the element's end in its substation (from 1, -1 for none), a bus field (a regulated
+            bus, ``grid_angle_ref_bus``) a bus id of the grid (-1 for none).
+
+        Returns
+        -------
+        :class:`GridDelta`
+            Without names (see ``store_names`` of :func:`from_grids`). A delta made from the
+            values ``from_grids(g1, g2)`` holds is equal to it.
+
+        Raises
+        ------
+        RuntimeError
+            When a field is unknown, an id is out of range or given twice for a field, ids and
+            values differ in size, or a value is not one its field can hold. Whether an element
+            can take the value (a tap position its changer has, ...) is checked by :func:`apply`,
+            before it writes anything.
+        """
+        arrays = {}
+        for name, (ids, vals) in values.items():
+            ids = np.asarray(ids).reshape(-1)
+            if ids.size:
+                # cast to int32 only what fits: a float id would be truncated, a large one wrapped
+                if ids.dtype.kind not in "iu":
+                    raise RuntimeError(f"GridDelta: from_arrays: the ids of {name} are {ids.dtype}, not integers.")
+                bad = ids[(ids < np.iinfo(np.int32).min) | (ids > np.iinfo(np.int32).max)]
+                if bad.size:
+                    raise RuntimeError(f"GridDelta: from_arrays: {name} names id {bad[0]}, out of range.")
+            arrays[name] = (ids.astype(np.int32), np.asarray(vals, dtype=np.float64).reshape(-1))
+        return cls(GridDeltaCPP.from_arrays(grid, arrays))
 
     # ---- using one -------------------------------------------------------------------
     def apply(self, grid: LSGrid, copy: bool = False, names_robust: bool = False, **switches) -> LSGrid:

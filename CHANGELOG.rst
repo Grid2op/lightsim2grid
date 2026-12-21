@@ -218,6 +218,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.4.1] 20xx-xx-xx
 --------------------
+- [ADDED] ``GridDelta.from_arrays``: a delta made from arrays of values per field, without
+  building the second grid.
+- [FIXED] ``GridDelta.apply``: a delta its setters cannot reach, or connecting an end without a busbar,
+  is refused with the grid as it was, instead of leaving it partly written.
 
 
 [1.4.0] 2026-12-17

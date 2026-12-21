@@ -1269,5 +1269,241 @@ class TestSwitches(unittest.TestCase):
             GridDelta.from_grids(g1, g1.copy()).filtered(load_x=False)
 
 
+
+def _as_arrays(delta):
+    """What `delta` holds, as GridDelta.from_arrays takes it: {field: (ids, values)}, a
+    (substation, busbar) pair as the grid bus id it stands for"""
+    _, header, vtypes, _, meta, ids, ints, reals = delta._cpp._get_state()[:8]
+    counts, n_sub = header[:11], header[11]
+    res = {}
+    for sec, name in enumerate(delta.fields()):
+        kind, dense = meta[3 * sec], meta[3 * sec + 2]
+        el_ids = np.arange(counts[kind]) if dense else np.asarray(ids[sec])
+        vtype = vtypes[sec]
+        if vtype == 0:  # REAL
+            vals = np.asarray(reals[sec], dtype=float)
+        elif vtype == 4:  # BUS: (substation, busbar) pairs
+            pairs = np.asarray(ints[sec]).reshape(-1, 2)
+            vals = np.where(pairs[:, 1] < 0, -1, pairs[:, 0] + (pairs[:, 1] - 1) * n_sub)
+        else:
+            vals = np.asarray(ints[sec])
+        res[name] = (el_ids, vals)
+    return res
+
+
+class TestFromArrays(unittest.TestCase):
+    """GridDelta.from_arrays: the values from_grids finds, given as arrays, make the same delta"""
+
+    def _check(self, g1, g2):
+        expected = GridDelta.from_grids(g1, g2)
+        delta = GridDelta.from_arrays(g1, _as_arrays(expected))
+        self.assertEqual(delta, expected)
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def _check_each_mutation(self, base):
+        rng = np.random.default_rng(0)
+        for key, field, mutate in MUTS:
+            with self.subTest(key=key, field=field):
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                self._check(base, g2)
+                self._check(g2, base)
+
+    def test_each_mutation_case14(self):
+        self._check_each_mutation(build_case14_full())
+
+    def test_each_mutation_exotic(self):
+        self._check_each_mutation(build_exotic_full())
+
+    def test_random(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(30):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    rng = np.random.default_rng(seed)
+                    g1, _ = _random_grid(base, rng, 4)
+                    g2, _ = _random_grid(g1, rng, 10)
+                    self._check(g1, g2)
+
+    def test_set_points_as_the_setters_give_them(self):
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        g2.change_p_load(3, 12.5)
+        g2.change_p_load(1, 7.)
+        g2.deactivate_gen(2)
+        g2.change_bus2_powerline(4, g2.get_lines()[4].bus2_id + g2.get_n_sub())
+        sub2 = g2.get_lines()[4].sub2_id
+        delta = GridDelta.from_arrays(g1, {
+            "load_p": (np.array([3, 1]), np.array([12.5, 7.])),  # any order
+            "gen_status": (np.array([2]), np.array([False])),
+            "line_bus2": (np.array([4]), np.array([2])),
+        })
+        self.assertEqual(delta.fields(), ["load_p", "gen_status", "line_bus2"])
+        self.assertEqual(len(delta), 4)
+        self.assertEqual(g2.get_lines()[4].bus2_id, sub2 + g2.get_n_sub())
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def test_numpy_dtypes(self):
+        """ids of any integer dtype, values of any numeric or boolean dtype, Python lists too"""
+        grid = build_case14_full()
+        expected = GridDelta.from_arrays(grid, {"load_p": (np.array([1, 3]), np.array([2., 5.])),
+                                                "gen_status": (np.array([0, 2]), np.array([True, False])),
+                                                "trafo_ratio_tap": (np.array([1]), np.array([0]))})
+        for ids_dtype in (np.int8, np.int32, np.int64, np.uint16, np.uint64):
+            for p_dtype, status_dtype, tap_dtype in [(np.float32, np.int8, np.int32), (np.int64, bool, np.float64)]:
+                with self.subTest(ids=ids_dtype, p=p_dtype, status=status_dtype, tap=tap_dtype):
+                    delta = GridDelta.from_arrays(grid, {
+                        "load_p": (np.array([1, 3], dtype=ids_dtype), np.array([2, 5], dtype=p_dtype)),
+                        "gen_status": (np.array([0, 2], dtype=ids_dtype), np.array([1, 0], dtype=status_dtype)),
+                        "trafo_ratio_tap": (np.array([1], dtype=ids_dtype), np.array([0], dtype=tap_dtype)),
+                    })
+                    self.assertEqual(delta, expected)
+        lists = GridDelta.from_arrays(grid, {"load_p": ([1, 3], [2., 5.]), "gen_status": ([0, 2], [True, False]),
+                                             "trafo_ratio_tap": ([1], [0])})
+        self.assertEqual(lists, expected)
+
+    def test_columns_of_a_time_series(self):
+        """the values of one step as a time series holds them: a row of a 2-d array, or a column,
+        a strided view of it, the same as their contiguous copies"""
+        grid = build_case14_full()
+        n = len(grid.get_loads())
+        ids = np.arange(n)[::-1]
+        p_by_step = np.arange(3. * n).reshape(3, n)  # step x load
+        p_by_load = np.asfortranarray(p_by_step.T)   # load x step
+        for step in range(3):
+            with self.subTest(step=step):
+                expected = GridDelta.from_arrays(grid, {"load_p": (ids.copy(), p_by_step[step].copy())})
+                self.assertFalse(p_by_step[:, step].flags.c_contiguous)
+                self.assertEqual(GridDelta.from_arrays(grid, {"load_p": (ids, p_by_step[step])}), expected)
+                self.assertEqual(GridDelta.from_arrays(grid, {"load_p": (ids, p_by_load[:, step])}), expected)
+                applied = expected.apply(grid, copy=True)
+                p = np.empty(n)
+                p[ids] = p_by_step[step]  # load ids[k] takes the k-th value
+                self.assertEqual([el.target_p_mw for el in applied.get_loads()], p.tolist())
+
+    def test_ids_that_are_not_int32_are_refused_not_cast(self):
+        grid = build_case14_full()
+        for ids, message in [(np.array([0.0]), "are float64, not integers"),
+                             (np.array([True]), "are bool, not integers"),
+                             (np.array([2 ** 32]), "names id 4294967296, out of range"),
+                             (np.array([2 ** 63], dtype=np.uint64), "out of range")]:
+            with self.subTest(ids=ids):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    GridDelta.from_arrays(grid, {"load_p": (ids, np.ones(len(ids)))})
+
+    def test_every_element_is_dense_but_statuses_and_busbars(self):
+        grid = build_case14_full()
+        n = len(grid.get_loads())
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.arange(n), np.ones(n)),
+                                             "load_status": (np.arange(n), np.ones(n))})
+        _, _, _, _, meta, ids, _, _ = delta._cpp._get_state()[:8]
+        self.assertEqual(meta[2::3], [0, 1])  # load_status, load_p: in the order of the field table
+        self.assertEqual(ids[0], list(range(n)))
+
+    def test_nothing(self):
+        grid = build_case14_full()
+        for values in ({}, {"load_p": (np.array([]), np.array([]))}):
+            delta = GridDelta.from_arrays(grid, values)
+            self.assertEqual(len(delta), 0)
+            self.assertEqual(compare_network_input(delta.apply(grid, copy=True), grid, tol=0.), {})
+
+    def test_made_for_its_grid(self):
+        grid = build_case14_full()
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.array([0]), np.array([1.]))})
+        with self.assertRaisesRegex(RuntimeError, "other elements"):
+            delta.apply(build_exotic_full())
+        flipped = grid.copy()
+        flipped.set_ignore_status_global(not grid.get_ignore_status_global())
+        with self.assertRaisesRegex(RuntimeError, "line-status flags"):
+            delta.apply(flipped)
+
+    def test_refusals(self):
+        grid = build_case14_full()
+        n_load = len(grid.get_loads())
+        n_busbar = grid._max_nb_bus_per_sub
+        n_bus = grid.get_n_sub() * n_busbar
+        for values, message in [
+            ({"load_x": (np.array([0]), np.array([1.]))}, "no field is named 'load_x'"),
+            ({"load_p": (np.array([0, 1]), np.array([1.]))}, "load_p has 2 ids and 1 values"),
+            ({"load_p": (np.array([n_load]), np.array([1.]))}, f"names load {n_load}, the grid has {n_load}"),
+            ({"load_p": (np.array([-1]), np.array([1.]))}, "names load -1"),
+            ({"load_p": (np.array([2, 0, 2]), np.array([1., 2., 3.]))}, "gives load 2 twice"),
+            ({"load_status": (np.array([0]), np.array([2]))}, "is not a boolean"),
+            ({"shunt_section_count": (np.array([0]), np.array([1.5]))}, "is not an integer"),
+            ({"shunt_section_count": (np.array([0]), np.array([np.nan]))}, "is not an integer"),
+            ({"trafo_ratio_tap": (np.array([0]), np.array([2.0 ** 31]))}, "is not an integer"),
+            ({"load_bus": (np.array([0]), np.array([0]))}, "is not a busbar"),
+            ({"line_bus1": (np.array([0]), np.array([n_busbar + 1]))}, "is not a busbar"),
+            ({"gen_regulated_bus": (np.array([0]), np.array([n_bus]))}, "is not a bus of the grid"),
+            ({"gen_regulated_bus": (np.array([0]), np.array([-2]))}, "is not a bus of the grid"),
+        ]:
+            with self.subTest(values=values):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    GridDelta.from_arrays(grid, values)
+
+    def test_no_substation_id(self):
+        from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
+        with self.assertRaisesRegex(RuntimeError, "no substation id"):
+            GridDelta.from_arrays(build_exotic_elements_case_grid(), {})
+
+    def _off(self, grid):
+        """load 0 and line 1 disconnected, with no busbar"""
+        return GridDelta.from_arrays(grid, {
+            "load_status": (np.array([0]), np.array([0])), "load_bus": (np.array([0]), np.array([-1])),
+            "line_status": (np.array([1]), np.array([0])), "line_status1": (np.array([1]), np.array([0])), "line_status2": (np.array([1]), np.array([0])), "line_bus1": (np.array([1]), np.array([-1])),
+        }).apply(grid, copy=True)
+
+    def test_an_end_connected_without_a_busbar_is_refused_by_apply(self):
+        """from_grids never makes one (a connected end has a busbar), given values can: a
+        reconnection without a busbar connected the element nowhere, a busbar of -1 on a
+        connected end left the grid partly modified"""
+        grid = build_case14_full()
+        off = self._off(grid)
+        self.assertEqual(off.get_loads()[0].bus_id, -1)
+        self.assertEqual(off.get_lines()[1].bus1_id, -1)
+        all_on = {"line_status": (np.array([1]), np.array([1])), "line_status1": (np.array([1]), np.array([1])), "line_status2": (np.array([1]), np.array([1]))}
+        for base, values, message in [
+            (off, {"load_status": (np.array([0]), np.array([1]))}, "load 0 would be connected with no busbar"),
+            (grid, {"load_bus": (np.array([0]), np.array([-1]))}, "load 0 would be connected with no busbar"),
+            (off, all_on, r"line 1 would be connected with no busbar \(its bus1 is -1\)"),
+            (grid, {"trafo_bus2": (np.array([0]), np.array([-1]))}, "trafo 0 would be connected with no busbar"),
+        ]:
+            with self.subTest(values=values):
+                target = base.copy()
+                delta = GridDelta.from_arrays(target, {**values, "load_p": (np.array([2]), np.array([1.]))})
+                with self.assertRaisesRegex(RuntimeError, message):
+                    delta.apply(target)
+                self.assertEqual(compare_network_input(target, base, tol=0.), {})
+        # with their busbars, the same reconnections are fine
+        back = GridDelta.from_arrays(off, {"load_status": (np.array([0]), np.array([1])), "load_bus": (np.array([0]), np.array([1])),
+                                           **all_on, "line_bus1": (np.array([1]), np.array([1]))}).apply(off, copy=True)
+        self.assertTrue(back.get_loads()[0].connected)
+        self.assertTrue(back.get_lines()[1].connected1)
+
+    def test_a_field_its_setter_cannot_reach_is_refused_and_nothing_changes(self):
+        """a branch's three statuses are written together: one given alone keeps the others
+        of the grid, a combination its setters may not reach from there. apply used to throw
+        once part of the delta was written"""
+        grid = build_case14_full()
+        off = self._off(grid)
+        for base, values in [(grid, {"line_status": (np.array([1]), np.array([0]))}),
+                             (off, {"line_status1": (np.array([1]), np.array([1])), "line_bus1": (np.array([1]), np.array([1]))})]:
+            with self.subTest(values=values):
+                target = base.copy()
+                delta = GridDelta.from_arrays(target, {"load_p": (np.array([2]), np.array([1.])), **values})
+                with self.assertRaisesRegex(RuntimeError, "could not be given its value.*Nothing was changed"):
+                    delta.apply(target)
+                self.assertEqual(compare_network_input(target, base, tol=0.), {})
+
+    def test_a_value_the_element_cannot_take_is_refused_by_apply(self):
+        grid = build_case14_full()
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.array([0]), np.array([3.])), "trafo_ratio_tap": (np.array([0]), np.array([1000]))})
+        before = grid.copy()
+        with self.assertRaisesRegex(RuntimeError, "cannot be given the ratio_tap 1000"):
+            delta.apply(grid)
+        self.assertEqual(compare_network_input(grid, before, tol=0.), {})
+
+
 if __name__ == "__main__":
     unittest.main()
