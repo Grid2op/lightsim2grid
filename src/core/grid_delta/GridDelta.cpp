@@ -2700,9 +2700,25 @@ std::vector<std::pair<int, int> > connections(const KindDef & def)
 // writes `rows` (per kind, those of the elements `touched`) through the grid's setters, phase
 // by phase; what went wrong (a setter refusing, or an element not ending with its row), or
 // nothing when every element holds its row. `held`: what the elements hold now, if known.
-std::string write_rows(LSGrid & grid, const std::array<std::vector<int>, GridDelta::NB_KINDS> & touched,
-                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> & rows,
-                       const std::array<std::vector<Row>, GridDelta::NB_KINDS> * held)
+using KindRows = std::array<std::vector<Row>, GridDelta::NB_KINDS>;
+using Touched = std::array<std::vector<int>, GridDelta::NB_KINDS>;
+
+// Rows kept from one apply to the next, per thread: an element's row is a vector, and making
+// one for each element written, several times over, cost an apply more than reading the grid.
+// A pool only grows, so that its rows keep their room; the first rows of each kind are the
+// elements `touched` holds, those after them are left over from earlier applies.
+enum Pool : int {POOL_DESIRED = 0, POOL_ORIGINAL, POOL_READ, NB_POOLS};
+KindRows & pool(Pool which, const Touched & touched)
+{
+    static thread_local std::array<KindRows, NB_POOLS> pools;
+    KindRows & rows = pools[static_cast<std::size_t>(which)];
+    for(std::size_t kind = 0; kind < rows.size(); ++kind){
+        if(rows[kind].size() < touched[kind].size()) rows[kind].resize(touched[kind].size());
+    }
+    return rows;
+}
+
+std::string write_rows(LSGrid & grid, const Touched & touched, const KindRows & rows, const KindRows * held)
 {
     const auto & all = kinds();
     Row current;
@@ -2711,10 +2727,9 @@ std::string write_rows(LSGrid & grid, const std::array<std::vector<int>, GridDel
         // (only then: a setter changes only the element it is given)
         enum : char {HELD, READ, STALE};
         std::array<std::vector<char>, GridDelta::NB_KINDS> state;
-        std::array<std::vector<Row>, GridDelta::NB_KINDS> read;
+        KindRows & read = pool(POOL_READ, touched);
         for(std::size_t kind = 0; kind < all.size(); ++kind){
             state[kind].assign(touched[kind].size(), held ? HELD : STALE);
-            read[kind].resize(touched[kind].size());
         }
         for(int phase = 0; phase < NB_PHASES; ++phase){
             for(std::size_t kind = 0; kind < all.size(); ++kind){
@@ -2784,8 +2799,7 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
 
     // per kind, the elements the delta touches, and what each must end with: its own values,
     // read before anything is written, with the delta's on top
-    std::array<std::vector<int>, NB_KINDS> touched;
-    std::array<std::vector<Row>, NB_KINDS> desired;
+    Touched touched;
     std::array<std::vector<int>, NB_KINDS> slot;  // element -> index in touched / desired, -1 if not touched
     for(const Section & s : sections_){
         const std::size_t kind = static_cast<std::size_t>(s.kind);
@@ -2797,12 +2811,15 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
             touched[kind].push_back(id);
         }
     }
+    KindRows & desired = pool(POOL_DESIRED, touched);
     for(std::size_t kind = 0; kind < all.size(); ++kind){
-        desired[kind].resize(touched[kind].size());
         for(std::size_t t = 0; t < touched[kind].size(); ++t) all[kind]->read(grid, touched[kind][t], desired[kind][t]);
     }
     // what each touched element holds now: written back if the delta cannot be
-    const std::array<std::vector<Row>, NB_KINDS> original = desired;
+    KindRows & original = pool(POOL_ORIGINAL, touched);
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        for(std::size_t t = 0; t < touched[kind].size(); ++t) original[kind][t] = desired[kind][t];
+    }
     for(const Section & s : sections_){
         const std::size_t kind = static_cast<std::size_t>(s.kind);
         for(std::size_t e = 0; e < s.nb_entries(); ++e){
