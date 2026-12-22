@@ -237,6 +237,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``"structure"``, and a line's admittances are derived (compared under ``"all"`` only).
 - [FIXED] ``GridDelta.apply``: its ``grid`` argument is positional only, so that the switch of the
   grid-level fields (``grid=False``) can be given.
+- [FIXED] ``LSGrid.change_ratio_trafo``: the DC injections of a phase shifter follow its ratio (they
+  kept the previous one when the DC solver reused its data).
 
 
 [1.4.0] 2026-12-17
