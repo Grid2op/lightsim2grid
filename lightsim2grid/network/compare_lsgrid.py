@@ -14,10 +14,11 @@ from ..lightsim2grid_cpp import LSGrid # type: ignore
 
 
 # Every list below comes in up to three parts:
-#   - STRUCTURE: what makes two grids "the same grid" (ids, names, substations, physical
-#     parameters). A GridDelta requires it equal, up to a tolerance;
+#   - STRUCTURE: what makes two grids "the same grid" (ids, names, substations, the physical
+#     parameters but a branch's impedance). A GridDelta requires it equal, up to a tolerance;
 #   - SETPOINTS: everything else a grid is given (statuses, buses, set-points, limits,
-#     control modes). A GridDelta holds the difference of these, field for field;
+#     control modes, a branch's impedance and shunt admittances). A GridDelta holds the
+#     difference of these, field for field;
 #   - DERIVED: values computed from the two others (a transformer's admittances follow its
 #     ratio and shift), compared under "all" only.
 # The `*_INPUT` names are the concatenation of the parts, as before.
@@ -175,11 +176,19 @@ ATTR_2SIDES_SETPOINTS = [
 ATTR_2SIDES_INPUT = ATTR_2SIDES_STRUCTURE + ATTR_2SIDES_SETPOINTS
 
 
-ATTR_LINES_STRUCTURE = ATTR_2SIDES_STRUCTURE + [
+ATTR_LINES_STRUCTURE = ATTR_2SIDES_STRUCTURE
+ATTR_LINES_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
+    # the current limits, read by the violation checks only
+    "limit_a1_ka",
+    "limit_a2_ka",
+    # the impedance and the shunt admittances (GridDelta's line_r, line_x, line_g1, ...)
     "r_pu",
     "x_pu",
     "h1_pu",
     "h2_pu",
+]
+ATTR_LINES_DERIVED = [
+    # follow r, x, h1 and h2
     "yac_11",
     "yac_12",
     "yac_21",
@@ -189,17 +198,11 @@ ATTR_LINES_STRUCTURE = ATTR_2SIDES_STRUCTURE + [
     "ydc_21",
     "ydc_22",
 ]
-ATTR_LINES_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
-    # the current limits, read by the violation checks only
-    "limit_a1_ka",
-    "limit_a2_ka",
-]
-ATTR_LINES_INPUT = ATTR_LINES_STRUCTURE + ATTR_LINES_SETPOINTS
+ATTR_LINES_INPUT = ATTR_LINES_STRUCTURE + ATTR_LINES_SETPOINTS + ATTR_LINES_DERIVED
 
 
 ATTR_TRAFOS_STRUCTURE = ATTR_2SIDES_STRUCTURE + [
-    # the impedance is compared on its neutral values and the tap tables, see
-    # _compare_trafo_structure: r_pu, x_pu, h1_pu and h2_pu are at the taps (derived)
+    # the tap tables and the shift-dependent impedance are compared in _compare_trafo_structure
     "is_tap_side_1",
     # the tap tables (see LSGrid.set_trafo_ratio_tap_changer)
     "has_ratio_tap_changer",
@@ -228,8 +231,17 @@ ATTR_TRAFOS_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
     "phase_deadband",
     "phase_regulated",
 ]
+# the neutral values the taps (and the shift-dependent impedance) apply to, set-points
+# (GridDelta's trafo_r, ..., trafo_neutral_ratio): read with `get_trafos().get_<name>()`
+ATTR_TRAFOS_NEUTRAL = [
+    "neutral_r_pu",
+    "neutral_x_pu",
+    "neutral_h1_pu",
+    "neutral_h2_pu",
+    "neutral_ratio",
+]
 ATTR_TRAFOS_DERIVED = [
-    # follow the tap positions (a tap table may scale them) and the shift
+    # follow the neutral values, the tap positions (a tap table may scale them) and the shift
     "r_pu",
     "x_pu",
     "h1_pu",
@@ -345,7 +357,7 @@ STORED_BUS_2SIDES = [("get_bus_id_side_1", "connected1", "stored_bus1_id"),
 
 # what each kind is compared on, (structure, setpoints, derived), in the order they are reported
 _KINDS = {
-    "lines": ("get_lines", ATTR_LINES_STRUCTURE, ATTR_LINES_SETPOINTS, [], STORED_BUS_2SIDES),
+    "lines": ("get_lines", ATTR_LINES_STRUCTURE, ATTR_LINES_SETPOINTS, ATTR_LINES_DERIVED, STORED_BUS_2SIDES),
     "trafos": ("get_trafos", ATTR_TRAFOS_STRUCTURE, ATTR_TRAFOS_SETPOINTS, ATTR_TRAFOS_DERIVED, STORED_BUS_2SIDES),
     "dclines": ("get_dclines", ATTR_DCLINE_STRUCTURE, ATTR_DCLINE_SETPOINTS, ATTR_DCLINE_DERIVED, STORED_BUS_2SIDES),
     "generators": ("get_generators", ATTR_1SIDE_STRUCTURE, ATTR_GENS_SETPOINTS, ATTR_GENS_DERIVED, STORED_BUS_1SIDE),
@@ -510,20 +522,27 @@ def _compare_capability_curves(res, network1: LSGrid, network2: LSGrid, nb_gen, 
             res.setdefault(f"{num}", {})["capability_curve"] = pts1.tolist(), pts2.tolist()
 
 
-def _compare_trafo_structure(res, network1: LSGrid, network2: LSGrid, nb_trafo, tol):
-    """the neutral impedance, ratio and admittances of each transformer, its tap tables and its
-    shift-dependent correction: the same transformer whatever its taps"""
+def _compare_trafo_neutral(res, network1: LSGrid, network2: LSGrid, nb_trafo, tol):
+    """the neutral impedance, admittances and ratio of each transformer, which its taps apply to:
+    set-points"""
     trafos1, trafos2 = network1.get_trafos(), network2.get_trafos()
     if not (hasattr(trafos1, "get_neutral_r_pu") and hasattr(trafos2, "get_neutral_r_pu")):
         return
-    for key in ("ignore_tap_side_for_shift", "shift_dependent_rx"):
-        if getattr(trafos1, key) != getattr(trafos2, key):
-            res.setdefault("all", {})[key] = getattr(trafos1, key), getattr(trafos2, key)
-    for key in ("neutral_r_pu", "neutral_x_pu", "neutral_h1_pu", "neutral_h2_pu", "neutral_ratio"):
+    for key in ATTR_TRAFOS_NEUTRAL:
         vect1, vect2 = getattr(trafos1, f"get_{key}")(), getattr(trafos2, f"get_{key}")()
         for num in range(nb_trafo):
             if __are_float_different(vect1[num], vect2[num], tol):
                 res.setdefault(f"{num}", {})[key] = vect1[num], vect2[num]
+
+
+def _compare_trafo_structure(res, network1: LSGrid, network2: LSGrid, nb_trafo, tol):
+    """the tap tables of each transformer and its shift-dependent correction"""
+    trafos1, trafos2 = network1.get_trafos(), network2.get_trafos()
+    if not (hasattr(trafos1, "get_tap_table") and hasattr(trafos2, "get_tap_table")):
+        return
+    for key in ("ignore_tap_side_for_shift", "shift_dependent_rx"):
+        if getattr(trafos1, key) != getattr(trafos2, key):
+            res.setdefault("all", {})[key] = getattr(trafos1, key), getattr(trafos2, key)
 
     def differ(arr1, arr2):
         arr1, arr2 = np.asarray(arr1), np.asarray(arr2)
@@ -554,6 +573,8 @@ def _compare_kind(network1, network2, key, what, tol):
         if what != "setpoints":
             _compare_capability_curves(res, network1, network2, nb_el, tol)
     elif key == "trafos":
+        if what != "structure":
+            _compare_trafo_neutral(res, network1, network2, nb_el, tol)
         if what != "setpoints":
             _compare_trafo_structure(res, network1, network2, nb_el, tol)
     elif key == "dclines":
@@ -634,9 +655,11 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
         Two real values closer than this are equal. Two NaN are equal, a NaN and a number are not.
     what: ``str``
         ``"all"`` (the default) compares everything; ``"structure"`` only what makes them the same
-        grid (ids, names, substations, physical parameters); ``"setpoints"`` only what a
-        :class:`~lightsim2grid.network.GridDelta` holds (statuses, buses, set-points, limits, control
-        modes). The lists are the ``ATTR_*_STRUCTURE`` / ``ATTR_*_SETPOINTS`` of this module;
+        grid (ids, names, substations, tap tables and the other physical parameters a
+        :class:`~lightsim2grid.network.GridDelta` cannot change); ``"setpoints"`` only what a
+        delta holds (statuses, buses, set-points, limits, control modes, a branch's impedance and
+        shunt admittances, a transformer's neutral ones and its neutral ratio). The lists are the
+        ``ATTR_*_STRUCTURE`` / ``ATTR_*_SETPOINTS`` (and ``ATTR_TRAFOS_NEUTRAL``) of this module;
         ``"all"`` also compares the values derived from them (``ATTR_*_DERIVED``).
 
     .. warning::

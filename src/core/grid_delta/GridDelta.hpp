@@ -24,9 +24,10 @@ namespace ls2g {
 class LSGrid;
 
 /**
- * The difference between two grids with the same elements and the same physical parameters:
- * their statuses, buses, set-points, limits and control modes. Applied to the first grid, it
- * gives the second, field for field:
+ * The difference between two grids with the same elements and the same structure: their
+ * statuses, buses, set-points, limits, control modes, and their branches' impedances and shunt
+ * admittances (a transformer's neutral ones, which its taps apply to, and its neutral ratio).
+ * Applied to the first grid, it gives the second, field for field:
  *
  *     GridDelta d = GridDelta::from_grids(g1, g2);
  *     d.apply(g1);   // g1 now equals g2
@@ -99,6 +100,42 @@ class LS2G_API GridDelta
          */
         static GridDelta from_grids(const LSGrid & g1, const LSGrid & g2, real_type tol = 1e-8,
                                     bool store_names = false);
+
+        /**
+         * The delta that gives elements of `grid` the values of `values`, without a second grid:
+         * per field (`<kind>_<field>`, as all_fields names it), the ids of the elements and their
+         * values, in any order. The values are real numbers whatever the field: an integer, a
+         * boolean (0 or 1), a busbar of the element's own end (1-based, -1 none) or a grid bus id
+         * (a regulated bus, the angle reference; -1 none) must be one exactly. The header is
+         * `grid`'s, as `from_grids(grid, grid)` makes it, and every element of `grid` needs a
+         * substation id. A delta made from the values that `from_grids(g1, g2)` holds equals it.
+         *
+         * Throws, before anything is built, for an unknown field, an id out of range or given
+         * twice in a field, ids and values of different sizes, or a value its field cannot hold.
+         * What the values mean for the elements (a tap position the changer has, ...) is checked
+         * by apply, as for any delta.
+         */
+        static GridDelta from_arrays(const LSGrid & grid,
+                                     const std::map<std::string, std::pair<IntVect, RealVect> > & values);
+
+        /**
+         * Every field of every element of `grid`, as from_arrays takes them: per field, the ids
+         * 0 to n - 1 and their values. `from_arrays(g1, read_arrays(g2))` turns g1 into g2 when
+         * the two grids share their structure (see from_grids).
+         */
+        static std::map<std::string, std::pair<IntVect, RealVect> > read_arrays(const LSGrid & grid);
+
+        /**
+         * Per kind, the physical parameters of its elements which a delta cannot change and
+         * from_grids requires the same (a transformer's tap side and tap tables, its
+         * shift-dependent impedance, a generator's capability curve, a shunt's sections, an
+         * HVDC line's losses and its stations' types, a bus's nominal voltage, the grid's base
+         * power): those of element `id` are `values[offsets[id]:offsets[id + 1]]`, as {kind:
+         * (offsets, values)}. Neither the substations of the elements (the grid gives those) nor
+         * a branch's impedance and shunt admittances, nor a transformer's neutral ratio, which
+         * are fields of a delta, are among them.
+         */
+        static std::map<std::string, std::pair<IntVect, RealVect> > parameters(const LSGrid & grid);
 
         /**
          * Write the delta into `grid`. Everything is checked first, and nothing is written

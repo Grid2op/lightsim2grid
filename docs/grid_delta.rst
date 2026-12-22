@@ -8,9 +8,9 @@ GridDelta: the difference between two grids
 Goal
 ----
 
-Two grids with the same elements and the same physical parameters differ by their set-points,
-their topology and a few grid-level settings. A :class:`GridDelta` holds that difference, so that
-applying it to the first grid gives the second, field for field:
+Two grids with the same elements and the same structure differ by their set-points, their
+topology, their branches' impedances and a few grid-level settings. A :class:`GridDelta` holds
+that difference, so that applying it to the first grid gives the second, field for field:
 
 .. code-block:: python
 
@@ -31,17 +31,18 @@ What a delta holds
 A grid is split in two:
 
 - its **structure**: the elements, their ids and names, the substation each end belongs to, its
-  position in the grid2op topology vector, and the physical parameters (impedances, a
-  transformer's neutral values and tap tables, a shunt's section table, an HVDC line's losses,
-  a converter station's type, a generator's capability curve, the nominal voltages, ``sn_mva``).
-  :func:`GridDelta.from_grids` requires it to be the same in both grids, up to its ``tol``
-  argument, and names exactly;
+  position in the grid2op topology vector, and the physical parameters a delta cannot change (a
+  transformer's tap side, tap tables and shift-dependent impedance, a shunt's section table, an
+  HVDC line's losses, a converter station's type, a generator's capability curve, the nominal
+  voltages, ``sn_mva``). :func:`GridDelta.from_grids` requires it to be the same in both grids,
+  up to its ``tol`` argument, and names exactly;
 - everything else it is given, its **set-points**: the status and the busbar of every element
   (of each end for a branch, including the busbar a disconnected element keeps), the active,
   reactive and voltage set-points, the limits (reactive, active, current, bus voltage), the
   control modes and the regulated buses, the tap positions and what they regulate, the slack
-  and its weights, the angle reference and whether the user chose it. A delta holds the ones
-  that differ, compared **exactly**: two NaN are equal, a NaN and a number are not.
+  and its weights, the angle reference and whether the user chose it, and a branch's impedance
+  and shunt admittances (see below). A delta holds the ones that differ, compared **exactly**:
+  two NaN are equal, a NaN and a number are not.
 
 The two lists are those of :mod:`lightsim2grid.network.compare_lsgrid`, ``ATTR_*_STRUCTURE``
 and ``ATTR_*_SETPOINTS``, and ``compare_network_input(g1, g2, what="setpoints")`` reports what a
@@ -52,9 +53,72 @@ and the like), nor the solver settings (the algorithm, the outer loops, the init
 A disconnected element's set-points are part of it: after ``delta.apply(g1)``, reconnecting an
 element gives the same grid as reconnecting it in ``g2``.
 
+A branch's impedance and shunt admittances
+++++++++++++++++++++++++++++++++++++++++++
+
+The series resistance and reactance and the shunt admittance of each end of a line or a
+transformer, in pu, are fields: ``line_r``, ``line_x``, ``line_g1``, ``line_b1``, ``line_g2``,
+``line_b2``, the same for ``trafo_*``, written together
+(:meth:`LSGrid.update_one_powerline_parameters`,
+:meth:`LSGrid.update_one_trafo_parameters_full`). So are a transformer's
+``trafo_neutral_ratio`` (:meth:`LSGrid.change_trafo_neutral_ratio`). Two snapshots of a grid
+whose rows differ in a branch's impedance, a line re-rated or a transformer's tap table moved to
+another neutral, are then one grid and a delta.
+
+A transformer's are its **neutral** values, the ones its tap changers (and its shift-dependent
+impedance) apply to: a tap step scales them, it does not replace them. The delta holds and
+writes those, not the values at the taps (``r_pu``, ``x_pu``, ``ratio`` of its info), so that a
+delta moving a tap and changing an impedance gives both, and a transformer without a tap changer
+has the same values either way. The ratio and the shift at the taps stay fields of their own
+(``trafo_ratio``, ``trafo_shift``), as for a tap move: given alone (:func:`GridDelta.from_arrays`),
+a new neutral ratio leaves the transformer the ratio it has, and its taps apply to the new one
+from their next move; :func:`GridDelta.from_grids` holds both wherever both differ. A ratio given
+apart from the taps (:meth:`LSGrid.change_ratio_trafo`) is kept likewise. The tap tables stay
+structure.
+
+They are written before the tap positions and the set-points, exactly, and the grid's setters
+tell the solver its admittance matrix changed (its sparsity does not). The ``parameters`` switch
+covers them all.
+
 Every element needs a substation id, the busbar of an element being stored as "busbar ``k`` of
 its substation". Every converter sets them; :func:`GridDelta.from_grids` refuses a grid that has
 an element without one.
+
+Made from arrays
+----------------
+
+A caller who holds the next state of a grid as arrays (a time series, a scenario) need not build
+that state as a second grid: :func:`GridDelta.from_arrays` makes the delta from the values
+themselves, per field, the elements and their values:
+
+.. code-block:: python
+
+    delta = GridDelta.from_arrays(grid, {
+        "load_p": (load_ids, p_mw),               # numpy arrays, or anything numpy reads
+        "gen_status": (gen_ids, connected),
+        "trafo_ratio_tap": (trafo_ids, positions),
+    })
+    delta.apply(grid)
+
+The fields are those of :func:`GridDelta.all_fields`. Every value is read as a float and must
+fit its field exactly: a boolean is 0 or 1, an integer has no fractional part, a busbar field
+(``load_bus``, ``line_bus1``, ...) takes the busbar of the element's end in its substation (from
+1, -1 for none), a bus field (a regulated bus, ``grid_angle_ref_bus``) a bus id of the grid (-1
+for none). The ids come in any order, each once per field. The delta is made for ``grid``: its
+header is ``grid``'s, as ``from_grids(grid, grid)`` makes it.
+
+A field a setter writes with others (a branch's ``status``, ``status1`` and ``status2``, a
+generator's reactive limits...) given alone keeps the grid's values for the others, which can
+make a combination the setters do not reach: :func:`GridDelta.apply` then refuses it, with the
+grid as it was (see below). Give such fields together.
+
+:func:`GridDelta.read_arrays` reads every field of every element of a grid in that form, so that
+a state built as a grid of its own can be given to another grid with the same structure:
+``GridDelta.from_arrays(g1, GridDelta.read_arrays(g2))`` turns ``g1`` into ``g2``. Whether two
+grids share their structure is for :func:`GridDelta.parameters` to tell: per kind and element,
+the physical parameters a delta cannot change (tap tables, capability curves, shunt sections...,
+not a branch's impedance, which is a field), as ``{kind: (offsets, values)}``, those of element
+``id`` being ``values[offsets[id]:offsets[id + 1]]``.
 
 Applying it
 -----------
@@ -74,6 +138,14 @@ It checks, before writing anything:
   decided yet;
 - with ``names_robust=True``, that every element it writes has the name it had when the delta
   was made (which needs a delta made with ``store_names=True``).
+- that every value can be given to its element: a tap position its changer has, a number of
+  sections its shunt has, a mode it knows;
+- that no end is left connected without a busbar (a reconnection without one, or a busbar of
+  ``-1`` on a connected end, which :func:`GridDelta.from_arrays` can be given).
+
+When the setters still cannot give the elements the delta's values (fields that one setter
+writes together, given apart), the elements it touched get their own values back and the delta
+is refused: the grid holds what it held before.
 
 Anything else is trusted: the delta stores no structure, which would cost much of its size and
 of its load and apply time. Applied to a grid with another structure than the one it was made
@@ -99,8 +171,9 @@ fields off:
 A switch is a field (:func:`GridDelta.all_fields`: ``load_p``, ``gen_v``, ``line_status``,
 ``trafo_ratio``, ...), an element kind (``load``, ``gen``, ``sgen``, ``storage``, ``shunt``,
 ``svc``, ``line``, ``trafo``, ``dcline``, ``bus``, ``grid``) or a group: ``topology`` (the busbar
-of the elements' own ends), ``status``, ``injections``, ``slack``, ``limits``
-(:func:`GridDelta.switch_fields` lists what each stands for).
+of the elements' own ends), ``status``, ``injections``, ``slack``, ``limits``, ``parameters`` (a
+branch's impedance and shunt admittances, a transformer's neutral ratio;
+:func:`GridDelta.switch_fields` lists what each stands for).
 
 The status and the busbar of an element go together. With the status switched on and the busbar
 off, an element whose status changes still gets its busbar, a reconnection needing one. With the
@@ -142,7 +215,8 @@ actions needs: some changes of a grid applied to another, or all of them but som
 
 A branch is matched end by end: the fields of its side 1 (``status1``, ``bus1``, ``limit1``,
 ``v1``, ``station1_*``) at the substation of that side, those of side 2 at side 2, its other
-fields (its global status, its taps...) when either end is. ``elements`` takes a branch whole.
+fields (its global status, its taps, its impedance and shunt admittances, ``g1`` and ``b1``
+included...) when either end is. ``elements`` takes a branch whole.
 The grid-level fields match only when neither ``elements`` nor ``substations`` is given.
 
 ``grid`` is the grid the result will be applied to: a delta holds no substation ids.

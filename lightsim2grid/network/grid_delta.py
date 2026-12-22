@@ -6,15 +6,17 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-from typing import Optional
+from typing import Dict, Mapping, Optional, Tuple
+
+import numpy as np
 
 from ..lightsim2grid_cpp import GridDeltaCPP, LSGrid  # type: ignore
 
 
 class GridDelta:
     """
-    The difference between two grids with the same elements and the same physical parameters,
-    applied to the first one to give the second, field for field.
+    The difference between two grids with the same elements and the same structure, applied to
+    the first one to give the second, field for field.
 
     .. code-block:: python
 
@@ -24,11 +26,14 @@ class GridDelta:
         delta.apply(g1)           # g1 now equals g2
         g = delta.apply(g1, copy=True, load_p=False)   # a new grid, the load active powers of g1
 
-    A delta holds the statuses, the buses, the set-points, the limits and the control modes that
-    differ, compared exactly (two NaN being equal): the fields of the ``ATTR_*_SETPOINTS`` lists
-    of :mod:`lightsim2grid.network.compare_lsgrid`. Everything else is the "structure" (ids,
-    names, substations, physical parameters) the two grids must share, or the solver settings
-    and the results, which a delta ignores. See :doc:`/grid_delta`.
+    A delta holds the statuses, the buses, the set-points, the limits, the control modes and the
+    branches' impedances and shunt admittances that differ, compared exactly (two NaN being
+    equal): the fields of the ``ATTR_*_SETPOINTS`` lists of
+    :mod:`lightsim2grid.network.compare_lsgrid`. A transformer's are its neutral values (and
+    its neutral ratio), which its taps apply to. Everything else is the "structure" (ids, names,
+    substations, tap tables and the other physical parameters, see :func:`parameters`) the two
+    grids must share, or the solver settings and the results, which a delta ignores. See
+    :doc:`/grid_delta`.
     """
 
     def __init__(self, _cpp=None):
@@ -46,8 +51,8 @@ class GridDelta:
             Two grids with the same elements, substations and busbars per substation, and every
             element given a substation id (every converter does that).
         tol: ``float``
-            How far apart the structure (physical parameters) of the two grids may be. The
-            set-points are compared exactly.
+            How far apart the structure (tap tables, ...) of the two grids may be. The fields of a
+            delta, a branch's impedance included, are compared exactly.
         store_names: ``bool``
             Also store the names of the elements the delta holds, so that :func:`apply` can check
             them (``names_robust``). Every such element must have a name.
@@ -60,8 +65,89 @@ class GridDelta:
         """
         return cls(GridDeltaCPP.from_grids(g1, g2, tol, store_names))
 
+    @classmethod
+    def from_arrays(cls, grid: LSGrid, values: Mapping[str, Tuple]) -> "GridDelta":
+        """
+        The delta that gives elements of `grid` the values given, without a second grid: what
+        a caller who holds the next state as arrays (a time series, a scenario) applies in one
+        call, instead of one setter call per element.
+
+        .. code-block:: python
+
+            delta = GridDelta.from_arrays(grid, {
+                "load_p": (load_ids, p_mw),
+                "gen_status": (gen_ids, connected),
+                "trafo_ratio_tap": (trafo_ids, positions),
+            })
+            delta.apply(grid)
+
+        Parameters
+        ----------
+        grid: :class:`~lightsim2grid.network.LSGrid`
+            The grid the delta is made for: its element counts, substations and line-status
+            flags are the delta's (as for ``from_grids(grid, grid)``). Every element needs a
+            substation id.
+        values: ``dict``
+            Per field, named as in :func:`all_fields` (``"load_p"``, ``"line_status1"``, ...):
+            the ids of the elements, in any order but each once, and their values. Every value
+            is read as a float, and in an integer field must be an integer exactly: a boolean
+            field takes 0 or 1, a busbar field (``*_bus``, ``*_bus1``, ``*_bus2``) the busbar of
+            the element's end in its substation (from 1, -1 for none), a bus field (a regulated
+            bus, ``grid_angle_ref_bus``) a bus id of the grid (-1 for none).
+
+        Returns
+        -------
+        :class:`GridDelta`
+            Without names (see ``store_names`` of :func:`from_grids`). A delta made from the
+            values ``from_grids(g1, g2)`` holds is equal to it.
+
+        Raises
+        ------
+        RuntimeError
+            When a field is unknown, an id is out of range or given twice for a field, ids and
+            values differ in size, or a value is not one its field can hold. Whether an element
+            can take the value (a tap position its changer has, ...) is checked by :func:`apply`,
+            before it writes anything.
+        """
+        arrays = {}
+        for name, (ids, vals) in values.items():
+            ids = np.asarray(ids).reshape(-1)
+            if ids.size:
+                # cast to int32 only what fits: a float id would be truncated, a large one wrapped
+                if ids.dtype.kind not in "iu":
+                    raise RuntimeError(f"GridDelta: from_arrays: the ids of {name} are {ids.dtype}, not integers.")
+                bad = ids[(ids < np.iinfo(np.int32).min) | (ids > np.iinfo(np.int32).max)]
+                if bad.size:
+                    raise RuntimeError(f"GridDelta: from_arrays: {name} names id {bad[0]}, out of range.")
+            arrays[name] = (ids.astype(np.int32), np.asarray(vals, dtype=np.float64).reshape(-1))
+        return cls(GridDeltaCPP.from_arrays(grid, arrays))
+
+    @staticmethod
+    def read_arrays(grid: LSGrid) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """
+        Every field of every element of `grid`, as :func:`from_arrays` takes them: per field,
+        the ids ``0`` to ``n - 1`` and their values. ``from_arrays(g1, read_arrays(g2))`` turns
+        ``g1`` into ``g2`` when the two grids share their structure (see :func:`parameters`):
+        what a caller who builds the grid of each state on its own gives to a single grid.
+        """
+        return GridDeltaCPP.read_arrays(grid)
+
+    @staticmethod
+    def parameters(grid: LSGrid) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """
+        Per kind (``"load"``, ``"line"``, ...), the physical parameters of its elements which a
+        delta cannot change and :func:`from_grids` requires the same: a transformer's tap side,
+        tap tables and shift-dependent impedance, the capability curves, the shunt sections, an
+        HVDC line's losses and its stations' types, a bus's nominal voltage, the grid's base
+        power. Those of element ``id`` are ``values[offsets[id]:offsets[id + 1]]``, as
+        ``{kind: (offsets, values)}``. The substations of the elements are not among them (the
+        grid gives those), nor a branch's impedance and shunt admittances and a transformer's
+        neutral ratio, which are fields of a delta (``line_r``, ``trafo_x``, ...).
+        """
+        return GridDeltaCPP.parameters(grid)
+
     # ---- using one -------------------------------------------------------------------
-    def apply(self, grid: LSGrid, copy: bool = False, names_robust: bool = False, **switches) -> LSGrid:
+    def apply(self, grid: LSGrid, /, copy: bool = False, names_robust: bool = False, **switches) -> LSGrid:
         """
         Write the delta into `grid`, and return it.
 
@@ -75,7 +161,8 @@ class GridDelta:
             Check that every element the delta writes has, in `grid`, the name it had where the
             delta was made (a delta made with ``store_names=True``).
         switches: keyword arguments
-            Fields not to apply, see :func:`filtered`: ``load_p=False``, ``topology=False``, ...
+            Fields not to apply, see :func:`filtered`: ``load_p=False``, ``topology=False``,
+            ``grid=False`` (`grid` is positional only), ...
 
         Notes
         -----
@@ -106,7 +193,8 @@ class GridDelta:
         :func:`all_fields`), an element kind (``load``, ``gen``, ``sgen``, ``storage``,
         ``shunt``, ``svc``, ``line``, ``trafo``, ``dcline``, ``bus``, ``grid``) or a group:
         ``topology`` (the busbar of the elements' own ends), ``status`` (every status),
-        ``injections``, ``slack``, ``limits`` (see :func:`switch_fields`). The most specific
+        ``injections``, ``slack``, ``limits``, ``parameters`` (a branch's impedance and shunt
+        admittances, a transformer's neutral ratio; see :func:`switch_fields`). The most specific
         switch wins (``load=False, load_q=True`` keeps the reactive power of the loads only),
         and between two groups ``False`` wins.
 

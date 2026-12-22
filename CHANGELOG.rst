@@ -218,6 +218,29 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.4.1] 20xx-xx-xx
 --------------------
+- [ADDED] ``GridDelta.from_arrays``: a delta made from arrays of values per field, without
+  building the second grid.
+- [FIXED] ``GridDelta.apply``: a delta its setters cannot reach, or connecting an end without a busbar,
+  is refused with the grid as it was, instead of leaving it partly written.
+- [ADDED] ``GridDelta.read_arrays``: every field of every element of a grid, as ``from_arrays``
+  takes them, and ``GridDelta.parameters``: per element, the physical parameters a delta cannot
+  change, to tell whether two grids share their structure.
+- [IMPROVED] ``GridDelta.apply`` reads an element again only after a setter wrote it (it read every
+  touched element once per field written), and writes the current limits from their vectors.
+- [ADDED] ``LSGrid.change_trafo_neutral_ratio``: a transformer's neutral ratio, set exactly. The tap
+  changer setters take it from the ratio at the taps divided by their rho, off in its last bit for
+  some steps, so two grids at different taps could differ in it.
+- [ADDED] ``GridDelta``: a branch's impedance and shunt admittances (``line_r`` ... ``trafo_b2``, a
+  transformer's neutral ones) and a transformer's neutral ratio are fields, no longer structure,
+  and the ``parameters`` switch covers them.
+- [BREAKING] ``compare_network_input``: those are reported under ``"setpoints"``, not
+  ``"structure"``, and a line's admittances are derived (compared under ``"all"`` only).
+- [FIXED] ``GridDelta.apply``: its ``grid`` argument is positional only, so that the switch of the
+  grid-level fields (``grid=False``) can be given.
+- [FIXED] ``LSGrid.change_ratio_trafo``: the DC injections of a phase shifter follow its ratio (they
+  kept the previous one when the DC solver reused its data).
+- [IMPROVED] ``LSGrid.ac_pf`` and ``GridDelta.apply`` release the GIL: grids are solved at the same
+  time from Python threads, one grid per thread (a grid is not to be used while another thread solves it).
 
 
 [1.4.0] 2026-12-17

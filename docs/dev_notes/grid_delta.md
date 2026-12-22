@@ -274,8 +274,8 @@ fields with the tolerance, "out" fields are neither: the diff ignores them.
 | storage unit | id, name, substation, topology position | status, busbar, target p, target q, target vm, voltage regulator on, min / max p, min / max q, is slack, can join slack, slack weight, slack status |
 | shunt | id, name, substation, topology position, section table | status, busbar, target p, target q, section count, section regulation |
 | SVC | id, name, substation, topology position | status, busbar, regulation mode, target vm, target q, slope, b min / b max, b0, regulated bus, standby flags, thresholds and targets, can be pv |
-| line | id, name, substations, topology positions, r, x, h1, h2, admittances | global status, status of each end, busbar of each end, current limits |
-| transformer | as a line, plus tap side, tap tables, shift-dependent r/x | as a line, plus ratio, shift, ratio and phase tap positions, tap regulation |
+| line | id, name, substations, topology positions | global status, status of each end, busbar of each end, current limits, r, x, h1, h2 (admittances derived) |
+| transformer | as a line, plus tap side, tap tables, shift-dependent r/x | as a line (r, x, h1, h2 the neutral ones), plus neutral ratio, ratio, shift, ratio and phase tap positions, tap regulation |
 | HVDC line | id, name, substations, topology positions, r, nominal voltage, losses (% and MW) | status of each end, busbar of each end, p setpoint, target vm of each end, converters mode, droop enabled / p0 / k, pmax each way, AC emulation frozen |
 | converter station | converter type, loss factor | voltage regulator on, target vm, target q, min / max q, power factor, can be pv, reactive range max |
 | grid | number of substations, busbars per substation, `sn_mva` | `ignore_status_global`, `synch_status_both_side`, reference slack bus |
@@ -323,6 +323,11 @@ Where the implementation departs from the plan above, and why:
 - **Step 3, structure.** A transformer is compared on its neutral values (the ones its taps
   and the shift-dependent impedance apply to) and its tap tables, not on its impedance at its
   taps, which follows the tap position (a delta field).
+- **Branch parameters.** A branch's r, x and shunt admittances, and a transformer's neutral
+  ratio, moved from the structure to the delta (`line_r` ... `trafo_b2`, `trafo_neutral_ratio`,
+  phase "parameters", before the taps): a time series of real grid snapshots whose rows differ
+  in one branch's impedance needed a base grid per row. A transformer's are its neutral values,
+  so that a tap move and an impedance change compose; its tap tables stay structure.
 - **Step 4.** Status and own-busbar sections are always sparse: the coupling of the two needs
   to know which elements change status, which a dense section does not say.
 - **Step 7.** `to_topo_action(grid)` takes the grid the delta is meant for: the delta knows

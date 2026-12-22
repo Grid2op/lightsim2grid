@@ -38,7 +38,15 @@ void bind_grid_delta(py::module_& m)
         .def_static("from_grids", &GridDelta::from_grids,
                     py::arg("g1"), py::arg("g2"), py::arg("tol") = 1e-8, py::arg("store_names") = false,
                     "The delta that turns `g1` into `g2`, see :func:`lightsim2grid.network.GridDelta.from_grids`.")
-        .def("apply", &GridDelta::apply, py::arg("grid"), py::arg("names_robust") = false,
+        .def_static("from_arrays", &GridDelta::from_arrays, py::arg("grid"), py::arg("values"),
+                    "The delta giving elements of `grid` the values of `values` ({field: (ids, values)}), see "
+                    ":func:`lightsim2grid.network.GridDelta.from_arrays`.")
+        .def_static("read_arrays", &GridDelta::read_arrays, py::arg("grid"),
+                    "Every field of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.read_arrays`.")
+        .def_static("parameters", &GridDelta::parameters, py::arg("grid"),
+                    "The parameters of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.parameters`.")
+        .def("apply", &GridDelta::apply, py::call_guard<py::gil_scoped_release>(),
+             py::arg("grid"), py::arg("names_robust") = false,
              "Write the delta into `grid`, in place, see :func:`lightsim2grid.network.GridDelta.apply`.")
         .def("filtered", &GridDelta::filtered, py::arg("switches"),
              "A copy without the fields switched off, see :func:`lightsim2grid.network.GridDelta.filtered`.")

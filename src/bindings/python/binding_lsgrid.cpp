@@ -501,7 +501,7 @@ void bind_gridmodel(py::module_& m) {
              "changer's alpha. The neutral values are the r, x, h given to init_trafo and the ratio the "
              "transformer has when this is called divided by its changers' rho: that ratio is taken to "
              "be at the taps already, this changer's included when it is its first of that kind (as "
-             "pypowsybl's rho).")
+             "pypowsybl's rho); change_trafo_neutral_ratio sets it exactly.")
         .def("set_trafo_phase_tap_changer", &LSGrid::set_trafo_phase_tap_changer,
              py::arg("trafo_id"), py::arg("low_tap"), py::arg("position"), py::arg("rho"), py::arg("alpha_deg"),
              py::arg("r_pct"), py::arg("x_pct"), py::arg("g_pct"), py::arg("b_pct"),
@@ -522,6 +522,11 @@ void bind_gridmodel(py::module_& m) {
              "Move the ratio tap changer of a transformer: its pi model, ratio included, follows.")
         .def("change_trafo_phase_tap", &LSGrid::change_trafo_phase_tap, py::arg("trafo_id"), py::arg("position"),
              "Move its phase tap changer: its pi model, shift included, follows.")
+        .def("change_trafo_neutral_ratio", &LSGrid::change_trafo_neutral_ratio, py::arg("trafo_id"),
+             py::arg("ratio"),
+             "The neutral ratio of a transformer, the one its tap changers' rho apply to (without changers, "
+             "its ratio), set exactly: set_trafo_*_tap_changer takes it from the ratio at the taps divided "
+             "by their rho, which can be off in its last bit. Its ratio at the taps follows.")
         .def("closest_trafo_ratio_tap", &LSGrid::closest_trafo_ratio_tap, py::arg("trafo_id"), py::arg("ratio"),
              "The position of its ratio tap changer whose ratio is the closest to `ratio` (OpenLoadFlow's "
              "rounding: the current position unless another is strictly closer).")
@@ -629,7 +634,8 @@ void bind_gridmodel(py::module_& m) {
              "``update_powerlines_parameters`` for one powerline (pu).")
         .def("update_one_trafo_parameters_full", &LSGrid::update_one_trafo_parameters_full,
              py::arg("trafo_id"), py::arg("r"), py::arg("x"), py::arg("h1"), py::arg("h2"),
-             "``update_trafos_parameters_full`` for one transformer (pu; side 1: the high voltage one).")
+             "``update_trafos_parameters_full`` for one transformer (pu; side 1: the high voltage one): its "
+             "neutral values, which its tap changers apply to (see ``get_trafos().get_neutral_r_pu()``).")
         .def("deactivate_svc", &LSGrid::deactivate_svc, DocLSGrid::deactivate_svc.c_str())
         .def("reactivate_svc", &LSGrid::reactivate_svc, DocLSGrid::reactivate_svc.c_str())
         .def("change_bus_svc", &LSGrid::change_bus_svc_python, DocLSGrid::change_bus_svc.c_str())
@@ -879,7 +885,7 @@ void bind_gridmodel(py::module_& m) {
         .def("deactivate_result_computation", &LSGrid::deactivate_result_computation, DocLSGrid::deactivate_result_computation.c_str())
         .def("reactivate_result_computation", &LSGrid::reactivate_result_computation, DocLSGrid::reactivate_result_computation.c_str())
         .def("dc_pf", &LSGrid::dc_pf, DocLSGrid::dc_pf.c_str())
-        .def("ac_pf", &LSGrid::ac_pf, DocLSGrid::ac_pf.c_str())
+        .def("ac_pf", &LSGrid::ac_pf, py::call_guard<py::gil_scoped_release>(), DocLSGrid::ac_pf.c_str())
         .def("unset_changes", &LSGrid::unset_changes, DocLSGrid::unset_changes.c_str())
         // cache reuse (on by default, per solver family)
         .def("allow_ac_cache_reuse", &LSGrid::allow_ac_cache_reuse, py::arg("allowed"), DocLSGrid::allow_ac_cache_reuse.c_str())

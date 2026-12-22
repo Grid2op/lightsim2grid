@@ -15,10 +15,10 @@ import unittest
 
 import numpy as np
 
-from lightsim2grid.lightsim2grid_cpp import SlackStatus
+from lightsim2grid.lightsim2grid_cpp import GridDeltaCPP, SlackStatus
 from lightsim2grid.network import GridDelta
 from lightsim2grid.network.compare_lsgrid import compare_network_input
-from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
+from _grid_delta_fixture import MUTATIONS, PHASE_TAP_TRAFO, RATIO_TAP_TRAFO, build_case14_full, build_exotic_full, reported
 from test_compare_lsgrid_fields import SETPOINT_LISTS
 from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen, join_slack_storage, leave_slack_gen
 
@@ -75,8 +75,12 @@ for _kind, _fields in {
                               "standby_high_target_vm": "standby_high_target_vm_pu", "b0": "b0_pu",
                               "can_be_pv": "can_be_pv", "regulation_mode": "regulation_mode",
                               "regulated_bus": "regulated_bus_id"}),
-    "line": _two_sides("lines", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka"}),
+    "line": _two_sides("lines", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka", "r": "r_pu", "x": "x_pu",
+                                 "g1": "h1_pu", "b1": "h1_pu", "g2": "h2_pu", "b2": "h2_pu"}),
     "trafo": _two_sides("trafos", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka",
+                                   "r": "neutral_r_pu", "x": "neutral_x_pu", "g1": "neutral_h1_pu",
+                                   "b1": "neutral_h1_pu", "g2": "neutral_h2_pu", "b2": "neutral_h2_pu",
+                                   "neutral_ratio": "neutral_ratio",
                                    "ratio_tap": "ratio_tap_position", "phase_tap": "phase_tap_position",
                                    "ratio": "ratio", "shift": "shift_rad", "ratio_regulating": "ratio_regulating",
                                    "ratio_target": "ratio_target", "ratio_deadband": "ratio_deadband",
@@ -142,8 +146,12 @@ class TestFieldLists(unittest.TestCase):
 
     def test_switch_names(self):
         names = GridDelta.switch_names()
-        for name in GridDelta.all_fields() + ["load", "gen", "topology", "status", "injections", "slack", "limits"]:
+        for name in GridDelta.all_fields() + ["load", "gen", "topology", "status", "injections", "slack", "limits",
+                                              "parameters"]:
             self.assertIn(name, names)
+        self.assertEqual(set(GridDelta.switch_fields("parameters")),
+                         {f"{kind}_{nm}" for kind in ("line", "trafo") for nm in ("r", "x", "g1", "b1", "g2", "b2")}
+                         | {"trafo_neutral_ratio"})
         self.assertEqual(set(GridDelta.switch_fields("topology")),
                          {nm for nm in GridDelta.all_fields() if nm.endswith(("_bus", "_bus1", "_bus2"))
                           and "regulated" not in nm} - {"grid_angle_ref_bus"})
@@ -491,6 +499,180 @@ class TestSolve(unittest.TestCase):
         self.assertGreater(nb_same, 20)
 
 
+def _trafo_neutral(grid, trafo_id):
+    trafos = grid.get_trafos()
+    return tuple(getattr(trafos, f"get_neutral_{nm}")()[trafo_id] for nm in ("r_pu", "x_pu", "h1_pu", "h2_pu", "ratio"))
+
+
+def _branch_values(grid):
+    """every line's r, x, h1, h2, every transformer's neutral values and its values at its taps"""
+    lines = [(el.r_pu, el.x_pu, el.h1_pu, el.h2_pu) for el in grid.get_lines()]
+    trafos = [_trafo_neutral(grid, i) + (el.r_pu, el.x_pu, el.h1_pu, el.h2_pu, el.ratio, el.shift_rad)
+              for i, el in enumerate(grid.get_trafos())]
+    return lines, trafos
+
+
+class TestBranchParameters(unittest.TestCase):
+    """A branch's impedance and shunt admittances are fields of a delta (``line_r``, ...,
+    ``trafo_b2``), and so is a transformer's neutral ratio: two real grid snapshots whose rows
+    differ in a branch's impedance were otherwise two different structures, and needed a base
+    grid each. A transformer's fields are its neutral values, which its taps apply to, so that a
+    delta moving a tap and changing an impedance gives both."""
+
+    def setUp(self):
+        self.base = build_case14_full()
+        # tap tables that scale the impedance, off their neutral step
+        pct = [-5., 0., 5., 10., 15.]
+        self.base.set_trafo_ratio_tap_changer(RATIO_TAP_TRAFO, -2, 1, [0.95, 0.975, 1., 1.025, 1.05], pct, pct, pct, pct)
+        self.base.set_trafo_phase_tap_changer(PHASE_TAP_TRAFO, -1, 1, [1., 1., 1.], [-2., 0., 2.], pct[:3], pct[:3],
+                                              pct[:3], pct[:3])
+
+    def _new_parameters(self, grid):
+        el = grid.get_lines()[2]
+        grid.update_one_powerline_parameters(2, el.r_pu * 1.1, el.x_pu * 0.9, el.h1_pu + 1e-3j, el.h2_pu + 2e-4)
+        for trafo_id in (RATIO_TAP_TRAFO, PHASE_TAP_TRAFO, 2):
+            r, x, h1, h2, ratio = _trafo_neutral(grid, trafo_id)
+            grid.update_one_trafo_parameters_full(trafo_id, r * 1.1 + 1e-3, x * 0.9, h1 + 1e-4j, h2 + 3e-4)
+            grid.change_trafo_neutral_ratio(trafo_id, ratio * 1.01)
+
+    def _round_trip(self, g1, g2):
+        for a, b in ((g1, g2), (g2, g1)):
+            delta = GridDelta.from_grids(a, b, tol=0.)
+            for grid in (delta.apply(a, copy=True), GridDelta.from_arrays(a, _as_arrays(delta)).apply(a, copy=True),
+                         GridDelta.from_arrays(a, GridDelta.read_arrays(b)).apply(a, copy=True)):
+                # bit for bit, the values at the taps included
+                self.assertEqual(_branch_values(grid), _branch_values(b))
+                self.assertEqual(compare_network_input(grid, b, tol=0.), {})
+
+    def test_fields(self):
+        for kind in ("line", "trafo"):
+            for nm in ("r", "x", "g1", "b1", "g2", "b2"):
+                self.assertIn(f"{kind}_{nm}", GridDelta.all_fields())
+        self.assertIn("trafo_neutral_ratio", GridDelta.all_fields())
+
+    def test_round_trip(self):
+        g2 = self.base.copy()
+        self._new_parameters(g2)
+        delta = GridDelta.from_grids(self.base, g2, tol=0.)
+        self.assertTrue({"line_r", "line_x", "line_b1", "line_g2", "trafo_r", "trafo_x", "trafo_b1", "trafo_g2",
+                         "trafo_neutral_ratio"} <= set(delta.fields()))
+        self._round_trip(self.base, g2)
+
+    def test_written_as_neutral_values(self):
+        """a transformer off its neutral step: the delta holds and writes its neutral values, the
+        taps scale them as in the grid the delta was made from"""
+        g2 = self.base.copy()
+        self._new_parameters(g2)
+        values = GridDelta.read_arrays(g2)
+        for trafo_id in (RATIO_TAP_TRAFO, PHASE_TAP_TRAFO):
+            r, x, h1, h2, ratio = _trafo_neutral(g2, trafo_id)
+            self.assertEqual(values["trafo_r"][1][trafo_id], r)
+            self.assertEqual(values["trafo_b1"][1][trafo_id], h1.imag)
+            self.assertEqual(values["trafo_neutral_ratio"][1][trafo_id], ratio)
+            self.assertNotEqual(g2.get_trafos()[trafo_id].r_pu, r)  # at the taps
+        self._round_trip(self.base, g2)
+
+    def test_with_a_tap_moved(self):
+        """moving a tap and changing an impedance in one delta give both, whatever the order"""
+        g2 = self.base.copy()
+        self._new_parameters(g2)
+        g2.change_trafo_ratio_tap(RATIO_TAP_TRAFO, 2)
+        g2.change_trafo_phase_tap(PHASE_TAP_TRAFO, -1)
+        delta = GridDelta.from_grids(self.base, g2, tol=0.)
+        self.assertTrue({"trafo_ratio_tap", "trafo_phase_tap", "trafo_r"} <= set(delta.fields()))
+        self._round_trip(self.base, g2)
+        # the tap alone, then the impedance alone, give the same grid
+        grid = delta.select(["trafo_ratio_tap", "trafo_phase_tap", "trafo_ratio", "trafo_shift"]).apply(self.base, copy=True)
+        delta.drop(["trafo_ratio_tap", "trafo_phase_tap", "trafo_ratio", "trafo_shift"]).apply(grid)
+        self.assertEqual(_branch_values(grid), _branch_values(g2))
+
+    def test_a_ratio_set_point_kept(self):
+        """a ratio given apart from the taps (change_ratio_trafo) is a set-point of its own: a new
+        neutral ratio does not overwrite it"""
+        g2 = self.base.copy()
+        g2.change_ratio_trafo(RATIO_TAP_TRAFO, 0.93)
+        g3 = g2.copy()
+        g3.change_trafo_neutral_ratio(RATIO_TAP_TRAFO, g3.get_trafos().get_neutral_ratio()[RATIO_TAP_TRAFO] * 1.01)
+        g3.change_ratio_trafo(RATIO_TAP_TRAFO, 0.93)
+        self._round_trip(g2, g3)
+
+    def test_from_arrays(self):
+        ids = np.array([2, 0])
+        r = np.array([0.0123, 0.0456])
+        phase = np.array([PHASE_TAP_TRAFO])
+        # (its phase tap changer's rho is 1 at every step: its ratio at the taps is its neutral ratio)
+        grid = GridDelta.from_arrays(self.base, {"line_r": (ids, r), "trafo_x": (np.array([RATIO_TAP_TRAFO]), np.array([0.21])),
+                                                 "trafo_neutral_ratio": (phase, np.array([1.03])),
+                                                 "trafo_ratio": (phase, np.array([1.03]))}
+                                     ).apply(self.base, copy=True)
+        self.assertEqual([grid.get_lines()[i].r_pu for i in ids], r.tolist())
+        self.assertEqual(grid.get_trafos().get_neutral_x_pu()[RATIO_TAP_TRAFO], 0.21)
+        self.assertEqual(grid.get_trafos().get_neutral_ratio()[PHASE_TAP_TRAFO], 1.03)
+        expected = self.base.copy()
+        r0, x0, h1, h2, _ = _trafo_neutral(expected, RATIO_TAP_TRAFO)
+        expected.update_one_trafo_parameters_full(RATIO_TAP_TRAFO, r0, 0.21, h1, h2)
+        expected.change_trafo_neutral_ratio(PHASE_TAP_TRAFO, 1.03)
+        for i, val in zip(ids, r):
+            el = expected.get_lines()[i]
+            expected.update_one_powerline_parameters(int(i), val, el.x_pu, el.h1_pu, el.h2_pu)
+        self.assertEqual(_branch_values(grid), _branch_values(expected))
+
+    def test_neutral_ratio_alone(self):
+        """given alone, a new neutral ratio keeps the ratio at the taps the grid has, a set-point
+        of its own (as a tap position given alone does): its taps apply to it from the next move"""
+        phase = np.array([PHASE_TAP_TRAFO])
+        ratio = self.base.get_trafos()[PHASE_TAP_TRAFO].ratio
+        grid = GridDelta.from_arrays(self.base, {"trafo_neutral_ratio": (phase, np.array([1.03]))}).apply(self.base, copy=True)
+        self.assertEqual(grid.get_trafos().get_neutral_ratio()[PHASE_TAP_TRAFO], 1.03)
+        self.assertEqual(grid.get_trafos()[PHASE_TAP_TRAFO].ratio, ratio)
+        grid.change_trafo_phase_tap(PHASE_TAP_TRAFO, 0)
+        self.assertEqual(grid.get_trafos()[PHASE_TAP_TRAFO].ratio, 1.03)
+
+    def test_switch(self):
+        g2 = self.base.copy()
+        self._new_parameters(g2)
+        g2.change_p_load(0, 12.)
+        delta = GridDelta.from_grids(self.base, g2)
+        # (a new neutral ratio moves the ratio at the taps, a set-point of its own)
+        self.assertEqual(_branch_values(delta.apply(self.base, copy=True, parameters=False, trafo_ratio=False)),
+                         _branch_values(self.base))
+        self.assertEqual(_branch_values(delta.apply(self.base, copy=True, load=False)), _branch_values(g2))
+
+    def test_solve(self):
+        """the setters raise the flags: a solver warm before apply solves the new impedances"""
+        g2 = self.base.copy()
+        self._new_parameters(g2)
+        V0 = np.full(self.base.total_bus(), 1.04, dtype=complex)
+        for solve in ("ac_pf", "dc_pf"):
+            with self.subTest(solve=solve):
+                grid = self.base.copy()
+                V_before = getattr(grid, solve)(V0.copy(), 30, 1e-10)
+                GridDelta.from_grids(self.base, g2).apply(grid)
+                V = getattr(grid, solve)(V0.copy(), 30, 1e-10)
+                V_ref = getattr(g2.copy(), solve)(V0.copy(), 30, 1e-10)
+                self.assertGreater(np.abs(V_ref - V_before).max(), 1e-6)
+                np.testing.assert_allclose(V, V_ref, rtol=0., atol=1e-10)
+
+    @unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
+    def test_two_snapshots(self):
+        """two snapshots of a grid, a line's and a transformer's impedance changed in the second
+        (the transformer's taps moved too), loaded on their own: the delta between them"""
+        net = pypo_network.create_four_substations_node_breaker_network()
+        g1 = init_from_pypowsybl(net, gen_slack_id=None, sort_index=True)
+        line = net.get_lines().index[0]
+        net.update_lines(id=line, r=net.get_lines().loc[line, "r"] * 1.5 + 0.1, b1=1e-5)
+        trafo = net.get_2_windings_transformers().index[0]
+        net.update_2_windings_transformers(id=trafo, x=net.get_2_windings_transformers().loc[trafo, "x"] * 1.2)
+        rtc = net.get_ratio_tap_changers()
+        tap, low = int(rtc.loc[trafo, "tap"]), int(rtc.loc[trafo, "low_tap"])
+        net.update_ratio_tap_changers(id=trafo, tap=low if tap != low else low + 1)
+        g2 = init_from_pypowsybl(net, gen_slack_id=None, sort_index=True)
+        delta = GridDelta.from_grids(g1, g2, tol=0.)
+        self.assertIn("line_r", delta.fields())
+        self.assertIn("trafo_x", delta.fields())
+        self._round_trip(g1, g2)
+
+
 class TestApi(unittest.TestCase):
     def setUp(self):
         self.g1 = build_case14_full()
@@ -524,6 +706,16 @@ class TestApi(unittest.TestCase):
         self.assertEqual(other, self.delta)
         self.assertEqual(compare_network_input(other.apply(self.g1, copy=True), self.g2, tol=0.), {})
 
+    def test_switch_named_grid(self):
+        """the switch of the grid-level fields is named like apply's first argument"""
+        g2 = self.g2.copy()
+        g2.set_angle_ref_bus(g2.get_generators()[1].bus_id)
+        delta = GridDelta.from_grids(self.g1, g2)
+        self.assertIn("grid_angle_ref_bus", delta.fields())
+        grid = delta.apply(self.g1, copy=True, grid=False)
+        self.assertEqual(grid.get_angle_ref_bus(), self.g1.get_angle_ref_bus())
+        self.assertEqual(grid.get_loads()[0].target_p_mw, 11.)
+
     def test_tolerance_restored(self):
         grid = self.g1.copy()
         grid.set_setpoint_change_tol(1e-3)
@@ -544,9 +736,10 @@ class TestRefusals(unittest.TestCase):
             GridDelta.from_grids(raw, raw.copy())
 
     def test_other_structure(self):
-        el = self.g2.get_lines()[0]
-        self.g2.update_one_powerline_parameters(0, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
-        with self.assertRaisesRegex(RuntimeError, "structure of line 0"):
+        # a tap table (the impedances are set-points, see TestBranchParameters)
+        self.g2.set_trafo_phase_tap_changer(PHASE_TAP_TRAFO, -1, 0, [1., 1., 1.], [-3., 0., 3.], [0.] * 3, [0.] * 3,
+                                            [0.] * 3, [0.] * 3)
+        with self.assertRaisesRegex(RuntimeError, f"structure of trafo {PHASE_TAP_TRAFO}"):
             GridDelta.from_grids(self.g1, self.g2)
 
     def test_other_elements(self):
@@ -1267,6 +1460,371 @@ class TestSwitches(unittest.TestCase):
         g1 = build_case14_full()
         with self.assertRaisesRegex(Exception, "unknown switch"):
             GridDelta.from_grids(g1, g1.copy()).filtered(load_x=False)
+
+
+
+def _as_arrays(delta):
+    """What `delta` holds, as GridDelta.from_arrays takes it: {field: (ids, values)}, a
+    (substation, busbar) pair as the grid bus id it stands for"""
+    _, header, vtypes, _, meta, ids, ints, reals = delta._cpp._get_state()[:8]
+    counts, n_sub = header[:11], header[11]
+    res = {}
+    for sec, name in enumerate(delta.fields()):
+        kind, dense = meta[3 * sec], meta[3 * sec + 2]
+        el_ids = np.arange(counts[kind]) if dense else np.asarray(ids[sec])
+        vtype = vtypes[sec]
+        if vtype == 0:  # REAL
+            vals = np.asarray(reals[sec], dtype=float)
+        elif vtype == 4:  # BUS: (substation, busbar) pairs
+            pairs = np.asarray(ints[sec]).reshape(-1, 2)
+            vals = np.where(pairs[:, 1] < 0, -1, pairs[:, 0] + (pairs[:, 1] - 1) * n_sub)
+        else:
+            vals = np.asarray(ints[sec])
+        res[name] = (el_ids, vals)
+    return res
+
+
+class TestFromArrays(unittest.TestCase):
+    """GridDelta.from_arrays: the values from_grids finds, given as arrays, make the same delta"""
+
+    def _check(self, g1, g2):
+        expected = GridDelta.from_grids(g1, g2)
+        delta = GridDelta.from_arrays(g1, _as_arrays(expected))
+        self.assertEqual(delta, expected)
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def _check_each_mutation(self, base):
+        rng = np.random.default_rng(0)
+        for key, field, mutate in MUTS:
+            with self.subTest(key=key, field=field):
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                self._check(base, g2)
+                self._check(g2, base)
+
+    def test_each_mutation_case14(self):
+        self._check_each_mutation(build_case14_full())
+
+    def test_each_mutation_exotic(self):
+        self._check_each_mutation(build_exotic_full())
+
+    def test_random(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(30):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    rng = np.random.default_rng(seed)
+                    g1, _ = _random_grid(base, rng, 4)
+                    g2, _ = _random_grid(g1, rng, 10)
+                    self._check(g1, g2)
+
+    def test_set_points_as_the_setters_give_them(self):
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        g2.change_p_load(3, 12.5)
+        g2.change_p_load(1, 7.)
+        g2.deactivate_gen(2)
+        g2.change_bus2_powerline(4, g2.get_lines()[4].bus2_id + g2.get_n_sub())
+        sub2 = g2.get_lines()[4].sub2_id
+        delta = GridDelta.from_arrays(g1, {
+            "load_p": (np.array([3, 1]), np.array([12.5, 7.])),  # any order
+            "gen_status": (np.array([2]), np.array([False])),
+            "line_bus2": (np.array([4]), np.array([2])),
+        })
+        self.assertEqual(delta.fields(), ["load_p", "gen_status", "line_bus2"])
+        self.assertEqual(len(delta), 4)
+        self.assertEqual(g2.get_lines()[4].bus2_id, sub2 + g2.get_n_sub())
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def test_numpy_dtypes(self):
+        """ids of any integer dtype, values of any numeric or boolean dtype, Python lists too"""
+        grid = build_case14_full()
+        expected = GridDelta.from_arrays(grid, {"load_p": (np.array([1, 3]), np.array([2., 5.])),
+                                                "gen_status": (np.array([0, 2]), np.array([True, False])),
+                                                "trafo_ratio_tap": (np.array([1]), np.array([0]))})
+        for ids_dtype in (np.int8, np.int32, np.int64, np.uint16, np.uint64):
+            for p_dtype, status_dtype, tap_dtype in [(np.float32, np.int8, np.int32), (np.int64, bool, np.float64)]:
+                with self.subTest(ids=ids_dtype, p=p_dtype, status=status_dtype, tap=tap_dtype):
+                    delta = GridDelta.from_arrays(grid, {
+                        "load_p": (np.array([1, 3], dtype=ids_dtype), np.array([2, 5], dtype=p_dtype)),
+                        "gen_status": (np.array([0, 2], dtype=ids_dtype), np.array([1, 0], dtype=status_dtype)),
+                        "trafo_ratio_tap": (np.array([1], dtype=ids_dtype), np.array([0], dtype=tap_dtype)),
+                    })
+                    self.assertEqual(delta, expected)
+        lists = GridDelta.from_arrays(grid, {"load_p": ([1, 3], [2., 5.]), "gen_status": ([0, 2], [True, False]),
+                                             "trafo_ratio_tap": ([1], [0])})
+        self.assertEqual(lists, expected)
+
+    def test_columns_of_a_time_series(self):
+        """the values of one step as a time series holds them: a row of a 2-d array, or a column,
+        a strided view of it, the same as their contiguous copies"""
+        grid = build_case14_full()
+        n = len(grid.get_loads())
+        ids = np.arange(n)[::-1]
+        p_by_step = np.arange(3. * n).reshape(3, n)  # step x load
+        p_by_load = np.asfortranarray(p_by_step.T)   # load x step
+        for step in range(3):
+            with self.subTest(step=step):
+                expected = GridDelta.from_arrays(grid, {"load_p": (ids.copy(), p_by_step[step].copy())})
+                self.assertFalse(p_by_step[:, step].flags.c_contiguous)
+                self.assertEqual(GridDelta.from_arrays(grid, {"load_p": (ids, p_by_step[step])}), expected)
+                self.assertEqual(GridDelta.from_arrays(grid, {"load_p": (ids, p_by_load[:, step])}), expected)
+                applied = expected.apply(grid, copy=True)
+                p = np.empty(n)
+                p[ids] = p_by_step[step]  # load ids[k] takes the k-th value
+                self.assertEqual([el.target_p_mw for el in applied.get_loads()], p.tolist())
+
+    def test_ids_that_are_not_int32_are_refused_not_cast(self):
+        grid = build_case14_full()
+        for ids, message in [(np.array([0.0]), "are float64, not integers"),
+                             (np.array([True]), "are bool, not integers"),
+                             (np.array([2 ** 32]), "names id 4294967296, out of range"),
+                             (np.array([2 ** 63], dtype=np.uint64), "out of range")]:
+            with self.subTest(ids=ids):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    GridDelta.from_arrays(grid, {"load_p": (ids, np.ones(len(ids)))})
+
+    def test_every_element_is_dense_but_statuses_and_busbars(self):
+        grid = build_case14_full()
+        n = len(grid.get_loads())
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.arange(n), np.ones(n)),
+                                             "load_status": (np.arange(n), np.ones(n))})
+        _, _, _, _, meta, ids, _, _ = delta._cpp._get_state()[:8]
+        self.assertEqual(meta[2::3], [0, 1])  # load_status, load_p: in the order of the field table
+        self.assertEqual(ids[0], list(range(n)))
+
+    def test_nothing(self):
+        grid = build_case14_full()
+        for values in ({}, {"load_p": (np.array([]), np.array([]))}):
+            delta = GridDelta.from_arrays(grid, values)
+            self.assertEqual(len(delta), 0)
+            self.assertEqual(compare_network_input(delta.apply(grid, copy=True), grid, tol=0.), {})
+
+    def test_made_for_its_grid(self):
+        grid = build_case14_full()
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.array([0]), np.array([1.]))})
+        with self.assertRaisesRegex(RuntimeError, "other elements"):
+            delta.apply(build_exotic_full())
+        flipped = grid.copy()
+        flipped.set_ignore_status_global(not grid.get_ignore_status_global())
+        with self.assertRaisesRegex(RuntimeError, "line-status flags"):
+            delta.apply(flipped)
+
+    def test_refusals(self):
+        grid = build_case14_full()
+        n_load = len(grid.get_loads())
+        n_busbar = grid._max_nb_bus_per_sub
+        n_bus = grid.get_n_sub() * n_busbar
+        for values, message in [
+            ({"load_x": (np.array([0]), np.array([1.]))}, "no field is named 'load_x'"),
+            ({"load_p": (np.array([0, 1]), np.array([1.]))}, "load_p has 2 ids and 1 values"),
+            ({"load_p": (np.array([n_load]), np.array([1.]))}, f"names load {n_load}, the grid has {n_load}"),
+            ({"load_p": (np.array([-1]), np.array([1.]))}, "names load -1"),
+            ({"load_p": (np.array([2, 0, 2]), np.array([1., 2., 3.]))}, "gives load 2 twice"),
+            ({"load_status": (np.array([0]), np.array([2]))}, "is not a boolean"),
+            ({"shunt_section_count": (np.array([0]), np.array([1.5]))}, "is not an integer"),
+            ({"shunt_section_count": (np.array([0]), np.array([np.nan]))}, "is not an integer"),
+            ({"trafo_ratio_tap": (np.array([0]), np.array([2.0 ** 31]))}, "is not an integer"),
+            ({"load_bus": (np.array([0]), np.array([0]))}, "is not a busbar"),
+            ({"line_bus1": (np.array([0]), np.array([n_busbar + 1]))}, "is not a busbar"),
+            ({"gen_regulated_bus": (np.array([0]), np.array([n_bus]))}, "is not a bus of the grid"),
+            ({"gen_regulated_bus": (np.array([0]), np.array([-2]))}, "is not a bus of the grid"),
+        ]:
+            with self.subTest(values=values):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    GridDelta.from_arrays(grid, values)
+
+    def test_no_substation_id(self):
+        from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
+        with self.assertRaisesRegex(RuntimeError, "no substation id"):
+            GridDelta.from_arrays(build_exotic_elements_case_grid(), {})
+
+    def _off(self, grid):
+        """load 0 and line 1 disconnected, with no busbar"""
+        return GridDelta.from_arrays(grid, {
+            "load_status": (np.array([0]), np.array([0])), "load_bus": (np.array([0]), np.array([-1])),
+            "line_status": (np.array([1]), np.array([0])), "line_status1": (np.array([1]), np.array([0])), "line_status2": (np.array([1]), np.array([0])), "line_bus1": (np.array([1]), np.array([-1])),
+        }).apply(grid, copy=True)
+
+    def test_an_end_connected_without_a_busbar_is_refused_by_apply(self):
+        """from_grids never makes one (a connected end has a busbar), given values can: a
+        reconnection without a busbar connected the element nowhere, a busbar of -1 on a
+        connected end left the grid partly modified"""
+        grid = build_case14_full()
+        off = self._off(grid)
+        self.assertEqual(off.get_loads()[0].bus_id, -1)
+        self.assertEqual(off.get_lines()[1].bus1_id, -1)
+        all_on = {"line_status": (np.array([1]), np.array([1])), "line_status1": (np.array([1]), np.array([1])), "line_status2": (np.array([1]), np.array([1]))}
+        for base, values, message in [
+            (off, {"load_status": (np.array([0]), np.array([1]))}, "load 0 would be connected with no busbar"),
+            (grid, {"load_bus": (np.array([0]), np.array([-1]))}, "load 0 would be connected with no busbar"),
+            (off, all_on, r"line 1 would be connected with no busbar \(its bus1 is -1\)"),
+            (grid, {"trafo_bus2": (np.array([0]), np.array([-1]))}, "trafo 0 would be connected with no busbar"),
+        ]:
+            with self.subTest(values=values):
+                target = base.copy()
+                delta = GridDelta.from_arrays(target, {**values, "load_p": (np.array([2]), np.array([1.]))})
+                with self.assertRaisesRegex(RuntimeError, message):
+                    delta.apply(target)
+                self.assertEqual(compare_network_input(target, base, tol=0.), {})
+        # with their busbars, the same reconnections are fine
+        back = GridDelta.from_arrays(off, {"load_status": (np.array([0]), np.array([1])), "load_bus": (np.array([0]), np.array([1])),
+                                           **all_on, "line_bus1": (np.array([1]), np.array([1]))}).apply(off, copy=True)
+        self.assertTrue(back.get_loads()[0].connected)
+        self.assertTrue(back.get_lines()[1].connected1)
+
+    def test_a_field_its_setter_cannot_reach_is_refused_and_nothing_changes(self):
+        """a branch's three statuses are written together: one given alone keeps the others
+        of the grid, a combination its setters may not reach from there. apply used to throw
+        once part of the delta was written"""
+        grid = build_case14_full()
+        off = self._off(grid)
+        for base, values in [(grid, {"line_status": (np.array([1]), np.array([0]))}),
+                             (off, {"line_status1": (np.array([1]), np.array([1])), "line_bus1": (np.array([1]), np.array([1]))})]:
+            with self.subTest(values=values):
+                target = base.copy()
+                delta = GridDelta.from_arrays(target, {"load_p": (np.array([2]), np.array([1.])), **values})
+                with self.assertRaisesRegex(RuntimeError, "could not be given its value.*Nothing was changed"):
+                    delta.apply(target)
+                self.assertEqual(compare_network_input(target, base, tol=0.), {})
+
+    def test_a_value_the_element_cannot_take_is_refused_by_apply(self):
+        grid = build_case14_full()
+        delta = GridDelta.from_arrays(grid, {"load_p": (np.array([0]), np.array([3.])), "trafo_ratio_tap": (np.array([0]), np.array([1000]))})
+        before = grid.copy()
+        with self.assertRaisesRegex(RuntimeError, "cannot be given the ratio_tap 1000"):
+            delta.apply(grid)
+        self.assertEqual(compare_network_input(grid, before, tol=0.), {})
+
+
+class TestReadArrays(unittest.TestCase):
+    """GridDelta.read_arrays: every field of every element, as from_arrays takes them"""
+
+    def test_every_field_of_every_element(self):
+        grid = build_exotic_full()
+        values = GridDelta.read_arrays(grid)
+        self.assertEqual(sorted(values), sorted(GridDelta.all_fields()))
+        for kind in GridDeltaCPP.kind_names():
+            sizes = {len(values[f"{kind}_{field}"][0]) for field in GridDeltaCPP.kind_fields(kind)}
+            self.assertEqual(len(sizes), 1, kind)
+            for field in GridDeltaCPP.kind_fields(kind):
+                ids, vals = values[f"{kind}_{field}"]
+                np.testing.assert_array_equal(ids, np.arange(len(ids)))
+                self.assertEqual(len(vals), len(ids))
+
+    def test_the_values_from_grids_finds(self):
+        """the values a delta from_grids(g1, g2) holds are those read_arrays reads in g2"""
+        for base in (build_case14_full(), build_exotic_full()):
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                with self.subTest(key=key, field=field):
+                    read = GridDelta.read_arrays(g2)
+                    for name, (ids, vals) in _as_arrays(GridDelta.from_grids(base, g2)).items():
+                        np.testing.assert_array_equal(read[name][1][ids], vals, err_msg=name)
+
+    def _check(self, g1, g2):
+        delta = GridDelta.from_arrays(g1, GridDelta.read_arrays(g2))
+        self.assertEqual(compare_network_input(delta.apply(g1, copy=True), g2, tol=0.), {})
+
+    def test_from_arrays_of_a_grid_turns_another_into_it(self):
+        for base in (build_case14_full(), build_exotic_full()):
+            rng = np.random.default_rng(0)
+            for key, field, mutate in MUTS:
+                g2 = base.copy()
+                if not mutate(g2, rng):
+                    continue
+                with self.subTest(key=key, field=field):
+                    self._check(base, g2)
+                    self._check(g2, base)
+
+    def test_random(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(30):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    rng = np.random.default_rng(seed)
+                    g1, _ = _random_grid(base, rng, 4)
+                    g2, _ = _random_grid(g1, rng, 10)
+                    self._check(g1, g2)
+                    self._check(g2, g1)
+
+    def test_its_own_values_change_nothing(self):
+        grid = build_exotic_full()
+        before = grid.copy()
+        GridDelta.from_arrays(grid, GridDelta.read_arrays(grid)).apply(grid)
+        self.assertEqual(compare_network_input(grid, before, tol=0.), {})
+
+
+class TestParameters(unittest.TestCase):
+    """GridDelta.parameters: per element, what a delta cannot change and from_grids requires the same"""
+
+    def test_one_entry_per_element(self):
+        grid = build_exotic_full()
+        values = GridDelta.read_arrays(grid)
+        parameters = GridDelta.parameters(grid)
+        self.assertEqual(sorted(parameters), sorted(GridDeltaCPP.kind_names()))
+        for kind, (offsets, vals) in parameters.items():
+            nb = len(values[f"{kind}_{GridDeltaCPP.kind_fields(kind)[0]}"][0])
+            self.assertEqual(len(offsets), nb + 1, kind)
+            self.assertEqual(offsets[0], 0)
+            self.assertTrue((np.diff(offsets) >= 0).all())
+            self.assertEqual(offsets[-1], len(vals))
+
+    def _differ(self, g1, g2):
+        """{kind: elements whose parameters differ}"""
+        res = {}
+        p1, p2 = GridDelta.parameters(g1), GridDelta.parameters(g2)
+        for kind, (o1, v1) in p1.items():
+            o2, v2 = p2[kind]
+            ids = [i for i in range(len(o1) - 1)
+                   if not np.array_equal(v1[o1[i]:o1[i + 1]], v2[o2[i]:o2[i + 1]], equal_nan=True)]
+            if ids:
+                res[kind] = ids
+        return res
+
+    def test_set_points_are_not_parameters(self):
+        for build in (build_case14_full, build_exotic_full):
+            base = build()
+            for seed in range(10):
+                with self.subTest(grid=build.__name__, seed=seed):
+                    g2, _ = _random_grid(base, np.random.default_rng(seed), 10)
+                    self.assertEqual(self._differ(base, g2), {})
+
+    def test_what_from_grids_refuses(self):
+        g1 = build_case14_full()
+        g2 = g1.copy()
+        g2.set_trafo_ratio_tap_changer(RATIO_TAP_TRAFO, -2, 0, [0.9, 0.95, 1., 1.05, 1.1], *([[0.] * 5] * 4))
+        with self.assertRaisesRegex(RuntimeError, f"structure of trafo {RATIO_TAP_TRAFO}"):
+            GridDelta.from_grids(g1, g2, tol=0.)
+        self.assertEqual(self._differ(g1, g2), {"trafo": [RATIO_TAP_TRAFO]})
+
+    def test_branch_impedances_are_not_parameters(self):
+        """a branch's impedance and shunt admittances, and a transformer's neutral ratio, are
+        fields of a delta (see TestBranchParameters)"""
+        grid = build_case14_full()
+        offsets, vals = GridDelta.parameters(grid)["line"]
+        self.assertEqual(len(vals), 0)
+        g2 = grid.copy()
+        el = g2.get_lines()[3]
+        g2.update_one_powerline_parameters(3, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
+        trafos = g2.get_trafos()
+        g2.update_one_trafo_parameters_full(RATIO_TAP_TRAFO, trafos.get_neutral_r_pu()[RATIO_TAP_TRAFO] * 1.1,
+                                            trafos.get_neutral_x_pu()[RATIO_TAP_TRAFO],
+                                            trafos.get_neutral_h1_pu()[RATIO_TAP_TRAFO],
+                                            trafos.get_neutral_h2_pu()[RATIO_TAP_TRAFO])
+        g2.change_trafo_neutral_ratio(PHASE_TAP_TRAFO, trafos.get_neutral_ratio()[PHASE_TAP_TRAFO] * 1.01)
+        self.assertEqual(self._differ(grid, g2), {})
+
+    def test_without_substations(self):
+        """the substations are the grid's to give (get_subid ...): not among the parameters"""
+        grid = build_case14_full()
+        offsets, vals = GridDelta.parameters(grid)["load"]
+        self.assertEqual(len(vals), 0)
+        self.assertEqual(offsets.tolist(), [0] * (len(grid.get_loads()) + 1))
 
 
 if __name__ == "__main__":
