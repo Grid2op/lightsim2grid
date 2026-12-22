@@ -885,7 +885,7 @@ void bind_gridmodel(py::module_& m) {
         .def("deactivate_result_computation", &LSGrid::deactivate_result_computation, DocLSGrid::deactivate_result_computation.c_str())
         .def("reactivate_result_computation", &LSGrid::reactivate_result_computation, DocLSGrid::reactivate_result_computation.c_str())
         .def("dc_pf", &LSGrid::dc_pf, DocLSGrid::dc_pf.c_str())
-        .def("ac_pf", &LSGrid::ac_pf, DocLSGrid::ac_pf.c_str())
+        .def("ac_pf", &LSGrid::ac_pf, py::call_guard<py::gil_scoped_release>(), DocLSGrid::ac_pf.c_str())
         .def("unset_changes", &LSGrid::unset_changes, DocLSGrid::unset_changes.c_str())
         // cache reuse (on by default, per solver family)
         .def("allow_ac_cache_reuse", &LSGrid::allow_ac_cache_reuse, py::arg("allowed"), DocLSGrid::allow_ac_cache_reuse.c_str())
