@@ -45,7 +45,8 @@ void bind_grid_delta(py::module_& m)
                     "Every field of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.read_arrays`.")
         .def_static("parameters", &GridDelta::parameters, py::arg("grid"),
                     "The parameters of every element of `grid`, see :func:`lightsim2grid.network.GridDelta.parameters`.")
-        .def("apply", &GridDelta::apply, py::arg("grid"), py::arg("names_robust") = false,
+        .def("apply", &GridDelta::apply, py::call_guard<py::gil_scoped_release>(),
+             py::arg("grid"), py::arg("names_robust") = false,
              "Write the delta into `grid`, in place, see :func:`lightsim2grid.network.GridDelta.apply`.")
         .def("filtered", &GridDelta::filtered, py::arg("switches"),
              "A copy without the fields switched off, see :func:`lightsim2grid.network.GridDelta.filtered`.")

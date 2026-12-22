@@ -239,6 +239,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   grid-level fields (``grid=False``) can be given.
 - [FIXED] ``LSGrid.change_ratio_trafo``: the DC injections of a phase shifter follow its ratio (they
   kept the previous one when the DC solver reused its data).
+- [IMPROVED] ``LSGrid.ac_pf`` and ``GridDelta.apply`` release the GIL: grids are solved at the same
+  time from Python threads, one grid per thread (a grid is not to be used while another thread solves it).
 
 
 [1.4.0] 2026-12-17
