@@ -351,6 +351,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
                     // TODO speed: only some part needs to be recomputed
                     _update_internal_coeffs(el_id); 
                     solver_control.tell_recompute_ybus();
+                    solver_control.dc_algo_controler().tell_recompute_sbus();  // a phase shifter's: shift / (x * ratio)
                 }
         }
         
@@ -367,6 +368,7 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
             _apply_tap_position(el_id);
             _update_internal_coeffs(el_id);
             solver_control.tell_recompute_ybus();
+            solver_control.dc_algo_controler().tell_recompute_sbus();  // as change_ratio
         }
 
         /**

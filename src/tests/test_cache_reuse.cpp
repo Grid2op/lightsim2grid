@@ -289,6 +289,37 @@ TEST_CASE("an SVC's b0 leaves and follows Ybus with the SVC itself", "[LSGrid][c
     }
 }
 
+TEST_CASE("a phase shifter's ratio moves its DC injections too", "[LSGrid][cache_reuse]")
+{
+    // shift / (x * ratio) is stamped into the DC Sbus: the sweep above cannot see it, its
+    // transformers have no shift
+    const auto with_shift = [](){
+        LSGrid g = make_grid();
+        g.change_shift_trafo_deg(2, 10.);
+        return g;
+    };
+    const std::vector<NamedMutation> mutations = {
+        {"change_ratio_trafo", [](LSGrid & g){ g.change_ratio_trafo(2, 1.2); }},
+        {"change_trafo_neutral_ratio", [](LSGrid & g){ g.change_trafo_neutral_ratio(2, 1.2); }},
+    };
+    for(const auto & mutation : mutations){
+        SECTION(mutation.name){
+            LSGrid cached = with_shift();
+            REQUIRE(solve_dc(cached).size() == 14);
+            mutation.apply(cached);
+            const CplxVect v_cached = solve_dc(cached);
+
+            LSGrid rebuilt = with_shift();
+            rebuilt.allow_cache_reuse(false);
+            mutation.apply(rebuilt);
+            const CplxVect v_rebuilt = solve_dc(rebuilt);
+
+            REQUIRE(v_cached.size() == v_rebuilt.size());
+            CHECK((v_cached - v_rebuilt).norm() < 1e-9);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // physical parameters: the values of Ybus are refreshed, the analysis is not redone
 // ---------------------------------------------------------------------------
