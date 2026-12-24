@@ -54,7 +54,7 @@ def _svc_standby_b0(net, svc_index):
 
 
 def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
-                 can_be_pv=None, olf_rules=None, olf_vc=None):
+                 can_be_pv=None, olf_rules=None, olf_vc=None, discarded_vc=None):
     """Add every Static Var Compensator (SVC) of ``net`` to ``model``: VOLTAGE
     (local/remote, optional slope), REACTIVE_POWER (fixed Q) or OFF, all solved
     through the bordered VoltageControl NR extension. A grid with no SVC declares
@@ -72,7 +72,9 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
     loading: an SVC whose voltage control it discards is off, one it makes a voltage monitor
     is off too and flagged standby (``LSGrid.set_svc_standby``, the VoltageMonitoring loop
     switches it on), the slope is ignored unless ``voltage_per_reactive_power_control``,
-    and without ``svc_voltage_monitoring`` the automaton's ``b0`` does not exist."""
+    and without ``svc_voltage_monitoring`` the automaton's ``b0`` does not exist. Without
+    ``olf_rules``, an SVC regulating the voltage of an element out of service is off too,
+    and its id is appended to the list ``discarded_vc`` when one is given."""
     if sort_index:
         df_svc = net.get_static_var_compensators().sort_index()
     else:
@@ -112,10 +114,16 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
                 remote_svc_idx = np.nonzero(mask_svc_remote)[0]
                 svc_reg_bus_view = _aux_regulated_bus_view_ids(net, reg_id[mask_svc_remote])
                 # same disconnected-remote-target situation as for generators above:
-                # fall back to local control rather than crashing on an unresolvable
-                # (disconnected) regulated element.
+                # OLF discards the voltage control.
                 unresolved_svc = svc_reg_bus_view == ""
                 if unresolved_svc.any():
+                    if olf_rules is None:
+                        reg_out = np.zeros(nb_svc, dtype=bool)
+                        reg_out[remote_svc_idx[unresolved_svc]] = True
+                        discarded = reg_out & (svc_mode == VOLTAGE_MODE) & ~np.asarray(svc_disco, dtype=bool)
+                        svc_mode[discarded] = OFF_MODE
+                        if discarded_vc is not None:
+                            discarded_vc.extend(df_svc.index[discarded])
                     mask_svc_remote[remote_svc_idx[unresolved_svc]] = False
                     svc_reg_bus_view = svc_reg_bus_view[~unresolved_svc]
                 svc_reg_bus[mask_svc_remote] = bus_df.loc[svc_reg_bus_view, "bus_global_id"].values

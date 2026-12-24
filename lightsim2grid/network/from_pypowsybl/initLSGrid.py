@@ -366,9 +366,11 @@ def init(net : pypo.network.Network,
     if can_be_pv is not None:
         svc_ids = net.get_static_var_compensators(attributes=["connected"]).index.append(
             net.get_vsc_converter_stations(attributes=["connected"]).index)
+    # units whose voltage control is dropped: their regulated element is out of service
+    discarded_vc = []
     df_gen, gen_sub = _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
                                           can_be_pv=can_be_pv, can_be_pv_other_ids=svc_ids,
-                                          olf_rules=olf_rules)
+                                          olf_rules=olf_rules, discarded_vc=discarded_vc)
 
     # loads
     df_load, load_sub = _aux_add_loads(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, df_dl)
@@ -403,7 +405,12 @@ def init(net : pypo.network.Network,
 
     # SVCs
     df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
-                          can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
+                          can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc,
+                          discarded_vc=discarded_vc)
+    if discarded_vc:
+        warnings.warn("The voltage control of these generators / static var compensators is dropped, "
+                      "as OpenLoadFlow does, because the element they regulate is out of service: "
+                      f"{discarded_vc}.")
 
     # HVDC lines
     df_dc, hvdc_sub_from_id, hvdc_sub_to_id = _aux_add_hvdc(
