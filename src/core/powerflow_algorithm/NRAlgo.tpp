@@ -138,12 +138,16 @@ bool NRAlgo<LinearSolver, NRSystem>::newton(int max_iter, real_type tol, bool ne
     _system.calibrate_slack_absorbed(F);
 
     timer_pre_proc_ += timer_pre.duration();
-    bool converged = _check_for_convergence(F, tol);  // counted in timer_check_
+    // a non finite start (NaN in V) is not a solution: the infinity norm of the
+    // convergence test does not necessarily propagate a NaN
+    const bool finite_start = F.allFinite();
+    if (!finite_start) err_ = ErrorType::InifiniteValue;
+    bool converged = finite_start && _check_for_convergence(F, tol);  // counted in timer_check_
     nr_iter_       = 0;
     bool res       = true;
     bool need_factorize = true;   // factorize on first iteration
 
-    while ((!converged) & (nr_iter_ < max_iter)) {
+    while (finite_start & (!converged) & (nr_iter_ < max_iter)) {
         nr_iter_++;
 
         // LSGrid::set_uniform_voltage_start: the first step is taken from the caller's

@@ -83,11 +83,14 @@ bool GaussSeidelAlgo::compute_pf(
 
     // first check, if the problem is already solved, i stop there
     RealVect F = evaluate_Fx(V, Sbus);
-    bool converged = _check_for_convergence(F, tol);
+    // a non finite start (NaN in V) is not a solution, see NRAlgo::newton
+    const bool finite_start = F.allFinite();
+    if(!finite_start) err_ = ErrorType::InifiniteValue;
+    bool converged = finite_start && _check_for_convergence(F, tol);
     nr_iter_ = 0; //current step
     bool res = true;  // have i converged or not
     CplxVect tmp_Sbus = Sbus;
-    while ((!converged) & (nr_iter_ < max_iter)){
+    while (finite_start & (!converged) & (nr_iter_ < max_iter)){
         nr_iter_++;
 
         // ###########################
