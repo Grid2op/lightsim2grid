@@ -218,6 +218,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.4.1] 20xx-xx-xx
 --------------------
+- [FIXED] ``init_from_pypowsybl``: a generator or SVC regulating an element out of service no
+  longer regulates its own bus, as in OpenLoadFlow. A warning names the units.
 
 
 [1.4.0] 2026-12-17

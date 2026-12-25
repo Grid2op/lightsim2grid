@@ -44,14 +44,17 @@ def _aux_can_be_pv_flags(can_be_pv, gen_index, other_ids=None):
 
 
 def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
-                        can_be_pv=None, can_be_pv_other_ids=None, olf_rules=None):
+                        can_be_pv=None, can_be_pv_other_ids=None, olf_rules=None,
+                        discarded_vc=None):
     """Add every generator of ``net`` to ``model``. Returns ``(df_gen, gen_sub)``:
     ``df_gen`` is reused by the slack-assignment phase (`_aux_add_slack.py`),
     ``gen_sub`` by the final substation-id bookkeeping in `initLSGrid.py`.
     ``can_be_pv`` flags the generators an outer loop pinned at a reactive limit (see
     `_aux_can_be_pv_flags` for what it accepts, ``can_be_pv_other_ids`` being its
     ``other_ids``). ``olf_rules`` (an ``OlfLoadingParameters``, or None) applies
-    OpenLoadFlow's loading rules to the voltage control and the target Q."""
+    OpenLoadFlow's loading rules to the voltage control and the target Q. Without it, a
+    generator regulating an element out of service is still added as PQ, and its id is
+    appended to the list ``discarded_vc`` when one is given."""
     gen_attrs = [
         "connected", "min_p", "max_p", "target_p", "target_v", "target_q", "p",
         "voltage_regulator_on", "regulated_element_id", "voltage_level_id", "bus_id",
@@ -105,17 +108,18 @@ def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bu
     # bus resolution below.
     mask_remote_gen = (bus_reg != df_gen.index.values) & ~gen_disco
     gen_reg_bus_view = None
+    mask_reg_out = np.zeros(df_gen.shape[0], dtype=bool)  # regulated element out of service
     if mask_remote_gen.any():
         remote_idx = np.nonzero(mask_remote_gen)[0]
         gen_reg_bus_view = _aux_regulated_bus_view_ids(net, bus_reg[mask_remote_gen])
         # a *connected* generator can still remotely regulate a busbar section that is
         # itself disconnected (found on a real grid snapshot: a de-energized
         # voltage level). pypowsybl's bus-view id for a disconnected element is '',
-        # not NaN, and can't be resolved to any bus_df row. OLF converges fine on such
-        # grids, so it must fall back to local voltage control in this situation;
-        # mirror that instead of crashing.
+        # not NaN, and can't be resolved to any bus_df row. OLF discards the voltage
+        # control of such a unit (see below).
         unresolved = gen_reg_bus_view == ""
         if unresolved.any():
+            mask_reg_out[remote_idx[unresolved]] = True
             mask_remote_gen[remote_idx[unresolved]] = False
             gen_reg_bus_view = gen_reg_bus_view[~unresolved]
         vl_reg[mask_remote_gen] = bus_df.loc[gen_reg_bus_view, "voltage_level_id"].values
@@ -126,6 +130,12 @@ def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bu
         discarded = _olf_rules.generator_voltage_control(net, rules_gen, olf_rules)["discarded"]
         voltage_regulator_on = voltage_regulator_on & ~discarded.to_numpy(bool)
         target_q = _olf_rules.generator_target_q(net, rules_gen, olf_rules).to_numpy(float)
+    else:
+        discarded = mask_reg_out & voltage_regulator_on
+        voltage_regulator_on = voltage_regulator_on & ~discarded
+        target_q = np.where(discarded & np.isnan(target_q), 0., target_q)
+        if discarded_vc is not None:
+            discarded_vc.extend(df_gen.index[discarded])
     model.init_generators_full(df_gen["target_p"].values,
                             #    df_gen["target_v"].values / voltage_levels.loc[df_gen["voltage_level_id"].values]["nominal_v"].values,
                                df_gen["target_v"].values / voltage_levels.loc[vl_reg]["nominal_v"].values,
