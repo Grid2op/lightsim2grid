@@ -14,6 +14,7 @@ Covers the four regimes: angle-droop linear, fixed setpoint (VSC), fixed setpoin
 
 import contextlib
 import unittest
+import warnings
 import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LimitViolationType, ViolationElementType
@@ -264,6 +265,55 @@ class TestHvdcPypowsybl(unittest.TestCase):
         self.assertEqual(viols[0].violation_type, LimitViolationType.HIGH_P)
         self.assertEqual(viols[0].side, 1)
         self.assertAlmostEqual(viols[0].limit, 12.0, places=9)
+
+
+@unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
+class TestVscRemoteRegulation(unittest.TestCase):
+    """Remote regulation by a station is not modelled: it must not be loaded as local."""
+    def _net(self, regulated_element_id, **kwargs):
+        n = pp.network.create_four_substations_node_breaker_network()
+        n.update_static_var_compensators(id="SVC", regulating=False)
+        n.update_vsc_converter_stations(id="VSC2", target_v=402., target_q=50., voltage_regulator_on=True,
+                                        regulated_element_id=regulated_element_id, **kwargs)
+        return n
+
+    def _solve(self, n):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            grid = init_from_pypowsybl(n, gen_slack_id="GTH2", sort_index=False)
+        messages = [str(w.message) for w in caught if "VSC converter stations" in str(w.message)]
+        V = grid.ac_pf(np.ones(grid.total_bus(), dtype=complex), 30, 1e-8)
+        self.assertGreater(V.shape[0], 0)
+        return V, messages
+
+    def test_remote_station_is_pq(self):
+        V, messages = self._solve(self._net("LD5"))
+        self.assertEqual(len(messages), 1)
+        self.assertIn("VSC2", messages[0])
+        # same grid as with the station's regulation off, which OpenLoadFlow agrees with
+        n = self._net("LD5")
+        n.update_vsc_converter_stations(id="VSC2", voltage_regulator_on=False)
+        V_pq, messages = self._solve(n)
+        self.assertEqual(messages, [])
+        np.testing.assert_allclose(V, V_pq)
+        pp.loadflow.run_ac(n, pp.loadflow.Parameters(
+            distributed_slack=False, use_reactive_limits=False,
+            provider_parameters={"slackBusSelectionMode": "NAME", "slackBusesIds": "S3VL1_0"}))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            grid = init_from_pypowsybl(n, gen_slack_id="GTH2", sort_index=False)
+        station_bus = next(el for el in grid.get_dclines() if el.name == "HVDC1").bus2_id
+        olf_kv = n.get_buses().loc[n.get_vsc_converter_stations().loc["VSC2", "bus_id"], "v_mag"]
+        self.assertAlmostEqual(abs(V[station_bus]) * grid.get_bus_vn_kv()[station_bus], olf_kv, delta=1e-3)
+
+    def test_local_station_unchanged(self):
+        V, messages = self._solve(self._net("VSC2"))
+        self.assertEqual(messages, [])
+        n = pp.network.create_four_substations_node_breaker_network()
+        n.update_static_var_compensators(id="SVC", regulating=False)
+        n.update_vsc_converter_stations(id="VSC2", target_v=402., target_q=50., voltage_regulator_on=True)
+        V_default, _ = self._solve(n)
+        np.testing.assert_array_equal(V, V_default)
 
 
 if __name__ == "__main__":

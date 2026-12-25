@@ -218,6 +218,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.4.1] 20xx-xx-xx
 --------------------
+- [FIXED] ``init_from_pypowsybl``: a VSC station regulating a remote bus is converted as a PQ
+  injection with a warning, not silently as regulating its own bus.
 
 
 [1.4.0] 2026-12-17

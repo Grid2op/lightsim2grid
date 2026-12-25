@@ -38,6 +38,21 @@ def _hvdc_pmax_per_direction(net, hvdc_ids, max_p_mw):
     return pmax_1to2, pmax_2to1
 
 
+def _aux_remote_regulating_stations(df_vsc):
+    """Ids of the connected VSC stations regulating the voltage of another bus than their
+    own (``regulated_element_id``, on a bus other than the station's)."""
+    if "regulated_element_id" not in df_vsc.columns or not len(df_vsc):
+        return df_vsc.index[:0]
+    reg_id = df_vsc["regulated_element_id"].fillna("").to_numpy(str)
+    # "" for an element out of service
+    reg_bus = df_vsc.get("regulated_bus_id", pd.Series("", index=df_vsc.index)).fillna("")
+    remote = (df_vsc["voltage_regulator_on"].to_numpy(bool)
+              & df_vsc["connected"].to_numpy(bool)
+              & (reg_id != "") & (reg_id != df_vsc.index.to_numpy(str))
+              & (reg_bus != df_vsc["bus_id"]).to_numpy(bool))
+    return df_vsc.index[remote]
+
+
 def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, can_be_pv=None,
                   ac_emulation_frozen=None, olf_vc=None, olf_rules=None):
     """Add every HVDC line of ``net`` (VSC / LCC converter stations, possibly
@@ -57,7 +72,10 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
     voltage-regulating stations OpenLoadFlow lets regulate: the others inject their target Q.
     With ``olf_rules``, a station's reactive limits are its capability curve at the active
     power OpenLoadFlow gives it (losses included, :func:`._olf_rules.vsc_station_target_p`),
-    not at the line's set-point."""
+    not at the line's set-point.
+
+    A VSC station regulating the voltage of another bus is not supported: it injects its
+    target Q, with a warning."""
     if sort_index:
         df_dc = net.get_hvdc_lines().sort_index()
     else:
@@ -77,6 +95,13 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
     hvdc_bus_from_id, hvdc_from_disco, hvdc_sub_from_id = _aux_get_bus(voltage_levels, bus_df, first_bus_per_vl, "hvdc (side 1)", df_station1)
     hvdc_bus_to_id, hvdc_to_disco, hvdc_sub_to_id = _aux_get_bus(voltage_levels, bus_df, first_bus_per_vl, "hvdc (side 2)", df_station2)
 
+    remote_vreg = _aux_remote_regulating_stations(df_vsc)
+    remote_vreg = remote_vreg[remote_vreg.isin(df_station1.index.append(df_station2.index))]
+    if len(remote_vreg):
+        warnings.warn("VSC converter stations regulating the voltage of another bus are not supported "
+                      "(lightsim2grid converter stations only regulate their own bus): "
+                      f"{list(remote_vreg)} are converted as PQ injections.")
+
     def _aux_hvdc_station_data(df_side):
         # type: 0 = VSC, 1 = LCC (ConverterStationContainer convention)
         is_lcc = df_side.index.isin(df_lcc.index)
@@ -85,6 +110,7 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         loss_factor = np.where(np.isfinite(loss_factor), loss_factor, 0.)
         vreg_on = df_side["voltage_regulator_on"].values.astype(bool) if nb_dc else np.zeros(0, dtype=bool)
         vreg_on = vreg_on & ~is_lcc  # lcc never regulates (NaN -> random bool otherwise)
+        vreg_on = vreg_on & ~df_side.index.isin(remote_vreg)
         if olf_vc is not None:
             vreg_on = vreg_on & ~olf_vc["discarded"].reindex(df_side.index).fillna(False).to_numpy(bool)
         vl_kv = voltage_levels.loc[df_side["voltage_level_id"].values]["nominal_v"].values
