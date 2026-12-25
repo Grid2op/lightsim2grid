@@ -125,10 +125,13 @@ bool BaseFDPFAlgo<LinearSolver, XB_BX>::compute_pf(
     
     CplxVect tmp_va;
     nr_iter_ = 0; //current step
-    bool converged = _check_for_convergence(p_, q_, tol);
+    // a non finite start (NaN in V) is not a solution, same test as has_converged
+    const bool finite_start = mis_over_vm_.allFinite();
+    if(!finite_start) err_ = ErrorType::InifiniteValue;
+    bool converged = finite_start && _check_for_convergence(p_, q_, tol);
     bool res = true;  // have i converged or not
 
-    while ((!converged) & (nr_iter_ < max_iter)){
+    while (finite_start & (!converged) & (nr_iter_ < max_iter)){
         nr_iter_++;
 
         if(need_factorize_){

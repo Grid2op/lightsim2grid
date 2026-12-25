@@ -218,6 +218,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 
 [1.4.1] 20xx-xx-xx
 --------------------
+- [FIXED] Newton-Raphson, fast-decoupled and Gauss-Seidel no longer report convergence when
+  the start voltage contains NaN (error ``InifiniteValue``).
 
 
 [1.4.0] 2026-12-17
