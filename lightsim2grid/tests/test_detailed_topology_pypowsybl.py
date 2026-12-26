@@ -828,6 +828,54 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
             assert not grid.get_loads()[load.id].connected
 
 
+class TestTerminalsWithoutNode(unittest.TestCase):
+    """PR #370: a grid built by hand may leave some terminals without a node. What the rules of a
+    projection switched off there never came back, a projection only visiting the described ones."""
+
+    @staticmethod
+    def _without_node(grid, els, setter, name, attr="node_id"):
+        """forget the node of the terminal of that element, returns the element's id"""
+        nodes = np.array([getattr(el, attr) for el in els], dtype=np.int32)
+        el_id = [el.id for el in els if el.name == name][0]
+        nodes[el_id] = -1
+        setter(nodes)
+        return el_id
+
+    def test_cut_off_from_the_main_component(self):
+        net = TestBranchOnOneBus._net()
+        for switch, els, setter, attr, name in (
+                ("S3VL1_LINES3S4_BREAKER", "get_loads", "set_load_to_node_id", "node_id", "LD6"),
+                ("S3VL1_LINES3S4_BREAKER", "get_svcs", "set_svc_to_node_id", "node_id", "SVC"),
+                ("TIE1_BREAKER", "get_trafos", "set_trafo_to_node1_id", "node1_id", "TWT")):
+            with self.subTest(els=els):
+                grid = _load(net, detailed_topology=True)
+                el_id = self._without_node(grid, getattr(grid, els)(), getattr(grid, setter), name, attr)
+                before = _element_state(grid)
+                connected = "connected_global" if els == "get_trafos" else "connected"
+                switch_id = [sw.id for sw in grid.get_switches() if sw.name == switch][0]
+                grid.set_switch_open(switch_id, True)
+                assert not getattr(getattr(grid, els)()[el_id], connected)
+                grid.set_switch_open(switch_id, False)
+                assert getattr(getattr(grid, els)()[el_id], connected)
+                assert _element_state(grid) == before
+
+    def test_branch_on_one_bus(self):
+        net = TestBranchOnOneBus._net()
+        net.update_switches(id=TestBranchOnOneBus.COUPLER, open=True)
+        for only_main in (True, False):
+            with self.subTest(only_main_component=only_main):
+                grid = _load(net, detailed_topology=True, olf_rules=True, only_main_component=only_main)
+                self._without_node(grid, grid.get_lines(), grid.set_line_to_node1_id, "LOOP", "node1_id")
+                before = _element_state(grid)
+                assert TestBranchOnOneBus._loop(grid).connected_global
+                switch_id = [sw.id for sw in grid.get_switches() if sw.name == TestBranchOnOneBus.COUPLER][0]
+                grid.set_switch_open(switch_id, False)
+                assert not TestBranchOnOneBus._loop(grid).connected_global
+                grid.set_switch_open(switch_id, True)
+                assert TestBranchOnOneBus._loop(grid).connected_global
+                assert _element_state(grid) == before
+
+
 class TestUnitsConnectedByASwitch(unittest.TestCase):
     """PR #370: who takes part in the active power balancing was decided at load among the units
     in service. One that a switch connects later never took its share, a fresh load gives it one."""
