@@ -58,6 +58,9 @@ LSGrid::LSGrid(const LSGrid & other)
     projection_keeps_main_component_ = other.projection_keeps_main_component_;
     cut_off_subs_ = other.cut_off_subs_;
     held_off_ = other.held_off_;
+    suspended_ = other.suspended_;
+    displaced_angle_ref_bus_ = other.displaced_angle_ref_bus_;
+    displaced_angle_ref_by_user_ = other.displaced_angle_ref_by_user_;
     max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
     active_power_balancing_mw_ = other.active_power_balancing_mw_;
     active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
@@ -279,7 +282,9 @@ LSGrid::StateRes LSGrid::get_state() const
                                       angle_ref_by_user_ ? 1 : 0,
                                       fixed_phasor_slack_ ? 1 : 0,
                                       projection_discards_same_bus_branches_ ? 1 : 0,
-                                      projection_keeps_main_component_ ? 1 : 0};
+                                      projection_keeps_main_component_ ? 1 : 0,
+                                      displaced_angle_ref_bus_,
+                                      displaced_angle_ref_by_user_ ? 1 : 0};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -296,11 +301,14 @@ LSGrid::StateRes LSGrid::get_state() const
         }
     }
 
-    std::vector<int> held_off;
-    for(const TerminalKey & key : held_off_){
-        held_off.push_back(key.first);
-        held_off.push_back(key.second);
-    }
+    const auto flatten = [](const std::set<TerminalKey> & keys){
+        std::vector<int> res_;
+        for(const TerminalKey & key : keys){
+            res_.push_back(key.first);
+            res_.push_back(key.second);
+        }
+        return res_;
+    };
     LSGrid::StateRes res(version_major,
                             version_medium,
                             version_minor,
@@ -342,7 +350,8 @@ LSGrid::StateRes LSGrid::get_state() const
                             std::vector<double>{static_cast<double>(setpoint_change_tol_),
                                                 static_cast<double>(max_active_power_mismatch_mw_)},
                             cut_off_subs_,
-                            held_off
+                            flatten(held_off_),
+                            flatten(suspended_)
                             );
     return res;
 };
@@ -529,9 +538,10 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 9) {
+        if (settings.size() != 11) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 3 flags, the angle reference bus and 5 flags).");
+                                     "(expected 3 flags, the angle reference bus, 5 flags, the displaced angle "
+                                     "reference bus and 1 flag).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -545,6 +555,12 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             set_angle_ref_bus(settings[3]);
             angle_ref_by_user_ = settings[5] != 0;
         }
+        if (settings[9] < -1 || settings[9] >= static_cast<int>(substations_.nb_bus())) {
+            throw std::runtime_error("LSGrid::set_state: the serialized displaced angle reference is not a bus "
+                                     "of the grid.");
+        }
+        displaced_angle_ref_bus_ = settings[9];
+        displaced_angle_ref_by_user_ = settings[10] != 0;
         set_uniform_voltage_start(settings[4] != 0);
         set_fixed_phasor_slack(settings[6] != 0);
         set_projection_discards_same_bus_branches(settings[7] != 0);
@@ -585,6 +601,20 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
                                          "(one of them is connected, or follows its switches).");
             }
             held_off_.insert(_terminal_key(kind, el_id));
+        }
+        const std::vector<int> & suspended = std::get<SUSPENDED_ID>(my_state);
+        suspended_.clear();
+        if (suspended.size() % 2 != 0) {
+            throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent.");
+        }
+        for (std::size_t i = 0; i < suspended.size(); i += 2) {
+            const int el_id = suspended[i + 1];
+            if (suspended[i] != static_cast<int>(TerminalKind::HVDC_1) || el_id < 0 || el_id >= hvdc_lines_.nb() ||
+                hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) {
+                throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent "
+                                         "(no such control, or it is on).");
+            }
+            suspended_.insert(TerminalKey(suspended[i], el_id));
         }
 
         const auto to_eigen = [](const std::vector<double> & vect) {
@@ -1026,6 +1056,8 @@ void LSGrid::init_bus(unsigned int n_sub,
                          int /*nb_trafo*/){
     cut_off_subs_.clear();  // ids of the previous substations
     held_off_.clear();
+    suspended_.clear();
+    _forget_displaced_angle_ref();
     /**
     initialize the bus_vn_kv_ member
     and
@@ -4038,15 +4070,44 @@ void LSGrid::_resolve_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid: no bus is connected, there is no angle reference to choose.");
     }
+    _displace_angle_ref(bus);
+}
+
+void LSGrid::_displace_angle_ref(int bus)
+{
+    // only the switches bring a bus back: without them the previous choice is forgotten
+    if(substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
+        displaced_angle_ref_bus_ = angle_ref_bus_;
+        displaced_angle_ref_by_user_ = angle_ref_by_user_;
+    }
     angle_ref_bus_ = bus;
     angle_ref_by_user_ = false;
 }
 
+void LSGrid::_restore_angle_ref()
+{
+    if(displaced_angle_ref_bus_ < 0 || !substations_.is_bus_connected(GridModelBusId(displaced_angle_ref_bus_))) return;
+    if(angle_ref_bus_ != displaced_angle_ref_bus_) algo_controler_.tell_slack_participate_changed();
+    angle_ref_bus_ = displaced_angle_ref_bus_;
+    angle_ref_by_user_ = displaced_angle_ref_by_user_;
+    _forget_displaced_angle_ref();
+}
+
 int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
-    const auto nb_busbars = substations_.nb_bus();
+    const int nb_busbars = static_cast<int>(substations_.nb_bus());
     std::vector<Eigen::Triplet<real_type> > tripletList;
     tripletList.reserve(2 * powerlines_.nb() + 2 * trafos_.nb());
     for(const GenericContainer * container : _all_containers()) container->get_graph(tripletList);
+    std::vector<bool> connected(static_cast<std::size_t>(nb_busbars));
+    for(int bus = 0; bus < nb_busbars; ++bus){
+        connected[static_cast<std::size_t>(bus)] = substations_.is_bus_connected(GridModelBusId(bus));
+    }
+    return _components(tripletList, connected, comp, first);
+}
+
+int LSGrid::_components(const std::vector<Eigen::Triplet<real_type> > & tripletList, const std::vector<bool> & connected,
+                        std::vector<int> & comp, int first){
+    const int nb_busbars = static_cast<int>(connected.size());
     Eigen::SparseMatrix<real_type> graph = Eigen::SparseMatrix<real_type>(nb_busbars, nb_busbars);
     graph.setFromTriplets(tripletList.begin(), tripletList.end());
     graph.makeCompressed();
@@ -4065,7 +4126,7 @@ int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
             neighborhood.pop();
             // as large as its connected buses: an empty bus counts for none (OpenLoadFlow's
             // network has no such bus), so that it never wins a tie on a grid without a branch
-            if(substations_.is_bus_connected(GridModelBusId(bus))) ++size;
+            if(connected[static_cast<std::size_t>(bus)]) ++size;
             for(Eigen::SparseMatrix<real_type>::InnerIterator it(graph, bus); it; ++it){
                 const int other = static_cast<int>(it.row());
                 if(comp[static_cast<std::size_t>(other)] != -1) continue;
@@ -4076,8 +4137,8 @@ int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
         nb_bus_per_comp.push_back(size);
         ++nb_comp;
     };
-    if(first >= 0 && first < static_cast<int>(nb_busbars)) visit_from(first);
-    for(int bus = 0; bus < static_cast<int>(nb_busbars); ++bus) visit_from(bus);
+    if(first >= 0 && first < nb_busbars) visit_from(first);
+    for(int bus = 0; bus < nb_busbars; ++bus) visit_from(bus);
     if(nb_bus_per_comp.empty()) return -1;
     return static_cast<int>(std::distance(nb_bus_per_comp.begin(),
                                           std::max_element(nb_bus_per_comp.begin(), nb_bus_per_comp.end())));
@@ -4140,6 +4201,7 @@ void LSGrid::set_angle_ref_bus(int bus_id){
              << "(expected an id in [0, " << substations_.nb_bus() << ")).";
         throw std::runtime_error(exc_.str());
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = true;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
@@ -4152,6 +4214,7 @@ int LSGrid::choose_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid::choose_angle_ref_bus: no bus is connected, there is no angle reference to choose.");
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = false;
     if(bus != angle_ref_bus_){
         angle_ref_bus_ = bus;
@@ -4177,6 +4240,7 @@ void LSGrid::adopt_angle_ref_bus(int bus_id){
              << "(expected an id in [0, " << substations_.nb_bus() << ")).";
         throw std::runtime_error(exc_.str());
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = false;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
@@ -4663,7 +4727,17 @@ bool LSGrid::_apply_target(const ElementTarget & wanted)
 {
     ElementTarget target = wanted;
     _apply_branch_rules(target);
-    bool changed = false;
+    const bool changed = _put_element(target);
+    // an end that does not follow switches and that the rules between the ends put off
+    if(changed && is_branch_end(target.kind)){
+        _update_held(target.kind, target.el_id, wanted.bus1);
+        _update_held(other_branch_end(target.kind), target.el_id, wanted.bus2);
+    }
+    return changed;
+}
+
+bool LSGrid::_put_element(const ElementTarget & target)
+{
     switch(target.kind){
         case TerminalKind::LOAD: return loads_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::GEN: return generators_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
@@ -4673,23 +4747,15 @@ bool LSGrid::_apply_target(const ElementTarget & wanted)
         case TerminalKind::SVC: return svcs_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::LINE_1:
         case TerminalKind::LINE_2:
-            changed = powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-            break;
+            return powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
         case TerminalKind::TRAFO_1:
         case TerminalKind::TRAFO_2:
-            changed = trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-            break;
+            return trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
         case TerminalKind::HVDC_1:
         case TerminalKind::HVDC_2:
-            changed = hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-            break;
+            return hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
     }
-    // an end that does not follow switches and that the rules between the ends put off
-    if(changed){
-        _update_held(target.kind, target.el_id, wanted.bus1);
-        _update_held(other_branch_end(target.kind), target.el_id, wanted.bus2);
-    }
-    return changed;
+    return false;
 }
 
 void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
@@ -4698,17 +4764,6 @@ void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
     if(_follows_switches(term)) return;
     if(term.on) held_off_.erase(_terminal_key(kind, el_id));
     else if(wanted.cast_int() != GenericContainer::_deactivated_bus_id) held_off_.insert(_terminal_key(kind, el_id));
-}
-
-void LSGrid::_restore_held()
-{
-    const std::set<TerminalKey> held = held_off_;
-    for(const TerminalKey & key : held){
-        const TerminalKind kind = static_cast<TerminalKind>(key.first);
-        // (a branch held at both ends is met twice, the second visit does nothing)
-        _apply_target(_element_target(kind, key.second, nullptr));
-        if(_end_is_on(kind, key.second)) held_off_.erase(key);
-    }
 }
 
 void LSGrid::_hold_outside_main_component(const std::vector<bool> & bus_in_main_cc)
@@ -4745,29 +4800,182 @@ void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
     const std::vector<bool> storage_status_before = storages_.get_status();
     const std::vector<bool> load_status_before = loads_.get_status();
     const std::vector<bool> sgen_status_before = sgens_.get_status();
-    const auto follows_switches = [&](int sub_id){ return substations_.topology(sub_id).follows_switches(); };
-    for(std::size_t i = 0; i < dirty.size(); ++i){
-        const int sub_id = static_cast<int>(i);
-        if(dirty[i] && follows_switches(sub_id)) changed = _project_substation(sub_id) || changed;
-    }
-    if(changed && projection_keeps_main_component_){
-        // the clean-up only removes: what the previous ones cut off elsewhere has to be put back
-        // first, the switch that isolated it may just have been closed
-        std::vector<int> previously_cut;
-        previously_cut.swap(cut_off_subs_);
-        for(const int sub_id : previously_cut){
-            if(!dirty[static_cast<std::size_t>(sub_id)] && follows_switches(sub_id)) _project_substation(sub_id);
+    const std::vector<bool> droop_before = hvdc_lines_.get_droop_enabled();
+    if(projection_keeps_main_component_){
+        _project_onto_main_component(dirty, changed);
+    }else{
+        for(std::size_t i = 0; i < dirty.size(); ++i){
+            const int sub_id = static_cast<int>(i);
+            if(dirty[i] && substations_.topology(sub_id).follows_switches()) _project_substation(sub_id);
         }
-        _restore_held();
-        // (with everything disconnected there is no main component to look for)
         _ensure_bus_counts();
-        if(substations_.nb_connected_bus() > 0) consider_only_main_component(false);
+        _restore_angle_ref();
     }
-    // after the clean-up, which may disconnect again what was just put back
+    _suspend_droops(droop_before);
+    _restore_droops();
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
     const std::vector<bool> & sgen_status = sgens_.get_status();
     for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
         if(sgen_status[sgen_id] && !sgen_status_before[sgen_id]) sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+    }
+}
+
+void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool changed)
+{
+    // The state the grid ends in is worked out first and only the difference is applied: connecting
+    // what the main component leaves out, to cut it off again, would flag a change of the matrix
+    // pattern when there is none.
+    const int off = GenericContainer::_deactivated_bus_id;
+    const std::array<TerminalKind, 9> kinds = {{  // one per element: its only terminal, or its end 1
+        TerminalKind::LOAD, TerminalKind::GEN, TerminalKind::SGEN, TerminalKind::STORAGE, TerminalKind::SHUNT,
+        TerminalKind::SVC, TerminalKind::LINE_1, TerminalKind::TRAFO_1, TerminalKind::HVDC_1}};
+    const auto idx = [](TerminalKind kind){ return static_cast<std::size_t>(kind); };
+    const auto at = [](int el_id){ return static_cast<std::size_t>(el_id); };
+
+    // where the switches (or their own bus) put the elements of the substations to project
+    std::vector<ElementTarget> wanted;
+    std::array<std::vector<bool>, 12> met;
+    for(const TerminalKind kind : kinds) met[idx(kind)].assign(at(_nb_of(kind)), false);
+    const auto want = [&](TerminalKind kind, int el_id){
+        const TerminalKind first = is_branch_end(kind) ? branch_end_1(kind) : kind;
+        if(met[idx(first)][at(el_id)]) return;
+        met[idx(first)][at(el_id)] = true;
+        wanted.push_back(_element_target(first, el_id, nullptr));
+    };
+    const auto want_substation = [&](int sub_id){
+        const SubstationTopology & topo = substations_.topology(sub_id);
+        if(!topo.follows_switches()) return;
+        for(const Terminal & term : topo.terminals()) want(term.kind, term.el_id);
+    };
+    for(std::size_t i = 0; i < dirty.size(); ++i){
+        if(dirty[i]) want_substation(static_cast<int>(i));
+    }
+    const auto bus_now = [&](TerminalKind kind, int el_id){
+        const TerminalState term = _terminal_state(kind, el_id);
+        return term.on ? term.bus.cast_int() : off;
+    };
+    if(!changed){
+        changed = std::any_of(wanted.begin(), wanted.end(), [&](ElementTarget target){
+            _apply_branch_rules(target);
+            return target.bus1.cast_int() != bus_now(target.kind, target.el_id) ||
+                   (is_branch_end(target.kind) && target.bus2.cast_int() != bus_now(other_branch_end(target.kind), target.el_id));
+        });
+        if(!changed) return;
+    }
+    // what the previous clean-ups cut off elsewhere too: the switch that isolated it may just have
+    // been closed
+    for(const int sub_id : cut_off_subs_) want_substation(sub_id);
+    for(const TerminalKey & key : held_off_) want(static_cast<TerminalKind>(key.first), key.second);
+
+    // the bus of every terminal: now, then once projected
+    std::array<std::vector<int>, 12> before;
+    for(const TerminalKind first : kinds){
+        const int nb_el = _nb_of(first);
+        for(int end = 0; end < (is_branch_end(first) ? 2 : 1); ++end){
+            const TerminalKind kind = end == 0 ? first : other_branch_end(first);
+            before[idx(kind)].resize(at(nb_el));
+            for(int el_id = 0; el_id < nb_el; ++el_id) before[idx(kind)][at(el_id)] = bus_now(kind, el_id);
+        }
+    }
+    std::array<std::vector<int>, 12> after = before;
+    for(ElementTarget target : wanted){
+        _apply_branch_rules(target);
+        after[idx(target.kind)][at(target.el_id)] = target.bus1.cast_int();
+        if(is_branch_end(target.kind)) after[idx(other_branch_end(target.kind))][at(target.el_id)] = target.bus2.cast_int();
+    }
+
+    // the main component of that state (with everything disconnected there is none to look for)
+    std::vector<bool> connected(static_cast<std::size_t>(substations_.nb_bus()), false);
+    for(const std::vector<int> & buses : after){
+        for(const int bus : buses) if(bus != off) connected[at(bus)] = true;
+    }
+    cut_off_subs_.clear();
+    if(std::find(connected.begin(), connected.end(), true) != connected.end()){
+        std::vector<Eigen::Triplet<real_type> > edges;
+        edges.reserve(at(2 * powerlines_.nb() + 2 * trafos_.nb()));
+        for(const TerminalKind kind : {TerminalKind::LINE_1, TerminalKind::TRAFO_1}){
+            const std::vector<int> & bus_1 = after[idx(kind)];
+            const std::vector<int> & bus_2 = after[idx(other_branch_end(kind))];
+            for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
+                if(bus_1[el_id] == off || bus_2[el_id] == off) continue;
+                edges.push_back(Eigen::Triplet<real_type>(bus_1[el_id], bus_2[el_id], 1.));
+                edges.push_back(Eigen::Triplet<real_type>(bus_2[el_id], bus_1[el_id], 1.));
+            }
+        }
+        // on a tie, the component of the angle reference: the one that was displaced if it is back
+        const auto is_back = [&](int bus){ return bus >= 0 && bus < static_cast<int>(connected.size()) && connected[at(bus)]; };
+        const int first = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : (is_back(angle_ref_bus_) ? angle_ref_bus_ : -1);
+        std::vector<int> comp;
+        const int main_comp = _components(edges, connected, comp, first);
+        const auto outside = [&](int bus){ return bus != off && comp[at(bus)] != main_comp; };
+
+        for(int bus = 0; bus < static_cast<int>(connected.size()); ++bus){
+            if(connected[at(bus)] && outside(bus)) cut_off_subs_.push_back(substations_.sub_id_of_bus(bus));
+        }
+        std::sort(cut_off_subs_.begin(), cut_off_subs_.end());
+        cut_off_subs_.erase(std::unique(cut_off_subs_.begin(), cut_off_subs_.end()), cut_off_subs_.end());
+
+        // cut off what is outside, by the rules of disconnect_if_not_in_main_component: a line or a
+        // transformer goes as a whole, an HVDC line keeps its station of the main component
+        for(const TerminalKind kind : kinds){
+            std::vector<int> & bus_1 = after[idx(kind)];
+            for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
+                const bool out_1 = outside(bus_1[el_id]);
+                const bool out_2 = is_branch_end(kind) && outside(after[idx(other_branch_end(kind))][el_id]);
+                if(!out_1 && !out_2) continue;
+                want(kind, static_cast<int>(el_id));  // for held_off_, see below
+                const bool whole = kind != TerminalKind::HVDC_1;
+                if(out_1 || whole) bus_1[el_id] = off;
+                if(is_branch_end(kind) && (out_2 || whole)) after[idx(other_branch_end(kind))][el_id] = off;
+            }
+        }
+    }
+
+    _ensure_bus_counts();
+    for(const TerminalKind kind : kinds){
+        const std::size_t end_1 = idx(kind);
+        const std::size_t end_2 = is_branch_end(kind) ? idx(other_branch_end(kind)) : end_1;
+        for(std::size_t el_id = 0; el_id < after[end_1].size(); ++el_id){
+            if(before[end_1][el_id] == after[end_1][el_id] && before[end_2][el_id] == after[end_2][el_id]) continue;
+            _put_element(ElementTarget{kind, static_cast<int>(el_id), GridModelBusId(after[end_1][el_id]), GridModelBusId(after[end_2][el_id])});
+        }
+    }
+    // the terminals that do not follow switches: held off, or back
+    for(const ElementTarget & target : wanted){
+        _update_held(target.kind, target.el_id, target.bus1);
+        if(is_branch_end(target.kind)) _update_held(other_branch_end(target.kind), target.el_id, target.bus2);
+    }
+
+    if(substations_.nb_connected_bus() == 0) return;
+    _restore_angle_ref();
+    if(angle_ref_bus_ < 0 || !substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))){
+        // (only the main component is left)
+        _displace_angle_ref(_angle_ref_rule(nullptr));
+        algo_controler_.tell_slack_participate_changed();
+    }
+}
+
+void LSGrid::_suspend_droops(const std::vector<bool> & droop_before)
+{
+    const std::vector<bool> & droop = hvdc_lines_.get_droop_enabled();
+    for(int hvdc_id = 0; hvdc_id < hvdc_lines_.nb(); ++hvdc_id){
+        const std::size_t i = static_cast<std::size_t>(hvdc_id);
+        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
+    }
+}
+
+void LSGrid::_restore_droops()
+{
+    for(auto it = suspended_.begin(); it != suspended_.end();){
+        const int hvdc_id = it->second;
+        if(!hvdc_lines_.get_connected_side_1(hvdc_id) || !hvdc_lines_.get_connected_side_2(hvdc_id)){
+            ++it;
+            continue;
+        }
+        const int status = hvdc_lines_.get_status_droop(hvdc_id);
+        hvdc_lines_.set_droop_enabled(hvdc_id, true, algo_controler_);
+        hvdc_lines_.set_status_droop(hvdc_id, status, algo_controler_);
+        it = suspended_.erase(it);
     }
 }
 
@@ -4857,6 +5065,8 @@ void LSGrid::detach_switches()
     if(!substations_.has_detailed_topology()) return;
     for(int sub_id = 0; sub_id < substations_.nb_sub(); ++sub_id) substations_.topology(sub_id).set_kind(TopologyKind::BUS_BREAKER);
     held_off_.clear();
+    suspended_.clear();
+    _forget_displaced_angle_ref();
 }
 
 std::vector<int> LSGrid::get_own_breakers(TerminalKind kind, int el_id)
@@ -5605,9 +5815,11 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
     // disconnected elements not in main component
     // (svcs_ is in the list now; it used to be left out, which kept a bus whose only
     // element is an SVC in the solved system after its island was cut off)
+    const std::vector<bool> droop_before = hvdc_lines_.get_droop_enabled();
     for(GenericContainer * container : _all_containers()){
         container->disconnect_if_not_in_main_component(bus_in_main_cc, substations_, algo_controler_);
     }
+    if(projection_keeps_main_component_) _suspend_droops(droop_before);
     // and finally deal with the buses
     init_bus_status();
     // a reference outside the main component (or none) is chosen there by the rule, the user's
@@ -5619,8 +5831,7 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
             throw std::runtime_error("LSGrid::consider_only_main_component: no bus of the main component "
                                      "is connected, there is no angle reference to choose.");
         }
-        angle_ref_bus_ = bus;
-        angle_ref_by_user_ = false;
+        _displace_angle_ref(bus);
         algo_controler_.tell_slack_participate_changed();
     }
 

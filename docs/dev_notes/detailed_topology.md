@@ -65,10 +65,13 @@ As implemented, only the substations where the clean-up cut something off are pr
 grid keeps their list, `cut_off_subs_`), so a bus action made elsewhere is not undone.
 
 The cost is for the grids loaded with `only_main_component` only: each switch change traverses the
-grid, so several switches should go through one `update_switches`. The solve that follows is slower
-too. Connecting again what was cut off, then cutting it again, flags the matrix pattern as changed
-even when nothing differs in the end, hence most likely a symbolic analysis. The preview of
-section 4 (targets computed without applying them) would avoid it: look at it in step 2.
+grid, so several switches should go through one `update_switches`.
+
+The state a projection ends in is worked out before anything moves, and only the difference is
+applied (`LSGrid::_project_onto_main_component`). Connecting again what was cut off, then cutting it
+again, flagged the matrix pattern as changed when nothing differed in the end, hence a symbolic
+analysis at the next solve. What a projection displaces is remembered, to be put back with the switch:
+the angle droops of the HVDC lines (`suspended_`) and the angle reference (`displaced_angle_ref_bus_`).
 
 **Tests.** For both rules: after each switch change, compare with a fresh load from the same
 switches, over the loader's options. Neither bug exists without the detailed topology, as both come

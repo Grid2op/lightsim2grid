@@ -139,6 +139,10 @@ the grid that a switch isolates is disconnected, and is back when that switch is
 both cases the grid is, after any switch change, the one a fresh load of the same switches gives. The
 one exception is when two components are the largest: the grid keeps the one of its angle reference.
 
+What a switch displaces is put back with it. The angle droop of an HVDC line (AC emulation) is off while
+one of its stations is, and the angle reference moves to another bus while its own is out of the grid:
+both are restored when the switch is closed, unless they were set explicitly in the meantime.
+
 .. warning::
     Two-sided elements keep the rule they already have: by default a line or transformer whose
     one end loses its bus goes off on **both** ends, as with a topology-vector action

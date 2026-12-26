@@ -9908,9 +9908,8 @@ const std::string DocLSGrid::set_projection_keeps_main_component = R"mydelimiter
     The switches know nothing of the main component. Without this, a projection connects again what
     :func:`consider_only_main_component` disconnected in the substations it visits. With it, the
     grid also remembers the substations where that clean-up disconnected something and projects them
-    again, so that a part of the grid comes back when the switch that isolated it is closed. A bus
-    action made in one of these substations is then overwritten. When two components are the
-    largest, the one of the angle reference is kept.
+    again, so that a part of the grid comes back when the switch that isolated it is closed. When
+    two components are the largest, the one of the angle reference is kept.
 
     Set it before the first call to :func:`consider_only_main_component`, as
     :func:`lightsim2grid.network.init_from_pypowsybl` does with ``only_main_component``. It is part

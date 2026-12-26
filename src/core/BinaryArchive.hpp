@@ -172,7 +172,9 @@ namespace ls2g {
 // v28: LSGrid::StateRes's grid-level flags carry what a projection of the switches applies on top
 //     of them (see LSGrid::set_projection_discards_same_bus_branches and
 //     LSGrid::set_projection_keeps_main_component), and LSGrid::StateRes the substations cut
-//     off from the main component and the terminals held off (LSGrid::held_off_). Appended.
+//     off from the main component and the terminals held off (LSGrid::held_off_), then what a
+//     projection displaced and will put back: the angle droops it suspended and the angle
+//     reference. Appended.
 //     SubstationTopology::StateRes says whether the substation follows its switches (TopologyKind).
 //     Format 27 is no longer read.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 28;

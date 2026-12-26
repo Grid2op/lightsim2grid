@@ -135,7 +135,8 @@ class LS2G_API LSGrid final
                 // hold_frozen_regulators, reactive_dispatch_olf (0 / 1), the angle reference
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
                 // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches,
-                // projection_keeps_main_component (0 / 1)
+                // projection_keeps_main_component (0 / 1), the displaced angle reference bus (-1:
+                // none) and whether it was the user's choice
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -156,6 +157,8 @@ class LS2G_API LSGrid final
                 // set_projection_keeps_main_component
                 std::vector<int>,
                 // the terminals held off (appended), flattened: kind (TerminalKind), element id
+                std::vector<int>,
+                // the controls a projection suspended (appended), flattened the same way
                 std::vector<int>
                 >;
 
@@ -203,6 +206,7 @@ class LS2G_API LSGrid final
         static const std::size_t GRID_REAL_SETTINGS_ID = 38;
         static const std::size_t CUT_OFF_SUBS_ID = 39;
         static const std::size_t HELD_OFF_ID = 40;
+        static const std::size_t SUSPENDED_ID = 41;
 
         LSGrid():
           timer_last_ac_pf_(0.),
@@ -2705,6 +2709,7 @@ class LS2G_API LSGrid final
         /// angle-droop (AC emulation) on / off, see HvdcLineContainer::set_droop_enabled
         void set_hvdc_droop_enabled(int hvdc_id, bool enabled) {
             hvdc_lines_.set_droop_enabled(hvdc_id, enabled, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
         }
         /// the droop law p = p0 + k * (theta1 - theta2): p0 in MW, k in MW per degree (as init_hvdc_lines)
         void set_hvdc_droop_parameters(int hvdc_id, real_type p0_mw, real_type k_mw_per_deg) {
@@ -3899,6 +3904,17 @@ class LS2G_API LSGrid final
         // OpenLoadFlow's (on a tie, the one numbered first). Needs the bus counts
         // (_ensure_bus_counts).
         int _bus_components(std::vector<int> & comp, int first) const;
+        // the same for any graph: its edges (both ways) and which buses are connected
+        static int _components(const std::vector<Eigen::Triplet<real_type> > & tripletList, const std::vector<bool> & connected,
+                               std::vector<int> & comp, int first);
+        // the reference moves to `bus` because its own left the grid. With a detailed topology the
+        // previous choice is remembered, for _restore_angle_ref to put it back with its bus
+        void _displace_angle_ref(int bus);
+        void _restore_angle_ref();
+        void _forget_displaced_angle_ref() noexcept {
+            displaced_angle_ref_bus_ = -1;
+            displaced_angle_ref_by_user_ = false;
+        }
         // the raw (un-normalised) slack weight per solver bus, every participant of the four
         // families summed; `gen_off` / `storage_off` / `load_off` / `sgen_off` (nullable) take
         // units out as if disconnected, `gen_weights` / `storage_weights` (nullable) give some
@@ -4343,8 +4359,6 @@ class LS2G_API LSGrid final
         [[nodiscard]] bool _branch_has_breakers(TerminalKind kind, int el_id);
         /// after a projection moved a branch: is this end held off
         void _update_held(TerminalKind kind, int el_id, GridModelBusId wanted);
-        /// try to put the held terminals back
-        void _restore_held();
         /// hold what the main-component clean-up is about to cut off in the BUS_BREAKER substations
         void _hold_outside_main_component(const std::vector<bool> & bus_in_main_cc);
         /// substations with other switch positions than the grid's, labelled: what a switch change
@@ -4382,6 +4396,16 @@ class LS2G_API LSGrid final
         void _apply_branch_rules(ElementTarget & target) const;
         /// put one element there (the rules between its ends applied), returns whether anything changed
         bool _apply_target(const ElementTarget & wanted);
+        /// put one element on these buses, as they are
+        bool _put_element(const ElementTarget & target);
+        /// _project_substations with projection_keeps_main_component_: the switches, then what is
+        /// outside the main component, applied in one go. Projects the substations of
+        /// cut_off_subs_ and the terminals of held_off_ too
+        void _project_onto_main_component(const std::vector<char> & dirty, bool changed);
+        /// remember the droops switched off since `droop_before`, to put them back
+        /// (_restore_droops) once both stations are connected
+        void _suspend_droops(const std::vector<bool> & droop_before);
+        void _restore_droops();
         /// project the switch positions of ONE substation onto its terminals, returns whether any
         /// of them changed
         bool _project_substation(int sub_id);
@@ -4812,6 +4836,12 @@ class LS2G_API LSGrid final
         // the main component. Their stored bus is the one they go back to. An explicit bus action
         // on a terminal takes it out
         std::set<TerminalKey> held_off_;
+        // the angle droops (HVDC_1, line id) a projection switched off with one of their stations,
+        // back on with it. Setting the droop explicitly takes it out
+        std::set<TerminalKey> suspended_;
+        // the angle reference before its bus left the grid (-1: none), see _displace_angle_ref
+        int displaced_angle_ref_bus_ = -1;
+        bool displaced_angle_ref_by_user_ = false;
         // see BusActionScope: never copied nor saved
         int bus_action_depth_ = 0;
         std::vector<BusAction> bus_actions_;

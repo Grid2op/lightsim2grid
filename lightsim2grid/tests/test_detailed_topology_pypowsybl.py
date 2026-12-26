@@ -673,6 +673,148 @@ class TestMainComponent(unittest.TestCase):
         assert _element_state(self.grid) == before
 
 
+class TestWhatAProjectionPutsBack(unittest.TestCase):
+    """PR #370: opening then closing a switch gives the grid back, and not only its statuses and
+    buses. A projection used to connect everything, then cut off what is outside the main component,
+    in place: what the cut displaced (the angle droop of an HVDC line, the angle reference) was
+    lost, and an analysis of the matrix was needed even when nothing had moved in the end."""
+
+    TIE = "TIE1_BREAKER"   # cuts the first two voltage levels off
+    RADIAL = "S3VL1_LINES3S4_BREAKER"  # cuts the last one off
+
+    def setUp(self):
+        self.net = TestBranchOnOneBus._net()
+        self.net.create_extensions("hvdcAngleDroopActivePowerControl", id="HVDC1", p0=10., droop=20., enabled=True)
+
+    def _load(self, **kwargs):
+        grid = _load(self.net, detailed_topology=True, **kwargs)
+        self.V = self._pf(grid)
+        return grid
+
+    def _pf(self, grid):
+        V = grid.ac_pf(_flat(grid), 30, 1e-8)
+        self.assertGreater(len(V), 0, "the powerflow diverged")
+        return V.copy()
+
+    def _others(self, grid):
+        """the grid and its copies: what was displaced is part of the state"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "grid.lsb")
+            grid.save_binary(path)
+            return [grid.copy(), pickle.loads(pickle.dumps(grid)), LSGrid.load_binary(path), grid]
+
+    @staticmethod
+    def _hvdc(grid):
+        return [el for el in grid.get_dclines() if el.name == "HVDC1"][0]
+
+    def test_hvdc_droop(self):
+        """The droop needs both stations: off while one of them is cut off, back with it."""
+        for switch in (self.TIE, "S1VL2_VSC1_BREAKER"):  # the grid is split / the station alone is out
+            for only_main in (True, False):
+                if switch == self.TIE and not only_main:
+                    continue  # nothing is cut off
+                with self.subTest(switch=switch, only_main_component=only_main):
+                    grid = self._load(only_main_component=only_main)
+                    assert self._hvdc(grid).droop_enabled
+                    _operate(grid, self.net, [switch], True)
+                    assert not self._hvdc(grid).droop_enabled
+                    _operate(grid, self.net, [switch], False)
+                    for other in self._others(grid):
+                        assert self._hvdc(other).droop_enabled
+                        self.assertLess(np.abs(self._pf(other) - self.V).max(), 1e-8)
+
+    def test_hvdc_droop_part_of_the_state(self):
+        grid = self._load()
+        ids = {sw.name: sw.id for sw in grid.get_switches()}
+        grid.set_switch_open(ids[self.TIE], True)
+        for other in self._others(grid):
+            other.set_switch_open(ids[self.TIE], False)
+            assert self._hvdc(other).droop_enabled
+
+    def test_hvdc_droop_cut_off_at_load(self):
+        """Loaded with the switch open: closing it gives what a fresh load does."""
+        self.net.update_switches(id=self.TIE, open=True)
+        grid = self._load()
+        assert not self._hvdc(grid).droop_enabled
+        _operate(grid, self.net, [self.TIE], False)
+        assert self._hvdc(grid).droop_enabled
+
+    def test_hvdc_droop_turned_off_by_the_user(self):
+        """What the user says of the droop in between wins."""
+        grid = self._load()
+        _operate(grid, self.net, [self.TIE], True)
+        grid.set_hvdc_droop_enabled(self._hvdc(grid).id, False)
+        _operate(grid, self.net, [self.TIE], False)
+        assert not self._hvdc(grid).droop_enabled
+
+    def test_angle_reference(self):
+        """The reference has to move when its bus is cut off, and is back with it: the user's
+        choice as well as the grid's own."""
+        for by_user in (True, False):
+            for only_main in (True, False):
+                with self.subTest(by_user=by_user, only_main_component=only_main):
+                    grid = self._load(only_main_component=only_main)
+                    bus = [el for el in grid.get_loads() if el.name == "LD6"][0].bus_id
+                    (grid.set_angle_ref_bus if by_user else grid.adopt_angle_ref_bus)(bus)
+                    V = self._pf(grid)
+                    ids = {sw.name: sw.id for sw in grid.get_switches()}
+                    # every way out of the substation, so that its bus leaves the grid in both cases
+                    names = [self.RADIAL, "S4VL1_LINES3S4_BREAKER", "S4VL1_LD6_BREAKER", "S4VL1_SVC_BREAKER"]
+                    for name in names:
+                        grid.set_switch_open(ids[name], True)
+                    self._pf(grid)
+                    assert grid.get_angle_ref_bus() != bus
+                    for other in self._others(grid):
+                        for name in names:
+                            other.set_switch_open(ids[name], False)
+                        assert other.get_angle_ref_bus() == bus
+                        assert other.get_angle_ref_bus_by_user() == by_user
+                        self.assertLess(np.abs(self._pf(other) - V).max(), 1e-8)
+
+    def test_angle_reference_chosen_meanwhile(self):
+        """A reference the user chooses while the first one is cut off is kept."""
+        grid = self._load()
+        grid.set_angle_ref_bus([el for el in grid.get_loads() if el.name == "LD6"][0].bus_id)
+        _operate(grid, self.net, [self.RADIAL], True)
+        bus = [el for el in grid.get_loads() if el.name == "LD1"][0].bus_id
+        grid.set_angle_ref_bus(bus)
+        _operate(grid, self.net, [self.RADIAL], False)
+        assert grid.get_angle_ref_bus() == bus and grid.get_angle_ref_bus_by_user()
+
+    def test_no_analysis_when_the_pattern_stays(self):
+        """Taking a load off does not change the pattern of the matrix, and what is outside the main
+        component does not take part: no new analysis, as on a grid without anything cut off."""
+        self.net.update_switches(id=self.TIE, open=True)
+        grid = self._load()
+        self._pf(grid)
+        nb_analyze = grid.get_algo().get_linear_solver_stats().nb_analyze
+        for is_open in (True, False):
+            _operate(grid, self.net, ["S4VL1_LD6_BREAKER"], is_open)
+            control = grid.get_ac_algo_controler()
+            assert not control.has_dimension_changed()
+            assert not control.has_pv_changed()
+            assert not control.ybus_change_sparsity_pattern()
+            self._pf(grid)
+            assert grid.get_algo().get_linear_solver_stats().nb_analyze == nb_analyze
+
+    def test_an_outage_isolating_a_substation(self):
+        """The user disconnects the only line to a substation, or an element of a substation that a
+        switch then isolates: switches moving elsewhere do not connect it again."""
+        grid = self._load()
+        line = [el for el in grid.get_lines() if el.name == "LINE_S3S4"][0]
+        grid.deactivate_powerline(line.id)
+        for is_open in (True, False, True):
+            _operate(grid, self.net, ["S1VL2_LD2_BREAKER"], is_open)
+            assert not grid.get_lines()[line.id].connected_global
+        self.net.update_switches(id="S1VL2_LD2_BREAKER", open=False)
+        grid = self._load()
+        load = [el for el in grid.get_loads() if el.name == "LD6"][0]
+        grid.deactivate_load(load.id)
+        for is_open in (True, False):
+            _operate(grid, self.net, [self.RADIAL], is_open)
+            assert not grid.get_loads()[load.id].connected
+
+
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):
     """A unit held at a bound of the active power balancing, its set-point strictly inside its
     range, is released when a switch reconnects it -- as reactivate_gen and update_topo
