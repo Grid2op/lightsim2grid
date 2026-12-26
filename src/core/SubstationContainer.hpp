@@ -51,6 +51,7 @@ class SubstationInfo
         // detailed topology of this substation (0 / -1 when the grid has none):
         // its node, switch and busbar-section counts, and where its switches and
         // busbar sections start in the grid-wide numbering
+        TopologyKind topology_kind;  // BUS_BREAKER when the grid has none
         int nb_nodes;
         int nb_switches;
         int nb_busbar_sections;
@@ -597,8 +598,8 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
         /**
          * The grid bus of every node, by grid-wide node id (see first_node): the
          * substation's local label turned into a GridModelBusId through the usual
-         * bus layout, -1 for a node in no valid component. Empty without detailed
-         * topology.
+         * bus layout, -1 for a node in no valid component or in a BUS_BREAKER
+         * substation. Empty without detailed topology.
          */
         IntVect get_node_bus() const;
 
@@ -812,7 +813,7 @@ inline BusbarSectionInfo::BusbarSectionInfo(const BusbarSectionContainer & r_dat
     const SubstationTopology & topo = subs.topology(sub_id);
     name = topo.bbs_name(local_id);
     node = topo.bbs_node(local_id);
-    if(topo.labels_ready()){
+    if(topo.follows_switches() && topo.labels_ready()){
         const int local_bus = topo.bbs_bus(local_id);
         if(local_bus != BaseConstants::_deactivated_bus_id){
             connected = true;
@@ -831,6 +832,7 @@ inline SubstationInfo::SubstationInfo(const SubstationContainer & r_data, int my
     name(""),
     nb_max_busbars(-1),
     vn_kv(-1.),
+    topology_kind(TopologyKind::BUS_BREAKER),
     nb_nodes(0),
     nb_switches(0),
     nb_busbar_sections(0),
@@ -842,6 +844,7 @@ inline SubstationInfo::SubstationInfo(const SubstationContainer & r_data, int my
     if(my_id >= r_data.nb()) return;
     if(r_data.has_detailed_topology()){
         const SubstationTopology & topo = r_data.topology(my_id);
+        topology_kind = topo.kind();
         nb_nodes = topo.nb_nodes();
         nb_switches = topo.nb_switches();
         nb_busbar_sections = topo.nb_busbar_sections();

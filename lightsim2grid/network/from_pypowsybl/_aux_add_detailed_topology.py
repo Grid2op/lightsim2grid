@@ -11,9 +11,8 @@
 C++ model.
 
 Two passes. `_aux_scan_detailed_topology` runs BEFORE the buses are numbered:
-it reads every voltage level's nodes, busbar sections and switches (a
-bus-breaker voltage level gets a synthetic node model, see below), which node
-every element terminal stands on, and two things `_aux_add_buses` needs --
+it reads the nodes, busbar sections and switches of every node-breaker voltage
+level, which node every element terminal stands on there, and two things `_aux_add_buses` needs --
 the capacity of each substation (the most buses any switch configuration can
 make there) and the order in which the C++ projection will number the buses of
 each voltage level, so that the bus-view buses get those local ids up front.
@@ -22,14 +21,10 @@ topology on the model, sets the node of every terminal, projects the switches
 and checks that nothing moved -- the model's own reading of the switches must
 put every element exactly where pypowsybl's bus view had put it.
 
-Node model of a BUS_BREAKER voltage level (IIDM's own mapping of its
-bus-breaker view onto a node-breaker one): one node per bus-breaker bus, each
-carrying a synthetic busbar section named after the bus; one node per element
-terminal, joined to its bus' node by a synthetic breaker (open iff the terminal
-is disconnected); the voltage level's own switches join bus nodes.
+A bus-breaker voltage level has no nodes: its substation is declared without
+any, so it is BUS_BREAKER in the model too (its elements say on which bus they
+are), and its switches, if it has some, are not read.
 """
-
-import warnings
 
 import numpy as np
 import pandas as pd
@@ -42,7 +37,6 @@ _KIND_OF = {
     "LOAD_BREAK_SWITCH": int(SwitchKind.LOAD_BREAK_SWITCH),
 }
 _INTERNAL_CONNECTION = int(SwitchKind.INTERNAL_CONNECTION)
-_BREAKER = int(SwitchKind.BREAKER)
 
 # (key, pypowsybl getter, side suffix, is a branch terminal)
 _TERMINAL_TABLES = [
@@ -72,10 +66,7 @@ def _aux_detailed_topology_wanted(net, detailed_topology, buses_for_sub,
                              f"not {detailed_topology!r}")
         if buses_for_sub or fuse_zero_impedance_branches or convert_dangling_lines:
             return False
-        if net.get_switches().shape[0] > 0:
-            return True
-        vls = net.get_voltage_levels(all_attributes=True)
-        return bool((vls["topology_kind"] == "NODE_BREAKER").any())
+        return _has_node_breaker(net)
     if detailed_topology is not True:
         raise ValueError(f"init_from_pypowsybl: detailed_topology must be True, False or \"auto\", "
                          f"not {detailed_topology!r}")
@@ -89,7 +80,16 @@ def _aux_detailed_topology_wanted(net, detailed_topology, buses_for_sub,
     if convert_dangling_lines:
         raise RuntimeError("init_from_pypowsybl: detailed_topology=True is not compatible with "
                            "convert_dangling_lines=True (not supported yet).")
+    if not _has_node_breaker(net):
+        raise RuntimeError("init_from_pypowsybl: detailed_topology=True, but no voltage level of this network is "
+                           "node-breaker: it has no detailed topology to read. Use detailed_topology=\"auto\" "
+                           "to read it only when there is one.")
     return True
+
+
+def _has_node_breaker(net):
+    vls = net.get_voltage_levels(all_attributes=True)
+    return bool((vls["topology_kind"].astype(str) == "NODE_BREAKER").any())
 
 
 class _DetailedTopologyScan:
@@ -132,21 +132,7 @@ def _aux_scan_detailed_topology(net, sort_index):
         for n1, n2 in topo.internal_connections[["node1", "node2"]].itertuples(index=False):
             ic_rows.append((int(vl_pos[vl]), int(n1), int(n2)))
 
-    # ---- bus-breaker voltage levels: one node per bus-breaker bus ----
-    bbv = net.get_bus_breaker_view_buses()
-    if sort_index:
-        bbv = bbv.sort_index()
-    bbv = bbv[~bbv["voltage_level_id"].isin(nb_vls)]
-    bbv = bbv.assign(node=bbv.groupby("voltage_level_id").cumcount())
-    bb_bus_node = bbv["node"]  # indexed by bus-breaker bus id
-    if bbv.shape[0] > 0:
-        counts = bbv.groupby("voltage_level_id").size()
-        nb_nodes[vl_pos[counts.index].values] = counts.values
-    # nodes allocated so far in each bus-breaker voltage level (terminals come next)
-    next_node = pd.Series(nb_nodes.copy(), index=vls.index)
-
     # ---- the terminals: which node each element end stands on ----
-    synthetic_sw = []  # (vl_pos, node1, node2, kind, open, retained, name, seq=2)
     branch_count = pd.Series(0, index=vls.index)
     feeder_count = pd.Series(0, index=vls.index)
     for key, getter, side, is_branch in _TERMINAL_TABLES:
@@ -156,8 +142,7 @@ def _aux_scan_detailed_topology(net, sort_index):
             df = getattr(net, getter)()
         if sort_index:
             df = df.sort_index()
-        vl_col, node_col, bbb_col = f"voltage_level{side}_id", f"node{side}", f"bus_breaker_bus{side}_id"
-        bus_col, conn_col = f"bus{side}_id", f"connected{side}"
+        vl_col, node_col, bus_col = f"voltage_level{side}_id", f"node{side}", f"bus{side}_id"
         term = pd.DataFrame(index=df.index)
         term["vl_pos"] = vl_pos.reindex(df[vl_col].values).values
         term["bus"] = df[bus_col].astype(str).values if bus_col in df.columns else ""
@@ -166,25 +151,6 @@ def _aux_scan_detailed_topology(net, sort_index):
         if node_col in df.columns:
             node = df[node_col].to_numpy(int)
             term.loc[in_nb & (node >= 0), "node"] = node[in_nb & (node >= 0)]
-        # bus-breaker voltage levels: a fresh node per terminal, and a synthetic
-        # breaker to the node of its bus-breaker bus (open iff disconnected)
-        in_bb = ~in_nb
-        if bbb_col in df.columns and in_bb.any():
-            bbb = df[bbb_col].astype(str).values
-            has_bus = in_bb & (bbb != "") & pd.Series(bbb).isin(bb_bus_node.index).values
-            if has_bus.any():
-                sub = df.loc[has_bus, [vl_col]].copy()
-                sub["k"] = sub.groupby(vl_col).cumcount()
-                base = next_node.reindex(sub[vl_col].values).values
-                new_nodes = base + sub["k"].values
-                term.loc[has_bus, "node"] = new_nodes
-                added = sub.groupby(vl_col).size()
-                next_node[added.index] += added.values
-                bus_nodes = bb_bus_node.reindex(bbb[has_bus]).values
-                connected = df.loc[has_bus, conn_col].to_numpy(bool) if conn_col in df.columns else np.ones(has_bus.sum(), bool)
-                names = [f"{el}@{side}" if side else str(el) for el in df.index[has_bus]]
-                for vp, n1, n2, on, nm in zip(term.loc[has_bus, "vl_pos"].values, new_nodes, bus_nodes, connected, names):
-                    synthetic_sw.append((int(vp), int(n1), int(n2), _BREAKER, not bool(on), True, nm, 2))
         scan.terminals[key] = term
         described = term["node"].values >= 0
         vl_of = df[vl_col].values[described]
@@ -193,30 +159,20 @@ def _aux_scan_detailed_topology(net, sort_index):
             feeder_count[per_vl.index] += per_vl.values
             if is_branch:
                 branch_count[per_vl.index] += per_vl.values
-    nb_nodes = next_node.values.astype(int)
 
     # ---- busbar sections, in grid-wide order ----
     bbs_nb = net.get_busbar_sections(all_attributes=True)
     if sort_index:
         bbs_nb = bbs_nb.sort_index()
     bbs_nb = bbs_nb[bbs_nb["voltage_level_id"].isin(nb_vls)]
-    bbs_rows = pd.DataFrame({
+    bbs = pd.DataFrame({
         "vl_pos": vl_pos.reindex(bbs_nb["voltage_level_id"].values).values,
         "node": bbs_nb["node"].to_numpy(int),
         "name": bbs_nb.index.astype(str),
         "bus": bbs_nb["bus_id"].astype(str).values,
-        "seq": 0,
     })
-    bbs_synth = pd.DataFrame({
-        "vl_pos": vl_pos.reindex(bbv["voltage_level_id"].values).values,
-        "node": bbv["node"].to_numpy(int),
-        "name": bbv.index.astype(str),
-        "bus": bbv["bus_id"].astype(str).values,
-        "seq": 1,
-    })
-    bbs = pd.concat([bbs_rows, bbs_synth], ignore_index=True)
     bbs["order"] = np.arange(bbs.shape[0])
-    bbs = bbs.sort_values(["vl_pos", "seq", "order"], kind="mergesort").reset_index(drop=True)
+    bbs = bbs.sort_values(["vl_pos", "order"], kind="mergesort").reset_index(drop=True)
     scan.bbs = bbs[["vl_pos", "node", "name", "bus"]]
 
     # ---- switches, in grid-wide order ----
@@ -224,8 +180,7 @@ def _aux_scan_detailed_topology(net, sort_index):
     if sort_index:
         sw = sw.sort_index()
     rows = []
-    sw_in_nb = sw["voltage_level_id"].isin(nb_vls).values
-    for sw_id, r in sw[sw_in_nb].iterrows():
+    for sw_id, r in sw[sw["voltage_level_id"].isin(nb_vls).values].iterrows():
         kind = _KIND_OF.get(str(r["kind"]))
         if kind is None:
             raise RuntimeError(f"init_from_pypowsybl: switch '{sw_id}' has an unknown kind {r['kind']!r}.")
@@ -233,21 +188,6 @@ def _aux_scan_detailed_topology(net, sort_index):
                      bool(r["open"]), bool(r["retained"]), str(sw_id), 0))
     for vp, n1, n2 in ic_rows:
         rows.append((vp, n1, n2, _INTERNAL_CONNECTION, False, False, "", 1))
-    skipped = []
-    for sw_id, r in sw[~sw_in_nb].iterrows():
-        b1, b2 = str(r["bus_breaker_bus1_id"]), str(r["bus_breaker_bus2_id"])
-        if (b1 not in bb_bus_node.index) or (b2 not in bb_bus_node.index):
-            skipped.append(sw_id)
-            continue
-        kind = _KIND_OF.get(str(r["kind"]))
-        if kind is None:
-            raise RuntimeError(f"init_from_pypowsybl: switch '{sw_id}' has an unknown kind {r['kind']!r}.")
-        rows.append((int(vl_pos[r["voltage_level_id"]]), int(bb_bus_node[b1]), int(bb_bus_node[b2]), kind,
-                     bool(r["open"]), bool(r["retained"]), str(sw_id), 0))
-    if skipped:
-        warnings.warn(f"init_from_pypowsybl: {len(skipped)} switch(es) of bus-breaker voltage levels "
-                      f"join a bus that is not in the bus-breaker view and are ignored: {skipped[:5]}...")
-    rows.extend(synthetic_sw)
     switches = pd.DataFrame(rows, columns=["vl_pos", "node1", "node2", "kind", "open", "retained", "name", "seq"])
     switches["order"] = np.arange(switches.shape[0])
     switches = switches.sort_values(["vl_pos", "seq", "order"], kind="mergesort").reset_index(drop=True)
@@ -281,12 +221,21 @@ def _aux_scan_detailed_topology(net, sort_index):
     bus_key["key_idx"] = key_term.reindex(all_buses).fillna(0).astype(int)
     bus_key.loc[key_bbs.index, "key_group"] = 0
     bus_key.loc[key_bbs.index, "key_idx"] = key_bbs.values
-    scan.bus_key = bus_key
+    # a bus-breaker voltage level has no projection to agree with: in the order of its
+    # bus-breaker buses, of which there are as many as buses it can hold
+    bbv = net.get_bus_breaker_view_buses()
+    if sort_index:
+        bbv = bbv.sort_index()
+    bbv = bbv[~bbv["voltage_level_id"].isin(nb_vls)]
+    bbv = bbv.assign(key_group=0, key_idx=np.arange(bbv.shape[0]))
+    in_bus = bbv[bbv["bus_id"].astype(str) != ""].drop_duplicates("bus_id").set_index("bus_id")
+    scan.bus_key = pd.concat([bus_key.drop(index=in_bus.index, errors="ignore"), in_bus[["key_group", "key_idx"]]])
 
     # every bus holds a busbar section or a branch terminal, and a feeder
     n_bbs_per_vl = scan.bbs.groupby("vl_pos").size().reindex(np.arange(n_vl)).fillna(0).astype(int)
     bound = np.minimum(n_bbs_per_vl.values + branch_count.values, feeder_count.values)
-    scan.bound_per_vl = pd.Series(np.maximum(bound, 1), index=vls.index)
+    n_bb_buses = bbv.groupby("voltage_level_id").size().reindex(vls.index).fillna(0).astype(int)
+    scan.bound_per_vl = pd.Series(np.maximum(np.where(is_nb.values, bound, n_bb_buses.values), 1), index=vls.index)
     return scan
 
 
@@ -306,12 +255,12 @@ def _aux_terminal_state(model):
 
 def _aux_add_detailed_topology(model, scan, df_gen, df_load, df_line, df_trafo, df_shunt, df_svc,
                                df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
-                               discard_same_bus_branches=False):
+                               olf_rules=False):
     """Declare the scanned topology on `model`, set every terminal's node,
     project the switches and check that nothing moved.
 
-    `discard_same_bus_branches`: the loader disconnected the lines and transformers with both ends
-    on one bus (``olf_rules``), the projections have to do the same."""
+    `olf_rules`: the loader applied OpenLoadFlow's rules (the lines and transformers with both ends on
+    one bus are out, a unit does not regulate a bus out of reach), the projections have to do the same."""
     sw = scan.switches
     bbs = scan.bbs
     model.init_detailed_topology(
@@ -345,7 +294,8 @@ def _aux_add_detailed_topology(model, scan, df_gen, df_load, df_line, df_trafo, 
 
     # the model's own reading of the switches must put every element exactly
     # where pypowsybl's bus view put it: that is the check of the rule
-    model.set_projection_discards_same_bus_branches(discard_same_bus_branches)
+    model.set_projection_discards_same_bus_branches(olf_rules)
+    model.set_projection_suspends_voltage_controls(olf_rules)
     before = _aux_terminal_state(model)
     model.project_switches()
     after = _aux_terminal_state(model)

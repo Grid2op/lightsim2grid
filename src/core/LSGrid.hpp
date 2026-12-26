@@ -135,7 +135,8 @@ class LS2G_API LSGrid final
                 // hold_frozen_regulators, reactive_dispatch_olf (0 / 1), the angle reference
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
                 // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches,
-                // projection_keeps_main_component (0 / 1)
+                // projection_keeps_main_component (0 / 1), the displaced angle reference bus (-1:
+                // none) and whether it was the user's choice, projection_suspends_voltage_controls
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -154,6 +155,10 @@ class LS2G_API LSGrid final
                 std::vector<double>,
                 // the substations the main-component clean-up cut something off in (appended), see
                 // set_projection_keeps_main_component
+                std::vector<int>,
+                // the terminals held off (appended), flattened: kind (TerminalKind), element id
+                std::vector<int>,
+                // the controls a projection suspended (appended), flattened the same way
                 std::vector<int>
                 >;
 
@@ -200,6 +205,8 @@ class LS2G_API LSGrid final
         static const std::size_t GEN_CURVE_MAX_Q_ID = 37;
         static const std::size_t GRID_REAL_SETTINGS_ID = 38;
         static const std::size_t CUT_OFF_SUBS_ID = 39;
+        static const std::size_t HELD_OFF_ID = 40;
+        static const std::size_t SUSPENDED_ID = 41;
 
         LSGrid():
           timer_last_ac_pf_(0.),
@@ -1923,23 +1930,57 @@ class LS2G_API LSGrid final
         //deactivate a powerline (disconnect it)
         void deactivate_powerline(int powerline_id) {
             powerlines_.deactivate(powerline_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id);
         }
         void reactivate_powerline(int powerline_id) {
             powerlines_.reactivate(powerline_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id);
         }
         // per-side (de)activation: model a powerline connected on one terminal only
         // ("half-open"). With set_synch_status_both_side(false), the other side stays
         // as is; with the default (true) the other side follows (whole-line behaviour).
-        void deactivate_powerline_side1(int powerline_id) { powerlines_.deactivate_side_1(powerline_id, algo_controler_, substations_); }
-        void deactivate_powerline_side2(int powerline_id) { powerlines_.deactivate_side_2(powerline_id, algo_controler_, substations_); }
-        void reactivate_powerline_side1(int powerline_id) { powerlines_.reactivate_side_1(powerline_id, algo_controler_, substations_); }
-        void reactivate_powerline_side2(int powerline_id) { powerlines_.reactivate_side_2(powerline_id, algo_controler_, substations_); }
+        void deactivate_powerline_side1(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            powerlines_.deactivate_side_1(powerline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+        }
+        void deactivate_powerline_side2(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            powerlines_.deactivate_side_2(powerline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+        }
+        void reactivate_powerline_side1(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            powerlines_.reactivate_side_1(powerline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+        }
+        void reactivate_powerline_side2(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            powerlines_.reactivate_side_2(powerline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+        }
         // the same, the end ALONE: the other side stays as it is whatever
         // synch_status_both_side says (see TwoSidesContainer::deactivate_side_1_alone)
-        void deactivate_powerline_side1_alone(int powerline_id) { powerlines_.deactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
-        void deactivate_powerline_side2_alone(int powerline_id) { powerlines_.deactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
-        void reactivate_powerline_side1_alone(int powerline_id) { powerlines_.reactivate_side_1_alone(powerline_id, algo_controler_, substations_); }
-        void reactivate_powerline_side2_alone(int powerline_id) { powerlines_.reactivate_side_2_alone(powerline_id, algo_controler_, substations_); }
+        void deactivate_powerline_side1_alone(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            powerlines_.deactivate_side_1_alone(powerline_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+        }
+        void deactivate_powerline_side2_alone(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            powerlines_.deactivate_side_2_alone(powerline_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+        }
+        void reactivate_powerline_side1_alone(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            powerlines_.reactivate_side_1_alone(powerline_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+        }
+        void reactivate_powerline_side2_alone(int powerline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            powerlines_.reactivate_side_2_alone(powerline_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+        }
 
         /**
          * Change the bus on the "side 1" of the powerline powerline_id.
@@ -1947,11 +1988,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id". **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_powerline(int powerline_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
             powerlines_.change_bus_side_1(
                 powerline_id,
                 new_gridmodel_bus_id,
                 algo_controler_,    
                 substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
         }
         void change_bus1_powerline_python(int powerline_id, int new_gridmodel_bus_id) {
             change_bus1_powerline(powerline_id, GridModelBusId(new_gridmodel_bus_id));
@@ -1963,11 +2006,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_powerline(int powerline_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
             powerlines_.change_bus_side_2(
                 powerline_id,
                 new_gridmodel_bus_id,
                 algo_controler_,
                 substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
         }
         void change_bus2_powerline_python(int powerline_id, int new_gridmodel_bus_id) {
             change_bus2_powerline(powerline_id, GridModelBusId(new_gridmodel_bus_id));
@@ -1976,19 +2021,57 @@ class LS2G_API LSGrid final
         int get_bus2_powerline(int powerline_id) const {return powerlines_.get_bus_side_2(powerline_id).cast_int();}
 
         //deactivate trafo
-        void deactivate_trafo(int trafo_id) {trafos_.deactivate(trafo_id, algo_controler_, substations_); }
-        void reactivate_trafo(int trafo_id) {trafos_.reactivate(trafo_id, algo_controler_, substations_); }
+        void deactivate_trafo(int trafo_id) {
+            trafos_.deactivate(trafo_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id);
+        }
+        void reactivate_trafo(int trafo_id) {
+            trafos_.reactivate(trafo_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id);
+        }
         // per-side (de)activation of a transformer terminal ("half-open"), see the
         // powerline equivalents above.
-        void deactivate_trafo_side1(int trafo_id) { trafos_.deactivate_side_1(trafo_id, algo_controler_, substations_); }
-        void deactivate_trafo_side2(int trafo_id) { trafos_.deactivate_side_2(trafo_id, algo_controler_, substations_); }
-        void reactivate_trafo_side1(int trafo_id) { trafos_.reactivate_side_1(trafo_id, algo_controler_, substations_); }
-        void reactivate_trafo_side2(int trafo_id) { trafos_.reactivate_side_2(trafo_id, algo_controler_, substations_); }
+        void deactivate_trafo_side1(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            trafos_.deactivate_side_1(trafo_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+        }
+        void deactivate_trafo_side2(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            trafos_.deactivate_side_2(trafo_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+        }
+        void reactivate_trafo_side1(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            trafos_.reactivate_side_1(trafo_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+        }
+        void reactivate_trafo_side2(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            trafos_.reactivate_side_2(trafo_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+        }
         // the same, the end ALONE (see deactivate_powerline_side1_alone)
-        void deactivate_trafo_side1_alone(int trafo_id) { trafos_.deactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
-        void deactivate_trafo_side2_alone(int trafo_id) { trafos_.deactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
-        void reactivate_trafo_side1_alone(int trafo_id) { trafos_.reactivate_side_1_alone(trafo_id, algo_controler_, substations_); }
-        void reactivate_trafo_side2_alone(int trafo_id) { trafos_.reactivate_side_2_alone(trafo_id, algo_controler_, substations_); }
+        void deactivate_trafo_side1_alone(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            trafos_.deactivate_side_1_alone(trafo_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+        }
+        void deactivate_trafo_side2_alone(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            trafos_.deactivate_side_2_alone(trafo_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+        }
+        void reactivate_trafo_side1_alone(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            trafos_.reactivate_side_1_alone(trafo_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+        }
+        void reactivate_trafo_side2_alone(int trafo_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            trafos_.reactivate_side_2_alone(trafo_id, algo_controler_, substations_);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+        }
 
         /**
          * Change the bus on the "side 1" of the trafo trafo_id.
@@ -1996,11 +2079,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_trafo(int trafo_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
             trafos_.change_bus_side_1(
                 trafo_id,
                 new_gridmodel_bus_id,
                 algo_controler_,
-                substations_); 
+                substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
         }
         void change_bus1_trafo_python(int trafo_id, int new_gridmodel_bus_id) {
             change_bus1_trafo(trafo_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2012,7 +2097,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_trafo(int trafo_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
             trafos_.change_bus_side_2(trafo_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
         }
         void change_bus2_trafo_python(int trafo_id, int new_gridmodel_bus_id) {
             change_bus2_trafo(trafo_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2129,15 +2216,22 @@ class LS2G_API LSGrid final
         }
 
         //load
-        void deactivate_load(int load_id) {loads_.deactivate(load_id, algo_controler_, substations_); }
+        void deactivate_load(int load_id) {
+            loads_.deactivate(load_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::LOAD, load_id);
+        }
         // a load held at a bound (0 MW, where the pre-pass sheds it) is released as a generator
         // is (see reactivate_gen / change_p_gen)
         void reactivate_load(int load_id) {
             loads_.reactivate(load_id, algo_controler_, substations_);
             loads_.release_slack_if_inside(load_id, algo_controler_);
+            _acted(BusAsk::ON, TerminalKind::LOAD, load_id);
         }
         // reactivate_load without its second half (see reactivate_gen_keep_slack)
-        void reactivate_load_keep_slack(int load_id) {loads_.reactivate(load_id, algo_controler_, substations_); }
+        void reactivate_load_keep_slack(int load_id) {
+            loads_.reactivate(load_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::LOAD, load_id);
+        }
 
         /**
          * Change the bus on the load load_id.
@@ -2146,6 +2240,7 @@ class LS2G_API LSGrid final
          */
         void change_bus_load(int load_id, GridModelBusId new_gridmodel_bus_id) {
             loads_.change_bus(load_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted(BusAsk::BUS, TerminalKind::LOAD, load_id);
         }
         void change_bus_load_python(int load_id, int new_gridmodel_bus_id) {
             change_bus_load(load_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2162,7 +2257,10 @@ class LS2G_API LSGrid final
         [[nodiscard]] int get_bus_load(int load_id) const {return loads_.get_bus(load_id).cast_int();}
 
         //generator
-        void deactivate_gen(int gen_id) {generators_.deactivate(gen_id, algo_controler_, substations_); }
+        void deactivate_gen(int gen_id) {
+            generators_.deactivate(gen_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::GEN, gen_id);
+        }
         // a unit held at a bound of its active range (slack_status AT_LOWER_BOUND /
         // AT_UPPER_BOUND) is released when its set-point lies strictly inside that range, off 0 MW,
         // reconnected or not (SlackParticipation::release_if_inside; update_topo does the same).
@@ -2173,12 +2271,14 @@ class LS2G_API LSGrid final
             _check_gen_regulates_a_bus(gen_id, "reactivate_gen");
             generators_.reactivate(gen_id, algo_controler_, substations_);
             generators_.release_slack_if_inside(gen_id, algo_controler_);
+            _acted(BusAsk::ON, TerminalKind::GEN, gen_id);
         }
         // reactivate_gen without its second half: the generator is back as deactivate_gen
         // found it, held or not. For a caller undoing a deactivation of its own.
         void reactivate_gen_keep_slack(int gen_id) {
             _check_gen_regulates_a_bus(gen_id, "reactivate_gen_keep_slack");
             generators_.reactivate(gen_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::GEN, gen_id);
         }
 
         /**
@@ -2188,6 +2288,7 @@ class LS2G_API LSGrid final
          */
         void change_bus_gen(int gen_id, GridModelBusId new_gridmodel_bus_id) {
             generators_.change_bus(gen_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted(BusAsk::BUS, TerminalKind::GEN, gen_id);
         }
         void change_bus_gen_python(int gen_id, int new_gridmodel_bus_id) {
             change_bus_gen(gen_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2207,15 +2308,20 @@ class LS2G_API LSGrid final
         [[nodiscard]] int get_bus_gen(int gen_id) const {return generators_.get_bus(gen_id).cast_int();}
 
         //static var compensator (SVC)
-        void deactivate_svc(int svc_id) {svcs_.deactivate(svc_id, algo_controler_, substations_); }
+        void deactivate_svc(int svc_id) {
+            svcs_.deactivate(svc_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::SVC, svc_id);
+        }
         // refused for an SVC in VOLTAGE mode with a bus of its own and no regulated bus (see
         // _check_svc_regulates_a_bus)
         void reactivate_svc(int svc_id) {
             _check_svc_regulates_a_bus(svc_id, "reactivate_svc");
             svcs_.reactivate(svc_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::SVC, svc_id);
         }
         void change_bus_svc(int svc_id, GridModelBusId new_gridmodel_bus_id) {
             svcs_.change_bus(svc_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted(BusAsk::BUS, TerminalKind::SVC, svc_id);
         }
         void change_bus_svc_python(int svc_id, int new_gridmodel_bus_id) {
             change_bus_svc(svc_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2227,8 +2333,14 @@ class LS2G_API LSGrid final
         }
 
         //shunt
-        void deactivate_shunt(int shunt_id) {shunts_.deactivate(shunt_id, algo_controler_, substations_); }
-        void reactivate_shunt(int shunt_id) {shunts_.reactivate(shunt_id, algo_controler_, substations_); }
+        void deactivate_shunt(int shunt_id) {
+            shunts_.deactivate(shunt_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::SHUNT, shunt_id);
+        }
+        void reactivate_shunt(int shunt_id) {
+            shunts_.reactivate(shunt_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::SHUNT, shunt_id);
+        }
         /**
          * Change the bus on the shunt shunt_id.
          * 
@@ -2236,6 +2348,7 @@ class LS2G_API LSGrid final
          */
         void change_bus_shunt(int shunt_id, GridModelBusId new_gridmodel_bus_id) {
             shunts_.change_bus(shunt_id, new_gridmodel_bus_id, algo_controler_, substations_);  
+            _acted(BusAsk::BUS, TerminalKind::SHUNT, shunt_id);
         }
         void change_bus_shunt_python(int shunt_id, int new_gridmodel_bus_id) {
             change_bus_shunt(shunt_id, GridModelBusId(new_gridmodel_bus_id));  
@@ -2266,15 +2379,22 @@ class LS2G_API LSGrid final
         [[nodiscard]] int get_bus_shunt(int shunt_id) const {return shunts_.get_bus(shunt_id).cast_int();}
 
         //static gen
-        void deactivate_sgen(int sgen_id) {sgens_.deactivate(sgen_id, algo_controler_, substations_); }
+        void deactivate_sgen(int sgen_id) {
+            sgens_.deactivate(sgen_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::SGEN, sgen_id);
+        }
         // a static generator held at a bound of its active range is released as a generator is
         // (see reactivate_gen / change_p_gen)
         void reactivate_sgen(int sgen_id) {
             sgens_.reactivate(sgen_id, algo_controler_, substations_);
             sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+            _acted(BusAsk::ON, TerminalKind::SGEN, sgen_id);
         }
         // reactivate_sgen without its second half (see reactivate_gen_keep_slack)
-        void reactivate_sgen_keep_slack(int sgen_id) {sgens_.reactivate(sgen_id, algo_controler_, substations_); }
+        void reactivate_sgen_keep_slack(int sgen_id) {
+            sgens_.reactivate(sgen_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::SGEN, sgen_id);
+        }
         /**
          * Change the bus on the static generator sgen_id.
          * 
@@ -2282,6 +2402,7 @@ class LS2G_API LSGrid final
          */
         void change_bus_sgen(int sgen_id, GridModelBusId new_gridmodel_bus_id) {
             sgens_.change_bus(sgen_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted(BusAsk::BUS, TerminalKind::SGEN, sgen_id);
         }
         void change_bus_sgen_python(int sgen_id, int new_gridmodel_bus_id) {
             change_bus_sgen(sgen_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2304,14 +2425,19 @@ class LS2G_API LSGrid final
         [[nodiscard]] int get_bus_sgen(int sgen_id) const {return sgens_.get_bus(sgen_id).cast_int();}
 
         //storage units
-        void deactivate_storage(int storage_id) {storages_.deactivate(storage_id, algo_controler_, substations_); }
+        void deactivate_storage(int storage_id) {
+            storages_.deactivate(storage_id, algo_controler_, substations_);
+            _acted(BusAsk::OFF, TerminalKind::STORAGE, storage_id);
+        }
         void reactivate_storage(int storage_id) {
             storages_.reactivate(storage_id, algo_controler_, substations_);
             storages_.release_slack_if_inside(storage_id, algo_controler_);
+            _acted(BusAsk::ON, TerminalKind::STORAGE, storage_id);
         }
         // see reactivate_gen_keep_slack
         void reactivate_storage_keep_slack(int storage_id) {
             storages_.reactivate(storage_id, algo_controler_, substations_);
+            _acted(BusAsk::ON, TerminalKind::STORAGE, storage_id);
         }
         /**
          * Change the bus on the storage storage_id.
@@ -2320,6 +2446,7 @@ class LS2G_API LSGrid final
          */
         void change_bus_storage(int storage_id, GridModelBusId new_gridmodel_bus_id) {
             storages_.change_bus(storage_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted(BusAsk::BUS, TerminalKind::STORAGE, storage_id);
         }
         void change_bus_storage_python(int sgen_id, int new_gridmodel_bus_id) {
             change_bus_storage(sgen_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2334,8 +2461,14 @@ class LS2G_API LSGrid final
         [[nodiscard]] int get_bus_storage(int storage_id) const {return storages_.get_bus(storage_id).cast_int();}
 
         //deactivate a powerline (disconnect it)
-        void deactivate_dcline(int dcline_id) {hvdc_lines_.deactivate(dcline_id, algo_controler_, substations_); }
-        void reactivate_dcline(int dcline_id) {hvdc_lines_.reactivate(dcline_id, algo_controler_, substations_); }
+        void deactivate_dcline(int dcline_id) {
+            hvdc_lines_.deactivate(dcline_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id);
+        }
+        void reactivate_dcline(int dcline_id) {
+            hvdc_lines_.reactivate(dcline_id, algo_controler_, substations_);
+            _acted_both_ends(BusAsk::ON, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id);
+        }
         // Disconnect only one converter station of an HVDC line ("half-open"): the
         // other station keeps injecting its scheduled P / regulating Q-V, matching
         // OpenLoadFlow which treats a VSC station with its DC partner switched off as
@@ -2343,18 +2476,30 @@ class LS2G_API LSGrid final
         // Unlike powerlines/trafos this is unconditional (HvdcLineContainer's
         // synch_status_both_side_ defaults to false), no `keep_half_open_lines` needed.
         void deactivate_dcline_side1(int dcline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
             hvdc_lines_.deactivate_side_1(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);  // remote angle is gone, see disable_droop's doc
+            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
         }
         void deactivate_dcline_side2(int dcline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
             hvdc_lines_.deactivate_side_2(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);
+            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
         }
         // reconnect one converter station; the angle droop a disconnection disabled stays off.
         // A station closed on a line open at both ends leaves it half-open, so without
         // droop either (HvdcLineContainer::_on_connectivity_changed)
-        void reactivate_dcline_side1(int dcline_id) {hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_); }
-        void reactivate_dcline_side2(int dcline_id) {hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_); }
+        void reactivate_dcline_side1(int dcline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
+            hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
+        }
+        void reactivate_dcline_side2(int dcline_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
+            hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
+        }
         void change_p_dcline(int dcline_id, real_type new_p) {hvdc_lines_.change_p(dcline_id, new_p, algo_controler_); }
         void change_v1_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_1(dcline_id, new_v_pu, algo_controler_); }
         void change_v2_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_2(dcline_id, new_v_pu, algo_controler_); }
@@ -2501,6 +2646,7 @@ class LS2G_API LSGrid final
         /// voltage regulation on / off (`voltage_regulator_on` of init_generators_full)
         void set_gen_voltage_regulator_on(int gen_id, bool on) {
             generators_.set_voltage_regulator_on(gen_id, on, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::GEN, gen_id));
         }
         /// reactive limits, MVAr (refuses min_q > max_q)
         void set_gen_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar) {
@@ -2520,7 +2666,10 @@ class LS2G_API LSGrid final
         /// reactive setpoint (MVAr) of an SVC, injected in REACTIVE_POWER mode
         void change_q_svc(int svc_id, real_type new_q_mvar) {svcs_.change_q_nothrow(svc_id, new_q_mvar, algo_controler_); }
         /// regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (see SvcContainer::set_regulation_mode)
-        void set_svc_regulation_mode(int svc_id, int mode) {svcs_.set_regulation_mode(svc_id, mode, algo_controler_); }
+        void set_svc_regulation_mode(int svc_id, int mode) {
+            svcs_.set_regulation_mode(svc_id, mode, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::SVC, svc_id));
+        }
         /// voltage / reactive slope (pu, 0: none) of an SVC, same unit as init_svcs
         void set_svc_slope(int svc_id, real_type slope_pu) {svcs_.set_slope(svc_id, slope_pu, algo_controler_); }
         /// susceptance range of an SVC, same unit as init_svcs (refuses b_min > b_max)
@@ -2564,6 +2713,7 @@ class LS2G_API LSGrid final
         /// angle-droop (AC emulation) on / off, see HvdcLineContainer::set_droop_enabled
         void set_hvdc_droop_enabled(int hvdc_id, bool enabled) {
             hvdc_lines_.set_droop_enabled(hvdc_id, enabled, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
         }
         /// the droop law p = p0 + k * (theta1 - theta2): p0 in MW, k in MW per degree (as init_hvdc_lines)
         void set_hvdc_droop_parameters(int hvdc_id, real_type p0_mw, real_type k_mw_per_deg) {
@@ -2588,7 +2738,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_dcline(int dcline_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
             hvdc_lines_.change_bus_side_1(dcline_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
         }
         void change_bus1_dcline_python(int dcline_id, int new_gridmodel_bus_id) {
             change_bus1_dcline(dcline_id, GridModelBusId(new_gridmodel_bus_id)); 
@@ -2599,7 +2751,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_dcline(int dcline_id, GridModelBusId new_gridmodel_bus_id) {
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
             hvdc_lines_.change_bus_side_2(dcline_id, new_gridmodel_bus_id, algo_controler_, substations_);
+            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
         }
         void change_bus2_dcline_python(int dcline_id, int new_gridmodel_bus_id) {
             change_bus2_dcline(dcline_id, GridModelBusId(new_gridmodel_bus_id)); 
@@ -3229,10 +3383,10 @@ class LS2G_API LSGrid final
          * follow, and a terminal already where it should be costs nothing.
          *
          * The direct mutators (deactivate_*, change_bus_*, update_topo, ...) stay
-         * usable on a grid with a detailed topology: they are the escape hatch, and
-         * the next projection of a substation is what overwrites them there. This
-         * projects ALL substations; set_switch_open / update_switches project only
-         * the ones whose switches moved.
+         * usable on a grid with a detailed topology, see get_substation_topology_kind
+         * for what they do to the switches. This projects all the NODE_BREAKER
+         * substations; set_switch_open / update_switches only the ones whose switches
+         * moved.
          */
         void project_switches();
         /**
@@ -3258,22 +3412,86 @@ class LS2G_API LSGrid final
         }
         [[nodiscard]] bool get_projection_keeps_main_component() const noexcept {return projection_keeps_main_component_;}
         /**
+         * Whether a projection switches off the voltage regulation of a connected generator or SVC
+         * whose regulated bus left the grid, as OpenLoadFlow discards such a control, and back on
+         * with that bus. Without it the control stays, and the powerflow refuses the grid. Set by
+         * init_from_pypowsybl with its `olf_rules`; read by the projections only.
+         */
+        void set_projection_suspends_voltage_controls(bool value) noexcept {projection_suspends_voltage_controls_ = value;}
+        [[nodiscard]] bool get_projection_suspends_voltage_controls() const noexcept {return projection_suspends_voltage_controls_;}
+        /**
+         * What says on which bus the elements of a substation are, see TopologyKind.
+         *
+         * NODE_BREAKER: its switches. Every substation declared with nodes starts so. Disconnecting
+         * an element opens its own breakers (SubstationTopology::own_breakers; those of both ends for
+         * a line or a transformer taken as a whole) and reconnecting it closes them, the substation
+         * being projected as for any switch change.
+         *
+         * BUS_BREAKER: the elements. Any other bus action takes the substation there, its elements
+         * staying where they are: an action that names a bus the switches do not give, and the
+         * disconnection or reconnection of an element without a breaker of its own. Its switches are
+         * then ignored, and a switch action is refused there unless it sets them all, which makes it
+         * NODE_BREAKER again.
+         */
+        [[nodiscard]] TopologyKind get_substation_topology_kind(int sub_id) const;
+        /// NODE_BREAKER: back to the switches as they are, the bus actions made on that substation
+        /// dropped. BUS_BREAKER: off them, no element moving.
+        void set_substation_topology_kind(int sub_id, TopologyKind kind);
+        /// take every substation off its switches, for a caller that works on buses only on a copy of its own
+        void detach_switches();
+        /// the breakers (grid-wide ids) disconnecting this terminal opens, see SubstationTopology::own_breakers
+        [[nodiscard]] std::vector<int> get_own_breakers(TerminalKind kind, int el_id);
+        /**
+         * Several bus actions as ONE action on the switches: what they mean for the substations is
+         * worked out at commit(), from what was asked of every terminal. A substation where one of
+         * them names a bus is then taken off its switches once, with the disconnections made there.
+         *
+         * `use_breakers` false: nothing is translated into switches, the elements must end exactly
+         * where they were put. Not committed (an exception), it ends that way too. An inner scope
+         * joins the outer one.
+         */
+        class LS2G_API BusActionScope
+        {
+            public:
+                BusActionScope(LSGrid & grid, bool use_breakers);
+                ~BusActionScope() noexcept;
+                BusActionScope(const BusActionScope &) = delete;
+                BusActionScope & operator=(const BusActionScope &) = delete;
+                void commit();
+            private:
+                LSGrid & grid_;
+                const bool use_breakers_;
+                bool done_ = false;
+        };
+        /**
          * Open (`open == true`) or close one switch, by grid-wide id, and project
          * its substation. Returns whether the switch actually moved. Throws on an
-         * internal connection (always closed) or a bad id, leaving the grid as it
-         * was. If the new position makes more buses than the substation's capacity
-         * holds (a hand-built grid: the loader sizes for the maximum), the
-         * projection throws with the switch already moved and the elements untouched.
+         * internal connection (always closed), a bad id, a substation that is
+         * BUS_BREAKER (unless this is its only switch), or a position that makes
+         * more buses than the substation's capacity holds (a hand-built grid: the
+         * loader sizes for the maximum), leaving the grid as it was.
          */
         bool set_switch_open(int switch_id, bool open);
         /**
          * The bulk form, in the style of update_topo: both arrays have one entry
          * per switch (grid-wide ids); where `has_changed` is true, the switch takes
          * the position in `new_open` (true = open). Substations with a switch that
-         * actually moved are projected, once each, afterwards.
+         * actually moved are projected, once each, afterwards. All or nothing. A
+         * BUS_BREAKER substation takes all of its switches or none.
          */
         void update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                              const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open);
+        /**
+         * The bus each terminal would get with these switch positions (same arrays as
+         * update_switches), the grid being left as it is: every terminal of the
+         * substations with an entry in `has_changed`, moved or not, and the far end of
+         * their branches. The rules between the two ends of a branch are applied (synched
+         * ends, set_projection_discards_same_bus_branches). The main-component clean-up of
+         * set_projection_keeps_main_component is not: it depends on the whole grid.
+         */
+        [[nodiscard]] std::vector<TerminalTarget> preview_switches(
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open) const;
         void update_storages_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                                const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
 
@@ -3698,6 +3916,17 @@ class LS2G_API LSGrid final
         // OpenLoadFlow's (on a tie, the one numbered first). Needs the bus counts
         // (_ensure_bus_counts).
         int _bus_components(std::vector<int> & comp, int first) const;
+        // the same for any graph: its edges (both ways) and which buses are connected
+        static int _components(const std::vector<Eigen::Triplet<real_type> > & tripletList, const std::vector<bool> & connected,
+                               std::vector<int> & comp, int first);
+        // the reference moves to `bus` because its own left the grid. With a detailed topology the
+        // previous choice is remembered, for _restore_angle_ref to put it back with its bus
+        void _displace_angle_ref(int bus);
+        void _restore_angle_ref();
+        void _forget_displaced_angle_ref() noexcept {
+            displaced_angle_ref_bus_ = -1;
+            displaced_angle_ref_by_user_ = false;
+        }
         // the raw (un-normalised) slack weight per solver bus, every participant of the four
         // families summed; `gen_off` / `storage_off` / `load_off` / `sgen_off` (nullable) take
         // units out as if disconnected, `gen_weights` / `storage_weights` (nullable) give some
@@ -4062,25 +4291,149 @@ class LS2G_API LSGrid final
         void _on_terminal_layout_changed(){ if(substations_.has_detailed_topology()) _rebuild_terminal_lists(); }
         /// throw unless the grid has a detailed topology (`fun_name` names the caller)
         void _require_detailed_topology(const char * fun_name) const;
+        /// what a bus action asked of one terminal. SYNCHED_OFF: nothing, it went off with the other
+        /// end of its branch. KEEP: nothing (see BusAction::bus_only)
+        enum class BusAsk {OFF, ON, BUS, SYNCHED_OFF, KEEP};
+        struct BusAction {
+            BusAsk ask;
+            TerminalKind kind;
+            int el_id;
+            bool whole;  // the same was asked of both ends of the branch, in one go
+            bool bus_only;  // the switches cannot say it, whatever the breakers
+        };
+        /// the state of a terminal: `node` is -1 if the detailed topology does not describe it
+        struct TerminalState {
+            int sub_id;
+            int node;
+            bool on;
+            GridModelBusId bus;  // the stored one, connected or not
+        };
+        using TerminalKey = std::pair<int, int>;  // (TerminalKind, element)
+        static TerminalKey _terminal_key(TerminalKind kind, int el_id) { return TerminalKey(static_cast<int>(kind), el_id); }
+        [[nodiscard]] int _nb_of(TerminalKind kind) const;
+        [[nodiscard]] TerminalState _terminal_state(TerminalKind kind, int el_id) const;
+        /// is this terminal where the switches of its substation say
+        [[nodiscard]] bool _follows_switches(const TerminalState & term) const {
+            return term.node >= 0 && substations_.topology(term.sub_id).follows_switches();
+        }
+        // the hooks of the public mutators, run once the containers are modified: a grid without a
+        // detailed topology leaves on the first test
+        void _acted(BusAsk ask, TerminalKind kind, int el_id){
+            if(substations_.has_detailed_topology()) _record_bus_actions({BusAction{ask, kind, el_id, false, false}});
+        }
+        void _acted_both_ends(BusAsk ask, TerminalKind kind_1, TerminalKind kind_2, int el_id){
+            if(substations_.has_detailed_topology()){
+                _record_bus_actions({BusAction{ask, kind_1, el_id, true, false}, BusAction{ask, kind_2, el_id, true, false}});
+            }
+        }
+        /// an action on one end; the other may have followed it (synch_status_both_side)
+        void _acted_one_end(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on){
+            if(substations_.has_detailed_topology()){
+                _record_bus_actions({BusAction{ask, kind, el_id, false, false},
+                                     BusAction{_followed(other_kind, el_id, other_was_on), other_kind, el_id, false, false}});
+            }
+        }
+        /// an action on one end ALONE, which a projection cannot reproduce when it synchs the ends
+        void _acted_one_end_alone(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on);
+        /// the state of an end before an action on the other one (false without detailed topology,
+        /// or for a bad id, which the container refuses)
+        [[nodiscard]] bool _end_was_on(TerminalKind kind, int el_id) const {
+            return substations_.has_detailed_topology() && _end_is_on(kind, el_id);
+        }
+        [[nodiscard]] bool _end_is_on(TerminalKind kind, int el_id) const;
+        [[nodiscard]] BusAsk _followed(TerminalKind kind, int el_id, bool was_on) const {
+            const bool on = _end_is_on(kind, el_id);
+            return on == was_on ? BusAsk::KEEP : (on ? BusAsk::ON : BusAsk::SYNCHED_OFF);
+        }
+        /// what these arrays of update_topo asked, once applied. `on_before`: the statuses before that,
+        /// of the loads, generators, storage units, then the ends 1 and 2 of the lines, of the transformers
+        [[nodiscard]] std::vector<BusAction> _topo_vect_actions(
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+            const Eigen::Ref<const Eigen::Array<int, Eigen::Dynamic, Eigen::RowMajor> > & new_values,
+            const std::array<std::vector<bool>, 7> & on_before) const;
+        /// keep them for the open BusActionScope, or reconcile them now
+        void _record_bus_actions(const std::vector<BusAction> & actions);
+        /**
+         * The elements were just modified on their buses: make the switches and the tags agree,
+         * as get_substation_topology_kind says. The substations where an action contradicts the
+         * switches and has no translation are taken off them; elsewhere the breakers move, and
+         * these substations are projected.
+         */
+        void _reconcile_bus_actions(const std::vector<BusAction> & actions, bool use_breakers);
+        /// BUS_BREAKER from now on, no element moving. A terminal its switches connect but that
+        /// is off for another reason is held off (held_off_), its stored bus being the one it goes
+        /// back to: `keep_stored_buses` to write none, it is then held only if it already is.
+        /// `asked`: what was just asked explicitly
+        void _leave_switches(int sub_id, const std::map<TerminalKey, BusAction> & asked, bool keep_stored_buses);
+        /// write the stored bus of a disconnected terminal
+        void _store_bus(TerminalKind kind, int el_id, GridModelBusId bus);
+        /// do both ends have breakers of their own: a branch is taken off by those, or by its buses
+        [[nodiscard]] bool _branch_has_breakers(TerminalKind kind, int el_id);
+        /// after a projection moved a branch: is this end held off
+        void _update_held(TerminalKind kind, int el_id, GridModelBusId wanted);
+        /// hold what the main-component clean-up is about to cut off in the BUS_BREAKER substations
+        void _hold_outside_main_component(const std::vector<bool> & bus_in_main_cc);
+        /// substations with other switch positions than the grid's, labelled: what a switch change
+        /// or a preview works on before (or without) touching the grid
+        using MovedTopologies = std::map<int, SubstationTopology>;
+        /// where the switches put one element, both ends for a branch (`kind` is then its end 1's);
+        /// before the rules between the ends (same bus, synched ends)
+        struct ElementTarget {
+            TerminalKind kind;
+            int el_id;
+            GridModelBusId bus1;
+            GridModelBusId bus2;
+        };
+        /// the substations of some switches with these switches moved; the grid is untouched, and
+        /// is when this throws (bad id, internal connection, more buses than the capacity).
+        /// `only_moved`: leave out the substations where no switch changes position
+        [[nodiscard]] MovedTopologies _move_switches(const std::vector<std::pair<int, bool> > & positions, bool only_moved) const;
+        /// give these substations to the grid, and project them (`changed`: see _project_substations)
+        void _commit_switches(MovedTopologies & moved, bool changed = false);
+        /// the (switch, open) pairs of the arrays update_switches takes, sizes checked
+        [[nodiscard]] std::vector<std::pair<int, bool> > _switch_positions(
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open,
+            const char * fun_name) const;
+        /// a substation as `moved` has it (null: none), else the grid's
+        [[nodiscard]] const SubstationTopology & _topology_in(int sub_id, const MovedTopologies * moved) const;
+        /// the bus one terminal should be on: what its switches say when it follows them, else its
+        /// current bus, or the one it is held off (held_off_)
+        [[nodiscard]] GridModelBusId _end_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const;
+        /// the same for the element of that terminal, both ends for a branch
+        [[nodiscard]] ElementTarget _element_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const;
+        [[nodiscard]] bool _ends_are_synched(TerminalKind kind) const;
+        /// the rules between the two ends of a branch: one end off takes the other when they are
+        /// synched, both ends on one bus (set_projection_discards_same_bus_branches)
+        void _apply_branch_rules(ElementTarget & target) const;
+        /// put one element there (the rules between its ends applied), returns whether anything changed
+        bool _apply_target(const ElementTarget & wanted);
+        /// put one element on these buses, as they are
+        bool _put_element(const ElementTarget & target);
+        /// _project_substations with projection_keeps_main_component_: the switches, then what is
+        /// outside the main component, applied in one go. Projects the substations of
+        /// cut_off_subs_ and the terminals of held_off_ too
+        void _project_onto_main_component(const std::vector<char> & dirty, bool changed);
+        /// remember the droops switched off since `droop_before`, to put them back
+        /// (_restore_droops) once both stations are connected
+        void _suspend_droops(const std::vector<bool> & droop_before);
+        void _restore_droops();
+        /// the bus this generator or SVC regulates, -1 when it does not regulate a voltage
+        [[nodiscard]] int _regulated_bus_if_on(TerminalKind kind, int el_id) const;
+        /// put back the voltage controls whose regulated bus is back, and suspend those whose bus
+        /// is gone (set_projection_suspends_voltage_controls)
+        void _update_voltage_controls();
         /// project the switch positions of ONE substation onto its terminals, returns whether any
         /// of them changed
         bool _project_substation(int sub_id);
         /// project the substations flagged in `dirty` (one entry per substation), clean up what is
         /// outside the main component if asked to (set_projection_keeps_main_component), then
         /// release the held units the projection reconnected, as update_topo does (and as
-        /// reactivate_sgen does for the static generators, which only a projection moves)
-        void _project_substations(const std::vector<char> & dirty);
-        /// the grid bus a node of `sub_id` maps to under its current labels (labelled
-        /// first if stale), or the disconnected marker
-        GridModelBusId _node_target(int sub_id, int node);
-        /// the bus one end of a branch should be on: its own substation's labels
-        /// when it is described, its current state otherwise
-        template<class TwoSided>
-        GridModelBusId _end_target(const TwoSided & container, bool side_1, int el_id);
-        /// put both ends of a line or transformer where the projection says, under the rule of
-        /// set_projection_discards_same_bus_branches
-        template<class Branch>
-        bool _project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2);
+        /// reactivate_sgen does for the static generators, which only a projection moves).
+        /// `changed`: the grid already changed, clean up even if the projection moves nothing
+        void _project_substations(const std::vector<char> & dirty, bool changed = false);
+        /// the grid bus a node of `sub_id` maps to under its labels, or the disconnected marker
+        [[nodiscard]] GridModelBusId _node_target(int sub_id, int node, const MovedTopologies * moved) const;
         /**
          * Refuse, by name, a grid whose voltage control the selected algorithm cannot
          * honour. Called by `ac_pf` when `_algo.supports_remote_voltage_control()` is
@@ -4492,9 +4845,25 @@ class LS2G_API LSGrid final
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
         bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
         bool projection_keeps_main_component_ = false;  // see the setter of that name
+        bool projection_suspends_voltage_controls_ = false;  // see the setter of that name
         // the substations holding something consider_only_main_component cut off, sorted (only
         // filled with projection_keeps_main_component_)
         std::vector<int> cut_off_subs_;
+        // the terminals that do not follow switches, connected as far as their substation goes, but
+        // that a projection put off: with the other end of their branch (synched ends) or outside
+        // the main component. Their stored bus is the one they go back to. An explicit bus action
+        // on a terminal takes it out
+        std::set<TerminalKey> held_off_;
+        // what a projection switched off and will switch on again: the angle droop of an HVDC line
+        // (HVDC_1, line id) without one of its stations, the voltage regulation of a generator or an
+        // SVC without its regulated bus. Setting the control explicitly takes it out
+        std::set<TerminalKey> suspended_;
+        // the angle reference before its bus left the grid (-1: none), see _displace_angle_ref
+        int displaced_angle_ref_bus_ = -1;
+        bool displaced_angle_ref_by_user_ = false;
+        // see BusActionScope: never copied nor saved
+        int bus_action_depth_ = 0;
+        std::vector<BusAction> bus_actions_;
         real_type max_active_power_mismatch_mw_ = 0.;  // see set_max_active_power_mismatch_mw
         // what the last converged solve left (see get_active_power_balancing): results, copied
         // with the containers' but not saved

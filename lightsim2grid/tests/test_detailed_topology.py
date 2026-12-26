@@ -11,7 +11,9 @@ on a grid built by hand: no pypowsybl, no grid2op. The C++ suite pins the
 semantics (src/tests/test_switch_projection.cpp and friends); this checks that
 they are reachable, typed and picklable from python."""
 
+import os
 import pickle
+import tempfile
 import unittest
 
 import numpy as np
@@ -20,7 +22,7 @@ from lightsim2grid.network import LSGrid
 from lightsim2grid.tests._slack_helpers import join_slack_gen
 from lightsim2grid.elements import (SwitchKind, SwitchContainer, SwitchInfo,
                                     BusbarSectionContainer, BusbarSectionInfo,
-                                    SubstationTopology)
+                                    SubstationTopology, TerminalKind, TopologyKind)
 
 
 def make_switch_grid():
@@ -211,6 +213,22 @@ class TestDetailedTopologyAPI(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             grid.update_switches(np.zeros(3, dtype=bool), np.zeros(3, dtype=bool))
 
+    def test_preview_switches(self):
+        grid = self.grid
+        has_changed = np.zeros(12, dtype=bool)
+        new_open = np.zeros(12, dtype=bool)
+        has_changed[[1, 2, 3, 4]] = True
+        new_open[[1, 3]] = True
+        targets = {(t.kind, t.el_id): (t.sub_id, t.local_bus) for t in grid.preview_switches(has_changed, new_open)}
+        assert targets == {(TerminalKind.GEN, 0): (0, 2),
+                           (TerminalKind.LINE_1, 0): (0, 2), (TerminalKind.LINE_2, 0): (1, 1),
+                           (TerminalKind.LINE_1, 2): (0, 1), (TerminalKind.LINE_2, 2): (1, 1)}
+        # the grid did not move
+        assert grid.get_generators()[0].bus_id == 0
+        assert not grid.get_switches()[1].open
+        with self.assertRaises(RuntimeError):
+            grid.preview_switches(np.zeros(3, dtype=bool), np.zeros(3, dtype=bool))
+
     def test_errors(self):
         with self.assertRaises(RuntimeError):  # an internal connection
             self.grid.set_switch_open(5, True)
@@ -240,13 +258,38 @@ class TestDetailedTopologyAPI(unittest.TestCase):
             assert other.set_switch_open(0, False)
             assert grid.copy().set_switch_open(0, False)
 
-    def test_project_switches_overwrites_the_escape_hatch(self):
+    def test_disconnection_opens_the_breaker(self):
         grid = self.grid
+        assert grid.get_own_breakers(TerminalKind.LOAD, 0) == [10]
         grid.deactivate_load(0)
         assert not grid.get_loads()[0].connected
+        assert grid.get_switches()[10].open
         grid.project_switches()
-        assert grid.get_loads()[0].connected
+        assert not grid.get_loads()[0].connected
+        grid.reactivate_load(0)
+        assert not grid.get_switches()[10].open
         assert grid.get_loads()[0].bus_id == 2
+
+    def test_substation_topology_kind(self):
+        grid = self.grid
+        NB, BB = TopologyKind.NODE_BREAKER, TopologyKind.BUS_BREAKER
+        assert [sub.topology_kind for sub in grid.get_substations()] == [NB, NB, NB]
+        assert grid.get_own_breakers(TerminalKind.GEN, 0) == []
+        grid.deactivate_gen(0)  # no breaker of its own: an action on the buses
+        assert [sub.topology_kind for sub in grid.get_substations()] == [BB, NB, NB]
+        assert (grid.get_node_bus()[:6] == -1).all()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "grid.lsb")
+            grid.save_binary(path)
+            others = [grid.copy(), pickle.loads(pickle.dumps(grid)), LSGrid.load_binary(path)]
+        for other in others:
+            assert other.get_substation_topology_kind(0) == BB
+            with self.assertRaises(RuntimeError):
+                other.set_switch_open(1, True)
+            other.project_switches()
+            assert not other.get_generators()[0].connected
+            other.set_substation_topology_kind(0, NB)
+            assert other.get_generators()[0].connected
 
 
 class TestNoDetailedTopology(unittest.TestCase):

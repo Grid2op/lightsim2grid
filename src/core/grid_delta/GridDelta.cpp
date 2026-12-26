@@ -2473,6 +2473,8 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
 
     // exact: every change counts, whatever the grid's tolerance (put back on the way out)
     SetpointTolGuard guard(grid, 0.);
+    // a delta gives buses: nothing of it is translated into switches
+    LSGrid::BusActionScope bus_actions(grid, false);
     Row current;
     for(int phase = 0; phase < NB_PHASES; ++phase){
         for(std::size_t kind = 0; kind < all.size(); ++kind){
@@ -2501,6 +2503,8 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
             }
         }
     }
+
+    bus_actions.commit();
 
     // every touched element now holds what it must: a field a setter could not reach (or one
     // a later setter changed back) is a bug of the table above, not of the caller

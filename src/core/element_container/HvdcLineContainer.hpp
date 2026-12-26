@@ -253,8 +253,6 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
         // out-of-main one. A line with BOTH sides outside is still fully dropped.
         void _disconnect_if_not_in_main_component(std::vector<bool> & busbar_in_main_component, SubstationContainer & substation, DualAlgoControl & solver_control) override {
             const int nb_el = nb();
-            const GlobalBusIdVect & bus_side_1_id_ = get_bus_id_side_1();
-            const GlobalBusIdVect & bus_side_2_id_ = get_bus_id_side_2();
             for(int i = 0; i < nb_el; ++i){
                 if(!status_global_[i]){
                     // see TwoSidesContainer::_disconnect_if_not_in_main_component: the
@@ -262,12 +260,14 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
                     _open_sides(i, true, true, false, solver_control, substation);
                     continue;
                 }
-                const int b1 = bus_side_1_id_(i).cast_int();
-                const int b2 = bus_side_2_id_(i).cast_int();
+                // (-1 for a station that is open, whatever the bus it last had)
+                const int b1 = get_bus_side_1_internal(i).cast_int();
+                const int b2 = get_bus_side_2_internal(i).cast_int();
                 const bool s1_outside = (b1 != _deactivated_bus_id) && !busbar_in_main_component[b1];
                 const bool s2_outside = (b2 != _deactivated_bus_id) && !busbar_in_main_component[b2];
-                if(s1_outside && s2_outside){
-                    // both converters in (an)other synchronous component: drop it all
+                const bool one_in_main = (b1 != _deactivated_bus_id && !s1_outside) || (b2 != _deactivated_bus_id && !s2_outside);
+                if((s1_outside || s2_outside) && !one_in_main){
+                    // no converter left in the main synchronous component: drop it all
                     _open_sides(i, true, true, true, solver_control, substation);
                 } else if(s1_outside || s2_outside){
                     // exactly one converter in the main synchronous component: keep

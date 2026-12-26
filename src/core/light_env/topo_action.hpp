@@ -248,6 +248,7 @@ class TopoAction
 
         void apply_to_gridmodel(LSGrid & grid) const {
             aux_require_checked("apply_to_gridmodel");
+            LSGrid::BusActionScope one_action(grid, true);  // ONE action for the switches too
             for(const auto & ls : line_status_){
                 if(ls.status == -1){
                     if(ls.is_trafo) grid.deactivate_trafo(ls.internal_id);
@@ -290,6 +291,7 @@ class TopoAction
                     break;
                 }
             }
+            one_action.commit();
         }
 
     protected:

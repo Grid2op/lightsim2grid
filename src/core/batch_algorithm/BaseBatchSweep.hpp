@@ -5619,6 +5619,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(rows.empty()) return;
 
             LSGrid grid(_grid_model);
+            // the rows act on buses, and undo what they did: the switches stay out of it
+            grid.detach_switches();
             grid.change_algorithm(_algo.get_name());
             grid.set_ac_algo_config(_algo.get_config());
             // the batch's reference, also where the batch picked it rather than the grid

@@ -327,10 +327,12 @@ def init(net : pypo.network.Network,
     :param detailed_topology: Whether to read the switches of the grid (pypowsybl's
         node-breaker view: connectivity nodes, busbar sections, breakers, disconnectors,
         internal connections) into the model, see :func:`lightsim2grid.network.LSGrid.get_switches`
-        and :func:`lightsim2grid.network.LSGrid.set_switch_open`. ``True`` reads them (a
-        bus-breaker voltage level gets one node per bus and one breaker per terminal);
-        ``"auto"`` reads them iff the grid has a switch or a node-breaker voltage level;
+        and :func:`lightsim2grid.network.LSGrid.set_switch_open`. ``True`` reads them, and
+        raises if no voltage level is node-breaker; ``"auto"`` reads them iff one is;
         ``False`` (the default) ignores them and the grid is exactly what it was before.
+        A bus-breaker voltage level is loaded without nodes nor switches (its own, if any, are
+        ignored): its elements say on which bus they are, see
+        :func:`lightsim2grid.network.LSGrid.get_substation_topology_kind`.
         With the switches, the local bus ids of a voltage level follow the order in which
         the projection of the switches numbers its buses (busbar sections first) rather than
         the bus names, and every substation is sized for the most buses its switches can
@@ -444,16 +446,20 @@ def init(net : pypo.network.Network,
     df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
                                          olf_vc=olf_vc, olf_rules=olf_rules)
 
-    # slack bus(es)
+    # slack bus(es). With switches, a unit out of service (or outside the main component, which is
+    # then disconnected below) can be connected later: it has to take its share then
+    switchable = topo_scan is not None and only_main_component
     gen_slack_ids_int = _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                                        df_batt=df_batt,
                                        battery_active_power_control=battery_active_power_control,
                                        slack_held_at_limit=slack_held_at_limit,
                                        slack_held_at_limit_overshoot=slack_held_at_limit_overshoot,
-                                       bus_df=bus_df)
+                                       bus_df=bus_df,
+                                       out_of_service=switchable)
     if olf_rules is not None:
         # who OpenLoadFlow's DistributedSlack outer loop shares the slack on, and within what
-        _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control)
+        _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control,
+                                     out_of_service=switchable)
 
     # TODO checks
     # no 3windings trafo and other exotic stuff
@@ -478,7 +484,7 @@ def init(net : pypo.network.Network,
     if topo_scan is not None:
         _aux_add_detailed_topology(model, topo_scan, df_gen, df_load, df_line, df_trafo, df_shunt,
                                    df_svc, df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
-                                   discard_same_bus_branches=olf_rules is not None)
+                                   olf_rules=olf_rules is not None)
 
     # and now deactivate all elements and nodes not in the main component
     if only_main_component:

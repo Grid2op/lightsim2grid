@@ -251,12 +251,23 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.
 - [FIXED] a switch change no longer connects again what ``only_main_component`` (the default) left out of a grid
   loaded with ``detailed_topology=True``; the powerflow then diverged.
+- [FIXED] opening then closing a switch gives back the angle droop of the HVDC lines and the angle reference it
+  displaced, and costs no new analysis of the matrix when its pattern is the same in the end.
+- [FIXED] ``consider_only_main_component`` disconnected a half-open line whose open end was last on a bus outside
+  the main component, and kept an HVDC line on with no station left in it.
+- [FIXED] ``init_from_pypowsybl(detailed_topology=True)``: a generator or a storage unit out of service at load takes
+  its share of the active power balancing once a switch connects it.
+- [FIXED] with ``detailed_topology=True`` and ``olf_rules``, the powerflow raised when a switch cut off the bus a
+  unit regulates: its regulation is off until that bus is back (``LSGrid.set_projection_suspends_voltage_controls``).
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
 - [ADDED] ``LSGrid.get_switches``, ``get_busbar_sections``, ``get_node_bus``,
   ``get_substation_topology`` and the ``node_id`` of every element.
+- [ADDED] bus and switch actions on the same grid: disconnecting an element opens its breakers, any other bus
+  action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
+- [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.
 
 
 [1.4.0] 2026-12-17

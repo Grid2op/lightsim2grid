@@ -163,6 +163,27 @@ class TestMainComponentSlack(unittest.TestCase):
         self.assertGreater(V.shape[0], 0)
         self.assertEqual(int(self.model.get_slack_ids()[0]), report.angle_ref_bus)
 
+    def test_half_open_branch_of_the_main_component_stays(self):
+        """PR #370: an open end holds no bus. The one it last had can be outside the main component
+        without the branch being cut off: it stays connected at its other end, in the main one."""
+        self.model.set_synch_status_both_side(False)
+        nb_checked = 0
+        for els, off_1, off_2 in ((self.model.get_lines, self.model.deactivate_powerline_side1, self.model.deactivate_powerline_side2),
+                                  (self.model.get_trafos, self.model.deactivate_trafo_side1, self.model.deactivate_trafo_side2)):
+            for el in els():
+                if _LEAF_BUS not in (el.bus1_id, el.bus2_id):
+                    continue
+                leaf_is_1 = el.bus1_id == _LEAF_BUS
+                (off_1 if leaf_is_1 else off_2)(el.id)
+                self.model.consider_only_main_component(False)
+                el = els()[el.id]
+                self.assertTrue(el.connected_global)
+                self.assertEqual((el.connected1, el.connected2), (not leaf_is_1, leaf_is_1))
+                nb_checked += 1
+        self.assertEqual(nb_checked, 1)
+        self.assertFalse(self.model.get_generators()[self.leaf_gen[0]].connected)
+        self.assertGreater(self._ac_pf().shape[0], 0)
+
     def test_reference_out_of_range_is_refused(self):
         # consider_only_main_component indexes its per-bus flags with the reference: an id
         # past the last bus must be refused when it is set, not read out of bounds there

@@ -65,10 +65,13 @@ As implemented, only the substations where the clean-up cut something off are pr
 grid keeps their list, `cut_off_subs_`), so a bus action made elsewhere is not undone.
 
 The cost is for the grids loaded with `only_main_component` only: each switch change traverses the
-grid, so several switches should go through one `update_switches`. The solve that follows is slower
-too. Connecting again what was cut off, then cutting it again, flags the matrix pattern as changed
-even when nothing differs in the end, hence most likely a symbolic analysis. The preview of
-section 4 (targets computed without applying them) would avoid it: look at it in step 2.
+grid, so several switches should go through one `update_switches`.
+
+The state a projection ends in is worked out before anything moves, and only the difference is
+applied (`LSGrid::_project_onto_main_component`). Connecting again what was cut off, then cutting it
+again, flagged the matrix pattern as changed when nothing differed in the end, hence a symbolic
+analysis at the next solve. What a projection displaces is remembered, to be put back with the switch:
+the angle droops of the HVDC lines (`suspended_`) and the angle reference (`displaced_angle_ref_bus_`).
 
 **Tests.** For both rules: after each switch change, compare with a fresh load from the same
 switches, over the loader's options. Neither bug exists without the detailed topology, as both come
@@ -490,21 +493,16 @@ and two ways to name a section. #369 and a warning for #368 do not depend on any
 `LightEnv.init_actions` and `ContingencyAnalysis.set_remedial_actions` take bus-level actions
 only, and nothing in them knows about switches or node ids.
 
-- The missing piece is a **preview of a projection**: the bus each terminal would get for a given
-  set of switch positions, without changing the grid. Today `_project_substation` computes and
-  applies in one go, and `_node_target` labels in place. `SubstationTopology` is a value type, so
-  copying the touched substations, `set_open` + `label`, then reading `node_bus` is enough; the
-  work is splitting `_project_substation` into "targets" and "apply".
+- (done, `LSGrid::preview_switches`) The missing piece was a **preview of a projection**: the bus each terminal would get for a given
+  set of switch positions, without changing the grid. `SubstationTopology` being a value type, it
+  works on copies of the touched substations.
 - With it, a set of switch changes becomes a `TopoAction` (local bus = label), and plugs into the
   batches (`resolve_row_topo` already works without mutating the grid), the remedial actions
   and `LightEnv` unchanged. Two mismatches to settle: the projection moves shunts, static
   generators, SVCs and HVDC ends, which `TopoAction` cannot express (`TopoAction::Kind`); and
   half-open branch ends, which the batches refuse (`_branch_placement_refusal`).
-- After `update_topo`, a `TopoAction` applied by `LightEnv`, or any direct mutator, the grid's
-  switch positions are stale and nothing checks it (documented in `docs/detailed_topology.rst`).
-  A "this substation is off its switches" flag, or the buses -> switches direction, is needed
-  before switch and bus actions can be mixed on one grid: section 6 proposes the flag, section 7
-  the buses -> switches direction.
+- (done, section 6) After `update_topo`, a `TopoAction` applied by `LightEnv`, or any direct mutator,
+  the switch positions were stale and nothing said it.
 - `topo_action_from_grid2op` (`lightsim2grid/lightEnv.py`) refuses the action types listed in
   `_UNSUPPORTED_MODIF` and silently drops any other: a switch modification added to grid2op
   would be ignored. Make it an allow-list, or add the switch flag to the list.
@@ -535,9 +533,10 @@ binding for the node -> terminals index (`SubstationTopology::terminals()` is no
 propagator already turns a busbar-section contingency into the list of what it trips; a breaker
 contingency is refused (`add_contingencies` rejects switch names).
 
-## 6. Proposal: a per-substation view, so that switch and bus actions can be mixed
+## 6. A per-substation view, so that switch and bus actions can be mixed
 
-**Idea (to be designed, nothing implemented).** Each substation (a voltage level in powsybl)
+**Implemented** (step 2 of section 8), but for what it says of the batches and of `GridDelta`'s
+fields. See "What the implementation adds" below. Each substation (a voltage level in powsybl)
 carries a tag saying which description of its topology is authoritative:
 
 - `NODE_BREAKER`: the switches are. Element buses are what the projection of the switch
@@ -634,6 +633,30 @@ so there is no reason to give up on them:
   no voltage level of the grid is node-breaker, `detailed_topology=True` raises, as there is
   nothing to read, and `"auto"` loads without.
 
+**What the implementation adds.**
+
+- *An action the switches already satisfy changes nothing*: no breaker moves and no substation leaves
+  its switches when the state asked for is the one they give. grid2op sends the state again. For the
+  same reason `-1` in `update_topo` does nothing on a terminal that is off already (it may be off
+  because of the other end of its branch, or outside the main component), where `deactivate_*`, which
+  is explicit, opens its breakers.
+- *The tag is not in the way of a disconnection at the other end*: whether a branch has breakers at
+  both ends follows from the declaration. If one of its substations is `BUS_BREAKER` at that time,
+  the other still opens its breakers.
+- *An end in a substation without nodes has no breaker*, so a line between a node-breaker and a
+  bus-breaker voltage level, disconnected as a whole, takes the first one to `BUS_BREAKER`. By the
+  letter of the rule above. Opening the end that has breakers does not.
+- *Terminals held off* (`LSGrid::held_off_`). A line end in a `BUS_BREAKER` substation goes off when a
+  switch opens the other end (synched ends), or cuts it off from the main component. No switch says
+  that it has to come back when that switch is closed: the grid remembers it, until an explicit action
+  on that end. It is grid state: copied, and saved.
+- *One action is one action*: a `TopoAction` calls the mutators one by one, and a `GridDelta` too.
+  `LSGrid::BusActionScope` gathers what they ask, and works out what it means for the switches once.
+- *A delta gives buses*: `GridDelta.apply` never opens a breaker, as every element must end with the
+  values of the delta. A substation is taken off its switches if they do not lead there.
+- *The batches* take their private copy of the grid off its switches (`detach_switches`) where they
+  solve a row on it: the rows do what they did.
+
 ### One format change for everything
 
 The sections above all add to the saved state. They go in together, as format 28:
@@ -644,6 +667,7 @@ The sections above all add to the saved state. They go in together, as format 28
 | light busbar sections: name, substation, fixed bus | `SubstationContainer` | 3 |
 | angle reference chosen by the user, as `(type, id)` | `LSGrid` | 3 |
 | tag `NODE_BREAKER` / `BUS_BREAKER` | per substation | 6 |
+| terminals held off | `LSGrid` | 6 |
 | the two rules a projection applies again: same bus, main component | `LSGrid` | 1 |
 | `fictitious` flag of a switch (only section 5 needs it, but not worth a format change later) | `SubstationTopology` | 5 |
 | tags, switch positions and regulated elements in a delta | `GridDelta` | 2 |
@@ -804,7 +828,7 @@ that touches the saved state, and the fixtures are regenerated at each.
 
 1. **Section 1** (done): the projection keeps what the loader switched off. Small, and it brings the test
    every later step relies on: after a switch change, the grid is the one a fresh load gives.
-2. **Section 6**: the tag, disconnecting through the breakers, the way back to the switches, the
+2. **Section 6** (done): the tag, disconnecting through the breakers, the way back to the switches, the
    bus-breaker voltage levels. `_project_substation` is split here into "targets" and "apply",
    which gives the preview of section 4. Every topology change gains a test, `update_topo`
    included: measure it before and after, a grid without switches must not slow down.

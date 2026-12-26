@@ -218,6 +218,7 @@ struct LS2G_API DocIterator
     static const std::string node_id;
     static const std::string node1_id;
     static const std::string node2_id;
+    static const std::string sub_topology_kind;
     static const std::string sub_nb_nodes;
     static const std::string sub_nb_switches;
     static const std::string sub_nb_busbar_sections;
@@ -239,6 +240,7 @@ struct LS2G_API DocIterator
     static const std::string bbs_connected;
     static const std::string bbs_bus_id;
     static const std::string SubstationTopology;
+    static const std::string TerminalTarget;
 
     // specific to generators
     static const std::string GeneratorContainer;
@@ -895,8 +897,13 @@ struct LS2G_API DocLSGrid
     static const std::string project_switches;
     static const std::string set_projection_discards_same_bus_branches;
     static const std::string set_projection_keeps_main_component;
+    static const std::string set_projection_suspends_voltage_controls;
     static const std::string set_switch_open;
     static const std::string update_switches;
+    static const std::string preview_switches;
+    static const std::string get_substation_topology_kind;
+    static const std::string set_substation_topology_kind;
+    static const std::string get_own_breakers;
     static const std::string get_switches;
     static const std::string get_busbar_sections;
     static const std::string get_node_bus;

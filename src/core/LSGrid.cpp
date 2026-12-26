@@ -56,7 +56,12 @@ LSGrid::LSGrid(const LSGrid & other)
     fixed_phasor_slack_ = other.fixed_phasor_slack_;
     projection_discards_same_bus_branches_ = other.projection_discards_same_bus_branches_;
     projection_keeps_main_component_ = other.projection_keeps_main_component_;
+    projection_suspends_voltage_controls_ = other.projection_suspends_voltage_controls_;
     cut_off_subs_ = other.cut_off_subs_;
+    held_off_ = other.held_off_;
+    suspended_ = other.suspended_;
+    displaced_angle_ref_bus_ = other.displaced_angle_ref_bus_;
+    displaced_angle_ref_by_user_ = other.displaced_angle_ref_by_user_;
     max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
     active_power_balancing_mw_ = other.active_power_balancing_mw_;
     active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
@@ -278,7 +283,10 @@ LSGrid::StateRes LSGrid::get_state() const
                                       angle_ref_by_user_ ? 1 : 0,
                                       fixed_phasor_slack_ ? 1 : 0,
                                       projection_discards_same_bus_branches_ ? 1 : 0,
-                                      projection_keeps_main_component_ ? 1 : 0};
+                                      projection_keeps_main_component_ ? 1 : 0,
+                                      displaced_angle_ref_bus_,
+                                      displaced_angle_ref_by_user_ ? 1 : 0,
+                                      projection_suspends_voltage_controls_ ? 1 : 0};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -295,6 +303,14 @@ LSGrid::StateRes LSGrid::get_state() const
         }
     }
 
+    const auto flatten = [](const std::set<TerminalKey> & keys){
+        std::vector<int> res_;
+        for(const TerminalKey & key : keys){
+            res_.push_back(key.first);
+            res_.push_back(key.second);
+        }
+        return res_;
+    };
     LSGrid::StateRes res(version_major,
                             version_medium,
                             version_minor,
@@ -335,7 +351,9 @@ LSGrid::StateRes LSGrid::get_state() const
                             curve_max_q,
                             std::vector<double>{static_cast<double>(setpoint_change_tol_),
                                                 static_cast<double>(max_active_power_mismatch_mw_)},
-                            cut_off_subs_
+                            cut_off_subs_,
+                            flatten(held_off_),
+                            flatten(suspended_)
                             );
     return res;
 };
@@ -522,9 +540,10 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 9) {
+        if (settings.size() != 12) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
-                                     "(expected 3 flags, the angle reference bus and 5 flags).");
+                                     "(expected 3 flags, the angle reference bus, 5 flags, the displaced angle "
+                                     "reference bus and 2 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -538,6 +557,13 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             set_angle_ref_bus(settings[3]);
             angle_ref_by_user_ = settings[5] != 0;
         }
+        if (settings[9] < -1 || settings[9] >= static_cast<int>(substations_.nb_bus())) {
+            throw std::runtime_error("LSGrid::set_state: the serialized displaced angle reference is not a bus "
+                                     "of the grid.");
+        }
+        displaced_angle_ref_bus_ = settings[9];
+        displaced_angle_ref_by_user_ = settings[10] != 0;
+        set_projection_suspends_voltage_controls(settings[11] != 0);
         set_uniform_voltage_start(settings[4] != 0);
         set_fixed_phasor_slack(settings[6] != 0);
         set_projection_discards_same_bus_branches(settings[7] != 0);
@@ -555,6 +581,47 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
                                      "component are inconsistent (the grid does not keep track of them).");
         }
         cut_off_subs_ = cut_off_subs;
+        // read by the next projection without another check too
+        const std::vector<int> & held_off = std::get<HELD_OFF_ID>(my_state);
+        held_off_.clear();
+        if (held_off.size() % 2 != 0 || (!held_off.empty() && !substations_.has_detailed_topology())) {
+            throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent.");
+        }
+        for (std::size_t i = 0; i < held_off.size(); i += 2) {
+            if (held_off[i] < static_cast<int>(TerminalKind::LOAD) || held_off[i] > static_cast<int>(TerminalKind::HVDC_2)) {
+                throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent "
+                                         "(unknown terminal kind).");
+            }
+            const TerminalKind kind = static_cast<TerminalKind>(held_off[i]);
+            const int el_id = held_off[i + 1];
+            if (el_id < 0 || el_id >= _nb_of(kind)) {
+                throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent "
+                                         "(no such element).");
+            }
+            const TerminalState term = _terminal_state(kind, el_id);
+            if (term.on || _follows_switches(term)) {
+                throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent "
+                                         "(one of them is connected, or follows its switches).");
+            }
+            held_off_.insert(_terminal_key(kind, el_id));
+        }
+        const std::vector<int> & suspended = std::get<SUSPENDED_ID>(my_state);
+        suspended_.clear();
+        if (suspended.size() % 2 != 0) {
+            throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent.");
+        }
+        for (std::size_t i = 0; i < suspended.size(); i += 2) {
+            const int el_id = suspended[i + 1];
+            const bool droop = suspended[i] == static_cast<int>(TerminalKind::HVDC_1);
+            const bool voltage = suspended[i] == static_cast<int>(TerminalKind::GEN) || suspended[i] == static_cast<int>(TerminalKind::SVC);
+            if ((!droop && !voltage) || el_id < 0 || el_id >= _nb_of(static_cast<TerminalKind>(suspended[i])) ||
+                (droop && hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) ||
+                (voltage && _regulated_bus_if_on(static_cast<TerminalKind>(suspended[i]), el_id) >= 0)) {
+                throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent "
+                                         "(no such control, or it is on).");
+            }
+            suspended_.insert(TerminalKey(suspended[i], el_id));
+        }
 
         const auto to_eigen = [](const std::vector<double> & vect) {
             RealVect res_(static_cast<Eigen::Index>(vect.size()));
@@ -994,6 +1061,9 @@ void LSGrid::init_bus(unsigned int n_sub,
                          int /*nb_line*/,
                          int /*nb_trafo*/){
     cut_off_subs_.clear();  // ids of the previous substations
+    held_off_.clear();
+    suspended_.clear();
+    _forget_displaced_angle_ref();
     /**
     initialize the bus_vn_kv_ member
     and
@@ -4006,15 +4076,44 @@ void LSGrid::_resolve_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid: no bus is connected, there is no angle reference to choose.");
     }
+    _displace_angle_ref(bus);
+}
+
+void LSGrid::_displace_angle_ref(int bus)
+{
+    // only the switches bring a bus back: without them the previous choice is forgotten
+    if(substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
+        displaced_angle_ref_bus_ = angle_ref_bus_;
+        displaced_angle_ref_by_user_ = angle_ref_by_user_;
+    }
     angle_ref_bus_ = bus;
     angle_ref_by_user_ = false;
 }
 
+void LSGrid::_restore_angle_ref()
+{
+    if(displaced_angle_ref_bus_ < 0 || !substations_.is_bus_connected(GridModelBusId(displaced_angle_ref_bus_))) return;
+    if(angle_ref_bus_ != displaced_angle_ref_bus_) algo_controler_.tell_slack_participate_changed();
+    angle_ref_bus_ = displaced_angle_ref_bus_;
+    angle_ref_by_user_ = displaced_angle_ref_by_user_;
+    _forget_displaced_angle_ref();
+}
+
 int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
-    const auto nb_busbars = substations_.nb_bus();
+    const int nb_busbars = static_cast<int>(substations_.nb_bus());
     std::vector<Eigen::Triplet<real_type> > tripletList;
     tripletList.reserve(2 * powerlines_.nb() + 2 * trafos_.nb());
     for(const GenericContainer * container : _all_containers()) container->get_graph(tripletList);
+    std::vector<bool> connected(static_cast<std::size_t>(nb_busbars));
+    for(int bus = 0; bus < nb_busbars; ++bus){
+        connected[static_cast<std::size_t>(bus)] = substations_.is_bus_connected(GridModelBusId(bus));
+    }
+    return _components(tripletList, connected, comp, first);
+}
+
+int LSGrid::_components(const std::vector<Eigen::Triplet<real_type> > & tripletList, const std::vector<bool> & connected,
+                        std::vector<int> & comp, int first){
+    const int nb_busbars = static_cast<int>(connected.size());
     Eigen::SparseMatrix<real_type> graph = Eigen::SparseMatrix<real_type>(nb_busbars, nb_busbars);
     graph.setFromTriplets(tripletList.begin(), tripletList.end());
     graph.makeCompressed();
@@ -4033,7 +4132,7 @@ int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
             neighborhood.pop();
             // as large as its connected buses: an empty bus counts for none (OpenLoadFlow's
             // network has no such bus), so that it never wins a tie on a grid without a branch
-            if(substations_.is_bus_connected(GridModelBusId(bus))) ++size;
+            if(connected[static_cast<std::size_t>(bus)]) ++size;
             for(Eigen::SparseMatrix<real_type>::InnerIterator it(graph, bus); it; ++it){
                 const int other = static_cast<int>(it.row());
                 if(comp[static_cast<std::size_t>(other)] != -1) continue;
@@ -4044,8 +4143,8 @@ int LSGrid::_bus_components(std::vector<int> & comp, int first) const{
         nb_bus_per_comp.push_back(size);
         ++nb_comp;
     };
-    if(first >= 0 && first < static_cast<int>(nb_busbars)) visit_from(first);
-    for(int bus = 0; bus < static_cast<int>(nb_busbars); ++bus) visit_from(bus);
+    if(first >= 0 && first < nb_busbars) visit_from(first);
+    for(int bus = 0; bus < nb_busbars; ++bus) visit_from(bus);
     if(nb_bus_per_comp.empty()) return -1;
     return static_cast<int>(std::distance(nb_bus_per_comp.begin(),
                                           std::max_element(nb_bus_per_comp.begin(), nb_bus_per_comp.end())));
@@ -4108,6 +4207,7 @@ void LSGrid::set_angle_ref_bus(int bus_id){
              << "(expected an id in [0, " << substations_.nb_bus() << ")).";
         throw std::runtime_error(exc_.str());
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = true;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
@@ -4120,6 +4220,7 @@ int LSGrid::choose_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid::choose_angle_ref_bus: no bus is connected, there is no angle reference to choose.");
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = false;
     if(bus != angle_ref_bus_){
         angle_ref_bus_ = bus;
@@ -4145,6 +4246,7 @@ void LSGrid::adopt_angle_ref_bus(int bus_id){
              << "(expected an id in [0, " << substations_.nb_bus() << ")).";
         throw std::runtime_error(exc_.str());
     }
+    _forget_displaced_angle_ref();
     angle_ref_by_user_ = false;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
@@ -4309,14 +4411,28 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     const std::vector<bool> gen_status_before = generators_.get_status();
     const std::vector<bool> storage_status_before = storages_.get_status();
     const std::vector<bool> load_status_before = loads_.get_status();
-    loads_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    generators_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    storages_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    // NB we suppose that if a powerline (or a trafo) is disconnected, then both its ends are
-    // and same for trafo, obviously
-    powerlines_.update_topo(has_changed, new_values, algo_controler_, substations_);
-    trafos_.update_topo(has_changed, new_values, algo_controler_, substations_);
+    const bool has_switches = substations_.has_detailed_topology();
+    std::array<std::vector<bool>, 7> on_before;  // see _topo_vect_actions
+    if(has_switches){
+        on_before = {load_status_before, gen_status_before, storage_status_before,
+                     powerlines_.get_status_side_1(), powerlines_.get_status_side_2(),
+                     trafos_.get_status_side_1(), trafos_.get_status_side_2()};
+    }
+    try{
+        loads_.update_topo(has_changed, new_values, algo_controler_, substations_);
+        generators_.update_topo(has_changed, new_values, algo_controler_, substations_);
+        storages_.update_topo(has_changed, new_values, algo_controler_, substations_);
+        // NB we suppose that if a powerline (or a trafo) is disconnected, then both its ends are
+        // and same for trafo, obviously
+        powerlines_.update_topo(has_changed, new_values, algo_controler_, substations_);
+        trafos_.update_topo(has_changed, new_values, algo_controler_, substations_);
+    }catch(...){
+        // some of the elements are modified, their substations have to say so
+        if(has_switches) _reconcile_bus_actions(_topo_vect_actions(has_changed, new_values, on_before), false);
+        throw;
+    }
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
+    if(has_switches) _record_bus_actions(_topo_vect_actions(has_changed, new_values, on_before));
 }
 
 void LSGrid::_release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
@@ -4437,6 +4553,7 @@ void LSGrid::init_detailed_topology(const Eigen::Ref<const IntVect> & nb_nodes_p
         sw_begin = sw_end;
     }
     substations_.init_detailed_topology(std::move(topologies));
+    held_off_.clear();  // every described substation follows its switches again
     _rebuild_terminal_lists();
 }
 
@@ -4504,92 +4621,184 @@ void LSGrid::_require_detailed_topology(const char * fun_name) const
     throw std::runtime_error(exc_.str());
 }
 
-GridModelBusId LSGrid::_node_target(int sub_id, int node)
+const SubstationTopology & LSGrid::_topology_in(int sub_id, const MovedTopologies * moved) const
 {
-    SubstationTopology & topo = substations_.topology(sub_id);
-    if(!topo.labels_ready()) substations_.label(sub_id);
-    const int local_bus = topo.node_bus(node);
+    if(moved != nullptr){
+        const auto it = moved->find(sub_id);
+        if(it != moved->end()) return it->second;
+    }
+    return substations_.topology(sub_id);
+}
+
+GridModelBusId LSGrid::_node_target(int sub_id, int node, const MovedTopologies * moved) const
+{
+    const int local_bus = _topology_in(sub_id, moved).node_bus(node);
     if(local_bus == GenericContainer::_deactivated_bus_id) return GridModelBusId(GenericContainer::_deactivated_bus_id);
     return substations_.local_to_gridmodel(sub_id, LocalBusId(local_bus));
 }
 
-template<class TwoSided>
-GridModelBusId LSGrid::_end_target(const TwoSided & container, bool side_1, int el_id)
+LSGrid::TerminalState LSGrid::_terminal_state(TerminalKind kind, int el_id) const
 {
-    const IntVect & node_id = side_1 ? container.get_node_id_side_1() : container.get_node_id_side_2();
-    const int node = (node_id.size() == 0) ? GenericContainer::_deactivated_bus_id : node_id(el_id);
-    if(node == GenericContainer::_deactivated_bus_id){
-        // an end the detailed topology does not describe keeps its current state
-        const bool on = side_1 ? container.get_connected_side_1(el_id) : container.get_connected_side_2(el_id);
-        if(!on) return GridModelBusId(GenericContainer::_deactivated_bus_id);
-        return side_1 ? container.get_bus_id_side_1()(el_id) : container.get_bus_id_side_2()(el_id);
+    const auto state = [&](const IntVect & subid, const IntVect & node_id, bool on, GridModelBusId bus){
+        return TerminalState{subid.size() ? subid(el_id) : -1,
+                             node_id.size() ? node_id(el_id) : GenericContainer::_deactivated_bus_id,
+                             on, bus};
+    };
+    const auto one = [&](const auto & container){
+        const bool on = container.get_status(el_id);  // range-checked
+        return state(container.get_subid(), container.get_node_id(), on, container.get_bus_id()(el_id));
+    };
+    const auto side_1 = [&](const auto & container){
+        const bool on = container.get_connected_side_1(el_id);
+        return state(container.get_subid_side_1(), container.get_node_id_side_1(), on, container.get_bus_id_side_1()(el_id));
+    };
+    const auto side_2 = [&](const auto & container){
+        const bool on = container.get_connected_side_2(el_id);
+        return state(container.get_subid_side_2(), container.get_node_id_side_2(), on, container.get_bus_id_side_2()(el_id));
+    };
+    switch(kind){
+        case TerminalKind::LOAD: return one(loads_);
+        case TerminalKind::GEN: return one(generators_);
+        case TerminalKind::SGEN: return one(sgens_);
+        case TerminalKind::STORAGE: return one(storages_);
+        case TerminalKind::SHUNT: return one(shunts_);
+        case TerminalKind::SVC: return one(svcs_);
+        case TerminalKind::LINE_1: return side_1(powerlines_);
+        case TerminalKind::LINE_2: return side_2(powerlines_);
+        case TerminalKind::TRAFO_1: return side_1(trafos_);
+        case TerminalKind::TRAFO_2: return side_2(trafos_);
+        case TerminalKind::HVDC_1: return side_1(hvdc_lines_);
+        case TerminalKind::HVDC_2: return side_2(hvdc_lines_);
     }
-    const IntVect & subid = side_1 ? container.get_subid_side_1() : container.get_subid_side_2();
-    return _node_target(subid(el_id), node);
+    throw std::runtime_error("LSGrid::_terminal_state: unknown terminal kind.");
 }
 
-template<class Branch>
-bool LSGrid::_project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2)
+int LSGrid::_nb_of(TerminalKind kind) const
 {
-    if(projection_discards_same_bus_branches_ && bus1 == bus2){
-        bus1 = GridModelBusId(GenericContainer::_deactivated_bus_id);
-        bus2 = bus1;
+    switch(kind){
+        case TerminalKind::LOAD: return loads_.nb();
+        case TerminalKind::GEN: return generators_.nb();
+        case TerminalKind::SGEN: return sgens_.nb();
+        case TerminalKind::STORAGE: return storages_.nb();
+        case TerminalKind::SHUNT: return shunts_.nb();
+        case TerminalKind::SVC: return svcs_.nb();
+        case TerminalKind::LINE_1:
+        case TerminalKind::LINE_2: return powerlines_.nb();
+        case TerminalKind::TRAFO_1:
+        case TerminalKind::TRAFO_2: return trafos_.nb();
+        case TerminalKind::HVDC_1:
+        case TerminalKind::HVDC_2: return hvdc_lines_.nb();
     }
-    return container.set_terminals(el_id, bus1, bus2, algo_controler_, substations_);
+    return 0;
 }
 
-bool LSGrid::_project_substation(int sub_id)
+GridModelBusId LSGrid::_end_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const
 {
-    SubstationTopology & topo = substations_.topology(sub_id);
-    if(!topo.labels_ready()) substations_.label(sub_id);
-    bool changed = false;
-    // a branch is visited from both of its ends' substations; the second visit
-    // finds it already there and does nothing
-    for(const Terminal & term : topo.terminals()){
-        const GridModelBusId bus = _node_target(sub_id, term.node);
-        switch(term.kind){
-            case TerminalKind::LOAD:
-                changed = loads_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::GEN:
-                changed = generators_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SGEN:
-                changed = sgens_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::STORAGE:
-                changed = storages_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SHUNT:
-                changed = shunts_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SVC:
-                changed = svcs_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::LINE_1:
-                changed = _project_branch(powerlines_, term.el_id, bus, _end_target(powerlines_, false, term.el_id)) || changed;
-                break;
-            case TerminalKind::LINE_2:
-                changed = _project_branch(powerlines_, term.el_id, _end_target(powerlines_, true, term.el_id), bus) || changed;
-                break;
-            case TerminalKind::TRAFO_1:
-                changed = _project_branch(trafos_, term.el_id, bus, _end_target(trafos_, false, term.el_id)) || changed;
-                break;
-            case TerminalKind::TRAFO_2:
-                changed = _project_branch(trafos_, term.el_id, _end_target(trafos_, true, term.el_id), bus) || changed;
-                break;
-            case TerminalKind::HVDC_1:
-                changed = hvdc_lines_.set_terminals(term.el_id, bus, _end_target(hvdc_lines_, false, term.el_id), algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::HVDC_2:
-                changed = hvdc_lines_.set_terminals(term.el_id, _end_target(hvdc_lines_, true, term.el_id), bus, algo_controler_, substations_) || changed;
-                break;
-        }
+    const TerminalState term = _terminal_state(kind, el_id);
+    if(term.node >= 0 && _topology_in(term.sub_id, moved).follows_switches()) return _node_target(term.sub_id, term.node, moved);
+    if(term.on || held_off_.count(_terminal_key(kind, el_id))) return term.bus;
+    return GridModelBusId(GenericContainer::_deactivated_bus_id);
+}
+
+LSGrid::ElementTarget LSGrid::_element_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const
+{
+    if(!is_branch_end(kind)) return ElementTarget{kind, el_id, _end_target(kind, el_id, moved), GridModelBusId(GenericContainer::_deactivated_bus_id)};
+    const TerminalKind kind_1 = branch_end_1(kind);
+    return ElementTarget{kind_1, el_id, _end_target(kind_1, el_id, moved), _end_target(other_branch_end(kind_1), el_id, moved)};
+}
+
+bool LSGrid::_ends_are_synched(TerminalKind kind) const
+{
+    switch(branch_end_1(kind)){
+        case TerminalKind::LINE_1: return powerlines_.get_synch_status_both_side();
+        case TerminalKind::TRAFO_1: return trafos_.get_synch_status_both_side();
+        case TerminalKind::HVDC_1: return hvdc_lines_.get_synch_status_both_side();
+        default: return false;  // one terminal only
+    }
+}
+
+void LSGrid::_apply_branch_rules(ElementTarget & target) const
+{
+    if(!is_branch_end(target.kind)) return;
+    const GridModelBusId none(GenericContainer::_deactivated_bus_id);
+    const bool same_bus = projection_discards_same_bus_branches_ && target.kind != TerminalKind::HVDC_1 && target.bus1 == target.bus2;
+    const bool one_off = target.bus1 == none || target.bus2 == none;
+    if(same_bus || (one_off && _ends_are_synched(target.kind))){
+        target.bus1 = none;
+        target.bus2 = none;
+    }
+}
+
+bool LSGrid::_apply_target(const ElementTarget & wanted)
+{
+    ElementTarget target = wanted;
+    _apply_branch_rules(target);
+    const bool changed = _put_element(target);
+    // an end that does not follow switches and that the rules between the ends put off
+    if(changed && is_branch_end(target.kind)){
+        _update_held(target.kind, target.el_id, wanted.bus1);
+        _update_held(other_branch_end(target.kind), target.el_id, wanted.bus2);
     }
     return changed;
 }
 
-void LSGrid::_project_substations(const std::vector<char> & dirty)
+bool LSGrid::_put_element(const ElementTarget & target)
+{
+    switch(target.kind){
+        case TerminalKind::LOAD: return loads_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::GEN: return generators_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SGEN: return sgens_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::STORAGE: return storages_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SHUNT: return shunts_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SVC: return svcs_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::LINE_1:
+        case TerminalKind::LINE_2:
+            return powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::TRAFO_1:
+        case TerminalKind::TRAFO_2:
+            return trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::HVDC_1:
+        case TerminalKind::HVDC_2:
+            return hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+    }
+    return false;
+}
+
+void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
+{
+    const TerminalState term = _terminal_state(kind, el_id);
+    if(_follows_switches(term)) return;
+    if(term.on) held_off_.erase(_terminal_key(kind, el_id));
+    else if(wanted.cast_int() != GenericContainer::_deactivated_bus_id) held_off_.insert(_terminal_key(kind, el_id));
+}
+
+void LSGrid::_hold_outside_main_component(const std::vector<bool> & bus_in_main_cc)
+{
+    if(!substations_.has_detailed_topology()) return;
+    for(int k = static_cast<int>(TerminalKind::LOAD); k <= static_cast<int>(TerminalKind::HVDC_2); ++k){
+        const TerminalKind kind = static_cast<TerminalKind>(k);
+        const int nb_el = _nb_of(kind);
+        for(int el_id = 0; el_id < nb_el; ++el_id){
+            const TerminalState term = _terminal_state(kind, el_id);
+            if(!term.on || term.bus.cast_int() == GenericContainer::_deactivated_bus_id) continue;
+            if(bus_in_main_cc[static_cast<std::size_t>(term.bus.cast_int())] || _follows_switches(term)) continue;
+            held_off_.insert(_terminal_key(kind, el_id));
+        }
+    }
+}
+
+bool LSGrid::_project_substation(int sub_id)
+{
+    bool changed = false;
+    // a branch is visited from both of its ends' substations; the second visit
+    // finds it already there and does nothing
+    for(const Terminal & term : substations_.topology(sub_id).terminals()){
+        changed = _apply_target(_element_target(term.kind, term.el_id, nullptr)) || changed;
+    }
+    return changed;
+}
+
+void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
 {
     // the held units a projection reconnects are released, as a topology-vector action
     // releases them (see _release_slack_if_reconnected)
@@ -4597,27 +4806,224 @@ void LSGrid::_project_substations(const std::vector<char> & dirty)
     const std::vector<bool> storage_status_before = storages_.get_status();
     const std::vector<bool> load_status_before = loads_.get_status();
     const std::vector<bool> sgen_status_before = sgens_.get_status();
-    bool changed = false;
-    for(std::size_t sub_id = 0; sub_id < dirty.size(); ++sub_id){
-        if(dirty[sub_id]) changed = _project_substation(static_cast<int>(sub_id)) || changed;
-    }
-    if(changed && projection_keeps_main_component_){
-        // the clean-up only removes: what the previous ones cut off elsewhere has to be put back
-        // first, the switch that isolated it may just have been closed
-        std::vector<int> previously_cut;
-        previously_cut.swap(cut_off_subs_);
-        for(const int sub_id : previously_cut){
-            if(!dirty[static_cast<std::size_t>(sub_id)]) _project_substation(sub_id);
+    const std::vector<bool> droop_before = hvdc_lines_.get_droop_enabled();
+    if(projection_keeps_main_component_){
+        _project_onto_main_component(dirty, changed);
+    }else{
+        for(std::size_t i = 0; i < dirty.size(); ++i){
+            const int sub_id = static_cast<int>(i);
+            if(dirty[i] && substations_.topology(sub_id).follows_switches()) _project_substation(sub_id);
         }
-        // (with everything disconnected there is no main component to look for)
         _ensure_bus_counts();
-        if(substations_.nb_connected_bus() > 0) consider_only_main_component(false);
+        _restore_angle_ref();
     }
-    // after the clean-up, which may disconnect again what was just put back
+    _suspend_droops(droop_before);
+    _restore_droops();
+    _update_voltage_controls();
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
     const std::vector<bool> & sgen_status = sgens_.get_status();
     for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
         if(sgen_status[sgen_id] && !sgen_status_before[sgen_id]) sgens_.release_slack_if_inside(sgen_id, algo_controler_);
+    }
+}
+
+void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool changed)
+{
+    // The state the grid ends in is worked out first and only the difference is applied: connecting
+    // what the main component leaves out, to cut it off again, would flag a change of the matrix
+    // pattern when there is none.
+    const int off = GenericContainer::_deactivated_bus_id;
+    const std::array<TerminalKind, 9> kinds = {{  // one per element: its only terminal, or its end 1
+        TerminalKind::LOAD, TerminalKind::GEN, TerminalKind::SGEN, TerminalKind::STORAGE, TerminalKind::SHUNT,
+        TerminalKind::SVC, TerminalKind::LINE_1, TerminalKind::TRAFO_1, TerminalKind::HVDC_1}};
+    const auto idx = [](TerminalKind kind){ return static_cast<std::size_t>(kind); };
+    const auto at = [](int el_id){ return static_cast<std::size_t>(el_id); };
+
+    // where the switches (or their own bus) put the elements of the substations to project
+    std::vector<ElementTarget> wanted;
+    std::array<std::vector<bool>, 12> met;
+    for(const TerminalKind kind : kinds) met[idx(kind)].assign(at(_nb_of(kind)), false);
+    const auto want = [&](TerminalKind kind, int el_id){
+        const TerminalKind first = is_branch_end(kind) ? branch_end_1(kind) : kind;
+        if(met[idx(first)][at(el_id)]) return;
+        met[idx(first)][at(el_id)] = true;
+        wanted.push_back(_element_target(first, el_id, nullptr));
+    };
+    const auto want_substation = [&](int sub_id){
+        const SubstationTopology & topo = substations_.topology(sub_id);
+        if(!topo.follows_switches()) return;
+        for(const Terminal & term : topo.terminals()) want(term.kind, term.el_id);
+    };
+    for(std::size_t i = 0; i < dirty.size(); ++i){
+        if(dirty[i]) want_substation(static_cast<int>(i));
+    }
+    const auto bus_now = [&](TerminalKind kind, int el_id){
+        const TerminalState term = _terminal_state(kind, el_id);
+        return term.on ? term.bus.cast_int() : off;
+    };
+    if(!changed){
+        changed = std::any_of(wanted.begin(), wanted.end(), [&](ElementTarget target){
+            _apply_branch_rules(target);
+            return target.bus1.cast_int() != bus_now(target.kind, target.el_id) ||
+                   (is_branch_end(target.kind) && target.bus2.cast_int() != bus_now(other_branch_end(target.kind), target.el_id));
+        });
+        if(!changed) return;
+    }
+    // what the previous clean-ups cut off elsewhere too: the switch that isolated it may just have
+    // been closed
+    for(const int sub_id : cut_off_subs_) want_substation(sub_id);
+    for(const TerminalKey & key : held_off_) want(static_cast<TerminalKind>(key.first), key.second);
+
+    // the bus of every terminal: now, then once projected
+    std::array<std::vector<int>, 12> before;
+    for(const TerminalKind first : kinds){
+        const int nb_el = _nb_of(first);
+        for(int end = 0; end < (is_branch_end(first) ? 2 : 1); ++end){
+            const TerminalKind kind = end == 0 ? first : other_branch_end(first);
+            before[idx(kind)].resize(at(nb_el));
+            for(int el_id = 0; el_id < nb_el; ++el_id) before[idx(kind)][at(el_id)] = bus_now(kind, el_id);
+        }
+    }
+    std::array<std::vector<int>, 12> after = before;
+    for(ElementTarget target : wanted){
+        _apply_branch_rules(target);
+        after[idx(target.kind)][at(target.el_id)] = target.bus1.cast_int();
+        if(is_branch_end(target.kind)) after[idx(other_branch_end(target.kind))][at(target.el_id)] = target.bus2.cast_int();
+    }
+
+    // the main component of that state (with everything disconnected there is none to look for)
+    std::vector<bool> connected(static_cast<std::size_t>(substations_.nb_bus()), false);
+    for(const std::vector<int> & buses : after){
+        for(const int bus : buses) if(bus != off) connected[at(bus)] = true;
+    }
+    cut_off_subs_.clear();
+    if(std::find(connected.begin(), connected.end(), true) != connected.end()){
+        std::vector<Eigen::Triplet<real_type> > edges;
+        edges.reserve(at(2 * powerlines_.nb() + 2 * trafos_.nb()));
+        for(const TerminalKind kind : {TerminalKind::LINE_1, TerminalKind::TRAFO_1}){
+            const std::vector<int> & bus_1 = after[idx(kind)];
+            const std::vector<int> & bus_2 = after[idx(other_branch_end(kind))];
+            for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
+                if(bus_1[el_id] == off || bus_2[el_id] == off) continue;
+                edges.push_back(Eigen::Triplet<real_type>(bus_1[el_id], bus_2[el_id], 1.));
+                edges.push_back(Eigen::Triplet<real_type>(bus_2[el_id], bus_1[el_id], 1.));
+            }
+        }
+        // on a tie, the component of the angle reference: the one that was displaced if it is back
+        const auto is_back = [&](int bus){ return bus >= 0 && bus < static_cast<int>(connected.size()) && connected[at(bus)]; };
+        const int first = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : (is_back(angle_ref_bus_) ? angle_ref_bus_ : -1);
+        std::vector<int> comp;
+        const int main_comp = _components(edges, connected, comp, first);
+        const auto outside = [&](int bus){ return bus != off && comp[at(bus)] != main_comp; };
+
+        for(int bus = 0; bus < static_cast<int>(connected.size()); ++bus){
+            if(connected[at(bus)] && outside(bus)) cut_off_subs_.push_back(substations_.sub_id_of_bus(bus));
+        }
+        std::sort(cut_off_subs_.begin(), cut_off_subs_.end());
+        cut_off_subs_.erase(std::unique(cut_off_subs_.begin(), cut_off_subs_.end()), cut_off_subs_.end());
+
+        // cut off what is outside, by the rules of disconnect_if_not_in_main_component: a line or a
+        // transformer goes as a whole, an HVDC line keeps its station of the main component
+        for(const TerminalKind kind : kinds){
+            std::vector<int> & bus_1 = after[idx(kind)];
+            for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
+                const bool out_1 = outside(bus_1[el_id]);
+                const bool out_2 = is_branch_end(kind) && outside(after[idx(other_branch_end(kind))][el_id]);
+                if(!out_1 && !out_2) continue;
+                want(kind, static_cast<int>(el_id));  // for held_off_, see below
+                const bool whole = kind != TerminalKind::HVDC_1;
+                if(out_1 || whole) bus_1[el_id] = off;
+                if(is_branch_end(kind) && (out_2 || whole)) after[idx(other_branch_end(kind))][el_id] = off;
+            }
+        }
+    }
+
+    _ensure_bus_counts();
+    for(const TerminalKind kind : kinds){
+        const std::size_t end_1 = idx(kind);
+        const std::size_t end_2 = is_branch_end(kind) ? idx(other_branch_end(kind)) : end_1;
+        for(std::size_t el_id = 0; el_id < after[end_1].size(); ++el_id){
+            if(before[end_1][el_id] == after[end_1][el_id] && before[end_2][el_id] == after[end_2][el_id]) continue;
+            _put_element(ElementTarget{kind, static_cast<int>(el_id), GridModelBusId(after[end_1][el_id]), GridModelBusId(after[end_2][el_id])});
+        }
+    }
+    // the terminals that do not follow switches: held off, or back
+    for(const ElementTarget & target : wanted){
+        _update_held(target.kind, target.el_id, target.bus1);
+        if(is_branch_end(target.kind)) _update_held(other_branch_end(target.kind), target.el_id, target.bus2);
+    }
+
+    if(substations_.nb_connected_bus() == 0) return;
+    _restore_angle_ref();
+    if(angle_ref_bus_ < 0 || !substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))){
+        // (only the main component is left)
+        _displace_angle_ref(_angle_ref_rule(nullptr));
+        algo_controler_.tell_slack_participate_changed();
+    }
+}
+
+void LSGrid::_suspend_droops(const std::vector<bool> & droop_before)
+{
+    const std::vector<bool> & droop = hvdc_lines_.get_droop_enabled();
+    for(int hvdc_id = 0; hvdc_id < hvdc_lines_.nb(); ++hvdc_id){
+        const std::size_t i = static_cast<std::size_t>(hvdc_id);
+        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
+    }
+}
+
+void LSGrid::_restore_droops()
+{
+    for(auto it = suspended_.begin(); it != suspended_.end();){
+        const int hvdc_id = it->second;
+        if(it->first != static_cast<int>(TerminalKind::HVDC_1)){
+            ++it;
+            continue;
+        }
+        if(!hvdc_lines_.get_connected_side_1(hvdc_id) || !hvdc_lines_.get_connected_side_2(hvdc_id)){
+            ++it;
+            continue;
+        }
+        const int status = hvdc_lines_.get_status_droop(hvdc_id);
+        hvdc_lines_.set_droop_enabled(hvdc_id, true, algo_controler_);
+        hvdc_lines_.set_status_droop(hvdc_id, status, algo_controler_);
+        it = suspended_.erase(it);
+    }
+}
+
+int LSGrid::_regulated_bus_if_on(TerminalKind kind, int el_id) const
+{
+    if(kind == TerminalKind::GEN) return generators_.get_voltage_regulator_on(el_id) ? generators_.get_regulated_bus_id(el_id) : -1;
+    return svcs_.get_regulation_mode(el_id) == SvcContainer::RegulationMode::VOLTAGE ? svcs_.get_regulated_bus_id(el_id) : -1;
+}
+
+void LSGrid::_update_voltage_controls()
+{
+    const auto is_connected = [&](int bus){ return bus >= 0 && substations_.is_bus_connected(GridModelBusId(bus)); };
+    const auto set_control = [&](TerminalKind kind, int el_id, bool on){
+        if(kind == TerminalKind::GEN) generators_.set_voltage_regulator_on(el_id, on, algo_controler_);
+        else svcs_.set_regulation_mode(el_id, on ? SvcContainer::RegulationMode::VOLTAGE : SvcContainer::RegulationMode::OFF, algo_controler_);
+    };
+    for(auto it = suspended_.begin(); it != suspended_.end();){
+        const TerminalKind kind = static_cast<TerminalKind>(it->first);
+        const int bus = kind == TerminalKind::GEN ? generators_.get_regulated_bus_id(it->second)
+                      : (kind == TerminalKind::SVC ? svcs_.get_regulated_bus_id(it->second) : -1);
+        if(!is_connected(bus)){
+            ++it;
+            continue;
+        }
+        set_control(kind, it->second, true);
+        it = suspended_.erase(it);
+    }
+    if(!projection_suspends_voltage_controls_) return;
+    for(const TerminalKind kind : {TerminalKind::GEN, TerminalKind::SVC}){
+        const std::vector<bool> & status = kind == TerminalKind::GEN ? generators_.get_status() : svcs_.get_status();
+        for(int el_id = 0; el_id < _nb_of(kind); ++el_id){
+            if(!status[static_cast<std::size_t>(el_id)]) continue;
+            const int bus = _regulated_bus_if_on(kind, el_id);
+            if(bus < 0 || is_connected(bus)) continue;
+            set_control(kind, el_id, false);
+            suspended_.insert(_terminal_key(kind, el_id));
+        }
     }
 }
 
@@ -4627,41 +5033,434 @@ void LSGrid::project_switches()
     _project_substations(std::vector<char>(static_cast<std::size_t>(substations_.nb_sub()), 1));
 }
 
+LSGrid::MovedTopologies LSGrid::_move_switches(const std::vector<std::pair<int, bool> > & positions, bool only_moved) const
+{
+    MovedTopologies res;
+    std::map<int, int> nb_given;  // in the BUS_BREAKER substations: how many positions are given
+    for(const auto & el : positions){
+        const int sub_id = substations_.switch_sub(el.first);  // range-checked
+        const int local_id = substations_.switch_local(el.first);
+        auto it = res.find(sub_id);
+        if(it == res.end()){
+            const SubstationTopology & topo = substations_.topology(sub_id);
+            if(!topo.follows_switches()) nb_given[sub_id] = 0;
+            // (an internal connection goes through set_open, which refuses it)
+            else if(only_moved && topo.is_open(local_id) == el.second &&
+               topo.sw_kind(local_id) != SwitchKind::INTERNAL_CONNECTION) continue;
+            it = res.emplace(sub_id, topo).first;
+        }
+        it->second.set_open(local_id, el.second);
+        const auto given = nb_given.find(sub_id);
+        if(given != nb_given.end()) ++given->second;
+    }
+    // what the switches of a BUS_BREAKER substation say is out of date: all of them, or none
+    for(const auto & el : nb_given){
+        SubstationTopology & topo = res.at(el.first);
+        if(el.second != topo.nb_operable_switches()){
+            std::ostringstream exc_;
+            exc_ << "LSGrid: a switch action on substation " << el.first << ", which is BUS_BREAKER: a bus "
+                 << "action was made there (or it was loaded so), its switches do not say on which bus its "
+                 << "elements are. Set all of its switches (" << topo.nb_operable_switches() << ", "
+                 << el.second << " given), or bring it back to its switches first with "
+                 << "set_substation_topology_kind(" << el.first << ", NODE_BREAKER).";
+            throw std::runtime_error(exc_.str());
+        }
+        topo.set_kind(TopologyKind::NODE_BREAKER);
+    }
+    for(auto & el : res){
+        if(!el.second.labels_ready()) el.second.label(substations_.nmax_busbar_per_sub(), el.first);
+    }
+    return res;
+}
+
+void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
+{
+    if(moved.empty()) return;
+    std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
+    for(auto & el : moved){
+        // a substation back on its switches: nothing is held there any more
+        if(!held_off_.empty()){
+            for(const Terminal & term : el.second.terminals()) held_off_.erase(_terminal_key(term.kind, term.el_id));
+        }
+        substations_.topology(el.first) = std::move(el.second);
+        dirty[static_cast<std::size_t>(el.first)] = 1;
+    }
+    _project_substations(dirty, changed);
+}
+
+TopologyKind LSGrid::get_substation_topology_kind(int sub_id) const
+{
+    _require_detailed_topology("get_substation_topology_kind");
+    return substations_.topology(sub_id).kind();
+}
+
+void LSGrid::set_substation_topology_kind(int sub_id, TopologyKind kind)
+{
+    _require_detailed_topology("set_substation_topology_kind");
+    if(kind == TopologyKind::BUS_BREAKER){
+        _leave_switches(sub_id, std::map<TerminalKey, BusAction>(), false);
+        return;
+    }
+    MovedTopologies moved;
+    SubstationTopology & topo = moved.emplace(sub_id, substations_.topology(sub_id)).first->second;
+    topo.set_kind(kind);  // refused without nodes
+    if(!topo.labels_ready()) topo.label(substations_.nmax_busbar_per_sub(), sub_id);
+    _commit_switches(moved);
+}
+
+void LSGrid::detach_switches()
+{
+    if(!substations_.has_detailed_topology()) return;
+    for(int sub_id = 0; sub_id < substations_.nb_sub(); ++sub_id) substations_.topology(sub_id).set_kind(TopologyKind::BUS_BREAKER);
+    held_off_.clear();
+    suspended_.clear();
+    _forget_displaced_angle_ref();
+}
+
+std::vector<int> LSGrid::get_own_breakers(TerminalKind kind, int el_id)
+{
+    _require_detailed_topology("get_own_breakers");
+    const TerminalState term = _terminal_state(kind, el_id);
+    if(term.node < 0) return std::vector<int>();
+    std::vector<int> res = substations_.topology(term.sub_id).own_breakers(kind, el_id);
+    for(int & sw : res) sw += substations_.first_switch(term.sub_id);
+    return res;
+}
+
+// ---- bus actions on a grid with switches (see get_substation_topology_kind) ----
+
+LSGrid::BusActionScope::BusActionScope(LSGrid & grid, bool use_breakers): grid_(grid), use_breakers_(use_breakers)
+{
+    ++grid_.bus_action_depth_;
+}
+
+void LSGrid::BusActionScope::commit()
+{
+    if(done_) return;
+    done_ = true;
+    if(--grid_.bus_action_depth_ > 0) return;  // the outer scope does it
+    std::vector<BusAction> actions;
+    actions.swap(grid_.bus_actions_);
+    if(!actions.empty()) grid_._reconcile_bus_actions(actions, use_breakers_);
+}
+
+LSGrid::BusActionScope::~BusActionScope() noexcept
+{
+    if(done_) return;
+    // left by an exception: some of the actions are made, the substations they contradict say so
+    if(--grid_.bus_action_depth_ > 0) return;
+    std::vector<BusAction> actions;
+    actions.swap(grid_.bus_actions_);
+    try{
+        if(!actions.empty()) grid_._reconcile_bus_actions(actions, false);
+    }catch(...){
+        // the exception on its way out is the one to report
+    }
+}
+
+bool LSGrid::_end_is_on(TerminalKind kind, int el_id) const
+{
+    return el_id >= 0 && el_id < _nb_of(kind) && _terminal_state(kind, el_id).on;
+}
+
+void LSGrid::_acted_one_end_alone(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on)
+{
+    if(!substations_.has_detailed_topology()) return;
+    if(!_ends_are_synched(kind)){
+        _acted_one_end(ask, kind, other_kind, el_id, other_was_on);
+        return;
+    }
+    _record_bus_actions({BusAction{ask, kind, el_id, false, true}, BusAction{BusAsk::KEEP, other_kind, el_id, false, true}});
+}
+
+std::vector<LSGrid::BusAction> LSGrid::_topo_vect_actions(
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+    const Eigen::Ref<const Eigen::Array<int, Eigen::Dynamic, Eigen::RowMajor> > & new_values,
+    const std::array<std::vector<bool>, 7> & on_before) const
+{
+    std::vector<BusAction> res;
+    // -1 for a terminal that was off already asks for nothing: a vector often says again what the
+    // state is, and that one may be off for a reason of its own (the other end of its branch, the
+    // main component), its switches connecting it
+    const auto asked_of = [&](int pos, bool was_on){
+        if(!has_changed(pos) || new_values(pos) == 0) return BusAsk::KEEP;
+        if(new_values(pos) > 0) return BusAsk::BUS;
+        return was_on ? BusAsk::OFF : BusAsk::KEEP;
+    };
+    // a vector often says again where everything is: nothing to reconcile for a terminal that is
+    // where it was asked to be, and where its switches (if it follows them) put it
+    const auto add = [&](BusAsk ask, TerminalKind kind, int el_id, bool whole){
+        if(ask == BusAsk::KEEP) return;
+        if(ask == BusAsk::BUS || ask == BusAsk::OFF){
+            const TerminalState term = _terminal_state(kind, el_id);
+            const GridModelBusId bus = term.on ? term.bus : GridModelBusId(GenericContainer::_deactivated_bus_id);
+            if(term.on == (ask == BusAsk::BUS) &&
+               (_follows_switches(term) ? _node_target(term.sub_id, term.node, nullptr) == bus
+                                        : held_off_.count(_terminal_key(kind, el_id)) == 0)) return;
+        }
+        res.push_back(BusAction{ask, kind, el_id, whole, false});
+    };
+    const auto one = [&](TerminalKind kind, const IntVect & pos, const std::vector<bool> & on){
+        for(int el_id = 0; el_id < pos.size(); ++el_id){
+            add(asked_of(pos(el_id), on[static_cast<std::size_t>(el_id)]), kind, el_id, false);
+        }
+    };
+    const auto both = [&](TerminalKind kind_1, const IntVect & pos_1, const IntVect & pos_2,
+                          const std::vector<bool> & on_1, const std::vector<bool> & on_2){
+        const TerminalKind kind_2 = other_branch_end(kind_1);
+        for(int el_id = 0; el_id < pos_1.size(); ++el_id){
+            const bool was_on_1 = on_1[static_cast<std::size_t>(el_id)];
+            const bool was_on_2 = on_2[static_cast<std::size_t>(el_id)];
+            BusAsk ask_1 = asked_of(pos_1(el_id), was_on_1);
+            BusAsk ask_2 = asked_of(pos_2(el_id), was_on_2);
+            if(ask_1 == BusAsk::KEEP && ask_2 == BusAsk::KEEP) continue;
+            const bool whole = ask_1 == BusAsk::OFF && ask_2 == BusAsk::OFF;
+            if(ask_1 == BusAsk::KEEP) ask_1 = _followed(kind_1, el_id, was_on_1);
+            if(ask_2 == BusAsk::KEEP) ask_2 = _followed(kind_2, el_id, was_on_2);
+            add(ask_1, kind_1, el_id, whole);
+            add(ask_2, kind_2, el_id, whole);
+        }
+    };
+    one(TerminalKind::LOAD, loads_.get_pos_topo_vect(), on_before[0]);
+    one(TerminalKind::GEN, generators_.get_pos_topo_vect(), on_before[1]);
+    one(TerminalKind::STORAGE, storages_.get_pos_topo_vect(), on_before[2]);
+    both(TerminalKind::LINE_1, powerlines_.get_pos_topo_vect_side_1(), powerlines_.get_pos_topo_vect_side_2(), on_before[3], on_before[4]);
+    both(TerminalKind::TRAFO_1, trafos_.get_pos_topo_vect_side_1(), trafos_.get_pos_topo_vect_side_2(), on_before[5], on_before[6]);
+    return res;
+}
+
+void LSGrid::_record_bus_actions(const std::vector<BusAction> & actions)
+{
+    if(actions.empty()) return;
+    if(bus_action_depth_ > 0) bus_actions_.insert(bus_actions_.end(), actions.begin(), actions.end());
+    else _reconcile_bus_actions(actions, true);
+}
+
+void LSGrid::_leave_switches(int sub_id, const std::map<TerminalKey, BusAction> & asked, bool keep_stored_buses)
+{
+    SubstationTopology & topo = substations_.topology(sub_id);
+    if(!topo.follows_switches()) return;
+    for(const Terminal & term : topo.terminals()){
+        const TerminalKey key = _terminal_key(term.kind, term.el_id);
+        const GridModelBusId bus = _node_target(sub_id, term.node, nullptr);
+        const TerminalState state = _terminal_state(term.kind, term.el_id);
+        if(state.on || bus.cast_int() == GenericContainer::_deactivated_bus_id) continue;
+        // connected by its switches, off for another reason: it stays so without them
+        const auto it = asked.find(key);
+        const BusAsk ask = it == asked.end() ? BusAsk::KEEP : it->second.ask;
+        if(ask == BusAsk::OFF) continue;  // ... unless that is what was asked
+        if(ask != BusAsk::BUS && state.bus != bus){
+            if(keep_stored_buses) continue;  // no bus it could go back to
+            _store_bus(term.kind, term.el_id, bus);
+        }
+        held_off_.insert(key);
+    }
+    topo.set_kind(TopologyKind::BUS_BREAKER);
+}
+
+void LSGrid::_store_bus(TerminalKind kind, int el_id, GridModelBusId bus)
+{
+    switch(kind){
+        case TerminalKind::LOAD: loads_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::GEN: generators_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::SGEN: sgens_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::STORAGE: storages_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::SHUNT: shunts_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::SVC: svcs_.change_bus(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_1: powerlines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_2: powerlines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_1: trafos_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_2: trafos_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_1: hvdc_lines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_2: hvdc_lines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+    }
+}
+
+bool LSGrid::_branch_has_breakers(TerminalKind kind, int el_id)
+{
+    return !get_own_breakers(branch_end_1(kind), el_id).empty() &&
+           !get_own_breakers(other_branch_end(branch_end_1(kind)), el_id).empty();
+}
+
+void LSGrid::_reconcile_bus_actions(const std::vector<BusAction> & actions, bool use_breakers)
+{
+    // what was asked of each terminal in the end
+    std::map<TerminalKey, BusAction> asked;
+    for(const BusAction & act : actions){
+        if(act.ask == BusAsk::KEEP && !act.bus_only) continue;
+        const auto inserted = asked.emplace(_terminal_key(act.kind, act.el_id), act);
+        if(inserted.second) continue;
+        BusAction & last = inserted.first->second;
+        const bool bus_only = last.bus_only || act.bus_only;
+        // reconnecting an element does not undo the bus it was given, nor going off with the other
+        // end the disconnection asked before
+        const bool kept = act.ask == BusAsk::KEEP || (act.ask == BusAsk::ON && last.ask == BusAsk::BUS) ||
+                          (act.ask == BusAsk::SYNCHED_OFF && last.ask == BusAsk::OFF);
+        if(!kept) last = act;
+        last.bus_only = bus_only;
+    }
+
+    std::set<int> leaving;  // the substations taken off their switches
+    std::vector<std::pair<int, bool> > positions;  // the breakers to move
+    std::set<int> to_project;
+    bool changed = false;  // more than what the bus actions did by themselves
+    const auto is_off = [](GridModelBusId bus){ return bus.cast_int() == GenericContainer::_deactivated_bus_id; };
+    // does the end of a branch agree with `on` as far as its switches go
+    const auto switches_say = [&](TerminalKind kind, int el_id, bool on){
+        const TerminalState term = _terminal_state(kind, el_id);
+        return !_follows_switches(term) || is_off(_node_target(term.sub_id, term.node, nullptr)) != on;
+    };
+    for(auto & el : asked){
+        BusAction & act = el.second;
+        const TerminalState term = _terminal_state(act.kind, act.el_id);
+        // (the two ends of a branch asked for opposite things: the last one had its way)
+        if(act.ask == BusAsk::OFF && term.on) act.ask = BusAsk::ON;
+        if(!_follows_switches(term)){
+            if(act.ask == BusAsk::SYNCHED_OFF && !term.on && !is_off(term.bus)) held_off_.insert(el.first);
+            else if(act.ask != BusAsk::KEEP) held_off_.erase(el.first);
+            continue;
+        }
+        if(!use_breakers) continue;  // see below
+        if(act.bus_only){
+            leaving.insert(term.sub_id);
+            continue;
+        }
+        const GridModelBusId bus = _node_target(term.sub_id, term.node, nullptr);
+        if(act.ask == BusAsk::BUS){
+            if(bus != term.bus) leaving.insert(term.sub_id);
+            continue;
+        }
+        if(act.ask != BusAsk::OFF && act.ask != BusAsk::ON) continue;
+        const bool on = act.ask == BusAsk::ON;
+        const std::vector<int> breakers = get_own_breakers(act.kind, act.el_id);
+        bool can_say = !breakers.empty();
+        bool said = !is_off(bus) == on;
+        if(act.whole){
+            can_say = _branch_has_breakers(act.kind, act.el_id);
+            if(!can_say){
+                const bool other_said = _follows_switches(_terminal_state(other_branch_end(act.kind), act.el_id)) &&
+                                        switches_say(other_branch_end(act.kind), act.el_id, on);
+                // with synched ends, one end off is enough
+                if(!on && _ends_are_synched(act.kind)) said = said || other_said;
+                else said = said && switches_say(other_branch_end(act.kind), act.el_id, on);
+            }
+        }
+        if(!said && !can_say){
+            leaving.insert(term.sub_id);
+            continue;
+        }
+        if(!said) for(const int sw : breakers) positions.emplace_back(sw, !on);
+        // it may be on another bus than the one it had, or cut off from the main component
+        if(on && std::binary_search(cut_off_subs_.begin(), cut_off_subs_.end(), term.sub_id)) changed = true;
+        to_project.insert(term.sub_id);
+    }
+
+    if(!use_breakers){
+        // the elements stay exactly where they are: a substation whose switches do not lead there
+        // is taken off them, which may change what the other end of its branches is led to
+        bool again = true;
+        while(again){
+            again = false;
+            for(const auto & el : asked){
+                ElementTarget target = _element_target(el.second.kind, el.second.el_id, nullptr);
+                _apply_branch_rules(target);
+                const auto check = [&](TerminalKind kind, GridModelBusId bus){
+                    const TerminalState term = _terminal_state(kind, target.el_id);
+                    if(!_follows_switches(term) || (term.on ? term.bus == bus : is_off(bus))) return;
+                    _leave_switches(term.sub_id, asked, true);
+                    again = true;
+                };
+                check(target.kind, target.bus1);
+                if(is_branch_end(target.kind)) check(other_branch_end(target.kind), target.bus2);
+            }
+        }
+        return;
+    }
+
+    for(const int sub_id : leaving) _leave_switches(sub_id, asked, false);
+    positions.erase(std::remove_if(positions.begin(), positions.end(), [&](const std::pair<int, bool> & pos){
+        return leaving.count(substations_.switch_sub(pos.first)) > 0;
+    }), positions.end());
+    if(!positions.empty()) changed = true;
+    MovedTopologies moved;
+    try{
+        moved = _move_switches(positions, false);
+    }catch(...){
+        // more buses than the capacity: the elements are where they were asked to be, without the switches
+        for(const auto & pos : positions) _leave_switches(substations_.switch_sub(pos.first), asked, false);
+        throw;
+    }
+    for(const int sub_id : to_project){
+        if(!leaving.count(sub_id)) moved.emplace(sub_id, substations_.topology(sub_id));
+    }
+    _commit_switches(moved, changed);
+}
+
 bool LSGrid::set_switch_open(int switch_id, bool open)
 {
     _require_detailed_topology("set_switch_open");
-    const int sub_id = substations_.switch_sub(switch_id);  // range-checked
-    const int local_id = substations_.switch_local(switch_id);
-    const bool changed = substations_.topology(sub_id).set_open(local_id, open);
-    if(changed){
-        std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
-        dirty[static_cast<std::size_t>(sub_id)] = 1;
-        _project_substations(dirty);
-    }
-    return changed;
+    const bool was_open = substations_.topology(substations_.switch_sub(switch_id)).is_open(substations_.switch_local(switch_id));
+    MovedTopologies moved = _move_switches({std::make_pair(switch_id, open)}, true);
+    _commit_switches(moved);
+    return was_open != open;
 }
 
-void LSGrid::update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
-                             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open)
+std::vector<std::pair<int, bool> > LSGrid::_switch_positions(
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open,
+    const char * fun_name) const
 {
-    _require_detailed_topology("update_switches");
+    _require_detailed_topology(fun_name);
     const Eigen::Index nb_sw = substations_.nb_switches();
     if((has_changed.rows() != nb_sw) || (new_open.rows() != nb_sw)){
         std::ostringstream exc_;
-        exc_ << "LSGrid::update_switches: 'has_changed' (size " << has_changed.rows()
+        exc_ << "LSGrid::" << fun_name << ": 'has_changed' (size " << has_changed.rows()
              << ") and 'new_open' (size " << new_open.rows() << ") must both have one entry per "
              << "switch (" << nb_sw << "). They are indexed by grid-wide switch id, so a shorter "
              << "array would be read out of bounds.";
         throw std::runtime_error(exc_.str());
     }
-    std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
+    std::vector<std::pair<int, bool> > res;
     for(Eigen::Index switch_id = 0; switch_id < nb_sw; ++switch_id){
-        if(!has_changed(switch_id)) continue;
-        const int sub_id = substations_.switch_sub(static_cast<int>(switch_id));
-        const int local_id = substations_.switch_local(static_cast<int>(switch_id));
-        if(substations_.topology(sub_id).set_open(local_id, new_open(switch_id))) dirty[static_cast<std::size_t>(sub_id)] = 1;
+        if(has_changed(switch_id)) res.emplace_back(static_cast<int>(switch_id), new_open(switch_id));
     }
-    _project_substations(dirty);
+    return res;
+}
+
+void LSGrid::update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open)
+{
+    MovedTopologies moved = _move_switches(_switch_positions(has_changed, new_open, "update_switches"), true);
+    _commit_switches(moved);
+}
+
+std::vector<TerminalTarget> LSGrid::preview_switches(
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open) const
+{
+    const MovedTopologies moved = _move_switches(_switch_positions(has_changed, new_open, "preview_switches"), false);
+    // by element: a branch between two of these substations is met twice
+    std::map<TerminalKey, ElementTarget> targets;
+    for(const auto & el : moved){
+        for(const Terminal & term : el.second.terminals()){
+            const ElementTarget target = _element_target(term.kind, term.el_id, &moved);
+            targets.emplace(_terminal_key(target.kind, target.el_id), target);
+        }
+    }
+    std::vector<TerminalTarget> res;
+    for(auto & el : targets){
+        ElementTarget & target = el.second;
+        _apply_branch_rules(target);
+        const auto add = [&](TerminalKind kind, GridModelBusId bus){
+            const bool off = bus.cast_int() == GenericContainer::_deactivated_bus_id;
+            int sub_id = _terminal_state(kind, target.el_id).sub_id;
+            if(sub_id < 0 && !off) sub_id = substations_.sub_id_of_bus(bus.cast_int());
+            res.push_back(TerminalTarget{kind, target.el_id, sub_id, substations_.gridmodel_to_local(bus).cast_int()});
+        };
+        add(target.kind, target.bus1);
+        if(is_branch_end(target.kind)) add(other_branch_end(target.kind), target.bus2);
+    }
+    return res;
 }
 
 // for FDPF (implementation of the alg 2 method FDBX (FDXB will follow)  // TODO FDPF
@@ -5056,6 +5855,7 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
             if(bus_in_main_cc[static_cast<std::size_t>(bus_id)] || !substations_.is_bus_connected(GridModelBusId(bus_id))) continue;
             cut_off_subs_.push_back(substations_.sub_id_of_bus(bus_id));
         }
+        _hold_outside_main_component(bus_in_main_cc);
         std::sort(cut_off_subs_.begin(), cut_off_subs_.end());
         cut_off_subs_.erase(std::unique(cut_off_subs_.begin(), cut_off_subs_.end()), cut_off_subs_.end());
     }
@@ -5063,9 +5863,11 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
     // disconnected elements not in main component
     // (svcs_ is in the list now; it used to be left out, which kept a bus whose only
     // element is an SVC in the solved system after its island was cut off)
+    const std::vector<bool> droop_before = hvdc_lines_.get_droop_enabled();
     for(GenericContainer * container : _all_containers()){
         container->disconnect_if_not_in_main_component(bus_in_main_cc, substations_, algo_controler_);
     }
+    if(projection_keeps_main_component_) _suspend_droops(droop_before);
     // and finally deal with the buses
     init_bus_status();
     // a reference outside the main component (or none) is chosen there by the rule, the user's
@@ -5077,8 +5879,7 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
             throw std::runtime_error("LSGrid::consider_only_main_component: no bus of the main component "
                                      "is connected, there is no angle reference to choose.");
         }
-        angle_ref_bus_ = bus;
-        angle_ref_by_user_ = false;
+        _displace_angle_ref(bus);
         algo_controler_.tell_slack_participate_changed();
     }
 

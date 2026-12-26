@@ -88,9 +88,16 @@ enum class SwitchKind : int {
     INTERNAL_CONNECTION = 3
 };
 
-// Which element, and which end of it, a terminal of the detailed topology is.
-// Derived state only (rebuilt from the containers, see
-// LSGrid::_rebuild_terminal_lists), never serialized.
+// What says on which bus the elements of a substation are: its switches (NODE_BREAKER), or the
+// elements themselves (BUS_BREAKER), its switches, if any, being ignored. Serialized verbatim, as
+// SwitchKind.
+enum class TopologyKind : int {
+    BUS_BREAKER = 0,
+    NODE_BREAKER = 1
+};
+
+// Which element, and which end of it, a terminal of the detailed topology is. Serialized
+// verbatim (LSGrid::StateRes, the terminals held off), as SwitchKind.
 enum class TerminalKind : int {
     LOAD = 0,
     GEN,
@@ -105,6 +112,19 @@ enum class TerminalKind : int {
     HVDC_1,
     HVDC_2
 };
+// a branch has two terminals, numbered one after the other
+inline bool is_branch_end(TerminalKind kind) { return kind >= TerminalKind::LINE_1; }
+inline bool is_branch_end_1(TerminalKind kind) {
+    return kind == TerminalKind::LINE_1 || kind == TerminalKind::TRAFO_1 || kind == TerminalKind::HVDC_1;
+}
+/// the other end of that branch (branch ends only)
+inline TerminalKind other_branch_end(TerminalKind kind) {
+    return static_cast<TerminalKind>(static_cast<int>(kind) + (is_branch_end_1(kind) ? 1 : -1));
+}
+/// its end 1; the kind itself for an element with one terminal
+inline TerminalKind branch_end_1(TerminalKind kind) {
+    return !is_branch_end(kind) || is_branch_end_1(kind) ? kind : other_branch_end(kind);
+}
 
 // Escape (and truncate to 64 chars) a string of untrusted origin -- read from a
 // possibly-corrupted file, or supplied by a plugin -- before embedding it in an

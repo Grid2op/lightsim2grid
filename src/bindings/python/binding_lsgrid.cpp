@@ -964,6 +964,12 @@ void bind_gridmodel(py::module_& m) {
         .def("set_dcline_to_node1_id", &LSGrid::set_dcline_to_node1_id, DocLSGrid::set_to_node_id.c_str())
         .def("set_dcline_to_node2_id", &LSGrid::set_dcline_to_node2_id, DocLSGrid::set_to_node_id.c_str())
         .def("project_switches", &LSGrid::project_switches, DocLSGrid::project_switches.c_str())
+        .def("get_substation_topology_kind", &LSGrid::get_substation_topology_kind, py::arg("sub_id"),
+             DocLSGrid::get_substation_topology_kind.c_str())
+        .def("set_substation_topology_kind", &LSGrid::set_substation_topology_kind, py::arg("sub_id"), py::arg("kind"),
+             DocLSGrid::set_substation_topology_kind.c_str())
+        .def("get_own_breakers", &LSGrid::get_own_breakers, py::arg("kind"), py::arg("el_id"),
+             DocLSGrid::get_own_breakers.c_str())
         .def("set_projection_discards_same_bus_branches", &LSGrid::set_projection_discards_same_bus_branches,
              py::arg("value"), DocLSGrid::set_projection_discards_same_bus_branches.c_str())
         .def("get_projection_discards_same_bus_branches", &LSGrid::get_projection_discards_same_bus_branches,
@@ -972,8 +978,13 @@ void bind_gridmodel(py::module_& m) {
              py::arg("value"), DocLSGrid::set_projection_keeps_main_component.c_str())
         .def("get_projection_keeps_main_component", &LSGrid::get_projection_keeps_main_component,
              "See set_projection_keeps_main_component.")
+        .def("set_projection_suspends_voltage_controls", &LSGrid::set_projection_suspends_voltage_controls,
+             py::arg("value"), DocLSGrid::set_projection_suspends_voltage_controls.c_str())
+        .def("get_projection_suspends_voltage_controls", &LSGrid::get_projection_suspends_voltage_controls,
+             "See set_projection_suspends_voltage_controls.")
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
+        .def("preview_switches", &LSGrid::preview_switches, py::arg("has_changed"), py::arg("new_open"), DocLSGrid::preview_switches.c_str())
         // returned by value, but they point into the grid's substations: keep the grid alive
         .def("get_switches", &LSGrid::get_switches, DocLSGrid::get_switches.c_str(), py::keep_alive<0, 1>())
         .def("get_busbar_sections", &LSGrid::get_busbar_sections, DocLSGrid::get_busbar_sections.c_str(), py::keep_alive<0, 1>())

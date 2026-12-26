@@ -265,7 +265,7 @@ void SubstationContainer::fill_busbar_section_results(const Eigen::Ref<const Rea
         const int nb_bbs = topo.nb_busbar_sections();
         RealVect v_kv = RealVect::Constant(nb_bbs, nan);
         RealVect theta_deg = RealVect::Constant(nb_bbs, nan);
-        if(topo.labels_ready()){
+        if(topo.follows_switches() && topo.labels_ready()){
             for(int bbs_id = 0; bbs_id < nb_bbs; ++bbs_id){
                 const int local_bus = topo.bbs_bus(bbs_id);
                 if(local_bus == BaseConstants::_deactivated_bus_id) continue;
@@ -292,6 +292,7 @@ IntVect SubstationContainer::get_node_bus() const
     IntVect res = IntVect::Constant(nb_nodes(), BaseConstants::_deactivated_bus_id);
     for(std::size_t sub_id = 0; sub_id < topologies_.size(); ++sub_id){
         const SubstationTopology & topo = topologies_[sub_id];
+        if(!topo.follows_switches()) continue;  // its switches say nothing of its buses
         if(!topo.labels_ready()){
             std::ostringstream exc_;
             exc_ << "SubstationContainer::get_node_bus: the labels of substation " << sub_id

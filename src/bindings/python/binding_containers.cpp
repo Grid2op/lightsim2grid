@@ -647,6 +647,7 @@ void bind_containers(py::module_& m) {
         .def_readonly("nb_max_busbars", &SubstationInfo::nb_max_busbars, DocIterator::nb_max_busbars.c_str())
         .def_readonly("vn_kv", &SubstationInfo::vn_kv, DocIterator::vn_kv.c_str())
         // detailed topology (0 / -1 when the grid has none)
+        .def_readonly("topology_kind", &SubstationInfo::topology_kind, DocIterator::sub_topology_kind.c_str())
         .def_readonly("nb_nodes", &SubstationInfo::nb_nodes, DocIterator::sub_nb_nodes.c_str())
         .def_readonly("nb_switches", &SubstationInfo::nb_switches, DocIterator::sub_nb_switches.c_str())
         .def_readonly("nb_busbar_sections", &SubstationInfo::nb_busbar_sections, DocIterator::sub_nb_busbar_sections.c_str())
@@ -695,6 +696,16 @@ void bind_containers(py::module_& m) {
         .def_readonly("has_res", &BusbarSectionInfo::has_res, DocIterator::has_res.c_str())
         .def_readonly("res_v_kv", &BusbarSectionInfo::res_v_kv, DocIterator::res_v_kv.c_str())
         .def_readonly("res_theta_deg", &BusbarSectionInfo::res_theta_deg, DocIterator::res_theta_deg.c_str());
+
+    py::class_<TerminalTarget>(m, "TerminalTarget", DocIterator::TerminalTarget.c_str())
+        .def_readonly("kind", &TerminalTarget::kind, "Which element, and which end of it: a TerminalKind.")
+        .def_readonly("el_id", &TerminalTarget::el_id, "The id of the element.")
+        .def_readonly("sub_id", &TerminalTarget::sub_id, "The substation of this terminal.")
+        .def_readonly("local_bus", &TerminalTarget::local_bus, "The bus it would be on, 1-based in its substation, or -1 (disconnected).")
+        .def("__repr__", [](const TerminalTarget & t){
+            return "<TerminalTarget " + std::string(py::str(py::cast(t.kind).attr("name"))) + " " + std::to_string(t.el_id) +
+                   ": substation " + std::to_string(t.sub_id) + ", bus " + std::to_string(t.local_bus) + ">";
+        });
 
     // one substation's detailed topology, read-only (LSGrid::get_substation_topology)
     py::class_<SubstationTopology>(m, "SubstationTopology", DocIterator::SubstationTopology.c_str())

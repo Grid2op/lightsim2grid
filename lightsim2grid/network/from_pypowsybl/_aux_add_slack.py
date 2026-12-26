@@ -25,7 +25,7 @@ from ._aux_battery_apc import (
 )
 
 
-def _default_distributed_slack(net, df_gen):
+def _default_distributed_slack(net, df_gen, out_of_service=False):
     """The generators of OpenLoadFlow's default distributed slack, and their weights.
 
     Returns a ``{generator_name: weight}`` dict, in ``df_gen``'s order, or ``None`` if no
@@ -68,6 +68,9 @@ def _default_distributed_slack(net, df_gen):
 
     The angle reference is not chosen here: it is a bus, which needs no unit (see
     :func:`_slack_terminal_bus` and :func:`_aux_add_slack`).
+
+    ``out_of_service``: return the others instead, those the same rule and key would let in were
+    they connected in the main synchronous component.
     """
     names = df_gen.index
     if len(names) == 0:
@@ -87,13 +90,15 @@ def _default_distributed_slack(net, df_gen):
     main_sync = df_bus["synchronous_component"].value_counts().idxmax()
     gen_sync = df_gen["bus_id"].map(df_bus["synchronous_component"]).to_numpy()
     mask = mask & (gen_sync == main_sync)
+    if out_of_service:
+        mask = np.isfinite(weight) & (weight > 0.) & ~mask
 
     if not mask.any():
         return None
     return {names[i]: float(weight[i]) for i in np.flatnonzero(mask)}
 
 
-def _default_battery_slack(net, df_batt, source="auto"):
+def _default_battery_slack(net, df_batt, source="auto", out_of_service=False):
     """The batteries' part of OpenLoadFlow's default distributed slack.
 
     Returns ``{position in df_batt: weight}``, the weights in the unit of
@@ -102,7 +107,8 @@ def _default_battery_slack(net, df_batt, source="auto"):
     (:func:`~._aux_battery_apc.olf_participation_weight`, whose docstring lists it); like a
     generator, a battery must also be connected and in the main synchronous component.
     ``source`` says where the battery's ``activePowerControl`` extension is read from, see
-    :func:`~._aux_battery_apc.battery_active_power_control`.
+    :func:`~._aux_battery_apc.battery_active_power_control`. ``out_of_service``: as for
+    :func:`_default_distributed_slack`.
     """
     if df_batt is None or not len(df_batt):
         return {}
@@ -117,7 +123,8 @@ def _default_battery_slack(net, df_batt, source="auto"):
     df_bus = net.get_buses(attributes=["synchronous_component"])
     main_sync = df_bus["synchronous_component"].value_counts().idxmax()
     batt_sync = df_batt["bus_id"].map(df_bus["synchronous_component"]).to_numpy()
-    mask = df_batt["connected"].to_numpy(bool) & (weight > 0.) & (batt_sync == main_sync)
+    mask = df_batt["connected"].to_numpy(bool) & (batt_sync == main_sync)
+    mask = (weight > 0.) & (~mask if out_of_service else mask)
     return {int(i): float(weight[i]) for i in np.flatnonzero(mask)}
 
 
@@ -234,7 +241,7 @@ def _slack_terminal_bus(model, net, df_gen, bus_df):
 
 def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                    df_batt=None, battery_active_power_control="auto", slack_held_at_limit=None,
-                   slack_held_at_limit_overshoot=None, bus_df=None):
+                   slack_held_at_limit_overshoot=None, bus_df=None, out_of_service=False):
     """Say which units of ``model`` can join the active power balancing, with which raw
     ``slack_weight``, and which bus is the angle reference
     (``docs/dev_notes/slack_handling_refactor.md``, "Loaders"):
@@ -257,8 +264,12 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
     An angle reference set here is the rule's choice (``LSGrid.adopt_angle_ref_bus``): it is
     re-chosen when its bus leaves the grid. The weights are raw: the grid normalises them.
 
+    ``out_of_service`` (only with OpenLoadFlow's default distributed slack): the units that are
+    disconnected or outside the main synchronous component can join too. It is for a grid that
+    keeps them disconnected until a switch connects them: they take no share before that.
+
     Returns ``gen_slack_ids_int``, the (0-based, ``df_gen``-indexed) list of generators that
-    can join -- used by `initLSGrid.py` to mark ``gen_sub["desired_slack"]``.
+    can join and are in service -- used by `initLSGrid.py` to mark ``gen_sub["desired_slack"]``.
 
     ``slack_held_at_limit`` (ids of generators / batteries, see
     :func:`_held_at_limit_weights`) flags the units the bake left out of the slack
@@ -296,6 +307,12 @@ def _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
             gen_slack_ids_int.append(gen_id)
         for storage_id, weight in battery_weights.items():
             _join(model.set_storage_slack_weight, model.set_storage_can_join_slack, storage_id, weight)
+        if out_of_service:
+            for name, weight in (_default_distributed_slack(net, df_gen, out_of_service=True) or {}).items():
+                _join(model.set_gen_slack_weight, model.set_gen_can_join_slack, df_gen.index.get_loc(name), weight)
+            for storage_id, weight in _default_battery_slack(net, df_batt, battery_active_power_control,
+                                                             out_of_service=True).items():
+                _join(model.set_storage_slack_weight, model.set_storage_can_join_slack, storage_id, weight)
         if not participants and not battery_weights and not (slack_held_at_limit is not None
                                                              and len(slack_held_at_limit)):
             warnings.warn("No unit can join OpenLoadFlow's distributed slack (none passes its "
@@ -371,7 +388,7 @@ def _only_these_join(set_weight, set_can_join, flags, weight):
             set_can_join(int(el_id), False)
 
 
-def _aux_olf_slack_participation(model, net, df_gen, df_batt, params, battery_source="auto"):
+def _aux_olf_slack_participation(model, net, df_gen, df_batt, params, battery_source="auto", out_of_service=False):
     """The generators and batteries OpenLoadFlow's distributed slack shares on are the units
     that can join the active power balancing, with its key
     (:func:`._olf_rules.participation_weight`), and no other: this replaces whatever
@@ -379,10 +396,11 @@ def _aux_olf_slack_participation(model, net, df_gen, df_batt, params, battery_so
     explicit ``gen_slack_id`` then only sets the angle reference). Each unit gets its
     ``activePowerControl`` target range as active power limits: what the ``DistributedSlack``
     outer loop and the pre-pass read. ``df_gen`` / ``df_batt`` are in the order the units
-    were added to ``model``."""
+    were added to ``model``. ``out_of_service``: the disconnected units too, see
+    :func:`_aux_add_slack`."""
     if len(df_gen):
         weight = _olf_rules.generator_participation_weight(net, df_gen, params).to_numpy(float)
-        flags = df_gen["connected"].to_numpy(bool) & (weight > 0.)
+        flags = (df_gen["connected"].to_numpy(bool) | out_of_service) & (weight > 0.)
         _only_these_join(model.set_gen_slack_weight, model.set_gen_can_join_slack, flags, weight)
         apc = _olf_rules.generator_active_power_control(net, df_gen.index)
         min_tp, max_tp = _olf_rules.target_p_range(df_gen["min_p"], df_gen["max_p"],
@@ -394,7 +412,7 @@ def _aux_olf_slack_participation(model, net, df_gen, df_batt, params, battery_so
         # IIDM's own (generator) convention, as the participation rule and the limits read it
         weight = _olf_rules.participation_weight(df_batt["target_p"], df_batt["min_p"], df_batt["max_p"],
                                                  participate, droop, min_target_p, max_target_p, params)
-        flags = df_batt["connected"].to_numpy(bool) & (weight > 0.)
+        flags = (df_batt["connected"].to_numpy(bool) | out_of_service) & (weight > 0.)
         _only_these_join(model.set_storage_slack_weight, model.set_storage_can_join_slack, flags,
                          np.asarray(weight, dtype=float))
         min_tp, max_tp = _olf_rules.target_p_range(df_batt["min_p"], df_batt["max_p"], min_target_p, max_target_p)
