@@ -4504,17 +4504,24 @@ void LSGrid::_require_detailed_topology(const char * fun_name) const
     throw std::runtime_error(exc_.str());
 }
 
-GridModelBusId LSGrid::_node_target(int sub_id, int node)
+const SubstationTopology & LSGrid::_topology_in(int sub_id, const MovedTopologies * moved) const
 {
-    SubstationTopology & topo = substations_.topology(sub_id);
-    if(!topo.labels_ready()) substations_.label(sub_id);
-    const int local_bus = topo.node_bus(node);
+    if(moved != nullptr){
+        const auto it = moved->find(sub_id);
+        if(it != moved->end()) return it->second;
+    }
+    return substations_.topology(sub_id);
+}
+
+GridModelBusId LSGrid::_node_target(int sub_id, int node, const MovedTopologies * moved) const
+{
+    const int local_bus = _topology_in(sub_id, moved).node_bus(node);
     if(local_bus == GenericContainer::_deactivated_bus_id) return GridModelBusId(GenericContainer::_deactivated_bus_id);
     return substations_.local_to_gridmodel(sub_id, LocalBusId(local_bus));
 }
 
 template<class TwoSided>
-GridModelBusId LSGrid::_end_target(const TwoSided & container, bool side_1, int el_id)
+GridModelBusId LSGrid::_end_target(const TwoSided & container, bool side_1, int el_id, const MovedTopologies * moved) const
 {
     const IntVect & node_id = side_1 ? container.get_node_id_side_1() : container.get_node_id_side_2();
     const int node = (node_id.size() == 0) ? GenericContainer::_deactivated_bus_id : node_id(el_id);
@@ -4525,66 +4532,78 @@ GridModelBusId LSGrid::_end_target(const TwoSided & container, bool side_1, int 
         return side_1 ? container.get_bus_id_side_1()(el_id) : container.get_bus_id_side_2()(el_id);
     }
     const IntVect & subid = side_1 ? container.get_subid_side_1() : container.get_subid_side_2();
-    return _node_target(subid(el_id), node);
+    return _node_target(subid(el_id), node, moved);
 }
 
-template<class Branch>
-bool LSGrid::_project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2)
+template<class TwoSided>
+LSGrid::ElementTarget LSGrid::_two_sided_target(const TwoSided & container, TerminalKind kind_1, int el_id,
+                                                const MovedTopologies * moved) const
 {
-    if(projection_discards_same_bus_branches_ && bus1 == bus2){
-        bus1 = GridModelBusId(GenericContainer::_deactivated_bus_id);
-        bus2 = bus1;
+    return ElementTarget{kind_1, el_id, _end_target(container, true, el_id, moved), _end_target(container, false, el_id, moved)};
+}
+
+LSGrid::ElementTarget LSGrid::_element_target(int sub_id, const Terminal & term, const MovedTopologies * moved) const
+{
+    const GridModelBusId none(GenericContainer::_deactivated_bus_id);
+    switch(term.kind){
+        case TerminalKind::LINE_1:
+        case TerminalKind::LINE_2:
+            return _two_sided_target(powerlines_, TerminalKind::LINE_1, term.el_id, moved);
+        case TerminalKind::TRAFO_1:
+        case TerminalKind::TRAFO_2:
+            return _two_sided_target(trafos_, TerminalKind::TRAFO_1, term.el_id, moved);
+        case TerminalKind::HVDC_1:
+        case TerminalKind::HVDC_2:
+            return _two_sided_target(hvdc_lines_, TerminalKind::HVDC_1, term.el_id, moved);
+        case TerminalKind::LOAD:
+        case TerminalKind::GEN:
+        case TerminalKind::SGEN:
+        case TerminalKind::STORAGE:
+        case TerminalKind::SHUNT:
+        case TerminalKind::SVC:
+            break;
     }
-    return container.set_terminals(el_id, bus1, bus2, algo_controler_, substations_);
+    return ElementTarget{term.kind, term.el_id, _node_target(sub_id, term.node, moved), none};
+}
+
+void LSGrid::_apply_same_bus_rule(ElementTarget & target) const
+{
+    if(!projection_discards_same_bus_branches_ || target.bus1 != target.bus2) return;
+    if(target.kind != TerminalKind::LINE_1 && target.kind != TerminalKind::TRAFO_1) return;
+    target.bus1 = GridModelBusId(GenericContainer::_deactivated_bus_id);
+    target.bus2 = target.bus1;
+}
+
+bool LSGrid::_apply_target(ElementTarget target)
+{
+    _apply_same_bus_rule(target);
+    switch(target.kind){
+        case TerminalKind::LOAD: return loads_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::GEN: return generators_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SGEN: return sgens_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::STORAGE: return storages_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SHUNT: return shunts_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::SVC: return svcs_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
+        case TerminalKind::LINE_1:
+        case TerminalKind::LINE_2:
+            return powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::TRAFO_1:
+        case TerminalKind::TRAFO_2:
+            return trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::HVDC_1:
+        case TerminalKind::HVDC_2:
+            return hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+    }
+    return false;
 }
 
 bool LSGrid::_project_substation(int sub_id)
 {
-    SubstationTopology & topo = substations_.topology(sub_id);
-    if(!topo.labels_ready()) substations_.label(sub_id);
     bool changed = false;
     // a branch is visited from both of its ends' substations; the second visit
     // finds it already there and does nothing
-    for(const Terminal & term : topo.terminals()){
-        const GridModelBusId bus = _node_target(sub_id, term.node);
-        switch(term.kind){
-            case TerminalKind::LOAD:
-                changed = loads_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::GEN:
-                changed = generators_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SGEN:
-                changed = sgens_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::STORAGE:
-                changed = storages_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SHUNT:
-                changed = shunts_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::SVC:
-                changed = svcs_.set_terminal(term.el_id, bus, algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::LINE_1:
-                changed = _project_branch(powerlines_, term.el_id, bus, _end_target(powerlines_, false, term.el_id)) || changed;
-                break;
-            case TerminalKind::LINE_2:
-                changed = _project_branch(powerlines_, term.el_id, _end_target(powerlines_, true, term.el_id), bus) || changed;
-                break;
-            case TerminalKind::TRAFO_1:
-                changed = _project_branch(trafos_, term.el_id, bus, _end_target(trafos_, false, term.el_id)) || changed;
-                break;
-            case TerminalKind::TRAFO_2:
-                changed = _project_branch(trafos_, term.el_id, _end_target(trafos_, true, term.el_id), bus) || changed;
-                break;
-            case TerminalKind::HVDC_1:
-                changed = hvdc_lines_.set_terminals(term.el_id, bus, _end_target(hvdc_lines_, false, term.el_id), algo_controler_, substations_) || changed;
-                break;
-            case TerminalKind::HVDC_2:
-                changed = hvdc_lines_.set_terminals(term.el_id, _end_target(hvdc_lines_, true, term.el_id), bus, algo_controler_, substations_) || changed;
-                break;
-        }
+    for(const Terminal & term : substations_.topology(sub_id).terminals()){
+        changed = _apply_target(_element_target(sub_id, term, nullptr)) || changed;
     }
     return changed;
 }
@@ -4627,41 +4646,132 @@ void LSGrid::project_switches()
     _project_substations(std::vector<char>(static_cast<std::size_t>(substations_.nb_sub()), 1));
 }
 
+LSGrid::MovedTopologies LSGrid::_move_switches(const std::vector<std::pair<int, bool> > & positions, bool only_moved) const
+{
+    MovedTopologies res;
+    for(const auto & el : positions){
+        const int sub_id = substations_.switch_sub(el.first);  // range-checked
+        const int local_id = substations_.switch_local(el.first);
+        auto it = res.find(sub_id);
+        if(it == res.end()){
+            const SubstationTopology & topo = substations_.topology(sub_id);
+            // (an internal connection goes through set_open, which refuses it)
+            if(only_moved && topo.is_open(local_id) == el.second &&
+               topo.sw_kind(local_id) != SwitchKind::INTERNAL_CONNECTION) continue;
+            it = res.emplace(sub_id, topo).first;
+        }
+        it->second.set_open(local_id, el.second);
+    }
+    for(auto & el : res){
+        if(!el.second.labels_ready()) el.second.label(substations_.nmax_busbar_per_sub(), el.first);
+    }
+    return res;
+}
+
+void LSGrid::_commit_switches(MovedTopologies & moved)
+{
+    if(moved.empty()) return;
+    std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
+    for(auto & el : moved){
+        substations_.topology(el.first) = std::move(el.second);
+        dirty[static_cast<std::size_t>(el.first)] = 1;
+    }
+    _project_substations(dirty);
+}
+
 bool LSGrid::set_switch_open(int switch_id, bool open)
 {
     _require_detailed_topology("set_switch_open");
-    const int sub_id = substations_.switch_sub(switch_id);  // range-checked
-    const int local_id = substations_.switch_local(switch_id);
-    const bool changed = substations_.topology(sub_id).set_open(local_id, open);
-    if(changed){
-        std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
-        dirty[static_cast<std::size_t>(sub_id)] = 1;
-        _project_substations(dirty);
-    }
-    return changed;
+    const bool was_open = substations_.topology(substations_.switch_sub(switch_id)).is_open(substations_.switch_local(switch_id));
+    MovedTopologies moved = _move_switches({std::make_pair(switch_id, open)}, true);
+    _commit_switches(moved);
+    return was_open != open;
 }
 
-void LSGrid::update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
-                             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open)
+std::vector<std::pair<int, bool> > LSGrid::_switch_positions(
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open,
+    const char * fun_name) const
 {
-    _require_detailed_topology("update_switches");
+    _require_detailed_topology(fun_name);
     const Eigen::Index nb_sw = substations_.nb_switches();
     if((has_changed.rows() != nb_sw) || (new_open.rows() != nb_sw)){
         std::ostringstream exc_;
-        exc_ << "LSGrid::update_switches: 'has_changed' (size " << has_changed.rows()
+        exc_ << "LSGrid::" << fun_name << ": 'has_changed' (size " << has_changed.rows()
              << ") and 'new_open' (size " << new_open.rows() << ") must both have one entry per "
              << "switch (" << nb_sw << "). They are indexed by grid-wide switch id, so a shorter "
              << "array would be read out of bounds.";
         throw std::runtime_error(exc_.str());
     }
-    std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
+    std::vector<std::pair<int, bool> > res;
     for(Eigen::Index switch_id = 0; switch_id < nb_sw; ++switch_id){
-        if(!has_changed(switch_id)) continue;
-        const int sub_id = substations_.switch_sub(static_cast<int>(switch_id));
-        const int local_id = substations_.switch_local(static_cast<int>(switch_id));
-        if(substations_.topology(sub_id).set_open(local_id, new_open(switch_id))) dirty[static_cast<std::size_t>(sub_id)] = 1;
+        if(has_changed(switch_id)) res.emplace_back(static_cast<int>(switch_id), new_open(switch_id));
     }
-    _project_substations(dirty);
+    return res;
+}
+
+void LSGrid::update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+                             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open)
+{
+    MovedTopologies moved = _move_switches(_switch_positions(has_changed, new_open, "update_switches"), true);
+    _commit_switches(moved);
+}
+
+std::vector<TerminalTarget> LSGrid::preview_switches(
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+    const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open) const
+{
+    const MovedTopologies moved = _move_switches(_switch_positions(has_changed, new_open, "preview_switches"), false);
+    // by element: a branch between two of these substations is met twice
+    std::map<std::pair<int, int>, ElementTarget> targets;
+    for(const auto & el : moved){
+        for(const Terminal & term : el.second.terminals()){
+            const ElementTarget target = _element_target(el.first, term, &moved);
+            targets.emplace(std::make_pair(static_cast<int>(target.kind), target.el_id), target);
+        }
+    }
+    std::vector<TerminalTarget> res;
+    for(auto & el : targets){
+        ElementTarget & target = el.second;
+        _apply_same_bus_rule(target);
+        const auto add = [&](TerminalKind kind, GridModelBusId bus, const IntVect & subid){
+            const bool off = bus.cast_int() == GenericContainer::_deactivated_bus_id;
+            const int sub_id = subid.size() ? subid(target.el_id) : (off ? -1 : substations_.sub_id_of_bus(bus.cast_int()));
+            res.push_back(TerminalTarget{kind, target.el_id, sub_id,
+                                         off ? GenericContainer::_deactivated_bus_id : substations_.gridmodel_to_local(bus).cast_int()});
+        };
+        const auto add_both = [&](const IntVect & subid_1, const IntVect & subid_2, bool synched, TerminalKind kind_2){
+            // with synched ends, one end off means both ends off (TwoSidesContainer::set_terminals)
+            const GridModelBusId none(GenericContainer::_deactivated_bus_id);
+            const bool off = synched && (target.bus1 == none || target.bus2 == none);
+            add(target.kind, off ? none : target.bus1, subid_1);
+            add(kind_2, off ? none : target.bus2, subid_2);
+        };
+        switch(target.kind){
+            case TerminalKind::LOAD: add(target.kind, target.bus1, loads_.get_subid()); break;
+            case TerminalKind::GEN: add(target.kind, target.bus1, generators_.get_subid()); break;
+            case TerminalKind::SGEN: add(target.kind, target.bus1, sgens_.get_subid()); break;
+            case TerminalKind::STORAGE: add(target.kind, target.bus1, storages_.get_subid()); break;
+            case TerminalKind::SHUNT: add(target.kind, target.bus1, shunts_.get_subid()); break;
+            case TerminalKind::SVC: add(target.kind, target.bus1, svcs_.get_subid()); break;
+            case TerminalKind::LINE_1:
+            case TerminalKind::LINE_2:
+                add_both(powerlines_.get_subid_side_1(), powerlines_.get_subid_side_2(),
+                         powerlines_.get_synch_status_both_side(), TerminalKind::LINE_2);
+                break;
+            case TerminalKind::TRAFO_1:
+            case TerminalKind::TRAFO_2:
+                add_both(trafos_.get_subid_side_1(), trafos_.get_subid_side_2(),
+                         trafos_.get_synch_status_both_side(), TerminalKind::TRAFO_2);
+                break;
+            case TerminalKind::HVDC_1:
+            case TerminalKind::HVDC_2:
+                add_both(hvdc_lines_.get_subid_side_1(), hvdc_lines_.get_subid_side_2(),
+                         hvdc_lines_.get_synch_status_both_side(), TerminalKind::HVDC_2);
+                break;
+        }
+    }
+    return res;
 }
 
 // for FDPF (implementation of the alg 2 method FDBX (FDXB will follow)  // TODO FDPF

@@ -36,6 +36,15 @@ struct Terminal
     int node;
 };
 
+/// where one terminal goes for some switch positions, see LSGrid::preview_switches
+struct TerminalTarget
+{
+    TerminalKind kind;
+    int el_id;
+    int sub_id;     // -1 for a disconnected terminal whose substation was never given
+    int local_bus;  // in its substation, 1-based, -1: disconnected
+};
+
 /**
  * The detailed topology of ONE substation (a pypowsybl voltage level), in the
  * node-breaker view: `nb_nodes_` connectivity nodes numbered 0..nb_nodes_-1 like

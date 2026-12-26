@@ -20,7 +20,7 @@ from lightsim2grid.network import LSGrid
 from lightsim2grid.tests._slack_helpers import join_slack_gen
 from lightsim2grid.elements import (SwitchKind, SwitchContainer, SwitchInfo,
                                     BusbarSectionContainer, BusbarSectionInfo,
-                                    SubstationTopology)
+                                    SubstationTopology, TerminalKind)
 
 
 def make_switch_grid():
@@ -210,6 +210,22 @@ class TestDetailedTopologyAPI(unittest.TestCase):
         assert grid.get_busbar_sections()[3].connected
         with self.assertRaises(RuntimeError):
             grid.update_switches(np.zeros(3, dtype=bool), np.zeros(3, dtype=bool))
+
+    def test_preview_switches(self):
+        grid = self.grid
+        has_changed = np.zeros(12, dtype=bool)
+        new_open = np.zeros(12, dtype=bool)
+        has_changed[[1, 2, 3, 4]] = True
+        new_open[[1, 3]] = True
+        targets = {(t.kind, t.el_id): (t.sub_id, t.local_bus) for t in grid.preview_switches(has_changed, new_open)}
+        assert targets == {(TerminalKind.GEN, 0): (0, 2),
+                           (TerminalKind.LINE_1, 0): (0, 2), (TerminalKind.LINE_2, 0): (1, 1),
+                           (TerminalKind.LINE_1, 2): (0, 1), (TerminalKind.LINE_2, 2): (1, 1)}
+        # the grid did not move
+        assert grid.get_generators()[0].bus_id == 0
+        assert not grid.get_switches()[1].open
+        with self.assertRaises(RuntimeError):
+            grid.preview_switches(np.zeros(3, dtype=bool), np.zeros(3, dtype=bool))
 
     def test_errors(self):
         with self.assertRaises(RuntimeError):  # an internal connection

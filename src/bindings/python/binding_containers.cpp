@@ -696,6 +696,16 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_v_kv", &BusbarSectionInfo::res_v_kv, DocIterator::res_v_kv.c_str())
         .def_readonly("res_theta_deg", &BusbarSectionInfo::res_theta_deg, DocIterator::res_theta_deg.c_str());
 
+    py::class_<TerminalTarget>(m, "TerminalTarget", DocIterator::TerminalTarget.c_str())
+        .def_readonly("kind", &TerminalTarget::kind, "Which element, and which end of it: a TerminalKind.")
+        .def_readonly("el_id", &TerminalTarget::el_id, "The id of the element.")
+        .def_readonly("sub_id", &TerminalTarget::sub_id, "The substation of this terminal.")
+        .def_readonly("local_bus", &TerminalTarget::local_bus, "The bus it would be on, 1-based in its substation, or -1 (disconnected).")
+        .def("__repr__", [](const TerminalTarget & t){
+            return "<TerminalTarget " + std::string(py::str(py::cast(t.kind).attr("name"))) + " " + std::to_string(t.el_id) +
+                   ": substation " + std::to_string(t.sub_id) + ", bus " + std::to_string(t.local_bus) + ">";
+        });
+
     // one substation's detailed topology, read-only (LSGrid::get_substation_topology)
     py::class_<SubstationTopology>(m, "SubstationTopology", DocIterator::SubstationTopology.c_str())
         .def("nb_nodes", &SubstationTopology::nb_nodes)

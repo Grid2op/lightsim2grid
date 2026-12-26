@@ -32,6 +32,23 @@ void bind_enums(py::module_& m) {
                "pypowsybl's internal connection: a zero-impedance link that is always closed and cannot be operated")
         .export_values();
 
+    // (no export_values: LOAD, GEN... are too generic for the module's namespace)
+    py::enum_<TerminalKind>(m, "TerminalKind",
+                            "Which element, and which end of it, a terminal of the detailed topology is "
+                            "(see TerminalTarget).")
+        .value("LOAD", TerminalKind::LOAD, "a load")
+        .value("GEN", TerminalKind::GEN, "a generator")
+        .value("SGEN", TerminalKind::SGEN, "a static generator")
+        .value("STORAGE", TerminalKind::STORAGE, "a storage unit")
+        .value("SHUNT", TerminalKind::SHUNT, "a shunt")
+        .value("SVC", TerminalKind::SVC, "a static var compensator")
+        .value("LINE_1", TerminalKind::LINE_1, "the end 1 of a powerline")
+        .value("LINE_2", TerminalKind::LINE_2, "the end 2 of a powerline")
+        .value("TRAFO_1", TerminalKind::TRAFO_1, "the end 1 of a transformer")
+        .value("TRAFO_2", TerminalKind::TRAFO_2, "the end 2 of a transformer")
+        .value("HVDC_1", TerminalKind::HVDC_1, "the converter station 1 of an HVDC line")
+        .value("HVDC_2", TerminalKind::HVDC_2, "the converter station 2 of an HVDC line");
+
     py::enum_<AlgorithmType>(m, "AlgorithmType", "This enum controls the powerflow algorithm you want to use.")
         // ---- GaussSeidel (no linear solver choice) ----
         .value("GaussSeidel",      AlgorithmType::GaussSeidel,      "denotes the :class:`lightsim2grid.algorithm.GaussSeidelAlgo`")

@@ -974,6 +974,7 @@ void bind_gridmodel(py::module_& m) {
              "See set_projection_keeps_main_component.")
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
+        .def("preview_switches", &LSGrid::preview_switches, py::arg("has_changed"), py::arg("new_open"), DocLSGrid::preview_switches.c_str())
         // returned by value, but they point into the grid's substations: keep the grid alive
         .def("get_switches", &LSGrid::get_switches, DocLSGrid::get_switches.c_str(), py::keep_alive<0, 1>())
         .def("get_busbar_sections", &LSGrid::get_busbar_sections, DocLSGrid::get_busbar_sections.c_str(), py::keep_alive<0, 1>())

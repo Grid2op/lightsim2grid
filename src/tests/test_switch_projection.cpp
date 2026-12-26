@@ -403,6 +403,68 @@ TEST_CASE("the busbar sections read their bus' voltage after a powerflow", "[LSG
     CHECK(std::isnan(sections[1].res_v_kv));
 }
 
+TEST_CASE("a preview gives what update_switches does, and leaves the grid as it is", "[LSGrid][switches]")
+{
+    using ls2g::TerminalKind;
+    LSGrid grid = make_switch_grid();
+    solve_and_settle(grid);
+    BoolArr changed = BoolArr::Constant(12, false);
+    BoolArr open = BoolArr::Constant(12, false);
+    const auto bus_of = [](const std::vector<ls2g::TerminalTarget> & targets, TerminalKind kind, int el_id){
+        for(const auto & t : targets) if(t.kind == kind && t.el_id == el_id) return t.local_bus;
+        return -100;  // not listed
+    };
+
+    SECTION("a bay moved to the other section")
+    {
+        for(const int id : {1, 2, 3, 4}) changed(id) = true;
+        open(1) = true;
+        open(3) = true;
+        const auto targets = grid.preview_switches(changed, open);
+        CHECK(targets.size() == 5);  // the generator, both ends of lines 0 and 2
+        CHECK(bus_of(targets, TerminalKind::GEN, 0) == 2);
+        CHECK(bus_of(targets, TerminalKind::LINE_1, 0) == 2);
+        CHECK(bus_of(targets, TerminalKind::LINE_2, 0) == 1);
+        CHECK(bus_of(targets, TerminalKind::LINE_1, 2) == 1);
+        // nothing moved, nothing flagged
+        CHECK(grid.get_ac_algo_controler().nothing_changed());
+        CHECK_FALSE(grid.get_switches()[1].open);
+        CHECK(grid.get_generators()[0].bus_id == 0);
+        CHECK(grid.get_node_bus()(1) == -1);
+    }
+    SECTION("one end off: both are, unless the ends are not synched")
+    {
+        changed(7) = true;
+        open(7) = true;
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+        grid.set_synch_status_both_side(false);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == 1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+    }
+}
+
+TEST_CASE("switch positions that make too many buses leave the grid as it was", "[LSGrid][switches]")
+{
+    // one busbar per substation: section B cannot become a second bus
+    LSGrid grid;
+    grid.set_sn_mva(100.);
+    grid.set_init_vm_pu(1.0);
+    grid.init_bus(1, 1, RealVect::Constant(1, 138.), 0, 0);
+    grid.init_loads(RealVect::Constant(2, 1.), RealVect::Zero(2), ivec({0, 0}));
+    grid.set_load_to_subid(ivec({0, 0}));
+    const int B = static_cast<int>(SwitchKind::BREAKER);
+    grid.init_detailed_topology(ivec({4}), ivec({0, 0}), ivec({0, 1}), ivec({0, 0, 0}), ivec({0, 2, 3}), ivec({1, 0, 1}),
+                                {B, B, B}, {false, false, false}, {true, true, true});
+    grid.set_load_to_node_id(ivec({2, 3}));
+    grid.project_switches();
+    CHECK_THROWS_MATCHES(grid.set_switch_open(0, true), std::runtime_error, MessageMatches(ContainsSubstring("nmax_busbar_per_sub")));
+    CHECK_FALSE(grid.get_switches()[0].open);
+    CHECK(grid.get_loads()[1].bus_id == 0);
+    CHECK(grid.set_switch_open(2, true));  // and it still works
+    CHECK_FALSE(grid.get_loads()[1].connected);
+}
+
 TEST_CASE("update_switches refuses what it cannot apply", "[LSGrid][switches]")
 {
     SECTION("no detailed topology")

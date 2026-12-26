@@ -24,7 +24,7 @@ import pypowsybl.network as pn
 from lightsim2grid.network import init_from_pypowsybl, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.network.from_pypowsybl._aux_add_detailed_topology import _aux_scan_detailed_topology
-from lightsim2grid.elements import SlackStatus, SwitchKind
+from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind
 
 
 def _load(net, **kwargs):
@@ -218,6 +218,44 @@ class TestFourSubstations(unittest.TestCase):
             assert g.set_switch_open(coupler.id, True)
             _check_same_partition(self, g, net, "coupler opened after a round trip")
             assert g.get_node_bus().tolist() == grid.get_node_bus().tolist()
+
+
+def _states_by_terminal(grid):
+    """{(kind, element id): (substation, local bus or -1)} of every terminal the switches describe"""
+    n_sub = grid.get_n_sub()
+    res = {}
+    for kind, els in ((TerminalKind.LOAD, grid.get_loads()), (TerminalKind.GEN, grid.get_generators()),
+                      (TerminalKind.SHUNT, grid.get_shunts()), (TerminalKind.SVC, grid.get_svcs()),
+                      (TerminalKind.STORAGE, grid.get_storages())):
+        for el in els:
+            res[(kind, el.id)] = (el.sub_id, el.bus_id // n_sub + 1 if el.connected else -1)
+    for kind1, kind2, els in ((TerminalKind.LINE_1, TerminalKind.LINE_2, grid.get_lines()),
+                              (TerminalKind.TRAFO_1, TerminalKind.TRAFO_2, grid.get_trafos()),
+                              (TerminalKind.HVDC_1, TerminalKind.HVDC_2, grid.get_dclines())):
+        for el in els:
+            res[(kind1, el.id)] = (el.sub1_id, el.bus1_id // n_sub + 1 if el.connected1 else -1)
+            res[(kind2, el.id)] = (el.sub2_id, el.bus2_id // n_sub + 1 if el.connected2 else -1)
+    return res
+
+
+class TestPreview(unittest.TestCase):
+    """`preview_switches` announces what `update_switches` then does."""
+
+    def test_random_switches(self):
+        rng = np.random.default_rng(0)
+        net = pn.create_four_substations_node_breaker_network()
+        for half_open in (False, True):
+            grid = _load(net, detailed_topology=True, only_main_component=False, keep_half_open_lines=half_open)
+            operable = [sw.id for sw in _operable(grid)]
+            for _ in range(60):
+                has_changed = np.zeros(len(grid.get_switches()), dtype=bool)
+                has_changed[rng.choice(operable, size=4, replace=False)] = True
+                new_open = rng.random(has_changed.shape[0]) < 0.4
+                before = _states_by_terminal(grid)
+                targets = {(t.kind, t.el_id): (t.sub_id, t.local_bus) for t in grid.preview_switches(has_changed, new_open)}
+                assert _states_by_terminal(grid) == before
+                grid.update_switches(has_changed, new_open)
+                self.assertEqual(_states_by_terminal(grid), {**before, **targets})
 
 
 class TestMetrixSixBuses(unittest.TestCase):

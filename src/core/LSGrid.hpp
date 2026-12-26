@@ -3260,10 +3260,9 @@ class LS2G_API LSGrid final
         /**
          * Open (`open == true`) or close one switch, by grid-wide id, and project
          * its substation. Returns whether the switch actually moved. Throws on an
-         * internal connection (always closed) or a bad id, leaving the grid as it
-         * was. If the new position makes more buses than the substation's capacity
-         * holds (a hand-built grid: the loader sizes for the maximum), the
-         * projection throws with the switch already moved and the elements untouched.
+         * internal connection (always closed), a bad id, or a position that makes
+         * more buses than the substation's capacity holds (a hand-built grid: the
+         * loader sizes for the maximum), leaving the grid as it was.
          */
         bool set_switch_open(int switch_id, bool open);
         /**
@@ -3274,6 +3273,17 @@ class LS2G_API LSGrid final
          */
         void update_switches(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                              const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open);
+        /**
+         * The bus each terminal would get with these switch positions (same arrays as
+         * update_switches), the grid being left as it is: every terminal of the
+         * substations with an entry in `has_changed`, moved or not, and the far end of
+         * their branches. The rules between the two ends of a branch are applied (synched
+         * ends, set_projection_discards_same_bus_branches). The main-component clean-up of
+         * set_projection_keeps_main_component is not: it depends on the whole grid.
+         */
+        [[nodiscard]] std::vector<TerminalTarget> preview_switches(
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open) const;
         void update_storages_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                                const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
 
@@ -4062,6 +4072,38 @@ class LS2G_API LSGrid final
         void _on_terminal_layout_changed(){ if(substations_.has_detailed_topology()) _rebuild_terminal_lists(); }
         /// throw unless the grid has a detailed topology (`fun_name` names the caller)
         void _require_detailed_topology(const char * fun_name) const;
+        /// substations with other switch positions than the grid's, labelled: what a switch change
+        /// or a preview works on before (or without) touching the grid
+        using MovedTopologies = std::map<int, SubstationTopology>;
+        /// where the switches put one element, both ends for a branch (`kind` is then its end 1's);
+        /// before the rules between the ends (same bus, synched ends)
+        struct ElementTarget {
+            TerminalKind kind;
+            int el_id;
+            GridModelBusId bus1;
+            GridModelBusId bus2;
+        };
+        /// the substations of some switches with these switches moved; the grid is untouched, and
+        /// is when this throws (bad id, internal connection, more buses than the capacity).
+        /// `only_moved`: leave out the substations where no switch changes position
+        [[nodiscard]] MovedTopologies _move_switches(const std::vector<std::pair<int, bool> > & positions, bool only_moved) const;
+        /// give these substations to the grid, and project them
+        void _commit_switches(MovedTopologies & moved);
+        /// the (switch, open) pairs of the arrays update_switches takes, sizes checked
+        [[nodiscard]] std::vector<std::pair<int, bool> > _switch_positions(
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
+            const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open,
+            const char * fun_name) const;
+        /// a substation as `moved` has it (null: none), else the grid's
+        [[nodiscard]] const SubstationTopology & _topology_in(int sub_id, const MovedTopologies * moved) const;
+        /// where the switches put the element of terminal `term` of substation `sub_id`
+        [[nodiscard]] ElementTarget _element_target(int sub_id, const Terminal & term, const MovedTopologies * moved) const;
+        template<class TwoSided>
+        ElementTarget _two_sided_target(const TwoSided & container, TerminalKind kind_1, int el_id, const MovedTopologies * moved) const;
+        /// the rule of set_projection_discards_same_bus_branches
+        void _apply_same_bus_rule(ElementTarget & target) const;
+        /// put one element there, returns whether anything changed
+        bool _apply_target(ElementTarget target);
         /// project the switch positions of ONE substation onto its terminals, returns whether any
         /// of them changed
         bool _project_substation(int sub_id);
@@ -4070,17 +4112,12 @@ class LS2G_API LSGrid final
         /// release the held units the projection reconnected, as update_topo does (and as
         /// reactivate_sgen does for the static generators, which only a projection moves)
         void _project_substations(const std::vector<char> & dirty);
-        /// the grid bus a node of `sub_id` maps to under its current labels (labelled
-        /// first if stale), or the disconnected marker
-        GridModelBusId _node_target(int sub_id, int node);
+        /// the grid bus a node of `sub_id` maps to under its labels, or the disconnected marker
+        [[nodiscard]] GridModelBusId _node_target(int sub_id, int node, const MovedTopologies * moved) const;
         /// the bus one end of a branch should be on: its own substation's labels
         /// when it is described, its current state otherwise
         template<class TwoSided>
-        GridModelBusId _end_target(const TwoSided & container, bool side_1, int el_id);
-        /// put both ends of a line or transformer where the projection says, under the rule of
-        /// set_projection_discards_same_bus_branches
-        template<class Branch>
-        bool _project_branch(Branch & container, int el_id, GridModelBusId bus1, GridModelBusId bus2);
+        GridModelBusId _end_target(const TwoSided & container, bool side_1, int el_id, const MovedTopologies * moved) const;
         /**
          * Refuse, by name, a grid whose voltage control the selected algorithm cannot
          * honour. Called by `ac_pf` when `_algo.supports_remote_voltage_control()` is

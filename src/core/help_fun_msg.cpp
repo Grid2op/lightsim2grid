@@ -9787,6 +9787,14 @@ const std::string DocIterator::SubstationTopology = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocIterator::TerminalTarget = R"mydelimiter(
+    Where one terminal (an element, or one end of a line, a transformer or an HVDC line) would go for
+    some switch positions, from :func:`lightsim2grid.network.LSGrid.preview_switches`: its ``kind``
+    (a :class:`lightsim2grid.elements.TerminalKind`), the ``el_id`` of the element, its ``sub_id`` and
+    its ``local_bus`` there (1-based, ``-1``: disconnected).
+
+)mydelimiter";
+
 const std::string DocLSGrid::init_detailed_topology = R"mydelimiter(
     Declare the detailed topology (pypowsybl's node-breaker view) of every substation at once,
     from flat arrays. Called by the grid loaders (``init_from_pypowsybl(detailed_topology=True)``);
@@ -9917,7 +9925,7 @@ const std::string DocLSGrid::set_switch_open = R"mydelimiter(
     already was in that position (nothing is done then).
 
     Raises a ``RuntimeError`` on an internal connection (always closed, cannot be operated) and an
-    ``IndexError`` on a bad id, leaving the grid untouched.
+    ``IndexError`` on a bad id, leaving the grid (switch positions included) untouched.
 
     Examples
     --------
@@ -9939,6 +9947,19 @@ const std::string DocLSGrid::update_switches = R"mydelimiter(
     switch ``k`` takes the position ``new_open[k]`` (``True`` = open). The substations with a
     switch that actually moved are then projected onto the elements, once each (see
     :func:`project_switches`). Both arrays must have exactly one entry per switch, or this raises.
+
+)mydelimiter";
+
+const std::string DocLSGrid::preview_switches = R"mydelimiter(
+    The bus each terminal would get with these switch positions, without changing the grid. Takes
+    the arrays of :func:`update_switches` and returns a list of
+    :class:`lightsim2grid.elements.TerminalTarget`: every terminal of the substations with a ``True``
+    in ``has_changed`` (whether it moves or not), and the far end of their lines, transformers and
+    HVDC lines.
+
+    The rules between the two ends of a branch are applied, as a projection applies them. The
+    clean-up of :func:`set_projection_keeps_main_component` is not: what is outside the main component
+    is listed on the bus its switches give it.
 
 )mydelimiter";
 
