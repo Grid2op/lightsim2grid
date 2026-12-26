@@ -478,10 +478,13 @@ def _element_state(grid):
     return res
 
 
-def _check_like_a_fresh_load(test, grid, net, what="", **kwargs):
+def _check_like_a_fresh_load(test, grid, net, what="", same_ref=True, **kwargs):
     """Whatever the switch changes it went through, the grid is the one a fresh load of the same
-    network gives: the same statuses and buses, and the same powerflow."""
+    network gives: the same statuses and buses, and the same powerflow. `same_ref`: with the angle
+    reference the fresh load chooses too."""
     fresh = _load(net, detailed_topology=True, **kwargs)
+    if not same_ref:
+        fresh.set_angle_ref_bus(grid.get_angle_ref_bus())
     state, expected = _element_state(grid), _element_state(fresh)
     for kind in expected:
         test.assertEqual(state[kind], expected[kind], f"{what}: the {kind}s differ from a fresh load")
@@ -823,6 +826,58 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
         for is_open in (True, False):
             _operate(grid, self.net, [self.RADIAL], is_open)
             assert not grid.get_loads()[load.id].connected
+
+
+class TestUnitsConnectedByASwitch(unittest.TestCase):
+    """PR #370: who takes part in the active power balancing was decided at load among the units
+    in service. One that a switch connects later never took its share, a fresh load gives it one."""
+
+    @staticmethod
+    def _slack(grid):
+        return [(el.name, el.connected, el.can_join_slack, el.slack_weight)
+                for els in (grid.get_generators(), grid.get_storages()) for el in els if el.connected]
+
+    @staticmethod
+    def _shares(grid):
+        assert len(grid.ac_pf(_flat(grid), 30, 1e-8)) > 0
+        return [round(el.res_p_mw, 5) for els in (grid.get_generators(), grid.get_storages()) for el in els]
+
+    def test_like_a_fresh_load(self):
+        for olf_rules in (False, True):
+            # an island that is connected, the breaker of a unit, both
+            for names in (["TIE1_BREAKER"], ["S3VL1_GTH2_BREAKER"], ["TIE1_BREAKER", "S1VL2_GH1_BREAKER"]):
+                with self.subTest(olf_rules=olf_rules, names=names):
+                    net = TestBranchOnOneBus._net()
+                    net.create_batteries(id="BAT", voltage_level_id="S1VL2", node=900, min_p=-50., max_p=50.,
+                                         target_p=10., target_q=0.)
+                    net.create_switches(id="BAT_BREAKER", voltage_level_id="S1VL2", node1=0, node2=900,
+                                        kind="BREAKER", open=False, retained=False)
+                    net.update_switches(id=names, open=[True] * len(names))
+                    grid = _load(net, detailed_topology=True, olf_rules=olf_rules)
+                    # until then they change nothing
+                    without = _load(net, olf_rules=olf_rules)
+                    assert self._shares(grid) == self._shares(without)
+                    _operate(grid, net, names, False)
+                    self.assertEqual(self._slack(grid), self._slack(_load(net, detailed_topology=True, olf_rules=olf_rules)))
+                    _check_like_a_fresh_load(self, grid, net, f"{names} closed", same_ref=False, olf_rules=olf_rules)
+
+    def test_only_what_is_in_service_is_reported(self):
+        """The generators init_from_pypowsybl says are the slack are the ones in service."""
+        net = TestBranchOnOneBus._net()
+        net.update_switches(id=["TIE1_BREAKER"], open=[True])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            gen_sub = [init_from_pypowsybl(net, detailed_topology=detailed, return_sub_id=True)[1][0]
+                       for detailed in (True, False)]
+        assert gen_sub[0]["desired_slack"].tolist() == gen_sub[1]["desired_slack"].tolist()
+
+    def test_not_without_the_clean_up(self):
+        """With both islands in service, only the main one takes part, as before."""
+        net = TestBranchOnOneBus._net()
+        net.update_switches(id=["TIE1_BREAKER"], open=[True])
+        grid = _load(net, detailed_topology=True, only_main_component=False)
+        plain = _load(net, only_main_component=False)
+        self.assertEqual(self._slack(grid), self._slack(plain))
 
 
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):

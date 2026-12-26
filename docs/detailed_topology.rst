@@ -136,8 +136,14 @@ coupler between the two ends of such a line connects it, closing it again discon
 In the same way, a grid loaded with ``only_main_component=True`` (the default) stays reduced to its
 main component (:func:`~lightsim2grid.network.LSGrid.set_projection_keeps_main_component`): a part of
 the grid that a switch isolates is disconnected, and is back when that switch is closed again. In
-both cases the grid is, after any switch change, the one a fresh load of the same switches gives. The
-one exception is when two components are the largest: the grid keeps the one of its angle reference.
+both cases the grid is, after any switch change, the one a fresh load of the same switches gives, but
+for the angle reference: the grid keeps its own as long as it can, where a fresh load may choose
+another bus, and when two components are the largest it keeps the one of that reference.
+
+The generators and storage units that are out of service at load, or outside the main component, take
+their share of the active power balancing once a switch connects them (see :doc:`slack`), with the
+weight OpenLoadFlow's rule gives them. This is for the default distributed slack: ``gen_slack_id`` and
+``slack_bus_id`` name who takes part once and for all.
 
 What a switch displaces is put back with it. The angle droop of an HVDC line (AC emulation) is off while
 one of its stations is, and the angle reference moves to another bus while its own is out of the grid:

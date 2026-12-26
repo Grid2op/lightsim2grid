@@ -446,16 +446,20 @@ def init(net : pypo.network.Network,
     df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
                                          olf_vc=olf_vc, olf_rules=olf_rules)
 
-    # slack bus(es)
+    # slack bus(es). With switches, a unit out of service (or outside the main component, which is
+    # then disconnected below) can be connected later: it has to take its share then
+    switchable = topo_scan is not None and only_main_component
     gen_slack_ids_int = _aux_add_slack(model, net, df_gen, gen_slack_id, slack_bus_id,
                                        df_batt=df_batt,
                                        battery_active_power_control=battery_active_power_control,
                                        slack_held_at_limit=slack_held_at_limit,
                                        slack_held_at_limit_overshoot=slack_held_at_limit_overshoot,
-                                       bus_df=bus_df)
+                                       bus_df=bus_df,
+                                       out_of_service=switchable)
     if olf_rules is not None:
         # who OpenLoadFlow's DistributedSlack outer loop shares the slack on, and within what
-        _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control)
+        _aux_olf_slack_participation(model, net, df_gen, df_batt, olf_rules, battery_active_power_control,
+                                     out_of_service=switchable)
 
     # TODO checks
     # no 3windings trafo and other exotic stuff

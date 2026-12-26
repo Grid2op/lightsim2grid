@@ -255,6 +255,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   displaced, and costs no new analysis of the matrix when its pattern is the same in the end.
 - [FIXED] ``consider_only_main_component`` disconnected a half-open line whose open end was last on a bus outside
   the main component, and kept an HVDC line on with no station left in it.
+- [FIXED] ``init_from_pypowsybl(detailed_topology=True)``: a generator or a storage unit out of service at load takes
+  its share of the active power balancing once a switch connects it.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
