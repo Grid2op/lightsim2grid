@@ -76,7 +76,8 @@ class LS2G_API SubstationTopology final
             std::vector<int>,          // sw_kind_ (SwitchKind, as its integer value)
             std::vector<bool>,         // sw_open_
             std::vector<bool>,         // sw_retained_
-            std::vector<std::string>   // sw_names_ (optional: empty, or one per switch)
+            std::vector<std::string>,  // sw_names_ (optional: empty, or one per switch)
+            int                        // kind_ (TopologyKind, as its integer value)
             >;
         enum StateResIdx {
             NB_NODES = 0,
@@ -88,6 +89,7 @@ class LS2G_API SubstationTopology final
             SW_OPEN,
             SW_RETAINED,
             SW_NAMES,
+            TOPOLOGY_KIND,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -109,7 +111,19 @@ class LS2G_API SubstationTopology final
                   const std::vector<bool> & sw_open,
                   const std::vector<bool> & sw_retained);
 
+        /**
+         * Whether the switches say on which bus the elements are (NODE_BREAKER, what declaring
+         * nodes gives), or the elements do (BUS_BREAKER): the switches are then kept, but neither
+         * projected nor trusted. A substation without nodes is BUS_BREAKER, and stays so.
+         * LSGrid is what moves a substation from one to the other.
+         */
+        TopologyKind kind() const { return kind_; }
+        bool follows_switches() const { return kind_ == TopologyKind::NODE_BREAKER; }
+        void set_kind(TopologyKind kind);
+
         int nb_nodes() const { return nb_nodes_; }
+        /// how many of the switches can be operated: all but the internal connections
+        int nb_operable_switches() const;
         int nb_switches() const { return static_cast<int>(sw_node1_.size()); }
         int nb_busbar_sections() const { return static_cast<int>(bbs_node_.size()); }
 
@@ -188,9 +202,16 @@ class LS2G_API SubstationTopology final
         // ---- terminals: which element ends stand on which node -----------------
         // Derived, rebuilt by LSGrid from the containers (see
         // LSGrid::_rebuild_terminal_lists); not part of StateRes.
-        void clear_terminals() { terminals_.clear(); _invalidate_labels(); }
+        void clear_terminals() { terminals_.clear(); own_breakers_ready_ = false; _invalidate_labels(); }
         void add_terminal(TerminalKind kind, int el_id, int node);  // node is range-checked
         const std::vector<Terminal> & terminals() const { return terminals_; }
+        /**
+         * The breakers (local ids) that isolate this terminal and nothing else: the ones met first
+         * when walking from its node through everything but the breakers, whatever the positions.
+         * Empty when the walk meets a busbar section or another terminal: no breaker is its own.
+         * A disconnector is never one. Follows from the declaration, computed on first use.
+         */
+        const std::vector<int> & own_breakers(TerminalKind kind, int el_id);
 
         // ---- state -------------------------------------------------------------
         StateRes get_state() const;
@@ -216,7 +237,9 @@ class LS2G_API SubstationTopology final
                            const std::vector<bool> & sw_open,
                            const std::vector<bool> & sw_retained,
                            const std::vector<std::string> & sw_names,
+                           int kind,
                            int sub_id);
+        void _find_own_breakers();  // see own_breakers
         int _checked_bbs_id(int bbs_id, const char * fun_name) const;
         int _checked_sw_id(int sw_id, const char * fun_name) const;
         /// the labels no longer describe the switch positions (a switch moved, a
@@ -226,6 +249,7 @@ class LS2G_API SubstationTopology final
         int _find(int node);
 
     private:
+        TopologyKind kind_ = TopologyKind::BUS_BREAKER;
         int nb_nodes_ = 0;
 
         // busbar sections
@@ -242,6 +266,9 @@ class LS2G_API SubstationTopology final
 
         // derived, never serialized
         std::vector<Terminal> terminals_;
+        // see own_breakers: one entry per terminal
+        bool own_breakers_ready_ = false;
+        std::vector<std::vector<int> > own_breakers_;
         // labels (derived, never serialized): see label()
         bool labels_ready_ = false;
         int nb_buses_ = 0;

@@ -17,11 +17,14 @@
 #include <stdexcept>
 #include <vector>
 
+#include <random>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
+#include "light_env/topo_action.hpp"
 #include "slack_helpers.hpp"
 
 using Catch::Matchers::ContainsSubstring;
@@ -32,6 +35,8 @@ using ls2g::IntVect;
 using ls2g::LSGrid;
 using ls2g::RealVect;
 using ls2g::SwitchKind;
+using ls2g::TerminalKind;
+using ls2g::TopologyKind;
 using ls2g::cplx_type;
 using ls2g::real_type;
 
@@ -330,7 +335,7 @@ TEST_CASE("only the substations whose switches moved are projected", "[LSGrid][s
 {
     LSGrid grid = make_switch_grid();
     solve_and_settle(grid);
-    // an escape hatch in substation 0: the generator taken out by hand
+    // an action on the buses of substation 0: the generator has no breaker
     grid.deactivate_gen(0);
     REQUIRE_FALSE(grid.get_generators()[0].connected);
     // a switch move in substation 2 leaves it alone
@@ -338,8 +343,10 @@ TEST_CASE("only the substations whose switches moved are projected", "[LSGrid][s
     CHECK_FALSE(grid.get_generators()[0].connected);
     CHECK_FALSE(grid.get_loads()[0].connected);
     require_counts_exact(grid, "switch elsewhere");
-    // a projection of the whole grid puts the generator back where its switches say
+    // nor does a projection of the whole grid; going back to the switches there does
     grid.project_switches();
+    CHECK_FALSE(grid.get_generators()[0].connected);
+    grid.set_substation_topology_kind(0, TopologyKind::NODE_BREAKER);
     CHECK(grid.get_generators()[0].connected);
     CHECK(grid.get_generators()[0].bus_id == 0);
     CHECK_FALSE(grid.get_loads()[0].connected);  // its breaker is still open
@@ -405,7 +412,6 @@ TEST_CASE("the busbar sections read their bus' voltage after a powerflow", "[LSG
 
 TEST_CASE("a preview gives what update_switches does, and leaves the grid as it is", "[LSGrid][switches]")
 {
-    using ls2g::TerminalKind;
     LSGrid grid = make_switch_grid();
     solve_and_settle(grid);
     BoolArr changed = BoolArr::Constant(12, false);
@@ -496,5 +502,377 @@ TEST_CASE("update_switches refuses what it cannot apply", "[LSGrid][switches]")
                              MessageMatches(ContainsSubstring("internal connection")));
         CHECK(grid.get_ac_algo_controler().nothing_changed());
         CHECK(grid.get_lines()[0].bus_1_id == 0);
+    }
+}
+
+// ---- bus actions on a grid with switches ----
+
+namespace {
+
+const TopologyKind BB = TopologyKind::BUS_BREAKER;
+const TopologyKind NB = TopologyKind::NODE_BREAKER;
+
+std::vector<TopologyKind> kinds_of(const LSGrid & grid)
+{
+    std::vector<TopologyKind> res;
+    for(int sub_id = 0; sub_id < 3; ++sub_id) res.push_back(grid.get_substation_topology_kind(sub_id));
+    return res;
+}
+
+std::vector<int> open_switches(const LSGrid & grid)
+{
+    std::vector<int> res;
+    for(const auto & sw : grid.get_switches()) if(sw.open) res.push_back(sw.id);
+    return res;
+}
+
+// the bus of every terminal, -1: disconnected
+std::vector<int> buses_of(const LSGrid & grid)
+{
+    std::vector<int> res;
+    const auto & load = grid.get_loads()[0];
+    res.push_back(load.connected ? load.bus_id : -1);
+    const auto & gen = grid.get_generators()[0];
+    res.push_back(gen.connected ? gen.bus_id : -1);
+    for(const auto & line : grid.get_lines()){
+        res.push_back(line.connected_1 ? line.bus_1_id : -1);
+        res.push_back(line.connected_2 ? line.bus_2_id : -1);
+    }
+    return res;
+}
+
+// what the topology vector asks: position -> local bus
+void update_topo(LSGrid & grid, const std::vector<std::pair<int, int> > & entries)
+{
+    BoolArr changed = BoolArr::Constant(8, false);
+    IntArr values = IntArr::Constant(8, 0);
+    for(const auto & el : entries){
+        changed(el.first) = true;
+        values(el.first) = el.second;
+    }
+    grid.update_topo(changed, values);
+}
+
+const std::vector<int> START_OPEN{0, 2, 4};
+
+}  // namespace
+
+TEST_CASE("the breakers of a terminal", "[LSGrid][switches][bus_actions]")
+{
+    LSGrid grid = make_switch_grid();
+    CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 1) == std::vector<int>{8});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_2, 1) == std::vector<int>{11});
+    // disconnectors only on the way to the sections
+    CHECK(grid.get_own_breakers(TerminalKind::GEN, 0).empty());
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 0).empty());
+    // they do not depend on the positions
+    grid.set_switch_open(10, true);
+    CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
+    CHECK_THROWS(grid.get_own_breakers(TerminalKind::LOAD, 1));
+}
+
+TEST_CASE("disconnecting an element opens its breakers", "[LSGrid][switches][bus_actions]")
+{
+    LSGrid grid = make_switch_grid();
+    solve_and_settle(grid);
+    const auto start = buses_of(grid);
+
+    SECTION("a load")
+    {
+        grid.deactivate_load(0);
+        CHECK(grid.get_switches()[10].open);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        grid.project_switches();
+        CHECK_FALSE(grid.get_loads()[0].connected);
+        require_counts_exact(grid, "load off");
+        grid.reactivate_load(0);
+        CHECK(open_switches(grid) == START_OPEN);
+        CHECK(buses_of(grid) == start);
+        require_counts_exact(grid, "load on");
+    }
+    SECTION("a line, both ends")
+    {
+        grid.deactivate_powerline(1);
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 8, 11});
+        // asked again, nothing more happens
+        update_topo(grid, {{3, -1}, {6, -1}});
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 8, 11});
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        grid.reactivate_powerline(1);
+        CHECK(open_switches(grid) == START_OPEN);
+        CHECK(buses_of(grid) == start);
+    }
+    SECTION("a line by one end: the other keeps its breakers")
+    {
+        grid.deactivate_powerline_side2(1);
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 11});
+        CHECK_FALSE(grid.get_lines()[1].connected_1);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        grid.set_switch_open(11, false);
+        CHECK(buses_of(grid) == start);
+    }
+    SECTION("a line that is off already")
+    {
+        grid.set_switch_open(11, true);
+        // the state said again: end 1 is still connected by its switches
+        update_topo(grid, {{3, -1}, {6, -1}});
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 11});
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        // disconnected explicitly: closing the switch does not bring it back
+        grid.deactivate_powerline(1);
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 8, 11});
+        grid.set_switch_open(11, false);
+        CHECK_FALSE(grid.get_lines()[1].connected_2);
+    }
+    SECTION("the same with ends that are not synched")
+    {
+        grid.set_synch_status_both_side(false);
+        update_topo(grid, {{6, -1}});
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 11});
+        CHECK(grid.get_lines()[1].connected_1);
+        CHECK_FALSE(grid.get_lines()[1].connected_2);
+    }
+    SECTION("reconnected with its other end, an end without a breaker leaves its switches")
+    {
+        grid.set_switch_open(3, true);  // the disconnector of line 0, end 1
+        CHECK_FALSE(grid.get_lines()[0].connected_2);
+        grid.reactivate_powerline_side2(0);
+        CHECK(buses_of(grid) == start);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, NB, NB});
+        CHECK(grid.get_switches()[3].open);
+    }
+    SECTION("through an action, as one")
+    {
+        ls2g::TopoAction action;
+        grid.set_max_nb_bus_per_sub(2);
+        action.set_line_status(1, -1);
+        action.add_element(ls2g::ElementType::load, 0, -1);
+        action.check_validity(grid);
+        action.apply_to_gridmodel(grid);
+        CHECK(open_switches(grid) == std::vector<int>{0, 2, 4, 8, 10, 11});
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+    }
+}
+
+TEST_CASE("without breakers, or when a bus is named, a substation leaves its switches", "[LSGrid][switches][bus_actions]")
+{
+    LSGrid grid = make_switch_grid();
+    solve_and_settle(grid);
+    const auto start = buses_of(grid);
+
+    SECTION("a generator without a breaker")
+    {
+        grid.deactivate_gen(0);
+        CHECK(open_switches(grid) == START_OPEN);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, NB, NB});
+        CHECK(grid.get_node_bus()(0) == -1);
+        CHECK_FALSE(grid.get_busbar_sections()[0].connected);
+        CHECK(grid.get_substations()[0].topology_kind == BB);
+        grid.reactivate_gen(0);
+        CHECK(buses_of(grid) == start);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, NB, NB});
+        grid.set_substation_topology_kind(0, NB);
+        CHECK(buses_of(grid) == start);
+        CHECK(grid.get_node_bus()(0) == 0);
+    }
+    SECTION("a line with a breaker at one end only: both substations")
+    {
+        grid.deactivate_powerline(0);
+        CHECK(open_switches(grid) == START_OPEN);
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, BB, NB});
+        // the end that has one, alone
+        LSGrid other = make_switch_grid();
+        other.deactivate_powerline_side2(0);
+        CHECK(open_switches(other) == std::vector<int>{0, 2, 4, 7});
+        CHECK(kinds_of(other) == std::vector<TopologyKind>{NB, NB, NB});
+    }
+    SECTION("a bus that is the one of the switches changes nothing")
+    {
+        update_topo(grid, {{0, 1}, {1, 1}, {2, 1}, {5, 1}, {3, 1}, {6, 1}});
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        grid.change_bus_load(0, ls2g::GridModelBusId(2));
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+        CHECK(grid.get_ac_algo_controler().nothing_changed());
+    }
+    SECTION("another bus, with a disconnection in the same substation")
+    {
+        update_topo(grid, {{0, -1}, {6, 2}});
+        CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, BB});
+        CHECK(open_switches(grid) == START_OPEN);  // the load is off by its bus
+        CHECK_FALSE(grid.get_loads()[0].connected);
+        CHECK(grid.get_lines()[1].bus_2_id == 5);
+        require_counts_exact(grid, "mixed action");
+        // the projections elsewhere, and of the whole grid, leave it alone
+        grid.set_switch_open(8, true);
+        CHECK_FALSE(grid.get_lines()[1].connected_2);
+        grid.set_switch_open(8, false);
+        grid.project_switches();
+        CHECK(grid.get_lines()[1].bus_2_id == 5);
+        CHECK_FALSE(grid.get_loads()[0].connected);
+        // back to the switches, the bus actions are dropped
+        grid.set_substation_topology_kind(2, NB);
+        CHECK(buses_of(grid) == start);
+    }
+    SECTION("a refused action leaves consistent substations")
+    {
+        BoolArr changed = BoolArr::Constant(8, true);
+        IntArr values = IntArr::Constant(8, 2);
+        values(7) = 3;  // no such bus, seen last
+        CHECK_THROWS(grid.update_topo(changed, values));
+        const auto buses = buses_of(grid);
+        grid.project_switches();
+        CHECK(buses_of(grid) == buses);
+    }
+}
+
+TEST_CASE("a switch action on a substation off its switches sets them all", "[LSGrid][switches][bus_actions]")
+{
+    LSGrid grid = make_switch_grid();
+    solve_and_settle(grid);
+    const auto start = buses_of(grid);
+    grid.set_substation_topology_kind(1, BB);
+    CHECK(buses_of(grid) == start);
+    CHECK(grid.get_ac_algo_controler().nothing_changed());
+    CHECK_THROWS_MATCHES(grid.set_switch_open(7, true), std::runtime_error, MessageMatches(ContainsSubstring("BUS_BREAKER")));
+
+    BoolArr changed = BoolArr::Constant(12, false);
+    BoolArr open = BoolArr::Constant(12, false);
+    changed(7) = changed(8) = true;
+    changed(10) = open(10) = true;  // in another substation: refused with the rest
+    CHECK_THROWS(grid.update_switches(changed, open));
+    CHECK_THROWS(grid.preview_switches(changed, open));
+    CHECK_FALSE(grid.get_switches()[10].open);
+    CHECK(buses_of(grid) == start);
+    changed(9) = true;
+    CHECK(grid.preview_switches(changed, open).size() == 7);
+    CHECK(grid.get_substation_topology_kind(1) == BB);
+    grid.update_switches(changed, open);
+    CHECK(kinds_of(grid) == std::vector<TopologyKind>{NB, NB, NB});
+    CHECK_FALSE(grid.get_loads()[0].connected);
+
+    // without counting the internal connection of substation 0
+    grid.set_substation_topology_kind(0, BB);
+    changed = BoolArr::Constant(12, false);
+    for(const int sw : {0, 1, 2, 3, 4, 6}) changed(sw) = true;
+    open(2) = open(4) = open(0) = true;
+    grid.update_switches(changed, open);
+    CHECK(grid.get_substation_topology_kind(0) == NB);
+}
+
+TEST_CASE("a line put off by a switch comes back at the end that has none", "[LSGrid][switches][bus_actions]")
+{
+    LSGrid grid = make_switch_grid();
+    solve_and_settle(grid);
+    // end 1 of line 1 moved to the second bus of substation 1, off its switches
+    grid.change_bus1_powerline(1, ls2g::GridModelBusId(4));
+    grid.change_bus2_powerline(0, ls2g::GridModelBusId(4));
+    REQUIRE(kinds_of(grid) == std::vector<TopologyKind>{NB, BB, NB});
+    const auto before = buses_of(grid);
+    grid.set_switch_open(11, true);
+    CHECK_FALSE(grid.get_lines()[1].connected_1);
+
+    SECTION("by itself")
+    {
+        grid.set_switch_open(11, false);
+        CHECK(buses_of(grid) == before);
+    }
+    SECTION("in a copy and a restored grid")
+    {
+        LSGrid copied = grid.copy();
+        copied.set_switch_open(11, false);
+        CHECK(buses_of(copied) == before);
+        LSGrid::StateRes state = grid.get_state();
+        LSGrid restored;
+        restored.set_state(state);
+        CHECK(kinds_of(restored) == kinds_of(grid));
+        restored.set_switch_open(11, false);
+        CHECK(buses_of(restored) == before);
+        // a file that contradicts itself is refused
+        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LOAD), 0};
+        CHECK_THROWS(restored.set_state(state));
+        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LINE_1), 12};
+        CHECK_THROWS(restored.set_state(state));
+        std::get<LSGrid::HELD_OFF_ID>(state) = {55, 0};
+        CHECK_THROWS(restored.set_state(state));
+    }
+    SECTION("not if it was disconnected in the meantime")
+    {
+        grid.deactivate_powerline(1);
+        grid.set_switch_open(11, false);
+        CHECK_FALSE(grid.get_lines()[1].connected_1);
+        CHECK_FALSE(grid.get_lines()[1].connected_2);
+        grid.reactivate_powerline(1);
+        CHECK(buses_of(grid) == before);
+    }
+}
+
+TEST_CASE("random bus and switch actions never disagree with the switches", "[LSGrid][switches][bus_actions]")
+{
+    std::mt19937 rng(0);
+    const auto draw = [&](int n){ return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+    for(int run = 0; run < 60; ++run){
+        LSGrid grid = make_switch_grid();
+        const bool synched = run % 2 == 0;
+        grid.set_synch_status_both_side(synched);
+        grid.set_projection_discards_same_bus_branches(run % 3 == 0);
+        grid.recompute_bus_element_counts();  // armed, or there is nothing to compare
+        for(int step = 0; step < 40; ++step){
+            const int action = draw(9);
+            const int line = draw(3);
+            INFO("run " << run << ", step " << step << ", action " << action << ", line " << line);
+            switch(action){
+                case 0:
+                case 1:
+                {
+                    const int sw = draw(12);
+                    if(sw == 5) break;
+                    const int sub_id = grid.get_switches()[sw].sub_id;
+                    if(grid.get_substation_topology_kind(sub_id) == BB) CHECK_THROWS(grid.set_switch_open(sw, true));
+                    else grid.set_switch_open(sw, draw(2) == 0);
+                    break;
+                }
+                case 2:
+                    grid.deactivate_load(0);
+                    CHECK(buses_of(grid)[0] == -1);
+                    break;
+                case 3:
+                    grid.reactivate_load(0);
+                    // (its breaker closed, unless its section is on no bus)
+                    CHECK_FALSE((grid.get_substation_topology_kind(2) == BB && buses_of(grid)[0] == -1));
+                    break;
+                case 4:
+                    grid.deactivate_powerline(line);
+                    CHECK(buses_of(grid)[2 + 2 * line] == -1);
+                    CHECK(buses_of(grid)[3 + 2 * line] == -1);
+                    break;
+                case 5: grid.reactivate_powerline(line); break;
+                case 6:
+                {
+                    const int bus = 1 + draw(2);
+                    update_topo(grid, {{2 + line, bus}, {1, 1 + draw(2)}});
+                    if(!grid.get_projection_discards_same_bus_branches()){
+                        CHECK(buses_of(grid)[2 + 2 * line] == (line == 1 ? 1 : 0) + 3 * (bus - 1));
+                    }
+                    break;
+                }
+                case 7:
+                    if(draw(2)) grid.deactivate_powerline_side1(line);
+                    else grid.reactivate_powerline_side2(line);
+                    break;
+                case 8: grid.set_substation_topology_kind(draw(3), draw(3) ? NB : BB); break;
+                default: break;
+            }
+            // the elements are where the switches say, in the substations that follow them: a
+            // projection of the whole grid moves nothing
+            const auto buses = buses_of(grid);
+            require_counts_exact(grid, "random action");
+            grid.project_switches();
+            CHECK(buses_of(grid) == buses);
+            // and leaving the switches moves nothing either
+            LSGrid copied = grid.copy();
+            for(int sub_id = 0; sub_id < 3; ++sub_id) copied.set_substation_topology_kind(sub_id, BB);
+            CHECK(buses_of(copied) == buses);
+        }
     }
 }

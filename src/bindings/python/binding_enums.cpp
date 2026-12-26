@@ -32,6 +32,13 @@ void bind_enums(py::module_& m) {
                "pypowsybl's internal connection: a zero-impedance link that is always closed and cannot be operated")
         .export_values();
 
+    py::enum_<TopologyKind>(m, "TopologyKind",
+                            "What says on which bus the elements of a substation are, see "
+                            ":func:`lightsim2grid.network.LSGrid.get_substation_topology_kind`. "
+                            "The integer values are serialized verbatim in binary files and pickles.")
+        .value("BUS_BREAKER", TopologyKind::BUS_BREAKER, "the elements themselves, its switches (if any) are ignored")
+        .value("NODE_BREAKER", TopologyKind::NODE_BREAKER, "its switches");
+
     // (no export_values: LOAD, GEN... are too generic for the module's namespace)
     py::enum_<TerminalKind>(m, "TerminalKind",
                             "Which element, and which end of it, a terminal of the detailed topology is "

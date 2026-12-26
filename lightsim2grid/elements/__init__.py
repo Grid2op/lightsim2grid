@@ -33,6 +33,7 @@ __all__ = ["GeneratorContainer",
            "SwitchKind",
            "TerminalKind",
            "TerminalTarget",
+           "TopologyKind",
            "BusbarSectionContainer",
            "BusbarSectionInfo",
            "DCLineContainer",  # deprecated alias of HvdcLineContainer
@@ -71,6 +72,7 @@ from ..lightsim2grid_cpp import SwitchInfo # type: ignore
 from ..lightsim2grid_cpp import SwitchKind # type: ignore
 from ..lightsim2grid_cpp import TerminalKind # type: ignore
 from ..lightsim2grid_cpp import TerminalTarget # type: ignore
+from ..lightsim2grid_cpp import TopologyKind # type: ignore
 from ..lightsim2grid_cpp import BusbarSectionContainer # type: ignore
 from ..lightsim2grid_cpp import BusbarSectionInfo # type: ignore
 # where a solve left the elements an outer loop can act on (their res_*_status fields)

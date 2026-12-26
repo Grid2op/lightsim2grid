@@ -37,16 +37,13 @@ switches). It is off by default:
     len(grid.get_busbar_sections())   # 6
 
 ``detailed_topology`` is ``True``, ``False`` (the default) or ``"auto"`` (on iff the grid has a
-switch or a node-breaker voltage level). With ``False`` the grid is exactly what it was before
-this feature existed, down to the bus numbering.
+node-breaker voltage level, where ``True`` raises if it has none). With ``False`` the grid is
+exactly what it was before this feature existed, down to the bus numbering.
 
 A **node-breaker** voltage level is read as is: its nodes, busbar sections, switches and
 internal connections. A **bus-breaker** voltage level (the IEEE test cases, most files exported
-from bus-branch tools) has no such description, so it gets the one IIDM itself uses to map a
-bus-breaker view onto a node-breaker one: one node per bus-breaker bus, each carrying a busbar
-section named after the bus, one node per element terminal, joined to its bus by a breaker
-that is open iff the terminal is disconnected. The voltage level's own switches, if any, join
-bus nodes.
+from bus-branch tools) has no such description: it is loaded without nodes nor switches, and the
+switches it may have between its buses are ignored. Both can be in the same grid.
 
 The loader also checks itself: once the switches are declared, it projects them onto the
 elements (see below) and requires that **nothing moves** -- the model's reading of the switches
@@ -128,6 +125,9 @@ not touched. An internal connection cannot be operated.
 
 :func:`~lightsim2grid.network.LSGrid.project_switches` projects every substation at once.
 
+:func:`~lightsim2grid.network.LSGrid.preview_switches` takes the same arrays as ``update_switches``
+and tells which bus each terminal would get, without changing the grid.
+
 A grid loaded with ``olf_rules`` leaves out a line or transformer with both ends on the same bus,
 as OpenLoadFlow does. The projections apply that rule too
 (:func:`~lightsim2grid.network.LSGrid.set_projection_discards_same_bus_branches`): opening the
@@ -139,11 +139,6 @@ the grid that a switch isolates is disconnected, and is back when that switch is
 both cases the grid is, after any switch change, the one a fresh load of the same switches gives. The
 one exception is when two components are the largest: the grid keeps the one of its angle reference.
 
-The direct mutators (``deactivate_load``, ``change_bus_gen``, ``update_topo``, ...) stay usable
-on a grid with a detailed topology. They are the escape hatch: they change the elements without
-telling the switches, and the next projection of that substation puts its elements back where
-the switches say. The other substations are untouched.
-
 .. warning::
     Two-sided elements keep the rule they already have: by default a line or transformer whose
     one end loses its bus goes off on **both** ends, as with a topology-vector action
@@ -152,20 +147,71 @@ the switches say. The other substations are untouched.
     which case the open end is Kron-reduced out and the projection follows pypowsybl end
     by end. HVDC lines are never synched.
 
+.. _detailed-topology-bus-actions:
+
+Acting on the buses
+---------------------
+
+The direct mutators (``deactivate_load``, ``change_bus_gen``, ``update_topo``, ...) and the topology
+actions stay usable on a grid with a detailed topology. Each substation knows which of the two is in
+charge (:func:`~lightsim2grid.network.LSGrid.get_substation_topology_kind`):
+
+- ``NODE_BREAKER``: its switches. Every voltage level loaded with its switches starts so.
+- ``BUS_BREAKER``: its elements, each on its own bus. A voltage level without switches is always so.
+
+**Disconnecting** an element of a ``NODE_BREAKER`` substation opens its own breakers: the ones that
+isolate it and nothing else (:func:`~lightsim2grid.network.LSGrid.get_own_breakers`).
+**Reconnecting** it closes them. The substation is then projected like after any switch change, so
+the element may come back on another bus, or stay out if a disconnector is open. A line or a
+transformer is disconnected by the breakers of its two ends; when only one end is
+(``deactivate_powerline_side1``, ...) the breakers of the other are left alone.
+
+.. code-block:: python
+
+    from lightsim2grid.elements import TerminalKind, TopologyKind
+
+    load = grid.get_loads()[0]
+    grid.get_own_breakers(TerminalKind.LOAD, load.id)   # the breakers the next line opens
+    grid.deactivate_load(load.id)
+    grid.get_substation_topology_kind(load.sub_id)      # TopologyKind.NODE_BREAKER
+    grid.reactivate_load(load.id)                       # closes them
+
+**Any other bus action** turns the substations it touches ``BUS_BREAKER``: one that names a bus the
+switches do not give, and the disconnection of an element without a breaker of its own (for a line or
+a transformer: at one of its two ends, and both substations are concerned). The other elements of the
+substation keep their bus. Its switches keep their positions but are ignored, and no projection moves
+its elements any more. An action that asks for what the switches already give changes nothing, nor
+does ``-1`` in ``update_topo`` for an element that is disconnected already, nor a change of an
+injection.
+
+A ``BUS_BREAKER`` substation goes back to ``NODE_BREAKER``:
+
+- with a switch action that sets **all** of its switches (the internal connections aside). Any other
+  switch action there is refused, as its switches do not say where its elements are;
+- or with ``grid.set_substation_topology_kind(sub_id, TopologyKind.NODE_BREAKER)``: its switches as
+  they are, the bus actions made there being dropped.
+
+.. note::
+    Disconnecting an element by its breakers can change more than this element: the buses of the
+    substation may be numbered again (a busbar section losing its last feeder is not a bus any more),
+    and what is left alone with it on a bus without busbar section is disconnected too. Look elements
+    up by id rather than remembering their bus.
+
 Reading the result
 --------------------
 
-Every ``*Info`` object carries the node its terminal stands on (``node_id``, ``node1_id`` /
+Each :class:`~lightsim2grid.elements.SubstationInfo` says whether its switches are in charge
+(``topology_kind``). Every ``*Info`` object carries the node its terminal stands on (``node_id``, ``node1_id`` /
 ``node2_id``; ``-1`` on a grid without detailed topology), and
 :func:`~lightsim2grid.network.LSGrid.get_node_bus` gives the bus of every node (global ids, see
-:ref:`bus-labelling`; ``-1`` for a node in no bus). Each
+:ref:`bus-labelling`; ``-1`` for a node in no bus, or in a ``BUS_BREAKER`` substation). Each
 :class:`~lightsim2grid.elements.BusbarSectionInfo` says whether its section is part of a bus
 (``connected``, ``bus_id``) and, after a powerflow, that bus' voltage (``res_v_kv``,
 ``res_theta_deg``). :func:`~lightsim2grid.network.LSGrid.get_substation_topology` exposes one
 voltage level's nodes and switches by local id, for debugging.
 
 The detailed topology is part of the grid's state: it survives ``copy()``, pickling and the
-:ref:`binary format <binary-serialization>` (format 10), and a restored grid operates its
+:ref:`binary format <binary-serialization>`, and a restored grid operates its
 switches exactly like the original.
 
 Building one by hand

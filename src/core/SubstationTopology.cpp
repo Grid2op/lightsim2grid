@@ -47,9 +47,18 @@ void SubstationTopology::_check(int nb_nodes,
                                 const std::vector<bool> & sw_open,
                                 const std::vector<bool> & sw_retained,
                                 const std::vector<std::string> & sw_names,
+                                int kind,
                                 int sub_id)
 {
     const std::string who = sub_label(sub_id);
+    if(kind != static_cast<int>(TopologyKind::BUS_BREAKER) && kind != static_cast<int>(TopologyKind::NODE_BREAKER)){
+        std::ostringstream exc_;
+        exc_ << who << ": unknown topology kind (" << kind << ").";
+        throw std::runtime_error(exc_.str());
+    }
+    if(kind == static_cast<int>(TopologyKind::NODE_BREAKER) && nb_nodes <= 0){
+        throw std::runtime_error(who + ": it has no node, it cannot be NODE_BREAKER.");
+    }
     if(nb_nodes < 0){
         std::ostringstream exc_;
         exc_ << who << ": the number of nodes must be >= 0, got " << nb_nodes << ".";
@@ -136,7 +145,8 @@ void SubstationTopology::init(int nb_nodes,
                               const std::vector<bool> & sw_retained)
 {
     const std::vector<std::string> no_names;
-    _check(nb_nodes, bbs_node, no_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, no_names, -1);
+    _check(nb_nodes, bbs_node, no_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, no_names,
+           static_cast<int>(TopologyKind::BUS_BREAKER), -1);
     nb_nodes_ = nb_nodes;
     bbs_node_ = bbs_node;
     bbs_names_.clear();
@@ -146,10 +156,89 @@ void SubstationTopology::init(int nb_nodes,
     sw_open_ = sw_open;
     sw_retained_ = sw_retained;
     sw_names_.clear();
+    kind_ = nb_nodes_ > 0 ? TopologyKind::NODE_BREAKER : TopologyKind::BUS_BREAKER;
     terminals_.clear();
+    own_breakers_ready_ = false;
     node_bus_ = IntVect::Constant(nb_nodes_, -1);
     nb_buses_ = 0;
     _invalidate_labels();
+}
+
+void SubstationTopology::set_kind(TopologyKind kind)
+{
+    if(kind == TopologyKind::NODE_BREAKER && nb_nodes_ <= 0){
+        throw std::runtime_error("SubstationTopology::set_kind: a substation without nodes cannot be "
+                                 "NODE_BREAKER, it has no switches to follow.");
+    }
+    kind_ = kind;
+}
+
+int SubstationTopology::nb_operable_switches() const
+{
+    return static_cast<int>(std::count_if(sw_kind_.begin(), sw_kind_.end(),
+                                          [](SwitchKind kind){ return kind != SwitchKind::INTERNAL_CONNECTION; }));
+}
+
+const std::vector<int> & SubstationTopology::own_breakers(TerminalKind kind, int el_id)
+{
+    if(!own_breakers_ready_) _find_own_breakers();
+    for(std::size_t i = 0; i < terminals_.size(); ++i){
+        if(terminals_[i].kind == kind && terminals_[i].el_id == el_id) return own_breakers_[i];
+    }
+    std::ostringstream exc_;
+    exc_ << "SubstationTopology::own_breakers: element " << el_id << " (terminal kind "
+         << static_cast<int>(kind) << ") does not stand on a node of this substation.";
+    throw std::runtime_error(exc_.str());
+}
+
+void SubstationTopology::_find_own_breakers()
+{
+    const std::size_t n = static_cast<std::size_t>(nb_nodes_);
+    // the switches of each node, and what else stands on it: a walk ends where it meets a busbar
+    // section or a second terminal
+    std::vector<std::vector<int> > node_sw(n);
+    for(int sw = 0; sw < nb_switches(); ++sw){
+        node_sw[static_cast<std::size_t>(sw_node1_(sw))].push_back(sw);
+        node_sw[static_cast<std::size_t>(sw_node2_(sw))].push_back(sw);
+    }
+    std::vector<int> nb_on_node(n, 0);
+    for(Eigen::Index i = 0; i < bbs_node_.size(); ++i) ++nb_on_node[static_cast<std::size_t>(bbs_node_(i))];
+    for(const Terminal & term : terminals_) ++nb_on_node[static_cast<std::size_t>(term.node)];
+
+    own_breakers_.assign(terminals_.size(), std::vector<int>());
+    std::vector<int> reached_by(n, -1);  // the last terminal whose walk reached this node
+    std::vector<int> to_visit;
+    for(std::size_t t = 0; t < terminals_.size(); ++t){
+        const int me = static_cast<int>(t);
+        std::vector<int> breakers;
+        bool alone = nb_on_node[static_cast<std::size_t>(terminals_[t].node)] == 1;
+        to_visit.assign(1, terminals_[t].node);
+        reached_by[static_cast<std::size_t>(terminals_[t].node)] = me;
+        while(alone && !to_visit.empty()){
+            const int node = to_visit.back();
+            to_visit.pop_back();
+            for(const int sw : node_sw[static_cast<std::size_t>(node)]){
+                if(sw_kind_[static_cast<std::size_t>(sw)] == SwitchKind::BREAKER){
+                    breakers.push_back(sw);
+                    continue;
+                }
+                const int other = sw_node1_(sw) == node ? sw_node2_(sw) : sw_node1_(sw);
+                if(reached_by[static_cast<std::size_t>(other)] == me) continue;
+                reached_by[static_cast<std::size_t>(other)] = me;
+                if(nb_on_node[static_cast<std::size_t>(other)] > 0) alone = false;
+                to_visit.push_back(other);
+            }
+        }
+        if(!alone) continue;
+        for(const int sw : breakers){
+            // a breaker between two nodes of the walk isolates nothing
+            if(reached_by[static_cast<std::size_t>(sw_node1_(sw))] == me &&
+               reached_by[static_cast<std::size_t>(sw_node2_(sw))] == me) continue;
+            own_breakers_[t].push_back(sw);
+        }
+        std::sort(own_breakers_[t].begin(), own_breakers_[t].end());
+    }
+    own_breakers_ready_ = true;
 }
 
 bool SubstationTopology::set_open(int sw_id, bool open)
@@ -367,6 +456,7 @@ void SubstationTopology::add_terminal(TerminalKind kind, int el_id, int node)
         throw std::out_of_range(exc_.str());
     }
     terminals_.push_back(Terminal{kind, el_id, node});
+    own_breakers_ready_ = false;
     _invalidate_labels();
 }
 
@@ -379,7 +469,7 @@ SubstationTopology::StateRes SubstationTopology::get_state() const
     sw_kind.reserve(sw_kind_.size());
     for(const SwitchKind kind : sw_kind_) sw_kind.push_back(static_cast<int>(kind));
     return StateRes(nb_nodes_, bbs_node, bbs_names_, sw_node1, sw_node2, sw_kind,
-                    sw_open_, sw_retained_, sw_names_);
+                    sw_open_, sw_retained_, sw_names_, static_cast<int>(kind_));
 }
 
 void SubstationTopology::set_state(StateRes & my_state)
@@ -395,6 +485,7 @@ void SubstationTopology::set_state(StateRes & my_state)
     const std::vector<bool> & sw_open = std::get<SW_OPEN>(my_state);
     const std::vector<bool> & sw_retained = std::get<SW_RETAINED>(my_state);
     const std::vector<std::string> & sw_names = std::get<SW_NAMES>(my_state);
+    const int kind = std::get<TOPOLOGY_KIND>(my_state);
 
     const IntVect bbs_node = bbs_node_v.empty() ? IntVect() : IntVect::Map(bbs_node_v.data(), bbs_node_v.size());
     const IntVect sw_node1 = sw_node1_v.empty() ? IntVect() : IntVect::Map(sw_node1_v.data(), sw_node1_v.size());
@@ -405,7 +496,7 @@ void SubstationTopology::set_state(StateRes & my_state)
     // kind, which it rejects), so nothing is trusted here either
     for(const int kind : sw_kind_v) sw_kind.push_back(static_cast<SwitchKind>(kind));
 
-    _check(nb_nodes, bbs_node, bbs_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, sw_names, -1);
+    _check(nb_nodes, bbs_node, bbs_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, sw_names, kind, -1);
 
     nb_nodes_ = nb_nodes;
     bbs_node_ = bbs_node;
@@ -416,6 +507,8 @@ void SubstationTopology::set_state(StateRes & my_state)
     sw_open_ = sw_open;
     sw_retained_ = sw_retained;
     sw_names_ = sw_names;
+    kind_ = static_cast<TopologyKind>(kind);
+    own_breakers_ready_ = false;
     terminals_.clear();  // derived: whoever restores the elements rebuilds it
     node_bus_ = IntVect::Constant(nb_nodes_, -1);
     nb_buses_ = 0;
@@ -424,7 +517,8 @@ void SubstationTopology::set_state(StateRes & my_state)
 
 void SubstationTopology::check_valid(int sub_id) const
 {
-    _check(nb_nodes_, bbs_node_, bbs_names_, sw_node1_, sw_node2_, sw_kind_, sw_open_, sw_retained_, sw_names_, sub_id);
+    _check(nb_nodes_, bbs_node_, bbs_names_, sw_node1_, sw_node2_, sw_kind_, sw_open_, sw_retained_, sw_names_,
+           static_cast<int>(kind_), sub_id);
     // the terminals are derived, but they are indexed against nb_nodes_ by
     // whoever consumes them: an entry out of range would be a bug in the
     // rebuild, and cheap to refuse here

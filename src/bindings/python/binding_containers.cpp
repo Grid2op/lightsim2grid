@@ -647,6 +647,7 @@ void bind_containers(py::module_& m) {
         .def_readonly("nb_max_busbars", &SubstationInfo::nb_max_busbars, DocIterator::nb_max_busbars.c_str())
         .def_readonly("vn_kv", &SubstationInfo::vn_kv, DocIterator::vn_kv.c_str())
         // detailed topology (0 / -1 when the grid has none)
+        .def_readonly("topology_kind", &SubstationInfo::topology_kind, DocIterator::sub_topology_kind.c_str())
         .def_readonly("nb_nodes", &SubstationInfo::nb_nodes, DocIterator::sub_nb_nodes.c_str())
         .def_readonly("nb_switches", &SubstationInfo::nb_switches, DocIterator::sub_nb_switches.c_str())
         .def_readonly("nb_busbar_sections", &SubstationInfo::nb_busbar_sections, DocIterator::sub_nb_busbar_sections.c_str())

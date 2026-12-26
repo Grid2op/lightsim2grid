@@ -9856,9 +9856,10 @@ const std::string DocLSGrid::set_to_node_id = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocLSGrid::project_switches = R"mydelimiter(
-    Put every element where the switches say.
+    Put every element where the switches say, in the substations that follow them (``NODE_BREAKER``,
+    see :func:`get_substation_topology_kind`; the others are left alone).
 
-    For each substation, the connected components of the graph made of its nodes and its CLOSED
+    For each of these substations, the connected components of the graph made of its nodes and its CLOSED
     switches (internal connections always) are labelled as electrical buses -- pypowsybl's rule
     (powsybl-core ``Networks.isBusValid``): a component is a bus iff it holds at least one busbar
     section and one feeder, or at least one branch end (line, transformer, hvdc converter station)
@@ -9924,7 +9925,9 @@ const std::string DocLSGrid::set_switch_open = R"mydelimiter(
     :func:`project_switches`). Returns ``True`` if the switch actually moved, ``False`` if it
     already was in that position (nothing is done then).
 
-    Raises a ``RuntimeError`` on an internal connection (always closed, cannot be operated) and an
+    Raises a ``RuntimeError`` on an internal connection (always closed, cannot be operated) or in a
+    ``BUS_BREAKER`` substation (unless it has no other switch, see
+    :func:`get_substation_topology_kind`), and an
     ``IndexError`` on a bad id, leaving the grid (switch positions included) untouched.
 
     Examples
@@ -9947,6 +9950,60 @@ const std::string DocLSGrid::update_switches = R"mydelimiter(
     switch ``k`` takes the position ``new_open[k]`` (``True`` = open). The substations with a
     switch that actually moved are then projected onto the elements, once each (see
     :func:`project_switches`). Both arrays must have exactly one entry per switch, or this raises.
+
+    A ``BUS_BREAKER`` substation takes the positions of all of its switches, which brings it back to
+    ``NODE_BREAKER``, or none (see :func:`get_substation_topology_kind`). When anything is refused, no
+    switch moves.
+
+)mydelimiter";
+
+const std::string DocIterator::sub_topology_kind = R"mydelimiter(
+    What says on which bus the elements of this substation are: a
+    :class:`lightsim2grid.elements.TopologyKind`, see
+    :func:`lightsim2grid.network.LSGrid.get_substation_topology_kind`. ``BUS_BREAKER`` on a grid
+    without detailed topology.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_substation_topology_kind = R"mydelimiter(
+    What says on which bus the elements of a substation are: a
+    :class:`lightsim2grid.elements.TopologyKind`.
+
+    - ``NODE_BREAKER``: its switches. A substation declared with nodes starts so. Disconnecting an
+      element there opens its own breakers (see :func:`get_own_breakers`) and reconnecting it closes
+      them. A line or a transformer taken as a whole is disconnected by the breakers of its two ends,
+      when both have some.
+    - ``BUS_BREAKER``: the elements themselves. The only kind of a substation without nodes, and what
+      any other action on the buses makes of the substations it touches: an action that names a bus the
+      switches do not give (``change_bus_xxx``, :func:`update_topo`), or the disconnection of an element
+      with no breaker of its own. No element moves then. The switches are kept, but ignored, and the
+      projections skip that substation.
+
+    A switch action is refused on a ``BUS_BREAKER`` substation, unless it sets all of its switches (all
+    but the internal connections): the substation is then ``NODE_BREAKER`` again. See
+    :func:`set_substation_topology_kind` to go back to the switches as they are.
+
+    Raises a ``RuntimeError`` on a grid without detailed topology.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_substation_topology_kind = R"mydelimiter(
+    Change what says on which bus the elements of a substation are, see
+    :func:`get_substation_topology_kind`.
+
+    ``NODE_BREAKER`` brings the substation back to its switches, as they are: the actions made on its
+    buses in between are dropped, disconnections included. It is refused for a substation without nodes.
+    ``BUS_BREAKER`` takes it off its switches, no element moving.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_own_breakers = R"mydelimiter(
+    The switches (grid-wide ids) that disconnecting this element, or this end of a line, a transformer
+    or an HVDC line, opens: the breakers that isolate it and nothing else, whatever the positions of the
+    other switches. ``kind`` is a :class:`lightsim2grid.elements.TerminalKind`.
+
+    Empty when it has none, that is when it cannot be isolated by breakers without a busbar section or
+    another element: its disconnection is then an action on the buses. A disconnector is never opened.
 
 )mydelimiter";
 
@@ -9982,7 +10039,7 @@ const std::string DocLSGrid::get_node_bus = R"mydelimiter(
     The grid bus (``GridModelBusId``) of every connectivity node of the detailed topology, by
     grid-wide node id (node ``k`` of substation ``s`` is entry
     ``get_substations()[s].first_node + k``), or ``-1`` for a node in a component that is not a bus
-    (see :func:`project_switches`). Empty on a grid without detailed topology.
+    (see :func:`project_switches`) or in a ``BUS_BREAKER`` substation. Empty on a grid without detailed topology.
 
 )mydelimiter";
 

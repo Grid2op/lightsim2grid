@@ -289,6 +289,16 @@ containers, by grid-wide id. Both are read-only views: a switch is operated thro
 :func:`~lightsim2grid.network.LSGrid.set_switch_open` /
 :func:`~lightsim2grid.network.LSGrid.update_switches`.
 
+.. autoclass:: lightsim2grid.elements.TopologyKind
+    :members:
+
+.. autoclass:: lightsim2grid.elements.TerminalKind
+    :members:
+
+.. autoclass:: lightsim2grid.elements.TerminalTarget
+    :members:
+    :autosummary:
+
 .. autoclass:: lightsim2grid.elements.SwitchContainer
     :members:
     :autosummary:

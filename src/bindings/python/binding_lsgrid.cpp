@@ -964,6 +964,12 @@ void bind_gridmodel(py::module_& m) {
         .def("set_dcline_to_node1_id", &LSGrid::set_dcline_to_node1_id, DocLSGrid::set_to_node_id.c_str())
         .def("set_dcline_to_node2_id", &LSGrid::set_dcline_to_node2_id, DocLSGrid::set_to_node_id.c_str())
         .def("project_switches", &LSGrid::project_switches, DocLSGrid::project_switches.c_str())
+        .def("get_substation_topology_kind", &LSGrid::get_substation_topology_kind, py::arg("sub_id"),
+             DocLSGrid::get_substation_topology_kind.c_str())
+        .def("set_substation_topology_kind", &LSGrid::set_substation_topology_kind, py::arg("sub_id"), py::arg("kind"),
+             DocLSGrid::set_substation_topology_kind.c_str())
+        .def("get_own_breakers", &LSGrid::get_own_breakers, py::arg("kind"), py::arg("el_id"),
+             DocLSGrid::get_own_breakers.c_str())
         .def("set_projection_discards_same_bus_branches", &LSGrid::set_projection_discards_same_bus_branches,
              py::arg("value"), DocLSGrid::set_projection_discards_same_bus_branches.c_str())
         .def("get_projection_discards_same_bus_branches", &LSGrid::get_projection_discards_same_bus_branches,
