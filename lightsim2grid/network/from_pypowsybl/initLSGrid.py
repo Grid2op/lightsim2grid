@@ -327,10 +327,12 @@ def init(net : pypo.network.Network,
     :param detailed_topology: Whether to read the switches of the grid (pypowsybl's
         node-breaker view: connectivity nodes, busbar sections, breakers, disconnectors,
         internal connections) into the model, see :func:`lightsim2grid.network.LSGrid.get_switches`
-        and :func:`lightsim2grid.network.LSGrid.set_switch_open`. ``True`` reads them (a
-        bus-breaker voltage level gets one node per bus and one breaker per terminal);
-        ``"auto"`` reads them iff the grid has a switch or a node-breaker voltage level;
+        and :func:`lightsim2grid.network.LSGrid.set_switch_open`. ``True`` reads them, and
+        raises if no voltage level is node-breaker; ``"auto"`` reads them iff one is;
         ``False`` (the default) ignores them and the grid is exactly what it was before.
+        A bus-breaker voltage level is loaded without nodes nor switches (its own, if any, are
+        ignored): its elements say on which bus they are, see
+        :func:`lightsim2grid.network.LSGrid.get_substation_topology_kind`.
         With the switches, the local bus ids of a voltage level follow the order in which
         the projection of the switches numbers its buses (busbar sections first) rather than
         the bus names, and every substation is sized for the most buses its switches can
