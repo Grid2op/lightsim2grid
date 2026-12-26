@@ -299,8 +299,6 @@ class TwoSidesContainer : public GenericContainer
 
         void _disconnect_if_not_in_main_component(std::vector<bool> & busbar_in_main_component, SubstationContainer & substation, DualAlgoControl & solver_control) override {
             const int nb_el = nb();
-            const GlobalBusIdVect & bus_side_1_id_ = get_bus_id_side_1();
-            const GlobalBusIdVect & bus_side_2_id_ = get_bus_id_side_2();
             for(int i = 0; i < nb_el; ++i){
                 if(!status_global_[i]){
                     // the branch is globally off, so by contribute_to_buses it already
@@ -311,13 +309,13 @@ class TwoSidesContainer : public GenericContainer
                     _open_sides(i, true, true, false, solver_control, substation);
                     continue;
                 }
-                // A side is "outside the main component" only if it is CONNECTED
-                // (its bus is a real bus, not the deactivated/open marker) AND that
-                // bus is not flagged in the main component. An open side (bus ==
-                // _deactivated_bus_id, e.g. a half-open line) imposes no constraint:
-                // such a branch stays as long as its connected side(s) are in main.
-                const int b1 = bus_side_1_id_(i).cast_int();
-                const int b2 = bus_side_2_id_(i).cast_int();
+                // A side is "outside the main component" only if it is CONNECTED AND its
+                // bus is not flagged in the main component. An open side (e.g. a half-open
+                // line) imposes no constraint: such a branch stays as long as its connected
+                // side(s) are in main. An open side keeps the bus it last had, hence the
+                // getters that read the status too.
+                const int b1 = get_bus_side_1_internal(i).cast_int();
+                const int b2 = get_bus_side_2_internal(i).cast_int();
                 const bool s1_outside = (b1 != _deactivated_bus_id) && !busbar_in_main_component[b1];
                 const bool s2_outside = (b2 != _deactivated_bus_id) && !busbar_in_main_component[b2];
                 if(s1_outside || s2_outside){

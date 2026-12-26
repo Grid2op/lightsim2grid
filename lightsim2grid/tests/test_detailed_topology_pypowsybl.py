@@ -797,6 +797,16 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
             self._pf(grid)
             assert grid.get_algo().get_linear_solver_stats().nb_analyze == nb_analyze
 
+    def test_half_open_line_to_an_isolated_substation(self):
+        """PR #370: the far end of the only line to a substation opens. The substation is cut off,
+        the line stays connected at its other end, as in a fresh load."""
+        kwargs = {"keep_half_open_lines": True}
+        grid = self._load(**kwargs)
+        _operate(grid, self.net, ["S4VL1_LINES3S4_BREAKER"], True)
+        line = [el for el in grid.get_lines() if el.name == "LINE_S3S4"][0]
+        assert line.connected1 and not line.connected2
+        _check_like_a_fresh_load(self, grid, self.net, "open", **kwargs)
+
     def test_an_outage_isolating_a_substation(self):
         """The user disconnects the only line to a substation, or an element of a substation that a
         switch then isolates: switches moving elsewhere do not connect it again."""

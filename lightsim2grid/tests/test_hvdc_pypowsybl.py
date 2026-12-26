@@ -265,6 +265,20 @@ class TestHvdcPypowsybl(unittest.TestCase):
         self.assertEqual(viols[0].side, 1)
         self.assertAlmostEqual(viols[0].limit, 12.0, places=9)
 
+    def test_main_component_with_an_open_station(self):
+        """PR #370: the main-component clean-up read the bus an open station last had as if the
+        station were on it. A line whose last connected station is cut off is out as a whole, and
+        one open outside the main component changes nothing for the other."""
+        net = pp.network.create_four_substations_node_breaker_network()  # two synchronous islands
+        for open_side, stays in ((1, True), (2, False)):  # station 2 is in the main one
+            with self.subTest(open_side=open_side):
+                model = init_from_pypowsybl(net, only_main_component=False)
+                hvdc_id = [el.id for el in model.get_dclines() if el.name == "HVDC1"][0]
+                getattr(model, f"deactivate_dcline_side{open_side}")(hvdc_id)
+                model.consider_only_main_component(False)
+                el = model.get_dclines()[hvdc_id]
+                self.assertEqual((el.connected_global, el.connected1, el.connected2), (stays, False, stays))
+
 
 if __name__ == "__main__":
     unittest.main()
