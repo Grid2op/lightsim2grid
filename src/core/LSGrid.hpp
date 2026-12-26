@@ -136,7 +136,7 @@ class LS2G_API LSGrid final
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
                 // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches,
                 // projection_keeps_main_component (0 / 1), the displaced angle reference bus (-1:
-                // none) and whether it was the user's choice
+                // none) and whether it was the user's choice, projection_suspends_voltage_controls
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -2646,6 +2646,7 @@ class LS2G_API LSGrid final
         /// voltage regulation on / off (`voltage_regulator_on` of init_generators_full)
         void set_gen_voltage_regulator_on(int gen_id, bool on) {
             generators_.set_voltage_regulator_on(gen_id, on, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::GEN, gen_id));
         }
         /// reactive limits, MVAr (refuses min_q > max_q)
         void set_gen_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar) {
@@ -2665,7 +2666,10 @@ class LS2G_API LSGrid final
         /// reactive setpoint (MVAr) of an SVC, injected in REACTIVE_POWER mode
         void change_q_svc(int svc_id, real_type new_q_mvar) {svcs_.change_q_nothrow(svc_id, new_q_mvar, algo_controler_); }
         /// regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (see SvcContainer::set_regulation_mode)
-        void set_svc_regulation_mode(int svc_id, int mode) {svcs_.set_regulation_mode(svc_id, mode, algo_controler_); }
+        void set_svc_regulation_mode(int svc_id, int mode) {
+            svcs_.set_regulation_mode(svc_id, mode, algo_controler_);
+            suspended_.erase(_terminal_key(TerminalKind::SVC, svc_id));
+        }
         /// voltage / reactive slope (pu, 0: none) of an SVC, same unit as init_svcs
         void set_svc_slope(int svc_id, real_type slope_pu) {svcs_.set_slope(svc_id, slope_pu, algo_controler_); }
         /// susceptance range of an SVC, same unit as init_svcs (refuses b_min > b_max)
@@ -3407,6 +3411,14 @@ class LS2G_API LSGrid final
             if(!value) cut_off_subs_.clear();
         }
         [[nodiscard]] bool get_projection_keeps_main_component() const noexcept {return projection_keeps_main_component_;}
+        /**
+         * Whether a projection switches off the voltage regulation of a connected generator or SVC
+         * whose regulated bus left the grid, as OpenLoadFlow discards such a control, and back on
+         * with that bus. Without it the control stays, and the powerflow refuses the grid. Set by
+         * init_from_pypowsybl with its `olf_rules`; read by the projections only.
+         */
+        void set_projection_suspends_voltage_controls(bool value) noexcept {projection_suspends_voltage_controls_ = value;}
+        [[nodiscard]] bool get_projection_suspends_voltage_controls() const noexcept {return projection_suspends_voltage_controls_;}
         /**
          * What says on which bus the elements of a substation are, see TopologyKind.
          *
@@ -4406,6 +4418,11 @@ class LS2G_API LSGrid final
         /// (_restore_droops) once both stations are connected
         void _suspend_droops(const std::vector<bool> & droop_before);
         void _restore_droops();
+        /// the bus this generator or SVC regulates, -1 when it does not regulate a voltage
+        [[nodiscard]] int _regulated_bus_if_on(TerminalKind kind, int el_id) const;
+        /// put back the voltage controls whose regulated bus is back, and suspend those whose bus
+        /// is gone (set_projection_suspends_voltage_controls)
+        void _update_voltage_controls();
         /// project the switch positions of ONE substation onto its terminals, returns whether any
         /// of them changed
         bool _project_substation(int sub_id);
@@ -4828,6 +4845,7 @@ class LS2G_API LSGrid final
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
         bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
         bool projection_keeps_main_component_ = false;  // see the setter of that name
+        bool projection_suspends_voltage_controls_ = false;  // see the setter of that name
         // the substations holding something consider_only_main_component cut off, sorted (only
         // filled with projection_keeps_main_component_)
         std::vector<int> cut_off_subs_;
@@ -4836,8 +4854,9 @@ class LS2G_API LSGrid final
         // the main component. Their stored bus is the one they go back to. An explicit bus action
         // on a terminal takes it out
         std::set<TerminalKey> held_off_;
-        // the angle droops (HVDC_1, line id) a projection switched off with one of their stations,
-        // back on with it. Setting the droop explicitly takes it out
+        // what a projection switched off and will switch on again: the angle droop of an HVDC line
+        // (HVDC_1, line id) without one of its stations, the voltage regulation of a generator or an
+        // SVC without its regulated bus. Setting the control explicitly takes it out
         std::set<TerminalKey> suspended_;
         // the angle reference before its bus left the grid (-1: none), see _displace_angle_ref
         int displaced_angle_ref_bus_ = -1;

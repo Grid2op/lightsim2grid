@@ -56,6 +56,7 @@ LSGrid::LSGrid(const LSGrid & other)
     fixed_phasor_slack_ = other.fixed_phasor_slack_;
     projection_discards_same_bus_branches_ = other.projection_discards_same_bus_branches_;
     projection_keeps_main_component_ = other.projection_keeps_main_component_;
+    projection_suspends_voltage_controls_ = other.projection_suspends_voltage_controls_;
     cut_off_subs_ = other.cut_off_subs_;
     held_off_ = other.held_off_;
     suspended_ = other.suspended_;
@@ -284,7 +285,8 @@ LSGrid::StateRes LSGrid::get_state() const
                                       projection_discards_same_bus_branches_ ? 1 : 0,
                                       projection_keeps_main_component_ ? 1 : 0,
                                       displaced_angle_ref_bus_,
-                                      displaced_angle_ref_by_user_ ? 1 : 0};
+                                      displaced_angle_ref_by_user_ ? 1 : 0,
+                                      projection_suspends_voltage_controls_ ? 1 : 0};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -538,10 +540,10 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 11) {
+        if (settings.size() != 12) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
                                      "(expected 3 flags, the angle reference bus, 5 flags, the displaced angle "
-                                     "reference bus and 1 flag).");
+                                     "reference bus and 2 flags).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -561,6 +563,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         }
         displaced_angle_ref_bus_ = settings[9];
         displaced_angle_ref_by_user_ = settings[10] != 0;
+        set_projection_suspends_voltage_controls(settings[11] != 0);
         set_uniform_voltage_start(settings[4] != 0);
         set_fixed_phasor_slack(settings[6] != 0);
         set_projection_discards_same_bus_branches(settings[7] != 0);
@@ -609,8 +612,11 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         }
         for (std::size_t i = 0; i < suspended.size(); i += 2) {
             const int el_id = suspended[i + 1];
-            if (suspended[i] != static_cast<int>(TerminalKind::HVDC_1) || el_id < 0 || el_id >= hvdc_lines_.nb() ||
-                hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) {
+            const bool droop = suspended[i] == static_cast<int>(TerminalKind::HVDC_1);
+            const bool voltage = suspended[i] == static_cast<int>(TerminalKind::GEN) || suspended[i] == static_cast<int>(TerminalKind::SVC);
+            if ((!droop && !voltage) || el_id < 0 || el_id >= _nb_of(static_cast<TerminalKind>(suspended[i])) ||
+                (droop && hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) ||
+                (voltage && _regulated_bus_if_on(static_cast<TerminalKind>(suspended[i]), el_id) >= 0)) {
                 throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent "
                                          "(no such control, or it is on).");
             }
@@ -4813,6 +4819,7 @@ void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
     }
     _suspend_droops(droop_before);
     _restore_droops();
+    _update_voltage_controls();
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
     const std::vector<bool> & sgen_status = sgens_.get_status();
     for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
@@ -4968,6 +4975,10 @@ void LSGrid::_restore_droops()
 {
     for(auto it = suspended_.begin(); it != suspended_.end();){
         const int hvdc_id = it->second;
+        if(it->first != static_cast<int>(TerminalKind::HVDC_1)){
+            ++it;
+            continue;
+        }
         if(!hvdc_lines_.get_connected_side_1(hvdc_id) || !hvdc_lines_.get_connected_side_2(hvdc_id)){
             ++it;
             continue;
@@ -4976,6 +4987,43 @@ void LSGrid::_restore_droops()
         hvdc_lines_.set_droop_enabled(hvdc_id, true, algo_controler_);
         hvdc_lines_.set_status_droop(hvdc_id, status, algo_controler_);
         it = suspended_.erase(it);
+    }
+}
+
+int LSGrid::_regulated_bus_if_on(TerminalKind kind, int el_id) const
+{
+    if(kind == TerminalKind::GEN) return generators_.get_voltage_regulator_on(el_id) ? generators_.get_regulated_bus_id(el_id) : -1;
+    return svcs_.get_regulation_mode(el_id) == SvcContainer::RegulationMode::VOLTAGE ? svcs_.get_regulated_bus_id(el_id) : -1;
+}
+
+void LSGrid::_update_voltage_controls()
+{
+    const auto is_connected = [&](int bus){ return bus >= 0 && substations_.is_bus_connected(GridModelBusId(bus)); };
+    const auto set_control = [&](TerminalKind kind, int el_id, bool on){
+        if(kind == TerminalKind::GEN) generators_.set_voltage_regulator_on(el_id, on, algo_controler_);
+        else svcs_.set_regulation_mode(el_id, on ? SvcContainer::RegulationMode::VOLTAGE : SvcContainer::RegulationMode::OFF, algo_controler_);
+    };
+    for(auto it = suspended_.begin(); it != suspended_.end();){
+        const TerminalKind kind = static_cast<TerminalKind>(it->first);
+        const int bus = kind == TerminalKind::GEN ? generators_.get_regulated_bus_id(it->second)
+                      : (kind == TerminalKind::SVC ? svcs_.get_regulated_bus_id(it->second) : -1);
+        if(!is_connected(bus)){
+            ++it;
+            continue;
+        }
+        set_control(kind, it->second, true);
+        it = suspended_.erase(it);
+    }
+    if(!projection_suspends_voltage_controls_) return;
+    for(const TerminalKind kind : {TerminalKind::GEN, TerminalKind::SVC}){
+        const std::vector<bool> & status = kind == TerminalKind::GEN ? generators_.get_status() : svcs_.get_status();
+        for(int el_id = 0; el_id < _nb_of(kind); ++el_id){
+            if(!status[static_cast<std::size_t>(el_id)]) continue;
+            const int bus = _regulated_bus_if_on(kind, el_id);
+            if(bus < 0 || is_connected(bus)) continue;
+            set_control(kind, el_id, false);
+            suspended_.insert(_terminal_key(kind, el_id));
+        }
     }
 }
 

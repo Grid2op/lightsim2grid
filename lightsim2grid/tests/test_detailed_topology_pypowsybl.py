@@ -880,6 +880,85 @@ class TestUnitsConnectedByASwitch(unittest.TestCase):
         self.assertEqual(self._slack(grid), self._slack(plain))
 
 
+class TestRegulatedBusCutOff(unittest.TestCase):
+    """PR #370: a switch cuts off the bus a unit regulates from elsewhere. OpenLoadFlow discards the
+    control then, and so does a load with ``olf_rules``. The grid kept it, and the powerflow raised."""
+
+    KWARGS = {"olf_rules": True}
+
+    def _generator(self):
+        net = TestBranchOnOneBus._net()
+        net.update_static_var_compensators(id="SVC", regulating=False)
+        net.update_generators(id="GTH2", regulated_element_id="S4VL1_BBS", target_v=400.)
+        return net, "S4VL1_LINES3S4_BREAKER", lambda grid: [el for el in grid.get_generators() if el.name == "GTH2"][0]
+
+    def _svc(self):
+        net = TestBranchOnOneBus._net()
+        # next to the regulated bus, and nothing else regulates there
+        net.update_generators(id=["GH1", "GH2", "GH3"], voltage_regulator_on=[False] * 3, target_q=[0.] * 3)
+        net.update_vsc_converter_stations(id="VSC1", target_q=0., voltage_regulator_on=False)
+        net.create_static_var_compensators(id="SVC2", voltage_level_id="S1VL2", node=900, b_min=-0.05, b_max=0.05,
+                                           regulation_mode="VOLTAGE", target_v=225., regulating=True)
+        net.create_switches(id="SVC2_BREAKER", voltage_level_id="S1VL2", node1=0, node2=900,
+                            kind="BREAKER", open=False, retained=False)
+        net.update_static_var_compensators(id="SVC2", regulated_element_id="S1VL1_BBS")
+        return net, "S1VL1_TWT_BREAKER", lambda grid: [el for el in grid.get_svcs() if el.name == "SVC2"][0]
+
+    @staticmethod
+    def _regulates(el):
+        return el.voltage_regulator_on if hasattr(el, "voltage_regulator_on") else el.regulation_mode == 1
+
+    def test_like_a_fresh_load(self):
+        for build in (self._generator, self._svc):
+            for only_main in (True, False):
+                with self.subTest(unit=build.__name__, only_main_component=only_main):
+                    kwargs = dict(self.KWARGS, only_main_component=only_main)
+                    net, switch, unit = build()
+                    # without the clean-up, everything has to leave the bus
+                    names = [switch] if only_main else [sw for sw in net.get_switches().index
+                                                        if sw.startswith(switch[:6]) and sw.endswith("_BREAKER")]
+                    grid = _load(net, detailed_topology=True, **kwargs)
+                    assert unit(grid).connected and self._regulates(unit(grid))
+                    V = grid.ac_pf(_flat(grid), 30, 1e-8).copy()
+                    assert len(V) > 0
+                    _operate(grid, net, names, True)
+                    self.assertGreater(len(grid.ac_pf(_flat(grid), 30, 1e-8)), 0)
+                    assert unit(grid).connected and not self._regulates(unit(grid))
+                    _check_like_a_fresh_load(self, grid, net, "open", same_ref=False, **kwargs)
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = os.path.join(tmp, "grid.lsb")
+                        grid.save_binary(path)
+                        others = [grid.copy(), pickle.loads(pickle.dumps(grid)), LSGrid.load_binary(path), grid]
+                    ids = {sw.name: sw.id for sw in grid.get_switches()}
+                    for other in others:
+                        for name in names:
+                            other.set_switch_open(ids[name], False)
+                        assert self._regulates(unit(other))
+                        self.assertLess(np.abs(other.ac_pf(_flat(other), 30, 1e-8) - V).max(), 1e-8)
+
+    def test_turned_off_by_the_user(self):
+        """What the user says of the control in between wins."""
+        for build, turn_off in ((self._generator, lambda grid, el: grid.set_gen_voltage_regulator_on(el.id, False)),
+                                (self._svc, lambda grid, el: grid.set_svc_regulation_mode(el.id, 0))):
+            net, switch, unit = build()
+            grid = _load(net, detailed_topology=True, **self.KWARGS)
+            _operate(grid, net, [switch], True)
+            turn_off(grid, unit(grid))
+            _operate(grid, net, [switch], False)
+            assert not self._regulates(unit(grid))
+
+    def test_only_with_olf_rules(self):
+        """Without them a fresh load keeps the control too, and the powerflow says what is wrong."""
+        net, switch, unit = self._generator()
+        grid = _load(net, detailed_topology=True)
+        assert not grid.get_projection_suspends_voltage_controls()
+        _operate(grid, net, [switch], True)
+        for each in (grid, _load(net, detailed_topology=True)):
+            assert self._regulates(unit(each))
+            with self.assertRaisesRegex(RuntimeError, "regulates a disconnected bus"):
+                each.ac_pf(_flat(each), 30, 1e-8)
+
+
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):
     """A unit held at a bound of the active power balancing, its set-point strictly inside its
     range, is released when a switch reconnects it -- as reactivate_gen and update_topo

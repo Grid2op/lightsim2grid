@@ -897,6 +897,7 @@ struct LS2G_API DocLSGrid
     static const std::string project_switches;
     static const std::string set_projection_discards_same_bus_branches;
     static const std::string set_projection_keeps_main_component;
+    static const std::string set_projection_suspends_voltage_controls;
     static const std::string set_switch_open;
     static const std::string update_switches;
     static const std::string preview_switches;

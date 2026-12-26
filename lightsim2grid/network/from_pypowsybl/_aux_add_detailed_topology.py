@@ -255,12 +255,12 @@ def _aux_terminal_state(model):
 
 def _aux_add_detailed_topology(model, scan, df_gen, df_load, df_line, df_trafo, df_shunt, df_svc,
                                df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
-                               discard_same_bus_branches=False):
+                               olf_rules=False):
     """Declare the scanned topology on `model`, set every terminal's node,
     project the switches and check that nothing moved.
 
-    `discard_same_bus_branches`: the loader disconnected the lines and transformers with both ends
-    on one bus (``olf_rules``), the projections have to do the same."""
+    `olf_rules`: the loader applied OpenLoadFlow's rules (the lines and transformers with both ends on
+    one bus are out, a unit does not regulate a bus out of reach), the projections have to do the same."""
     sw = scan.switches
     bbs = scan.bbs
     model.init_detailed_topology(
@@ -294,7 +294,8 @@ def _aux_add_detailed_topology(model, scan, df_gen, df_load, df_line, df_trafo, 
 
     # the model's own reading of the switches must put every element exactly
     # where pypowsybl's bus view put it: that is the check of the rule
-    model.set_projection_discards_same_bus_branches(discard_same_bus_branches)
+    model.set_projection_discards_same_bus_branches(olf_rules)
+    model.set_projection_suspends_voltage_controls(olf_rules)
     before = _aux_terminal_state(model)
     model.project_switches()
     after = _aux_terminal_state(model)

@@ -9918,6 +9918,20 @@ const std::string DocLSGrid::set_projection_keeps_main_component = R"mydelimiter
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_projection_suspends_voltage_controls = R"mydelimiter(
+    Whether a projection of the switches (:func:`set_switch_open`, :func:`update_switches`,
+    :func:`project_switches`) switches off the voltage regulation of a connected generator or SVC
+    whose regulated bus left the grid, as OpenLoadFlow discards such a control. ``False`` by default:
+    the control stays, and the powerflow refuses a unit that regulates a disconnected bus.
+
+    The regulation is switched on again by the projection that brings the bus back, unless it was set
+    in the meantime (:func:`set_gen_voltage_regulator_on`, :func:`set_svc_regulation_mode`).
+
+    :func:`lightsim2grid.network.init_from_pypowsybl` sets it with ``olf_rules``. It is part of the
+    state of the grid (copy, pickle, binary format), and takes effect at the next projection.
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_switch_open = R"mydelimiter(
     Open (``open=True``) or close (``open=False``) one switch, by grid-wide id (see
     :func:`get_switches`), and project the switches of its substation onto the elements (see

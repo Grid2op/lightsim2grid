@@ -484,7 +484,7 @@ def init(net : pypo.network.Network,
     if topo_scan is not None:
         _aux_add_detailed_topology(model, topo_scan, df_gen, df_load, df_line, df_trafo, df_shunt,
                                    df_svc, df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
-                                   discard_same_bus_branches=olf_rules is not None)
+                                   olf_rules=olf_rules is not None)
 
     # and now deactivate all elements and nodes not in the main component
     if only_main_component:

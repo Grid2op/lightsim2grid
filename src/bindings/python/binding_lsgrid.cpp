@@ -978,6 +978,10 @@ void bind_gridmodel(py::module_& m) {
              py::arg("value"), DocLSGrid::set_projection_keeps_main_component.c_str())
         .def("get_projection_keeps_main_component", &LSGrid::get_projection_keeps_main_component,
              "See set_projection_keeps_main_component.")
+        .def("set_projection_suspends_voltage_controls", &LSGrid::set_projection_suspends_voltage_controls,
+             py::arg("value"), DocLSGrid::set_projection_suspends_voltage_controls.c_str())
+        .def("get_projection_suspends_voltage_controls", &LSGrid::get_projection_suspends_voltage_controls,
+             "See set_projection_suspends_voltage_controls.")
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
         .def("preview_switches", &LSGrid::preview_switches, py::arg("has_changed"), py::arg("new_open"), DocLSGrid::preview_switches.c_str())

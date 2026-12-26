@@ -140,6 +140,14 @@ both cases the grid is, after any switch change, the one a fresh load of the sam
 for the angle reference: the grid keeps its own as long as it can, where a fresh load may choose
 another bus, and when two components are the largest it keeps the one of that reference.
 
+Who regulates which voltage is decided at load, and that is another difference. With ``olf_rules``, a
+projection switches off the regulation of a generator or an SVC whose regulated bus is cut off, and on
+again when that bus is back
+(:func:`~lightsim2grid.network.LSGrid.set_projection_suspends_voltage_controls`). The other rules are not
+applied again: a unit they discarded at load (a target that disagrees with another unit of its bus, a
+regulated element out of reach at that time) stays so whatever the switches do, until the grid is loaded
+again. The same goes for the bus of the regulated element when a switch moves it to another one.
+
 The generators and storage units that are out of service at load, or outside the main component, take
 their share of the active power balancing once a switch connects them (see :doc:`slack`), with the
 weight OpenLoadFlow's rule gives them. This is for the default distributed slack: ``gen_slack_id`` and
