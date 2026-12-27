@@ -429,9 +429,9 @@ TEST_CASE("a preview gives what update_switches does, and leaves the grid as it 
         const auto targets = grid.preview_switches(changed, open);
         CHECK(targets.size() == 5);  // the generator, both ends of lines 0 and 2
         CHECK(bus_of(targets, TerminalKind::GEN, 0) == 2);
-        CHECK(bus_of(targets, TerminalKind::LINE_1, 0) == 2);
-        CHECK(bus_of(targets, TerminalKind::LINE_2, 0) == 1);
-        CHECK(bus_of(targets, TerminalKind::LINE_1, 2) == 1);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_1, 0) == 2);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_2, 0) == 1);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_1, 2) == 1);
         // nothing moved, nothing flagged
         CHECK(grid.get_ac_algo_controler().nothing_changed());
         CHECK_FALSE(grid.get_switches()[1].open);
@@ -442,11 +442,11 @@ TEST_CASE("a preview gives what update_switches does, and leaves the grid as it 
     {
         changed(7) = true;
         open(7) = true;
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == -1);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_1, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_2, 0) == -1);
         grid.set_synch_status_both_side(false);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == 1);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_1, 0) == 1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_2, 0) == -1);
     }
 }
 
@@ -561,11 +561,11 @@ TEST_CASE("the breakers of a terminal", "[LSGrid][switches][bus_actions]")
 {
     LSGrid grid = make_switch_grid();
     CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 1) == std::vector<int>{8});
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_2, 1) == std::vector<int>{11});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_1, 1) == std::vector<int>{8});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_2, 1) == std::vector<int>{11});
     // disconnectors only on the way to the sections
     CHECK(grid.get_own_breakers(TerminalKind::GEN, 0).empty());
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 0).empty());
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_1, 0).empty());
     // they do not depend on the positions
     grid.set_switch_open(10, true);
     CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
@@ -791,7 +791,7 @@ TEST_CASE("a line put off by a switch comes back at the end that has none", "[LS
         // a file that contradicts itself is refused
         std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LOAD), 0};
         CHECK_THROWS(restored.set_state(state));
-        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LINE_1), 12};
+        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LINE_SIDE_1), 12};
         CHECK_THROWS(restored.set_state(state));
         std::get<LSGrid::HELD_OFF_ID>(state) = {55, 0};
         CHECK_THROWS(restored.set_state(state));

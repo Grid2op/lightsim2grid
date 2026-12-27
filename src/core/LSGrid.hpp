@@ -1930,56 +1930,56 @@ class LS2G_API LSGrid final
         //deactivate a powerline (disconnect it)
         void deactivate_powerline(int powerline_id) {
             powerlines_.deactivate(powerline_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id);
         }
         void reactivate_powerline(int powerline_id) {
             powerlines_.reactivate(powerline_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id);
+            _acted_both_ends(BusAsk::ON, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id);
         }
         // per-side (de)activation: model a powerline connected on one terminal only
         // ("half-open"). With set_synch_status_both_side(false), the other side stays
         // as is; with the default (true) the other side follows (whole-line behaviour).
         void deactivate_powerline_side1(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_2, powerline_id);
             powerlines_.deactivate_side_1(powerline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id, other_was_on);
         }
         void deactivate_powerline_side2(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_1, powerline_id);
             powerlines_.deactivate_side_2(powerline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::LINE_SIDE_2, TerminalKind::LINE_SIDE_1, powerline_id, other_was_on);
         }
         void reactivate_powerline_side1(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_2, powerline_id);
             powerlines_.reactivate_side_1(powerline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id, other_was_on);
         }
         void reactivate_powerline_side2(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_1, powerline_id);
             powerlines_.reactivate_side_2(powerline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::LINE_SIDE_2, TerminalKind::LINE_SIDE_1, powerline_id, other_was_on);
         }
         // the same, the end ALONE: the other side stays as it is whatever
         // synch_status_both_side says (see TwoSidesContainer::deactivate_side_1_alone)
         void deactivate_powerline_side1_alone(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_2, powerline_id);
             powerlines_.deactivate_side_1_alone(powerline_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id, other_was_on);
         }
         void deactivate_powerline_side2_alone(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_1, powerline_id);
             powerlines_.deactivate_side_2_alone(powerline_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::LINE_SIDE_2, TerminalKind::LINE_SIDE_1, powerline_id, other_was_on);
         }
         void reactivate_powerline_side1_alone(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_2, powerline_id);
             powerlines_.reactivate_side_1_alone(powerline_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id, other_was_on);
         }
         void reactivate_powerline_side2_alone(int powerline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_1, powerline_id);
             powerlines_.reactivate_side_2_alone(powerline_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::LINE_SIDE_2, TerminalKind::LINE_SIDE_1, powerline_id, other_was_on);
         }
 
         /**
@@ -1988,13 +1988,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id". **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_powerline(int powerline_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_2, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_2, powerline_id);
             powerlines_.change_bus_side_1(
                 powerline_id,
                 new_gridmodel_bus_id,
                 algo_controler_,    
                 substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_1, TerminalKind::LINE_2, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_SIDE_1, TerminalKind::LINE_SIDE_2, powerline_id, other_was_on);
         }
         void change_bus1_powerline_python(int powerline_id, int new_gridmodel_bus_id) {
             change_bus1_powerline(powerline_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2006,13 +2006,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_powerline(int powerline_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::LINE_1, powerline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::LINE_SIDE_1, powerline_id);
             powerlines_.change_bus_side_2(
                 powerline_id,
                 new_gridmodel_bus_id,
                 algo_controler_,
                 substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_2, TerminalKind::LINE_1, powerline_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::LINE_SIDE_2, TerminalKind::LINE_SIDE_1, powerline_id, other_was_on);
         }
         void change_bus2_powerline_python(int powerline_id, int new_gridmodel_bus_id) {
             change_bus2_powerline(powerline_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2023,54 +2023,54 @@ class LS2G_API LSGrid final
         //deactivate trafo
         void deactivate_trafo(int trafo_id) {
             trafos_.deactivate(trafo_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id);
         }
         void reactivate_trafo(int trafo_id) {
             trafos_.reactivate(trafo_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id);
+            _acted_both_ends(BusAsk::ON, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id);
         }
         // per-side (de)activation of a transformer terminal ("half-open"), see the
         // powerline equivalents above.
         void deactivate_trafo_side1(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_2, trafo_id);
             trafos_.deactivate_side_1(trafo_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id, other_was_on);
         }
         void deactivate_trafo_side2(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_1, trafo_id);
             trafos_.deactivate_side_2(trafo_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::TRAFO_SIDE_2, TerminalKind::TRAFO_SIDE_1, trafo_id, other_was_on);
         }
         void reactivate_trafo_side1(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_2, trafo_id);
             trafos_.reactivate_side_1(trafo_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id, other_was_on);
         }
         void reactivate_trafo_side2(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_1, trafo_id);
             trafos_.reactivate_side_2(trafo_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::TRAFO_SIDE_2, TerminalKind::TRAFO_SIDE_1, trafo_id, other_was_on);
         }
         // the same, the end ALONE (see deactivate_powerline_side1_alone)
         void deactivate_trafo_side1_alone(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_2, trafo_id);
             trafos_.deactivate_side_1_alone(trafo_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id, other_was_on);
         }
         void deactivate_trafo_side2_alone(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_1, trafo_id);
             trafos_.deactivate_side_2_alone(trafo_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+            _acted_one_end_alone(BusAsk::OFF, TerminalKind::TRAFO_SIDE_2, TerminalKind::TRAFO_SIDE_1, trafo_id, other_was_on);
         }
         void reactivate_trafo_side1_alone(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_2, trafo_id);
             trafos_.reactivate_side_1_alone(trafo_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id, other_was_on);
         }
         void reactivate_trafo_side2_alone(int trafo_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_1, trafo_id);
             trafos_.reactivate_side_2_alone(trafo_id, algo_controler_, substations_);
-            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+            _acted_one_end_alone(BusAsk::ON, TerminalKind::TRAFO_SIDE_2, TerminalKind::TRAFO_SIDE_1, trafo_id, other_was_on);
         }
 
         /**
@@ -2079,13 +2079,13 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_trafo(int trafo_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_2, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_2, trafo_id);
             trafos_.change_bus_side_1(
                 trafo_id,
                 new_gridmodel_bus_id,
                 algo_controler_,
                 substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_1, TerminalKind::TRAFO_2, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_SIDE_1, TerminalKind::TRAFO_SIDE_2, trafo_id, other_was_on);
         }
         void change_bus1_trafo_python(int trafo_id, int new_gridmodel_bus_id) {
             change_bus1_trafo(trafo_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2097,9 +2097,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_trafo(int trafo_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_1, trafo_id);
+            const bool other_was_on = _end_was_on(TerminalKind::TRAFO_SIDE_1, trafo_id);
             trafos_.change_bus_side_2(trafo_id, new_gridmodel_bus_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_2, TerminalKind::TRAFO_1, trafo_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::TRAFO_SIDE_2, TerminalKind::TRAFO_SIDE_1, trafo_id, other_was_on);
         }
         void change_bus2_trafo_python(int trafo_id, int new_gridmodel_bus_id) {
             change_bus2_trafo(trafo_id, GridModelBusId(new_gridmodel_bus_id));
@@ -2463,11 +2463,11 @@ class LS2G_API LSGrid final
         //deactivate a powerline (disconnect it)
         void deactivate_dcline(int dcline_id) {
             hvdc_lines_.deactivate(dcline_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::OFF, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id);
+            _acted_both_ends(BusAsk::OFF, TerminalKind::HVDC_SIDE_1, TerminalKind::HVDC_SIDE_2, dcline_id);
         }
         void reactivate_dcline(int dcline_id) {
             hvdc_lines_.reactivate(dcline_id, algo_controler_, substations_);
-            _acted_both_ends(BusAsk::ON, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id);
+            _acted_both_ends(BusAsk::ON, TerminalKind::HVDC_SIDE_1, TerminalKind::HVDC_SIDE_2, dcline_id);
         }
         // Disconnect only one converter station of an HVDC line ("half-open"): the
         // other station keeps injecting its scheduled P / regulating Q-V, matching
@@ -2476,29 +2476,29 @@ class LS2G_API LSGrid final
         // Unlike powerlines/trafos this is unconditional (HvdcLineContainer's
         // synch_status_both_side_ defaults to false), no `keep_half_open_lines` needed.
         void deactivate_dcline_side1(int dcline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_2, dcline_id);
             hvdc_lines_.deactivate_side_1(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);  // remote angle is gone, see disable_droop's doc
-            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_SIDE_1, TerminalKind::HVDC_SIDE_2, dcline_id, other_was_on);
         }
         void deactivate_dcline_side2(int dcline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_1, dcline_id);
             hvdc_lines_.deactivate_side_2(dcline_id, algo_controler_, substations_);
             hvdc_lines_.disable_droop(dcline_id);
-            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::OFF, TerminalKind::HVDC_SIDE_2, TerminalKind::HVDC_SIDE_1, dcline_id, other_was_on);
         }
         // reconnect one converter station; the angle droop a disconnection disabled stays off.
         // A station closed on a line open at both ends leaves it half-open, so without
         // droop either (HvdcLineContainer::_on_connectivity_changed)
         void reactivate_dcline_side1(int dcline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_2, dcline_id);
             hvdc_lines_.reactivate_side_1(dcline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_SIDE_1, TerminalKind::HVDC_SIDE_2, dcline_id, other_was_on);
         }
         void reactivate_dcline_side2(int dcline_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_1, dcline_id);
             hvdc_lines_.reactivate_side_2(dcline_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::ON, TerminalKind::HVDC_SIDE_2, TerminalKind::HVDC_SIDE_1, dcline_id, other_was_on);
         }
         void change_p_dcline(int dcline_id, real_type new_p) {hvdc_lines_.change_p(dcline_id, new_p, algo_controler_); }
         void change_v1_dcline(int dcline_id, real_type new_v_pu) {hvdc_lines_.change_v_side_1(dcline_id, new_v_pu, algo_controler_); }
@@ -2713,7 +2713,7 @@ class LS2G_API LSGrid final
         /// angle-droop (AC emulation) on / off, see HvdcLineContainer::set_droop_enabled
         void set_hvdc_droop_enabled(int hvdc_id, bool enabled) {
             hvdc_lines_.set_droop_enabled(hvdc_id, enabled, algo_controler_);
-            suspended_.erase(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
+            suspended_.erase(_terminal_key(TerminalKind::HVDC_SIDE_1, hvdc_id));
         }
         /// the droop law p = p0 + k * (theta1 - theta2): p0 in MW, k in MW per degree (as init_hvdc_lines)
         void set_hvdc_droop_parameters(int hvdc_id, real_type p0_mw, real_type k_mw_per_deg) {
@@ -2738,9 +2738,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus1_dcline(int dcline_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_2, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_2, dcline_id);
             hvdc_lines_.change_bus_side_1(dcline_id, new_gridmodel_bus_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_1, TerminalKind::HVDC_2, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_SIDE_1, TerminalKind::HVDC_SIDE_2, dcline_id, other_was_on);
         }
         void change_bus1_dcline_python(int dcline_id, int new_gridmodel_bus_id) {
             change_bus1_dcline(dcline_id, GridModelBusId(new_gridmodel_bus_id)); 
@@ -2751,9 +2751,9 @@ class LS2G_API LSGrid final
          * The bus id is given in the "gridmodel" id, not the "solver id" nor the "local id" **ie** between 0 and `n_busbar_per_sub * n_sub`.
          */
         void change_bus2_dcline(int dcline_id, GridModelBusId new_gridmodel_bus_id) {
-            const bool other_was_on = _end_was_on(TerminalKind::HVDC_1, dcline_id);
+            const bool other_was_on = _end_was_on(TerminalKind::HVDC_SIDE_1, dcline_id);
             hvdc_lines_.change_bus_side_2(dcline_id, new_gridmodel_bus_id, algo_controler_, substations_);
-            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_2, TerminalKind::HVDC_1, dcline_id, other_was_on);
+            _acted_one_end(BusAsk::BUS, TerminalKind::HVDC_SIDE_2, TerminalKind::HVDC_SIDE_1, dcline_id, other_was_on);
         }
         void change_bus2_dcline_python(int dcline_id, int new_gridmodel_bus_id) {
             change_bus2_dcline(dcline_id, GridModelBusId(new_gridmodel_bus_id)); 

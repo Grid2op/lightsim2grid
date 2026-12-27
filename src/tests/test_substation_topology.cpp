@@ -237,18 +237,18 @@ TEST_CASE("the own breakers of a terminal isolate it and nothing else", "[Substa
               {B, D, B, B, I, B, D, B},
               {false, false, true, false, false, false, true, false},
               std::vector<bool>(8, false));
-    topo.add_terminal(TerminalKind::LINE_2, 3, 2);
+    topo.add_terminal(TerminalKind::LINE_SIDE_2, 3, 2);
     topo.add_terminal(TerminalKind::LOAD, 0, 4);
     topo.add_terminal(TerminalKind::GEN, 0, 5);
     topo.add_terminal(TerminalKind::SHUNT, 1, 7);
-    CHECK(topo.own_breakers(TerminalKind::LINE_2, 3) == std::vector<int>{0, 2});
+    CHECK(topo.own_breakers(TerminalKind::LINE_SIDE_2, 3) == std::vector<int>{0, 2});
     CHECK(topo.own_breakers(TerminalKind::LOAD, 0).empty());
     CHECK(topo.own_breakers(TerminalKind::GEN, 0).empty());
     CHECK(topo.own_breakers(TerminalKind::SHUNT, 1) == std::vector<int>{7});
-    CHECK_THROWS_AS(topo.own_breakers(TerminalKind::LINE_1, 3), std::runtime_error);
+    CHECK_THROWS_AS(topo.own_breakers(TerminalKind::LINE_SIDE_1, 3), std::runtime_error);
     // a terminal more on the way: no breaker is its own any more
     topo.add_terminal(TerminalKind::LOAD, 1, 3);
-    CHECK(topo.own_breakers(TerminalKind::LINE_2, 3).empty());
+    CHECK(topo.own_breakers(TerminalKind::LINE_SIDE_2, 3).empty());
 }
 
 TEST_CASE("a SubstationTopology follows its switches iff it has nodes, until told otherwise", "[SubstationTopology]")
@@ -492,17 +492,17 @@ TEST_CASE("the terminals of each substation are indexed from the elements' node 
     const std::vector<Terminal> & t0 = grid.get_substation_topology(0).terminals();
     REQUIRE(t0.size() == 2);
     CHECK(same_terminal(t0[0], TerminalKind::GEN, 0, 2));
-    CHECK(same_terminal(t0[1], TerminalKind::LINE_1, 0, 4));
+    CHECK(same_terminal(t0[1], TerminalKind::LINE_SIDE_1, 0, 4));
 
     const std::vector<Terminal> & t1 = grid.get_substation_topology(1).terminals();
     REQUIRE(t1.size() == 2);
-    CHECK(same_terminal(t1[0], TerminalKind::LINE_1, 1, 2));
-    CHECK(same_terminal(t1[1], TerminalKind::LINE_2, 0, 1));
+    CHECK(same_terminal(t1[0], TerminalKind::LINE_SIDE_1, 1, 2));
+    CHECK(same_terminal(t1[1], TerminalKind::LINE_SIDE_2, 0, 1));
 
     const std::vector<Terminal> & t2 = grid.get_substation_topology(2).terminals();
     REQUIRE(t2.size() == 2);
     CHECK(same_terminal(t2[0], TerminalKind::LOAD, 0, 1));
-    CHECK(same_terminal(t2[1], TerminalKind::LINE_2, 1, 2));
+    CHECK(same_terminal(t2[1], TerminalKind::LINE_SIDE_2, 1, 2));
 
     // and the infos expose them
     CHECK(grid.get_loads()[0].node_id == 1);
@@ -521,7 +521,7 @@ TEST_CASE("the terminals of each substation are indexed from the elements' node 
         partial.set_load_to_node_id(ivec({-1}));
         const std::vector<Terminal> & t2b = partial.get_substation_topology(2).terminals();
         REQUIRE(t2b.size() == 1);
-        CHECK(same_terminal(t2b[0], TerminalKind::LINE_2, 1, 2));
+        CHECK(same_terminal(t2b[0], TerminalKind::LINE_SIDE_2, 1, 2));
         CHECK(partial.get_loads()[0].node_id == -1);
         CHECK_NOTHROW(partial.check_grid());
     }

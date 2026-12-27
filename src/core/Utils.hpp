@@ -96,26 +96,42 @@ enum class TopologyKind : int {
     NODE_BREAKER = 1
 };
 
-// Which element, and which end of it, a terminal of the detailed topology is. Serialized
-// verbatim (LSGrid::StateRes, the terminals held off), as SwitchKind.
+// Which element, and which end of it: a terminal of the detailed topology, or what a voltage
+// regulator regulates (with the element's id). Serialized verbatim, as SwitchKind: renumbering or
+// removing a value needs a new BINARY_FORMAT_VERSION (BinaryArchive.hpp) that no longer reads the
+// older files, appending one a new version too. Guarded python side by TestSerializedEnumValues.
 enum class TerminalKind : int {
     LOAD = 0,
-    GEN,
-    SGEN,
-    STORAGE,
-    SHUNT,
-    SVC,
-    LINE_1,
-    LINE_2,
-    TRAFO_1,
-    TRAFO_2,
-    HVDC_1,
-    HVDC_2
+    GEN = 1,
+    SGEN = 2,
+    STORAGE = 3,
+    SHUNT = 4,
+    SVC = 5,
+    LINE_SIDE_1 = 6,
+    LINE_SIDE_2 = 7,
+    TRAFO_SIDE_1 = 8,
+    TRAFO_SIDE_2 = 9,
+    HVDC_SIDE_1 = 10,
+    HVDC_SIDE_2 = 11,
+    // what a regulator may regulate besides the terminal of an element
+    BUSBAR_SECTION = 12,  // (grid-wide busbar section id)
+    ITSELF = 13,          // local regulation
+    NONE = 14             // nothing: a tap changer or a shunt without a target
 };
+/// the terminal of an element (the kinds before BUSBAR_SECTION)
+inline bool is_element_terminal(TerminalKind kind) {
+    return kind >= TerminalKind::LOAD && kind <= TerminalKind::HVDC_SIDE_2;
+}
+/// whether an integer (read from a file) is one of the values above
+inline bool is_terminal_kind(int value) {
+    return value >= static_cast<int>(TerminalKind::LOAD) && value <= static_cast<int>(TerminalKind::NONE);
+}
 // a branch has two terminals, numbered one after the other
-inline bool is_branch_end(TerminalKind kind) { return kind >= TerminalKind::LINE_1; }
+inline bool is_branch_end(TerminalKind kind) {
+    return kind >= TerminalKind::LINE_SIDE_1 && kind <= TerminalKind::HVDC_SIDE_2;
+}
 inline bool is_branch_end_1(TerminalKind kind) {
-    return kind == TerminalKind::LINE_1 || kind == TerminalKind::TRAFO_1 || kind == TerminalKind::HVDC_1;
+    return kind == TerminalKind::LINE_SIDE_1 || kind == TerminalKind::TRAFO_SIDE_1 || kind == TerminalKind::HVDC_SIDE_1;
 }
 /// the other end of that branch (branch ends only)
 inline TerminalKind other_branch_end(TerminalKind kind) {

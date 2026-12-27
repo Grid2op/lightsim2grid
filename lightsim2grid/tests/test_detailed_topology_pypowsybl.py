@@ -229,9 +229,9 @@ def _states_by_terminal(grid):
                       (TerminalKind.STORAGE, grid.get_storages())):
         for el in els:
             res[(kind, el.id)] = (el.sub_id, el.bus_id // n_sub + 1 if el.connected else -1)
-    for kind1, kind2, els in ((TerminalKind.LINE_1, TerminalKind.LINE_2, grid.get_lines()),
-                              (TerminalKind.TRAFO_1, TerminalKind.TRAFO_2, grid.get_trafos()),
-                              (TerminalKind.HVDC_1, TerminalKind.HVDC_2, grid.get_dclines())):
+    for kind1, kind2, els in ((TerminalKind.LINE_SIDE_1, TerminalKind.LINE_SIDE_2, grid.get_lines()),
+                              (TerminalKind.TRAFO_SIDE_1, TerminalKind.TRAFO_SIDE_2, grid.get_trafos()),
+                              (TerminalKind.HVDC_SIDE_1, TerminalKind.HVDC_SIDE_2, grid.get_dclines())):
         for el in els:
             res[(kind1, el.id)] = (el.sub1_id, el.bus1_id // n_sub + 1 if el.connected1 else -1)
             res[(kind2, el.id)] = (el.sub2_id, el.bus2_id // n_sub + 1 if el.connected2 else -1)
@@ -273,8 +273,8 @@ class TestBusActions(unittest.TestCase):
         nb_done = 0
         for kind, els, off, on in ((TerminalKind.LOAD, grid.get_loads(), grid.deactivate_load, grid.reactivate_load),
                                    (TerminalKind.GEN, grid.get_generators(), grid.deactivate_gen, grid.reactivate_gen),
-                                   (TerminalKind.LINE_1, grid.get_lines(), grid.deactivate_powerline, grid.reactivate_powerline)):
-            for el_id, connected in [(el.id, el.connected if kind != TerminalKind.LINE_1 else el.connected1) for el in els]:
+                                   (TerminalKind.LINE_SIDE_1, grid.get_lines(), grid.deactivate_powerline, grid.reactivate_powerline)):
+            for el_id, connected in [(el.id, el.connected if kind != TerminalKind.LINE_SIDE_1 else el.connected1) for el in els]:
                 if not connected:
                     continue
                 breakers = grid.get_own_breakers(kind, el_id)
@@ -459,8 +459,8 @@ class TestMixedGrid(unittest.TestCase):
     def test_line_disconnected_as_a_whole(self):
         """No breaker at one end: the substation of the other leaves its switches too."""
         line = self._line("LINE_BB1")
-        assert self.grid.get_own_breakers(TerminalKind.LINE_1, line.id) == [self.sw["LINE_BB1_BREAKER"]]
-        assert self.grid.get_own_breakers(TerminalKind.LINE_2, line.id) == []
+        assert self.grid.get_own_breakers(TerminalKind.LINE_SIDE_1, line.id) == [self.sw["LINE_BB1_BREAKER"]]
+        assert self.grid.get_own_breakers(TerminalKind.LINE_SIDE_2, line.id) == []
         self.grid.deactivate_powerline(line.id)
         assert self.grid.get_substation_topology_kind(line.sub1_id) == TopologyKind.BUS_BREAKER
         self.grid.deactivate_powerline_side1(self._line("LINE_BB2").id)

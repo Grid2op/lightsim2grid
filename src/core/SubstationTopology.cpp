@@ -292,12 +292,12 @@ void SubstationTopology::label(int nmax_busbar_per_sub, int sub_id)
         const std::size_t root = static_cast<std::size_t>(_find(term.node));
         ++n_feeder[root];
         switch(term.kind){
-            case TerminalKind::LINE_1:
-            case TerminalKind::LINE_2:
-            case TerminalKind::TRAFO_1:
-            case TerminalKind::TRAFO_2:
-            case TerminalKind::HVDC_1:
-            case TerminalKind::HVDC_2:
+            case TerminalKind::LINE_SIDE_1:
+            case TerminalKind::LINE_SIDE_2:
+            case TerminalKind::TRAFO_SIDE_1:
+            case TerminalKind::TRAFO_SIDE_2:
+            case TerminalKind::HVDC_SIDE_1:
+            case TerminalKind::HVDC_SIDE_2:
                 ++n_branch[root];
                 break;
             case TerminalKind::LOAD:
@@ -306,6 +306,9 @@ void SubstationTopology::label(int nmax_busbar_per_sub, int sub_id)
             case TerminalKind::STORAGE:
             case TerminalKind::SHUNT:
             case TerminalKind::SVC:
+            case TerminalKind::BUSBAR_SECTION:  // (never a terminal, see add_terminal)
+            case TerminalKind::ITSELF:
+            case TerminalKind::NONE:
                 break;
         }
     }
@@ -454,6 +457,11 @@ void SubstationTopology::add_terminal(TerminalKind kind, int el_id, int node)
              << static_cast<int>(kind) << ") stands on node " << node << ", out of range [0, "
              << nb_nodes_ << ").";
         throw std::out_of_range(exc_.str());
+    }
+    if(!is_element_terminal(kind)){
+        std::ostringstream exc_;
+        exc_ << "SubstationTopology::add_terminal: kind " << static_cast<int>(kind) << " is not the terminal of an element.";
+        throw std::runtime_error(exc_.str());
     }
     terminals_.push_back(Terminal{kind, el_id, node});
     own_breakers_ready_ = false;

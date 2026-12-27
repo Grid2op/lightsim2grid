@@ -588,7 +588,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent.");
         }
         for (std::size_t i = 0; i < held_off.size(); i += 2) {
-            if (held_off[i] < static_cast<int>(TerminalKind::LOAD) || held_off[i] > static_cast<int>(TerminalKind::HVDC_2)) {
+            if (held_off[i] < static_cast<int>(TerminalKind::LOAD) || held_off[i] > static_cast<int>(TerminalKind::HVDC_SIDE_2)) {
                 throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent "
                                          "(unknown terminal kind).");
             }
@@ -612,7 +612,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         }
         for (std::size_t i = 0; i < suspended.size(); i += 2) {
             const int el_id = suspended[i + 1];
-            const bool droop = suspended[i] == static_cast<int>(TerminalKind::HVDC_1);
+            const bool droop = suspended[i] == static_cast<int>(TerminalKind::HVDC_SIDE_1);
             const bool voltage = suspended[i] == static_cast<int>(TerminalKind::GEN) || suspended[i] == static_cast<int>(TerminalKind::SVC);
             if ((!droop && !voltage) || el_id < 0 || el_id >= _nb_of(static_cast<TerminalKind>(suspended[i])) ||
                 (droop && hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) ||
@@ -4601,12 +4601,12 @@ void LSGrid::_rebuild_terminal_lists()
     add_all(storages_.get_subid(), storages_.get_node_id(), TerminalKind::STORAGE, storages_.nb(), "storage unit");
     add_all(shunts_.get_subid(), shunts_.get_node_id(), TerminalKind::SHUNT, shunts_.nb(), "shunt");
     add_all(svcs_.get_subid(), svcs_.get_node_id(), TerminalKind::SVC, svcs_.nb(), "svc");
-    add_all(powerlines_.get_subid_side_1(), powerlines_.get_node_id_side_1(), TerminalKind::LINE_1, powerlines_.nb(), "line (side 1)");
-    add_all(powerlines_.get_subid_side_2(), powerlines_.get_node_id_side_2(), TerminalKind::LINE_2, powerlines_.nb(), "line (side 2)");
-    add_all(trafos_.get_subid_side_1(), trafos_.get_node_id_side_1(), TerminalKind::TRAFO_1, trafos_.nb(), "trafo (side 1)");
-    add_all(trafos_.get_subid_side_2(), trafos_.get_node_id_side_2(), TerminalKind::TRAFO_2, trafos_.nb(), "trafo (side 2)");
-    add_all(hvdc_lines_.get_subid_side_1(), hvdc_lines_.get_node_id_side_1(), TerminalKind::HVDC_1, hvdc_lines_.nb(), "hvdc line (station 1)");
-    add_all(hvdc_lines_.get_subid_side_2(), hvdc_lines_.get_node_id_side_2(), TerminalKind::HVDC_2, hvdc_lines_.nb(), "hvdc line (station 2)");
+    add_all(powerlines_.get_subid_side_1(), powerlines_.get_node_id_side_1(), TerminalKind::LINE_SIDE_1, powerlines_.nb(), "line (side 1)");
+    add_all(powerlines_.get_subid_side_2(), powerlines_.get_node_id_side_2(), TerminalKind::LINE_SIDE_2, powerlines_.nb(), "line (side 2)");
+    add_all(trafos_.get_subid_side_1(), trafos_.get_node_id_side_1(), TerminalKind::TRAFO_SIDE_1, trafos_.nb(), "trafo (side 1)");
+    add_all(trafos_.get_subid_side_2(), trafos_.get_node_id_side_2(), TerminalKind::TRAFO_SIDE_2, trafos_.nb(), "trafo (side 2)");
+    add_all(hvdc_lines_.get_subid_side_1(), hvdc_lines_.get_node_id_side_1(), TerminalKind::HVDC_SIDE_1, hvdc_lines_.nb(), "hvdc line (station 1)");
+    add_all(hvdc_lines_.get_subid_side_2(), hvdc_lines_.get_node_id_side_2(), TerminalKind::HVDC_SIDE_2, hvdc_lines_.nb(), "hvdc line (station 2)");
 
     // the terminals are what the validity rule counts: fresh terminals, fresh labels
     substations_.label_all();
@@ -4663,12 +4663,16 @@ LSGrid::TerminalState LSGrid::_terminal_state(TerminalKind kind, int el_id) cons
         case TerminalKind::STORAGE: return one(storages_);
         case TerminalKind::SHUNT: return one(shunts_);
         case TerminalKind::SVC: return one(svcs_);
-        case TerminalKind::LINE_1: return side_1(powerlines_);
-        case TerminalKind::LINE_2: return side_2(powerlines_);
-        case TerminalKind::TRAFO_1: return side_1(trafos_);
-        case TerminalKind::TRAFO_2: return side_2(trafos_);
-        case TerminalKind::HVDC_1: return side_1(hvdc_lines_);
-        case TerminalKind::HVDC_2: return side_2(hvdc_lines_);
+        case TerminalKind::LINE_SIDE_1: return side_1(powerlines_);
+        case TerminalKind::LINE_SIDE_2: return side_2(powerlines_);
+        case TerminalKind::TRAFO_SIDE_1: return side_1(trafos_);
+        case TerminalKind::TRAFO_SIDE_2: return side_2(trafos_);
+        case TerminalKind::HVDC_SIDE_1: return side_1(hvdc_lines_);
+        case TerminalKind::HVDC_SIDE_2: return side_2(hvdc_lines_);
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     throw std::runtime_error("LSGrid::_terminal_state: unknown terminal kind.");
 }
@@ -4682,12 +4686,16 @@ int LSGrid::_nb_of(TerminalKind kind) const
         case TerminalKind::STORAGE: return storages_.nb();
         case TerminalKind::SHUNT: return shunts_.nb();
         case TerminalKind::SVC: return svcs_.nb();
-        case TerminalKind::LINE_1:
-        case TerminalKind::LINE_2: return powerlines_.nb();
-        case TerminalKind::TRAFO_1:
-        case TerminalKind::TRAFO_2: return trafos_.nb();
-        case TerminalKind::HVDC_1:
-        case TerminalKind::HVDC_2: return hvdc_lines_.nb();
+        case TerminalKind::LINE_SIDE_1:
+        case TerminalKind::LINE_SIDE_2: return powerlines_.nb();
+        case TerminalKind::TRAFO_SIDE_1:
+        case TerminalKind::TRAFO_SIDE_2: return trafos_.nb();
+        case TerminalKind::HVDC_SIDE_1:
+        case TerminalKind::HVDC_SIDE_2: return hvdc_lines_.nb();
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     return 0;
 }
@@ -4710,9 +4718,9 @@ LSGrid::ElementTarget LSGrid::_element_target(TerminalKind kind, int el_id, cons
 bool LSGrid::_ends_are_synched(TerminalKind kind) const
 {
     switch(branch_end_1(kind)){
-        case TerminalKind::LINE_1: return powerlines_.get_synch_status_both_side();
-        case TerminalKind::TRAFO_1: return trafos_.get_synch_status_both_side();
-        case TerminalKind::HVDC_1: return hvdc_lines_.get_synch_status_both_side();
+        case TerminalKind::LINE_SIDE_1: return powerlines_.get_synch_status_both_side();
+        case TerminalKind::TRAFO_SIDE_1: return trafos_.get_synch_status_both_side();
+        case TerminalKind::HVDC_SIDE_1: return hvdc_lines_.get_synch_status_both_side();
         default: return false;  // one terminal only
     }
 }
@@ -4721,7 +4729,7 @@ void LSGrid::_apply_branch_rules(ElementTarget & target) const
 {
     if(!is_branch_end(target.kind)) return;
     const GridModelBusId none(GenericContainer::_deactivated_bus_id);
-    const bool same_bus = projection_discards_same_bus_branches_ && target.kind != TerminalKind::HVDC_1 && target.bus1 == target.bus2;
+    const bool same_bus = projection_discards_same_bus_branches_ && target.kind != TerminalKind::HVDC_SIDE_1 && target.bus1 == target.bus2;
     const bool one_off = target.bus1 == none || target.bus2 == none;
     if(same_bus || (one_off && _ends_are_synched(target.kind))){
         target.bus1 = none;
@@ -4751,15 +4759,19 @@ bool LSGrid::_put_element(const ElementTarget & target)
         case TerminalKind::STORAGE: return storages_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::SHUNT: return shunts_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::SVC: return svcs_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
-        case TerminalKind::LINE_1:
-        case TerminalKind::LINE_2:
+        case TerminalKind::LINE_SIDE_1:
+        case TerminalKind::LINE_SIDE_2:
             return powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-        case TerminalKind::TRAFO_1:
-        case TerminalKind::TRAFO_2:
+        case TerminalKind::TRAFO_SIDE_1:
+        case TerminalKind::TRAFO_SIDE_2:
             return trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-        case TerminalKind::HVDC_1:
-        case TerminalKind::HVDC_2:
+        case TerminalKind::HVDC_SIDE_1:
+        case TerminalKind::HVDC_SIDE_2:
             return hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     return false;
 }
@@ -4775,7 +4787,7 @@ void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
 void LSGrid::_hold_outside_main_component(const std::vector<bool> & bus_in_main_cc)
 {
     if(!substations_.has_detailed_topology()) return;
-    for(int k = static_cast<int>(TerminalKind::LOAD); k <= static_cast<int>(TerminalKind::HVDC_2); ++k){
+    for(int k = static_cast<int>(TerminalKind::LOAD); k <= static_cast<int>(TerminalKind::HVDC_SIDE_2); ++k){
         const TerminalKind kind = static_cast<TerminalKind>(k);
         const int nb_el = _nb_of(kind);
         for(int el_id = 0; el_id < nb_el; ++el_id){
@@ -4835,7 +4847,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
     const int off = GenericContainer::_deactivated_bus_id;
     const std::array<TerminalKind, 9> kinds = {{  // one per element: its only terminal, or its end 1
         TerminalKind::LOAD, TerminalKind::GEN, TerminalKind::SGEN, TerminalKind::STORAGE, TerminalKind::SHUNT,
-        TerminalKind::SVC, TerminalKind::LINE_1, TerminalKind::TRAFO_1, TerminalKind::HVDC_1}};
+        TerminalKind::SVC, TerminalKind::LINE_SIDE_1, TerminalKind::TRAFO_SIDE_1, TerminalKind::HVDC_SIDE_1}};
     const auto idx = [](TerminalKind kind){ return static_cast<std::size_t>(kind); };
     const auto at = [](int el_id){ return static_cast<std::size_t>(el_id); };
 
@@ -4900,7 +4912,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
     if(std::find(connected.begin(), connected.end(), true) != connected.end()){
         std::vector<Eigen::Triplet<real_type> > edges;
         edges.reserve(at(2 * powerlines_.nb() + 2 * trafos_.nb()));
-        for(const TerminalKind kind : {TerminalKind::LINE_1, TerminalKind::TRAFO_1}){
+        for(const TerminalKind kind : {TerminalKind::LINE_SIDE_1, TerminalKind::TRAFO_SIDE_1}){
             const std::vector<int> & bus_1 = after[idx(kind)];
             const std::vector<int> & bus_2 = after[idx(other_branch_end(kind))];
             for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
@@ -4931,7 +4943,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
                 const bool out_2 = is_branch_end(kind) && outside(after[idx(other_branch_end(kind))][el_id]);
                 if(!out_1 && !out_2) continue;
                 want(kind, static_cast<int>(el_id));  // for held_off_, see below
-                const bool whole = kind != TerminalKind::HVDC_1;
+                const bool whole = kind != TerminalKind::HVDC_SIDE_1;
                 if(out_1 || whole) bus_1[el_id] = off;
                 if(is_branch_end(kind) && (out_2 || whole)) after[idx(other_branch_end(kind))][el_id] = off;
             }
@@ -4967,7 +4979,7 @@ void LSGrid::_suspend_droops(const std::vector<bool> & droop_before)
     const std::vector<bool> & droop = hvdc_lines_.get_droop_enabled();
     for(int hvdc_id = 0; hvdc_id < hvdc_lines_.nb(); ++hvdc_id){
         const std::size_t i = static_cast<std::size_t>(hvdc_id);
-        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
+        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_SIDE_1, hvdc_id));
     }
 }
 
@@ -4975,7 +4987,7 @@ void LSGrid::_restore_droops()
 {
     for(auto it = suspended_.begin(); it != suspended_.end();){
         const int hvdc_id = it->second;
-        if(it->first != static_cast<int>(TerminalKind::HVDC_1)){
+        if(it->first != static_cast<int>(TerminalKind::HVDC_SIDE_1)){
             ++it;
             continue;
         }
@@ -5224,8 +5236,8 @@ std::vector<LSGrid::BusAction> LSGrid::_topo_vect_actions(
     one(TerminalKind::LOAD, loads_.get_pos_topo_vect(), on_before[0]);
     one(TerminalKind::GEN, generators_.get_pos_topo_vect(), on_before[1]);
     one(TerminalKind::STORAGE, storages_.get_pos_topo_vect(), on_before[2]);
-    both(TerminalKind::LINE_1, powerlines_.get_pos_topo_vect_side_1(), powerlines_.get_pos_topo_vect_side_2(), on_before[3], on_before[4]);
-    both(TerminalKind::TRAFO_1, trafos_.get_pos_topo_vect_side_1(), trafos_.get_pos_topo_vect_side_2(), on_before[5], on_before[6]);
+    both(TerminalKind::LINE_SIDE_1, powerlines_.get_pos_topo_vect_side_1(), powerlines_.get_pos_topo_vect_side_2(), on_before[3], on_before[4]);
+    both(TerminalKind::TRAFO_SIDE_1, trafos_.get_pos_topo_vect_side_1(), trafos_.get_pos_topo_vect_side_2(), on_before[5], on_before[6]);
     return res;
 }
 
@@ -5267,12 +5279,16 @@ void LSGrid::_store_bus(TerminalKind kind, int el_id, GridModelBusId bus)
         case TerminalKind::STORAGE: storages_.change_bus(el_id, bus, algo_controler_, substations_); break;
         case TerminalKind::SHUNT: shunts_.change_bus(el_id, bus, algo_controler_, substations_); break;
         case TerminalKind::SVC: svcs_.change_bus(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::LINE_1: powerlines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::LINE_2: powerlines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::TRAFO_1: trafos_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::TRAFO_2: trafos_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::HVDC_1: hvdc_lines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::HVDC_2: hvdc_lines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_SIDE_1: powerlines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_SIDE_2: powerlines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_SIDE_1: trafos_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_SIDE_2: trafos_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_SIDE_1: hvdc_lines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_SIDE_2: hvdc_lines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
 }
 

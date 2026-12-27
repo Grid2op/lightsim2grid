@@ -384,7 +384,7 @@ gen.voltage_regulator_state            # OFF, ON or SUSPENDED, see below
   better made public and serialized than doubled by one more element enum. It needs explicit
   values, and its "never serialized" comment goes away. As it becomes public, its sides are better
   spelled out, as `VoltageControlSolverData` does: `LINE_SIDE_1`, `TRAFO_SIDE_1`, `HVDC_SIDE_1`
-  (`LINE_1`, `TRAFO_1`, `HVDC_1` today, which read like an element's name). `NONE` is for a tap
+  (they were `LINE_1`, `TRAFO_1`, `HVDC_1`, which read like an element's name). `NONE` is for a tap
   changer or a shunt without a target.
 - *The id* is the position in the container of that type, or the grid-wide busbar section id.
 - *The set-point* is in pu of the nominal voltage of the regulated bus. An element never leaves its
