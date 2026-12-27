@@ -4220,6 +4220,10 @@ class LS2G_API LSGrid final
         // containers to ask, which is what owning them means.
         /// every container that can pin a bus' magnitude through the classical PV path
         [[nodiscard]] std::vector<const GenericContainer *> _pv_capable_containers() const;
+        /// what VoltageControlPlan reads
+        [[nodiscard]] VoltageRegulators _voltage_regulators() const {
+            return VoltageRegulators{generators_, storages_, svcs_, hvdc_lines_};
+        }
 
         /**
          * Every element container, behind the one interface LSGrid drives them

@@ -1656,12 +1656,12 @@ void LSGrid::fill_voltage_control_solver_data(VoltageControlSolverData & data, b
     data.clear();
     if(!ac) return;  // DC: no voltage control (no-op, SVC contributes nothing)
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     // layer 2 for the slack buses' voltage role; the split itself is the cache's
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                      ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
-    plan.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
+    plan.build_controllers(_voltage_regulators(),
                            ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                            ac_cache_.bus_pq,
                            sn_mva_, hold_frozen_regulators_, _holds_svc_monitors(_algo.supports_outer_loops()));
@@ -1683,8 +1683,8 @@ void LSGrid::_throw_if_voltage_control_needed() const
     // needs a setpoint nobody has (the one it carries is the target for a DIFFERENT
     // bus). So: refuse, and name everything affected so the caller can decide.
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_);
-    const VoltageControlPlan::Unsupported bad = plan.list_unsupported(generators_, svcs_, hvdc_lines_);
+    plan.build_groups(_voltage_regulators());
+    const VoltageControlPlan::Unsupported bad = plan.list_unsupported(_voltage_regulators());
     if(bad.empty()) return;
 
     std::ostringstream exc_;
@@ -1718,7 +1718,7 @@ void LSGrid::_throw_if_voltage_control_needed() const
 std::set<int> LSGrid::get_group_controlled_buses() const
 {
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     return plan.group_controlled_buses();
 }
 
@@ -1728,7 +1728,7 @@ std::set<int> LSGrid::get_pq_slack_solver_buses() const
     // it here would make a query that cannot fail start throwing on a configuration the
     // bordered formulation cannot express.
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                      ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
@@ -2086,7 +2086,7 @@ CplxVect LSGrid::_build_into_cache(
     // the AC bordered block only: the DC family never sees it.
     const bool hold_frozen = is_ac_family && supports_voltage_control && hold_frozen_regulators_;
     if (rebuild_voltage_control){
-        cache.voltage_control.build_groups(generators_, svcs_,
+        cache.voltage_control.build_groups(_voltage_regulators(),
                                            !is_ac_family || supports_voltage_control,
                                            hold_frozen);
     }
@@ -2100,7 +2100,7 @@ CplxVect LSGrid::_build_into_cache(
     // compile-time constant, so the DC instantiation of this template does not even
     // contain the call.
     if (rebuild_voltage_control && supports_voltage_control && is_ac_family){
-        cache.voltage_control.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
+        cache.voltage_control.build_controllers(_voltage_regulators(),
                                                 cache.id_me_to_solver, cache.id_solver_to_me,
                                                 cache.bus_pq,
                                                 sn_mva_, hold_frozen, holds_svc_monitors);

@@ -10,6 +10,7 @@
 #define VOLTAGE_SOURCE_CONTAINER_H
 
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <map>
 #include <vector>
@@ -30,8 +31,8 @@ namespace ls2g {
  * On top of the setpoints of OneSideContainer_PQ it owns the three facts that
  * make an element a voltage source: whether it regulates at all and what (an
  * element, itself by default, from which the regulated bus follows: `regulation_`,
- * see RegulatedElements), and what magnitude it holds (`target_vm_pu_`). Everything the solver asks a voltage source is written
- * once here and read by every leaf: the voltage initialisation (`set_vm`), the
+ * see RegulatedElements), and what magnitude it holds (`target_vm_pu_`). Everything
+ * the solver asks a voltage source is written once here and read by every leaf: the voltage initialisation (`set_vm`), the
  * classical PV path (`_fillpv`), the reactive output that needs no solve
  * (`set_q`, `_compute_res_pq`), the controller predicates the voltage-control
  * plan is built from, and the flags a status, bus or setpoint change raises.
@@ -64,6 +65,12 @@ namespace ls2g {
  *       A/B harness of benchmarks/cache_profiling compares answers to the ulp.
  *   static const char * _element_name();
  *       the noun of the error messages ("generator", ...).
+ *   real_type get_min_q(int el_id) const;  and get_max_q
+ *       its reactive range. An SVC, which has a susceptance range instead, hides
+ *       `get_reactive_range`.
+ *
+ * and may hide what the voltage-control plan reads, where the default is not its own:
+ * `always_in_a_group`, `get_reactive_range`, `get_reactive_key`, `get_slope_pu`.
  *
  * and, being a leaf, its own `init` / state, `_fillSbus` (the injection differs
  * per element), and whatever it adds to the `_on_xxx` flags (a generator's
@@ -125,6 +132,17 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             if(leaf()._treated_as_off(el_id)) return false;
             return !regulates_remote(el_id);
         }
+
+        // ---- what the voltage-control plan reads on top (a leaf hides what differs) ----
+        /// a controller of a VoltageControl group even when it regulates its own bus, instead of
+        /// pinning it the PV way (an SVC)
+        static constexpr bool always_in_a_group = false;
+        /// what the controllers of a group share its reactive power by, without a key
+        real_type get_reactive_range(int el_id) const {return leaf().get_max_q(el_id) - leaf().get_min_q(el_id);}
+        /// explicit sharing key (NaN: none). Only a generator can have one, as in OpenLoadFlow
+        real_type get_reactive_key(int /*el_id*/) const {return std::numeric_limits<real_type>::quiet_NaN();}
+        /// voltage / reactive slope, pu (an SVC's)
+        real_type get_slope_pu(int /*el_id*/) const {return 0.;}
 
         /**
          * Is this element one of those that share the reactive residual of their bus?

@@ -12,6 +12,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 #include "BaseConstants.hpp"
 #include "element_container/GenericContainer.hpp"
@@ -21,6 +22,51 @@
 #include "element_container/SvcContainer.hpp"
 
 namespace ls2g {
+
+namespace {
+
+/**
+ * Every voltage regulator of the grid, handed to `on_unit(container, el_id, kind)`, `kind` being
+ * its VoltageControlSolverData::Kind and `el_id` its id there (the hvdc line's for a station).
+ * The order is the one the controllers of a group are emitted in, hence that of their columns
+ * in the Jacobian: append, do not reorder.
+ */
+template<class OnUnit>
+void for_each_regulator(const VoltageRegulators & units, OnUnit on_unit)
+{
+    const int nb_gen = static_cast<int>(units.generators.nb());
+    for(int el_id = 0; el_id < nb_gen; ++el_id) on_unit(units.generators, el_id, VoltageControlSolverData::GEN);
+    const int nb_storage = static_cast<int>(units.storages.nb());
+    for(int el_id = 0; el_id < nb_storage; ++el_id) on_unit(units.storages, el_id, VoltageControlSolverData::STORAGE);
+    const int nb_svc = static_cast<int>(units.svcs.nb());
+    for(int el_id = 0; el_id < nb_svc; ++el_id) on_unit(units.svcs, el_id, VoltageControlSolverData::SVC);
+    const int nb_hvdc = static_cast<int>(units.hvdc_lines.nb());
+    for(int el_id = 0; el_id < nb_hvdc; ++el_id){
+        on_unit(units.hvdc_lines.get_stations_side_1(), el_id, VoltageControlSolverData::HVDC_SIDE_1);
+        on_unit(units.hvdc_lines.get_stations_side_2(), el_id, VoltageControlSolverData::HVDC_SIDE_2);
+    }
+}
+
+/// how the error messages name a unit
+std::string unit_name(int kind, int el_id)
+{
+    const std::string id = std::to_string(el_id);
+    switch(kind){
+        case VoltageControlSolverData::GEN: return "generator " + id;
+        case VoltageControlSolverData::SVC: return "SVC " + id;
+        case VoltageControlSolverData::HVDC_SIDE_1: return "hvdc line " + id + " side 1";
+        case VoltageControlSolverData::HVDC_SIDE_2: return "hvdc line " + id + " side 2";
+        case VoltageControlSolverData::STORAGE: return "storage unit " + id;
+        default: return "element " + id;
+    }
+}
+
+[[noreturn]] void refuse_controller(int kind, int el_id, const std::string & why)
+{
+    throw std::runtime_error("LSGrid::fill_voltage_control_solver_data: " + unit_name(kind, el_id) + " " + why);
+}
+
+}  // namespace
 
 void VoltageControlPlan::clear() noexcept
 {
@@ -32,8 +78,7 @@ void VoltageControlPlan::clear() noexcept
 // ---------------------------------------------------------------------------
 // layer 1: which buses a GROUP regulates (grid ids, no labelling needed)
 // ---------------------------------------------------------------------------
-void VoltageControlPlan::build_groups(const GeneratorContainer & generators,
-                                      const SvcContainer & svcs,
+void VoltageControlPlan::build_groups(const VoltageRegulators & units,
                                       bool supports_voltage_control,
                                       bool hold_frozen)
 {
@@ -44,44 +89,37 @@ void VoltageControlPlan::build_groups(const GeneratorContainer & generators,
     // split; refusing the grid outright, when it really does have controllers, is
     // LSGrid::ac_pf's job (see list_unsupported) and happens before this runs.
     if(!supports_voltage_control) return;
-    // an ACTIVE remote-regulating generator: is_remote_voltage_controller() already
-    // means "connected, regulator on, not pseudo-off, and regulating a bus that is
-    // NOT its own". A purely local regulator therefore never lands here, which is
-    // what keeps the ordinary (possibly multi-generator) PV bus untouched.
-    const int nb_gen = static_cast<int>(generators.nb());
-    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        if(!generators.is_remote_voltage_controller(gen_id)) continue;
-        const int reg = generators.get_regulated_bus_id(gen_id);
+    // The active regulators (connected, regulating, not treated as off) of a bus that is NOT
+    // their own, whatever their type, and the voltage-mode SVCs wherever they regulate. A
+    // purely local regulator never lands here, which is what keeps the ordinary (possibly
+    // multi-unit) PV bus untouched: it joins a group only when another unit made one of its
+    // bus, which is build_controllers' job.
+    for_each_regulator(units, [this](const auto & container, int el_id, int /*kind*/){
+        if(!container.is_voltage_controller(el_id)) return;
+        if(!container.always_in_a_group && !container.regulates_remote(el_id)) return;
+        const int reg = container.get_regulated_bus_id(el_id);
         if(reg >= 0) group_reg_buses_.insert(reg);
-    }
+    });
     // a frozen remote regulator kept, held, in the group it would join (see
     // LSGrid::set_hold_frozen_regulators): that group's voltage row needs the bus'
     // Vm unknown exactly as an active remote regulator's would
     if(hold_frozen){
+        const GeneratorContainer & generators = units.generators;
+        const int nb_gen = static_cast<int>(generators.nb());
         for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
             if(!generators.is_frozen_remote_regulator(gen_id)) continue;
             group_reg_buses_.insert(generators.get_regulated_bus_id(gen_id));
         }
     }
-    // a voltage-mode SVC is ALWAYS a group controller (even local and non-sloped),
-    // so the bus it regulates always needs the bordered treatment
-    const int nb_svc = static_cast<int>(svcs.nb());
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        if(!svcs.is_voltage_controller(svc_id)) continue;
-        const int reg = svcs.get_regulated_bus_id(svc_id);
-        if(reg >= 0) group_reg_buses_.insert(reg);
-    }
-    // and NOT the hvdc converter stations, which is not an oversight. A station has no
-    // regulated bus of its own to read -- ConverterStationContainer stores none, a
-    // regulating station always regulates the bus it stands on -- so it can never be
-    // the REMOTE controller that makes a bus need the bordered treatment. It pins its
-    // own bus through the ordinary PV path (ConverterStationContainer::fillpv), exactly
-    // like a local generator, and becomes a group member only when a group formed by
-    // one of the two loops above already claims that bus. That enrolment is
-    // build_controllers' job (_collect_station_controllers), and it is keyed on the set
-    // this function returns -- which is why adding stations here would be circular as
-    // well as wrong. Remote regulation BY a station is simply not modelled; see the
-    // changelog TODO.
+}
+
+template<class Container>
+bool VoltageControlPlan::_is_group_controller(const Container & container, int el_id) const
+{
+    if(!container.is_voltage_controller(el_id)) return false;
+    if(container.always_in_a_group || container.regulates_remote(el_id)) return true;
+    // a local one, only when something else regulates its bus from a group
+    return group_reg_buses_.count(container.get_regulated_bus_id(el_id)) > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -178,32 +216,24 @@ void VoltageControlPlan::build_pv_pq(const std::vector<const GenericContainer *>
 // the guard: what an algorithm without the bordered block must refuse
 // ---------------------------------------------------------------------------
 VoltageControlPlan::Unsupported
-VoltageControlPlan::list_unsupported(const GeneratorContainer & generators,
-                                     const SvcContainer & svcs,
-                                     const HvdcLineContainer & hvdc_lines) const
+VoltageControlPlan::list_unsupported(const VoltageRegulators & units) const
 {
     Unsupported res;
     if(group_reg_buses_.empty()) return res;  // nothing needs the bordered block
 
-    const int nb_gen = static_cast<int>(generators.nb());
-    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        if(generators.is_remote_voltage_controller(gen_id)) res.gen_ids.push_back(gen_id);
-    }
-    const int nb_svc = static_cast<int>(svcs.nb());
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        if(svcs.is_voltage_controller(svc_id)) res.svc_ids.push_back(svc_id);
-    }
-    // a station is never an offender on its own: it pins its own bus the classical
-    // way unless a group already claims that bus, in which case it is enrolled and
-    // the user needs to know it is affected too
-    const int nb_hvdc = static_cast<int>(hvdc_lines.nb());
-    for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
-        for(int side = 1; side <= 2; ++side){
-            if(!hvdc_lines.station_is_voltage_controller(hvdc_id, side)) continue;
-            const int bus = hvdc_lines.get_station_bus(hvdc_id, side).cast_int();
-            if(group_reg_buses_.count(bus)) res.station_ids.push_back(std::make_pair(hvdc_id, side));
+    for_each_regulator(units, [this, &res](const auto & container, int el_id, int kind){
+        if(!_is_group_controller(container, el_id)) return;
+        switch(kind){
+            case VoltageControlSolverData::GEN:
+                if(container.regulates_remote(el_id)) res.gen_ids.push_back(el_id);
+                break;
+            case VoltageControlSolverData::STORAGE: res.storage_ids.push_back(el_id); break;
+            case VoltageControlSolverData::SVC: res.svc_ids.push_back(el_id); break;
+            case VoltageControlSolverData::HVDC_SIDE_1: res.station_ids.push_back(std::make_pair(el_id, 1)); break;
+            case VoltageControlSolverData::HVDC_SIDE_2: res.station_ids.push_back(std::make_pair(el_id, 2)); break;
+            default: break;
         }
-    }
+    });
     return res;
 }
 
@@ -224,10 +254,7 @@ std::vector<int> VoltageControlPlan::group_controlled_solver_buses(const SolverB
 // ---------------------------------------------------------------------------
 // layer 3
 // ---------------------------------------------------------------------------
-void VoltageControlPlan::build_controllers(const GeneratorContainer & generators,
-                                           const StorageContainer & storages,
-                                           const SvcContainer & svcs,
-                                           const HvdcLineContainer & hvdc_lines,
+void VoltageControlPlan::build_controllers(const VoltageRegulators & units,
                                            const SolverBusIdVect & id_me_to_solver,
                                            const GlobalBusIdVect & id_solver_to_me,
                                            const SolverBusIdVect & bus_pq,
@@ -260,23 +287,83 @@ void VoltageControlPlan::build_controllers(const GeneratorContainer & generators
     // 1. collect the active voltage-mode controllers. Per controller: solver bus,
     //    regulated solver bus, v_set (pu), sharing key, kind, elem id.
     std::vector<Raw> raws;
-    _collect_gen_controllers(generators, id_me_to_solver, is_pq, raws);
-    _collect_svc_controllers(svcs, id_me_to_solver, is_pq, raws);
-    _collect_station_controllers(hvdc_lines, id_me_to_solver, is_pq, raws);
+    for_each_regulator(units, [&](const auto & container, int el_id, int kind){
+        if(kind == VoltageControlSolverData::STORAGE) return;  // (not enrolled yet)
+        if(!_is_group_controller(container, el_id)) return;
+        _collect(container, el_id, kind, container.get_target_vm_pu(el_id), false, id_me_to_solver, is_pq, raws);
+    });
     // last, so that within a group every held controller comes after the active ones
-    if(hold_frozen) _collect_held_gen_controllers(generators, id_me_to_solver, is_pq, raws);
-    if(hold_monitors) _collect_monitor_svc_controllers(svcs, id_me_to_solver, is_pq, raws);
+    if(hold_frozen){
+        const GeneratorContainer & generators = units.generators;
+        const int nb_gen = static_cast<int>(generators.nb());
+        for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
+            if(!generators.is_frozen_remote_regulator(gen_id)) continue;
+            _collect(generators, gen_id, VoltageControlSolverData::GEN, generators.get_target_vm_pu(gen_id), true,
+                     id_me_to_solver, is_pq, raws);
+        }
+    }
+    if(hold_monitors){
+        // the idle standby SVCs a VoltageMonitoring loop may switch on, held at Q = 0 (their
+        // Sbus entry, an OFF SVC stamping nothing). Their group's set-point is the high one;
+        // nothing reads it before the loop switches the SVC on with its own.
+        const SvcContainer & svcs = units.svcs;
+        const int nb_svc = static_cast<int>(svcs.nb());
+        for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
+            if(!svcs.is_voltage_monitor(svc_id)) continue;
+            _collect(svcs, svc_id, VoltageControlSolverData::SVC, svcs.get_standby_high_target_vm_pu(svc_id), true,
+                     id_me_to_solver, is_pq, raws);
+        }
+    }
     if(raws.empty()) return;
 
-    _group_and_emit(raws, _collect_passive_gens(generators, storages, svcs, hvdc_lines,
-                                                id_me_to_solver, raws, sn_mva));
+    _group_and_emit(raws, _collect_passive_units(units, id_me_to_solver, raws, sn_mva));
 }
 
-std::map<int, VoltageControlPlan::PassiveBus> VoltageControlPlan::_collect_passive_gens(
-    const GeneratorContainer & generators,
-    const StorageContainer & storages,
-    const SvcContainer & svcs,
-    const HvdcLineContainer & hvdc_lines,
+template<class Container>
+void VoltageControlPlan::_collect(const Container & container, int el_id, int kind, real_type v_set, bool held,
+                                  const SolverBusIdVect & id_me_to_solver,
+                                  const std::vector<bool> & is_pq,
+                                  std::vector<Raw> & raws) const
+{
+    // A held controller only exists to be released later, and a grid that solves without it
+    // must keep solving with it: it is left out wherever an active one is an error.
+    const auto solver_bus = [&id_me_to_solver](int bus_me){
+        return bus_me >= 0 ? id_me_to_solver[bus_me].cast_int() : GenericContainer::_deactivated_bus_id;
+    };
+    const int reg_grid = container.get_regulated_bus_id(el_id);
+    const int ctrl_solver = solver_bus(container.get_bus_id()(el_id).cast_int());
+    const int reg_solver = solver_bus(reg_grid);
+    if(ctrl_solver == GenericContainer::_deactivated_bus_id){
+        if(held) return;
+        refuse_controller(kind, el_id, "is a voltage controller but its bus is disconnected.");
+    }
+    if(reg_solver == GenericContainer::_deactivated_bus_id){
+        if(held) return;
+        refuse_controller(kind, el_id, "regulates a disconnected bus.");
+    }
+    if(!is_pq[ctrl_solver]){
+        if(held) return;
+        refuse_controller(kind, el_id, "takes part in a voltage-control group but its OWN bus has no reactive (Q)"
+                                       " equation (it is a PV bus that is not a slack, or a slack bus already locally"
+                                       " pinned by another voltage-regulating unit). This is not supported in v1.");
+    }
+    // The regulated bus needs a Vm unknown for the bordered row to act on. A PQ bus has one, a
+    // slack bus that nothing pins locally included (`is_pq` counts it, see build_controllers).
+    // A bus that is PV despite being group-controlled cannot occur any more (layer 2
+    // reclassifies it), so what is left here is a bus pinned by something that cannot be
+    // enrolled.
+    if(!is_pq[reg_solver]){
+        if(held) return;
+        refuse_controller(kind, el_id, "regulates bus " + std::to_string(reg_grid) + " which has no voltage (Vm)"
+                                       " unknown (its magnitude is pinned by something that cannot join a control"
+                                       " group). This is not supported in v1.");
+    }
+    raws.push_back({ctrl_solver, reg_solver, v_set, held ? static_cast<real_type>(0.) : container.get_slope_pu(el_id),
+                    container.get_reactive_range(el_id), kind, el_id, container.get_reactive_key(el_id), held});
+}
+
+std::map<int, VoltageControlPlan::PassiveBus> VoltageControlPlan::_collect_passive_units(
+    const VoltageRegulators & units,
     const SolverBusIdVect & id_me_to_solver,
     const std::vector<Raw> & raws,
     real_type sn_mva) const
@@ -292,278 +379,25 @@ std::map<int, VoltageControlPlan::PassiveBus> VoltageControlPlan::_collect_passi
         ctrl_buses.insert(r.bus);
         ctrl_units.insert(std::make_pair(r.kind, r.elem_id));
     }
-    const int nb_bus_solver = static_cast<int>(id_me_to_solver.size());
-    // the controller bus a connected unit sits on, -1 if none
-    const auto ctrl_bus_of = [&](int bus_me){
-        if(bus_me < 0 || bus_me >= nb_bus_solver) return -1;
+    const int nb_bus_me = static_cast<int>(id_me_to_solver.size());
+    for_each_regulator(units, [&](const auto & container, int el_id, int kind){
+        if(!container.get_status(el_id)) return;
+        const bool is_station = kind == VoltageControlSolverData::HVDC_SIDE_1 || kind == VoltageControlSolverData::HVDC_SIDE_2;
+        if(is_station && units.hvdc_lines.get_stations(kind == VoltageControlSolverData::HVDC_SIDE_1 ? 1 : 2).is_lcc(el_id)) return;
+        const int bus_me = container.get_bus_id()(el_id).cast_int();
+        if(bus_me < 0 || bus_me >= nb_bus_me) return;
         const int bus = id_me_to_solver[bus_me].cast_int();
-        return ctrl_buses.count(bus) ? bus : -1;
-    };
-    // a range nothing can share on (unset limits) adds nothing, but still unkeys the bus
-    const auto add = [&](int bus, real_type range, real_type key){
+        if(!ctrl_buses.count(bus) || ctrl_units.count(std::make_pair(kind, el_id))) return;
+        // an SVC's susceptance range (pu) at 1 pu, in MVAr like the others
+        const real_type range = container.get_reactive_range(el_id) *
+                                (kind == VoltageControlSolverData::SVC ? sn_mva : static_cast<real_type>(1.));
+        const real_type key = container.get_reactive_key(el_id);
         PassiveBus & p = out[bus];
+        // a range nothing can share on (unset limits) adds nothing, but still unkeys the bus
         if(std::isfinite(range)) p.range += range;
         if(std::isfinite(key) && key > 0.) p.keys += key; else p.keyed = false;
-    };
-    const real_type no_key = std::numeric_limits<real_type>::quiet_NaN();
-
-    const int nb_gen = static_cast<int>(generators.nb());
-    const GlobalBusIdVect & gen_buses = generators.get_bus_id();
-    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        if(!generators.get_status(gen_id)) continue;
-        if(ctrl_units.count(std::make_pair(static_cast<int>(VoltageControlSolverData::GEN), gen_id))) continue;
-        const int bus = ctrl_bus_of(gen_buses(gen_id).cast_int());
-        if(bus < 0) continue;
-        add(bus, generators.get_max_q(gen_id) - generators.get_min_q(gen_id), generators.get_reactive_key(gen_id));
-    }
-    const int nb_storage = static_cast<int>(storages.nb());
-    const GlobalBusIdVect & storage_buses = storages.get_bus_id();
-    for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-        if(!storages.get_status(storage_id)) continue;
-        const int bus = ctrl_bus_of(storage_buses(storage_id).cast_int());
-        if(bus < 0) continue;
-        add(bus, storages.get_max_q(storage_id) - storages.get_min_q(storage_id), no_key);
-    }
-    const int nb_svc = static_cast<int>(svcs.nb());
-    const GlobalBusIdVect & svc_buses = svcs.get_bus_id();
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        if(!svcs.get_status(svc_id)) continue;
-        if(ctrl_units.count(std::make_pair(static_cast<int>(VoltageControlSolverData::SVC), svc_id))) continue;
-        const int bus = ctrl_bus_of(svc_buses(svc_id).cast_int());
-        if(bus < 0) continue;
-        // its susceptance range (pu) at 1 pu, in MVAr like the others
-        add(bus, (svcs.get_b_max(svc_id) - svcs.get_b_min(svc_id)) * sn_mva, no_key);
-    }
-    const int nb_hvdc = static_cast<int>(hvdc_lines.nb());
-    for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
-        for(int side = 1; side <= 2; ++side){
-            const ConverterStationContainer & stations = (side == 1) ? hvdc_lines.get_stations_side_1()
-                                                                     : hvdc_lines.get_stations_side_2();
-            if(stations.is_lcc(hvdc_id) || !stations.get_status(hvdc_id)) continue;
-            const int kind = (side == 1) ? VoltageControlSolverData::HVDC_SIDE_1
-                                         : VoltageControlSolverData::HVDC_SIDE_2;
-            if(ctrl_units.count(std::make_pair(kind, hvdc_id))) continue;
-            const int bus = ctrl_bus_of(hvdc_lines.get_station_bus(hvdc_id, side).cast_int());
-            if(bus < 0) continue;
-            add(bus, hvdc_lines.get_station_q_range_mvar(hvdc_id, side), no_key);
-        }
-    }
+    });
     return out;
-}
-
-void VoltageControlPlan::_collect_gen_controllers(const GeneratorContainer & generators,
-                                                  const SolverBusIdVect & id_me_to_solver,
-                                                  const std::vector<bool> & is_pq,
-                                                  std::vector<Raw> & raws) const
-{
-    const int nb_gen = static_cast<int>(generators.nb());
-    const GlobalBusIdVect & gen_buses = generators.get_bus_id();
-    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        // remote regulators are always controllers; a local one only when the bus it
-        // regulates is group-controlled (something else remote/an SVC aims at it too)
-        if(!generators.is_remote_voltage_controller(gen_id)){
-            if(!generators.is_local_voltage_controller(gen_id)) continue;
-            if(!group_reg_buses_.count(generators.get_regulated_bus_id(gen_id))) continue;
-        }
-        const int ctrl_grid = gen_buses(gen_id).cast_int();
-        const int reg_grid  = generators.get_regulated_bus_id(gen_id);
-        const int ctrl_solver = id_me_to_solver[ctrl_grid].cast_int();
-        const int reg_solver  = (reg_grid >= 0) ? id_me_to_solver[reg_grid].cast_int()
-                                                : GenericContainer::_deactivated_bus_id;
-        if(ctrl_solver == GenericContainer::_deactivated_bus_id){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: generator " << gen_id
-                 << " is a voltage controller but its bus is disconnected.";
-            throw std::runtime_error(exc_.str());
-        }
-        if(reg_solver == GenericContainer::_deactivated_bus_id){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: generator " << gen_id
-                 << " regulates a disconnected bus.";
-            throw std::runtime_error(exc_.str());
-        }
-        if(!is_pq[ctrl_solver]){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: generator " << gen_id
-                 << " regulates a remote bus but its OWN bus has no reactive (Q) equation"
-                    " (it is a PV bus that is not a slack, or a slack bus already locally"
-                    " pinned by another voltage-regulating generator). This is not supported"
-                    " in v1.";
-            throw std::runtime_error(exc_.str());
-        }
-        // The regulated bus needs a Vm unknown for the bordered row to act on. A PQ
-        // bus has one, a slack bus that nothing pins locally included (`is_pq` counts
-        // it, see build_controllers). A bus that is
-        // PV despite being group-controlled cannot occur any more (layer 2
-        // reclassifies it), so what is left here is a bus pinned by something that
-        // cannot be enrolled.
-        if(!is_pq[reg_solver]){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: generator " << gen_id
-                 << " regulates bus " << reg_grid << " which has no voltage (Vm) unknown"
-                    " (its magnitude is pinned by something that cannot join a control"
-                    " group). This is not supported in v1.";
-            throw std::runtime_error(exc_.str());
-        }
-        const real_type w = generators.get_max_q(gen_id) - generators.get_min_q(gen_id);
-        raws.push_back({ctrl_solver, reg_solver, generators.get_target_vm_pu(gen_id),
-                        static_cast<real_type>(0.), w, VoltageControlSolverData::GEN, gen_id,
-                        generators.get_reactive_key(gen_id), false});
-    }
-}
-
-void VoltageControlPlan::_collect_held_gen_controllers(const GeneratorContainer & generators,
-                                                       const SolverBusIdVect & id_me_to_solver,
-                                                       const std::vector<bool> & is_pq,
-                                                       std::vector<Raw> & raws) const
-{
-    // The same rules as an active remote regulator, with "left out" in place of every
-    // error: a held controller only exists to be released later, and a grid that solves
-    // without it must keep solving with the option on.
-    const int nb_gen = static_cast<int>(generators.nb());
-    const GlobalBusIdVect & gen_buses = generators.get_bus_id();
-    const int nb_bus_solver = static_cast<int>(is_pq.size());
-    for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
-        if(!generators.is_frozen_remote_regulator(gen_id)) continue;
-        const int ctrl_grid = gen_buses(gen_id).cast_int();
-        const int reg_grid  = generators.get_regulated_bus_id(gen_id);
-        if(ctrl_grid < 0 || reg_grid < 0) continue;
-        const int ctrl_solver = id_me_to_solver[ctrl_grid].cast_int();
-        const int reg_solver  = id_me_to_solver[reg_grid].cast_int();
-        if(ctrl_solver < 0 || ctrl_solver >= nb_bus_solver) continue;
-        if(reg_solver < 0 || reg_solver >= nb_bus_solver) continue;
-        if(!is_pq[ctrl_solver]) continue;   // no Q equation of its own
-        if(!is_pq[reg_solver]) continue;     // nothing to regulate
-        const real_type w = generators.get_max_q(gen_id) - generators.get_min_q(gen_id);
-        raws.push_back({ctrl_solver, reg_solver, generators.get_target_vm_pu(gen_id),
-                        static_cast<real_type>(0.), w, VoltageControlSolverData::GEN, gen_id,
-                        generators.get_reactive_key(gen_id), true});
-    }
-}
-
-void VoltageControlPlan::_collect_monitor_svc_controllers(const SvcContainer & svcs,
-                                                          const SolverBusIdVect & id_me_to_solver,
-                                                          const std::vector<bool> & is_pq,
-                                                          std::vector<Raw> & raws) const
-{
-    // the idle standby SVCs a VoltageMonitoring loop may switch on, held at Q = 0 (their
-    // Sbus entry, an OFF SVC stamping nothing), with the rules of a held generator: left
-    // out where they cannot be expressed, never an error. Their group's set-point is the
-    // high one; nothing reads it before the loop switches the SVC on with its own.
-    const int nb_svc = static_cast<int>(svcs.nb());
-    const GlobalBusIdVect & svc_buses = svcs.get_bus_id();
-    const int nb_bus_solver = static_cast<int>(is_pq.size());
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        if(!svcs.is_voltage_monitor(svc_id)) continue;
-        const int ctrl_grid = svc_buses(svc_id).cast_int();
-        const int reg_grid  = svcs.get_regulated_bus_id(svc_id);
-        if(ctrl_grid < 0 || reg_grid < 0) continue;
-        const int ctrl_solver = id_me_to_solver[ctrl_grid].cast_int();
-        const int reg_solver  = id_me_to_solver[reg_grid].cast_int();
-        if(ctrl_solver < 0 || ctrl_solver >= nb_bus_solver) continue;
-        if(reg_solver < 0 || reg_solver >= nb_bus_solver) continue;
-        if(!is_pq[ctrl_solver]) continue;   // no Q equation of its own
-        if(!is_pq[reg_solver]) continue;     // nothing to regulate
-        const real_type w = svcs.get_b_max(svc_id) - svcs.get_b_min(svc_id);
-        raws.push_back({ctrl_solver, reg_solver, svcs.get_standby_high_target_vm_pu(svc_id),
-                        static_cast<real_type>(0.), w, VoltageControlSolverData::SVC, svc_id,
-                        std::numeric_limits<real_type>::quiet_NaN(), true});
-    }
-}
-
-void VoltageControlPlan::_collect_svc_controllers(const SvcContainer & svcs,
-                                                  const SolverBusIdVect & id_me_to_solver,
-                                                  const std::vector<bool> & is_pq,
-                                                  std::vector<Raw> & raws) const
-{
-    // the active VOLTAGE-mode SVCs (local or remote, with or without slope)
-    const int nb_svc = static_cast<int>(svcs.nb());
-    const GlobalBusIdVect & svc_buses = svcs.get_bus_id();
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        if(!svcs.is_voltage_controller(svc_id)) continue;
-        const int ctrl_grid = svc_buses(svc_id).cast_int();
-        const int reg_grid  = svcs.get_regulated_bus_id(svc_id);
-        const int ctrl_solver = id_me_to_solver[ctrl_grid].cast_int();
-        const int reg_solver  = (reg_grid >= 0) ? id_me_to_solver[reg_grid].cast_int()
-                                                : GenericContainer::_deactivated_bus_id;
-        if(ctrl_solver == GenericContainer::_deactivated_bus_id){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: SVC " << svc_id
-                 << " is a voltage controller but its bus is disconnected.";
-            throw std::runtime_error(exc_.str());
-        }
-        if(reg_solver == GenericContainer::_deactivated_bus_id){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: SVC " << svc_id
-                 << " regulates a disconnected bus.";
-            throw std::runtime_error(exc_.str());
-        }
-        // as in the generator branch above, `is_pq` counts a slack bus nothing pins
-        if(!is_pq[ctrl_solver]){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: SVC " << svc_id
-                 << " is at a bus with no reactive (Q) equation (it is a PV bus, or a slack"
-                    " bus pinned by a local voltage-regulating generator)."
-                    " This is not supported in v1.";
-            throw std::runtime_error(exc_.str());
-        }
-        if(!is_pq[reg_solver]){
-            std::ostringstream exc_;
-            exc_ << "LSGrid::fill_voltage_control_solver_data: SVC " << svc_id
-                 << " regulates bus " << reg_grid << " which has no voltage (Vm) unknown"
-                    " (its magnitude is pinned by something that cannot join a control"
-                    " group). This is not supported in v1.";
-            throw std::runtime_error(exc_.str());
-        }
-        const real_type w = svcs.get_b_max(svc_id) - svcs.get_b_min(svc_id);
-        raws.push_back({ctrl_solver, reg_solver, svcs.get_target_vm_pu(svc_id),
-                        svcs.get_slope_pu(svc_id), w, VoltageControlSolverData::SVC, svc_id});
-    }
-}
-
-void VoltageControlPlan::_collect_station_controllers(const HvdcLineContainer & hvdc_lines,
-                                                      const SolverBusIdVect & id_me_to_solver,
-                                                      const std::vector<bool> & is_pq,
-                                                      std::vector<Raw> & raws) const
-{
-    // the voltage-regulating hvdc converter stations. A VSC station with
-    // voltage_regulator_on pins its own bus through the PV path, exactly like a local
-    // generator, so it is a controller only when a GROUP regulates that bus instead
-    // (layer 2 then kept the bus out of PV and it needs its members). Its sharing
-    // key is a reactive range in MVAr -- the same currency as a generator's -- so a
-    // mixed generator/station group shares reactive power correctly, unlike an SVC
-    // (whose key is a susceptance range; hence the SVC-alone restriction below).
-    const int nb_hvdc = static_cast<int>(hvdc_lines.nb());
-    for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
-        for(int side = 1; side <= 2; ++side){
-            if(!hvdc_lines.station_is_voltage_controller(hvdc_id, side)) continue;
-            const int ctrl_grid = hvdc_lines.get_station_bus(hvdc_id, side).cast_int();
-            // not group-controlled: the station keeps pinning its bus the classical way
-            if(!group_reg_buses_.count(ctrl_grid)) continue;
-            if(ctrl_grid == GenericContainer::_deactivated_bus_id) continue;
-            const int ctrl_solver = id_me_to_solver[ctrl_grid].cast_int();
-            if(ctrl_solver == GenericContainer::_deactivated_bus_id){
-                std::ostringstream exc_;
-                exc_ << "LSGrid::fill_voltage_control_solver_data: hvdc line " << hvdc_id
-                     << " side " << side << " regulates voltage but its bus is disconnected.";
-                throw std::runtime_error(exc_.str());
-            }
-            if(!is_pq[ctrl_solver]){
-                std::ostringstream exc_;
-                exc_ << "LSGrid::fill_voltage_control_solver_data: hvdc line " << hvdc_id
-                     << " side " << side << " takes part in a voltage-control group but its"
-                        " bus has no reactive (Q) equation. This is not supported in v1.";
-                throw std::runtime_error(exc_.str());
-            }
-            const int kind = (side == 1) ? VoltageControlSolverData::HVDC_SIDE_1
-                                         : VoltageControlSolverData::HVDC_SIDE_2;
-            raws.push_back({ctrl_solver, ctrl_solver,   // a station regulates its OWN bus
-                            hvdc_lines.get_station_target_vm_pu(hvdc_id, side),
-                            static_cast<real_type>(0.),
-                            hvdc_lines.get_station_q_range_mvar(hvdc_id, side),
-                            kind, hvdc_id});
-        }
-    }
 }
 
 void VoltageControlPlan::_group_and_emit(const std::vector<Raw> & raws,

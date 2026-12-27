@@ -28,10 +28,23 @@ class StorageContainer;
 class SvcContainer;
 
 /**
+ * Everything that can regulate a voltage from inside the powerflow, in one place: the
+ * VoltageSourceContainer of the grid. The shunts and the ratio tap changers are not here on
+ * purpose: they regulate from an outer loop, by steps, and never join a control group.
+ */
+struct VoltageRegulators
+{
+    const GeneratorContainer & generators;
+    const StorageContainer & storages;
+    const SvcContainer & svcs;
+    const HvdcLineContainer & hvdc_lines;  ///< the converter station of each of its two sides
+};
+
+/**
  * How every bus of one solved system has its voltage magnitude pinned, and by what.
  *
- * The classical part -- the pv/pq split -- and the "fancy" part -- remote-regulating
- * generators, several machines regulating the same bus, voltage-mode SVCs -- derived
+ * The classical part -- the pv/pq split -- and the "fancy" part -- units regulating
+ * a remote bus, several machines regulating the same bus, voltage-mode SVCs -- derived
  * once, in one place, out of the element containers and one bus labelling.
  *
  * ---------------------------------------------------------------------------
@@ -62,7 +75,7 @@ class SvcContainer;
  * THE THREE LAYERS, AND WHAT EACH NEEDS
  *
  *  1. `build_groups` -> `group_controlled_buses()` -- GRID bus ids: the buses a
- *     control GROUP regulates. Reads only input data (generators, SVCs), never the
+ *     control GROUP regulates. Reads only input data (the units), never the
  *     labelling, because layer 2 -- which produces part of that labelling -- needs
  *     it as an input.
  *  2. `build_pv_pq` -- the pv/pq split, SOLVER bus ids, written into the caller's
@@ -127,23 +140,17 @@ class LS2G_API VoltageControlPlan
         /**
          * GRID-bus ids whose voltage magnitude is set by a control GROUP rather than
          * by the classical PV treatment. A bus lands here as soon as an ACTIVE
-         * remote-regulating generator or an active voltage-mode SVC aims at it,
-         * because the group's bordered voltage row needs that bus to keep a Vm
+         * unit regulating remotely (a generator, a storage unit, a converter station)
+         * or an active voltage-mode SVC aims at it, because the group's bordered voltage row needs that bus to keep a Vm
          * unknown (and hence a Q equation).
          *
-         * Buses regulated ONLY by things standing on them -- local generators, or
-         * voltage-regulating hvdc converter stations -- are deliberately NOT
+         * Buses regulated ONLY by things standing on them are deliberately NOT
          * included: several machines sharing a bus and all regulating it locally is
          * the ordinary PV case, handled as before by the per-bus reactive
          * redistribution. It is the arrival of a remote controller (or an SVC, which
          * is always a group controller) that switches the bus over to the bordered
-         * formulation -- and then every local regulator on that bus, generator or
-         * converter station, joins the group as a co-controller instead of pinning it.
-         *
-         * Stations are read by `build_controllers`, not here, and that is not an
-         * oversight: a station has no regulated bus of its own (it always regulates the
-         * bus it stands on), so it can never be the remote controller that CREATES a
-         * group -- only a member of one somebody else created. See the body.
+         * formulation -- and then every local regulator on that bus, whatever its type,
+         * joins the group as a co-controller instead of pinning it.
          *
          * `hold_frozen` (LSGrid::set_hold_frozen_regulators) also counts the bus each
          * frozen remote regulator would regulate (GeneratorContainer::
@@ -154,8 +161,7 @@ class LS2G_API VoltageControlPlan
          * split. It is not a shortcut past a real configuration: `LSGrid::ac_pf`
          * refuses such a grid outright, see `list_unsupported`.
          */
-        void build_groups(const GeneratorContainer & generators,
-                          const SvcContainer & svcs,
+        void build_groups(const VoltageRegulators & units,
                           bool supports_voltage_control = true,
                           bool hold_frozen = false);
 
@@ -223,10 +229,7 @@ class LS2G_API VoltageControlPlan
          * an error, where that cannot be: its own bus without a Q equation, its regulated
          * bus without a Vm unknown, or that bus regulated by a group already.
          */
-        void build_controllers(const GeneratorContainer & generators,
-                               const StorageContainer & storages,
-                               const SvcContainer & svcs,
-                               const HvdcLineContainer & hvdc_lines,
+        void build_controllers(const VoltageRegulators & units,
                                const SolverBusIdVect & id_me_to_solver,
                                const GlobalBusIdVect & id_solver_to_me,
                                const SolverBusIdVect & bus_pq,
@@ -241,22 +244,21 @@ class LS2G_API VoltageControlPlan
          * than solve a system with a bus nothing pins.
          *
          * `build_groups` must have run first (with `supports_voltage_control` true,
-         * or this answers "nothing" by construction). A converter station is never
-         * an offender on its own -- it pins its bus the classical way unless a group
-         * already claims it -- but it is listed when a group does, because the user
+         * or this answers "nothing" by construction). A storage unit or a converter station
+         * regulating its own bus is not an offender -- it pins it the classical way unless a
+         * group already claims it -- but it is listed when a group does, because the user
          * has to know which elements are affected, not only which ones caused it.
          */
         struct Unsupported {
             std::vector<int> gen_ids;   ///< generators regulating a bus that is not their own
             std::vector<int> svc_ids;   ///< voltage-mode SVCs (always group controllers)
+            std::vector<int> storage_ids;                   ///< storage units enrolled in a group
             std::vector<std::pair<int, int> > station_ids;  ///< (hvdc line id, side) enrolled in a group
             [[nodiscard]] bool empty() const noexcept {
-                return gen_ids.empty() && svc_ids.empty() && station_ids.empty();
+                return gen_ids.empty() && svc_ids.empty() && storage_ids.empty() && station_ids.empty();
             }
         };
-        [[nodiscard]] Unsupported list_unsupported(const GeneratorContainer & generators,
-                                                   const SvcContainer & svcs,
-                                                   const HvdcLineContainer & hvdc_lines) const;
+        [[nodiscard]] Unsupported list_unsupported(const VoltageRegulators & units) const;
 
         // ---- what a solve reads --------------------------------------------------
         [[nodiscard]] const std::set<int> & group_controlled_buses() const noexcept {
@@ -301,28 +303,17 @@ class LS2G_API VoltageControlPlan
             bool held;        ///< a held controller (see build_controllers)
         };
 
-        /// the three per-container passes that fill `raws`
-        void _collect_gen_controllers(const GeneratorContainer & generators,
-                                      const SolverBusIdVect & id_me_to_solver,
-                                      const std::vector<bool> & is_pq,
-                                      std::vector<Raw> & raws) const;
-        void _collect_svc_controllers(const SvcContainer & svcs,
-                                      const SolverBusIdVect & id_me_to_solver,
-                                      const std::vector<bool> & is_pq,
-                                      std::vector<Raw> & raws) const;
-        void _collect_station_controllers(const HvdcLineContainer & hvdc_lines,
-                                          const SolverBusIdVect & id_me_to_solver,
-                                          const std::vector<bool> & is_pq,
-                                          std::vector<Raw> & raws) const;
-        /// the held ones (hold_frozen), appended LAST: never throws, skips what cannot be held
-        void _collect_held_gen_controllers(const GeneratorContainer & generators,
-                                           const SolverBusIdVect & id_me_to_solver,
-                                           const std::vector<bool> & is_pq,
-                                           std::vector<Raw> & raws) const;
-        void _collect_monitor_svc_controllers(const SvcContainer & svcs,
-                                              const SolverBusIdVect & id_me_to_solver,
-                                              const std::vector<bool> & is_pq,
-                                              std::vector<Raw> & raws) const;
+        /// is unit `el_id` a controller of a group (`build_groups` must have run): an active
+        /// regulator of another bus, an SVC in voltage mode, or a local one whose bus a group holds
+        template<class Container>
+        bool _is_group_controller(const Container & container, int el_id) const;
+        /// one controller into `raws`. THROWS where the formulation cannot express it, unless it
+        /// is `held`: it is then left out
+        template<class Container>
+        void _collect(const Container & container, int el_id, int kind, real_type v_set, bool held,
+                      const SolverBusIdVect & id_me_to_solver,
+                      const std::vector<bool> & is_pq,
+                      std::vector<Raw> & raws) const;
         /// what the connected units of a controller bus that control nothing add to that
         /// bus' share of its group (OpenLoadFlow counts every generator of the bus, the
         /// batteries, VSC stations and SVCs included)
@@ -333,13 +324,10 @@ class LS2G_API VoltageControlPlan
         };
         /// the PassiveBus of each controller solver bus in `raws` that has any (`sn_mva`
         /// turns an SVC's susceptance range into MVAr)
-        std::map<int, PassiveBus> _collect_passive_gens(const GeneratorContainer & generators,
-                                                        const StorageContainer & storages,
-                                                        const SvcContainer & svcs,
-                                                        const HvdcLineContainer & hvdc_lines,
-                                                        const SolverBusIdVect & id_me_to_solver,
-                                                        const std::vector<Raw> & raws,
-                                                        real_type sn_mva) const;
+        std::map<int, PassiveBus> _collect_passive_units(const VoltageRegulators & units,
+                                                         const SolverBusIdVect & id_me_to_solver,
+                                                         const std::vector<Raw> & raws,
+                                                         real_type sn_mva) const;
         /// group by regulated bus, check the setpoints agree, emit `controllers_`
         void _group_and_emit(const std::vector<Raw> & raws, const std::map<int, PassiveBus> & passive);
 

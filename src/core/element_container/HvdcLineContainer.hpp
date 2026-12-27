@@ -563,6 +563,8 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
 
         const ConverterStationContainer & get_stations_side_1() const {return side_1_;}
         const ConverterStationContainer & get_stations_side_2() const {return side_2_;}
+        /// `side` is 1 or 2
+        const ConverterStationContainer & get_stations(int side) const {return side == 1 ? side_1_ : side_2_;}
         /**
          * The angle-droop ("AC emulation") lines a caller knows an outer loop froze at their
          * active power limit -- `bake_outer_loops` turns them into a fixed set-point at that

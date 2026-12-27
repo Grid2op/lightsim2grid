@@ -179,7 +179,11 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         static const char * binary_type_tag() { return "SvcContainer"; }  // written into / checked against the binary file header
 
         // accessors
+        // what the voltage-control plan reads, see VoltageSourceContainer
+        static constexpr bool always_in_a_group = true;
         real_type get_slope_pu(int svc_id) const {return slope_pu_.coeff(svc_id);}
+        /// a susceptance range (pu), not MVAr: an SVC is alone in its group
+        real_type get_reactive_range(int svc_id) const {return get_b_max(svc_id) - get_b_min(svc_id);}
         real_type get_b_min(int svc_id) const {return b_min_.coeff(svc_id);}
         real_type get_b_max(int svc_id) const {return b_max_.coeff(svc_id);}
         bool has_slope(int svc_id) const {
