@@ -351,6 +351,23 @@ class TestBatches(_Base):
         self.assertEqual(ca.get_batch_unsupported_reasons()[0], "")
         np.testing.assert_allclose(ca.get_voltages()[0][:N_SUB], self.solve()[:N_SUB], atol=1e-8)
 
+    def test_tripping_a_suspended_svc(self):
+        """it holds no voltage: an algorithm that cannot take a controller out of a row still can trip it"""
+        own_bus = self.line().bus1_id if self.line().bus1_id != self.LOAD_BUS else self.line().bus2_id
+        self.grid.set_gen_regulated_element(self.GEN, TerminalKind.ITSELF, -1, 1.01)
+        self.grid.init_svcs([1], np.array([1.02]), np.zeros(1), np.zeros(1), np.array([-10.]), np.array([10.]),
+                            np.array([own_bus], dtype=np.int32))
+        self.grid.set_svc_regulated_element(0, TerminalKind.LOAD, self.LOAD, TARGET)
+        self.grid.deactivate_load(self.LOAD)
+        self.assertEqual(self.grid.get_svcs()[0].voltage_regulator_state, SUSPENDED)
+        self.grid.change_algorithm(AlgorithmType.FDPF_XB_SparseLU)
+        ca = ContingencyAnalysisCPP(self.grid, True)
+        ca.change_algorithm(AlgorithmType.FDPF_XB_SparseLU)
+        ca.add_contingency(svc_ids=[0])
+        ca.compute(1. * self.V0, 200, 1e-8)
+        self.assertEqual(ca.get_batch_unsupported_reasons()[0], "")
+        self.assertTrue(ca.converged()[0])
+
     def test_masks(self):
         """also when they are set again between two compute()"""
         sweep = ScenarioSweepCPP(self.grid)

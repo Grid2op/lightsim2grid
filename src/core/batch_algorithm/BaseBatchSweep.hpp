@@ -6814,7 +6814,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(!svcs.get_status(svc_id)) continue;
                     const char * why = nullptr;
                     if(svcs.get_standby(svc_id)) why = "which carries a standby automaton";
-                    else if(svcs.get_regulation_mode(svc_id) == SvcContainer::RegulationMode::VOLTAGE &&
+                    else if(svcs.is_regulator_on(svc_id) &&  // (not a suspended one: it holds no voltage)
                             !_algo.supports_tripped_voltage_controllers()) why = "which regulates a voltage";
                     else if(svcs.get_can_be_pv(svc_id)) why = "which an outer loop froze at a reactive limit";
                     if(why == nullptr) continue;
@@ -6828,12 +6828,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _check_svc_trips(size_t) {}
-        // whether some row trips an SVC in voltage mode
+        // whether some row trips an SVC that regulates a voltage
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         bool _voltage_svc_tripped() const {
             const auto & svcs = _grid_model.get_svcs();
             return ybus_policy_.any_tripped(InjectionTrip::SVC, [&svcs](int svc_id){
-                return svcs.get_status(svc_id) && svcs.get_regulation_mode(svc_id) == SvcContainer::RegulationMode::VOLTAGE; });
+                return svcs.get_status(svc_id) && svcs.is_regulator_on(svc_id); });
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         bool _voltage_svc_tripped() const { return false; }
