@@ -178,6 +178,10 @@ The angle reference
   choice from the rule's; a loader's choice is the rule's
   (:func:`~lightsim2grid.network.LSGrid.adopt_angle_ref_bus`). A user's choice whose bus leaves
   the grid is replaced by the rule's, and forgotten.
+- **Set on an element** or a busbar section with
+  :func:`~lightsim2grid.network.LSGrid.set_angle_ref_element`: the reference follows it from bus to
+  bus. While it has no bus the rule's choice stands in, and the user's is back with it. It is the only
+  way in a substation that follows its switches (see :doc:`detailed_topology`).
 - **Saved** with the grid: by ``copy``, a pickle and the binary format, the bus and whose choice
   it is.
 - **Fixed for a batch.** A contingency analysis or a scenario sweep picks one angle reference

@@ -93,7 +93,7 @@ the file, and it is validated at three levels:
 is internally consistent and safe to run a powerflow on. It checks that every
 index the grid carries is in range — the bus id of every element, the substation
 id and the position in the topology vector (both optional), the generator and
-SVC slack / remote-regulated bus references, and the bus a transformer's ratio tap
+SVC slack references, and the element a generator, an SVC, a transformer's ratio tap
 changer or a shunt's sections regulate. The topology-vector positions are
 additionally required to form a permutation of ``[0, dim_topo)`` over exactly the
 elements :py:meth:`lightsim2grid.network.LSGrid.update_topo` drives (loads, generators, storage units,

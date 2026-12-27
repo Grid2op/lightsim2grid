@@ -328,7 +328,7 @@ TEST_CASE("check_grid rejects a negative slack weight, not a zero one", "[check_
     CHECK_THROWS_AS(restored_neg.set_state(st), std::runtime_error);
 }
 
-TEST_CASE("check_grid rejects an out-of-range remote-regulated bus id", "[check_grid]")
+TEST_CASE("check_grid rejects a regulated element that does not exist", "[check_grid]")
 {
     LSGrid grid = make_valid_grid();
     const LSGrid::StateRes good = grid.get_state();

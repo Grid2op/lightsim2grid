@@ -180,7 +180,7 @@ namespace ls2g {
 //     OPTIONAL busbar sections of a grid without detailed topology.
 //     What a unit regulates is an element, (TerminalKind, id), in place of a bus: in the StateRes
 //     of the generators, the SVCs, the storage units, the shunts, the converter stations and the
-//     tap changers.
+//     tap changers. The angle reference may be one too, at the end of the grid-level flags.
 //     Format 27 is no longer read.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 28;
 

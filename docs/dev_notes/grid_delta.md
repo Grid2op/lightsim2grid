@@ -304,7 +304,8 @@ Where the implementation departs from the plan above, and why:
   format-22 fixture is kept to guard that path.
 - **Step 1, NaN.** A setter now treats a change from or to NaN as a change, whatever the
   tolerance: `abs(old - new) > tol` was false whenever one side was NaN.
-- **Step 2.** A few fields needed a C++ entry point: `set_sgen_limits`, `set_svc_regulated_bus`,
+- **Step 2.** A few fields needed a C++ entry point: `set_sgen_limits`, `set_svc_regulated_bus`
+  (since then `set_svc_regulated_element`),
   `reactivate_dcline_side1/2` (one station could be opened, not reconnected),
   `get_gen_capability_curves`, and the binding of `change_q_gen`. The storage regulated bus
   and the transformer ratio regulation mode are derived (local only; VOLTAGE whenever there is
