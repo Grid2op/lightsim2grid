@@ -74,7 +74,7 @@ std::vector<TransformerVoltageControlLoop::Group> TransformerVoltageControlLoop:
     const SolverBusIdVect & to_solver = layout.id_me_to_solver;
     if (rtc.nb() != trafos.nb() || to_solver.size() == 0) return res;
     const Eigen::Ref<const RealVect> vn_kv = grid.get_bus_vn_kv();
-    // the buses a generator, an SVC or a VSC station regulates (OpenLoadFlow's GENERATOR and
+    // the buses a generator, a storage unit, an SVC or a VSC station regulates (OpenLoadFlow's GENERATOR and
     // VOLTAGE_SOURCE_CONVERTER controls, of a higher priority than a transformer's), by solver bus
     std::vector<char> generator_controlled(layout.id_solver_to_me.size(), 0);
     auto mark = [&generator_controlled](int b) {

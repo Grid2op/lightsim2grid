@@ -30,9 +30,9 @@ class LS2G_API ConverterStationInfo final : public OneSideContainer_PQ::OneSideP
 
         bool voltage_regulator_on;  // was it asked to regulate
         VoltageRegulatorState voltage_regulator_state;
-        TerminalKind regulated_type;  // ITSELF: local control, the only kind supported
+        TerminalKind regulated_type;  // what it regulates: an element (ITSELF: local control)
         int regulated_id;             // -1 for ITSELF
-        int regulated_bus_id;         // the bus of what it regulates (its own)
+        int regulated_bus_id;         // the bus of what it regulates (-1: it has none)
         real_type target_vm_pu;
         real_type min_q_mvar;
         real_type max_q_mvar;
@@ -61,9 +61,10 @@ Same for the LCC reactive consumption (stored in `target_q_mvar_`).
 
 Reactive "personality" (input data): `regulation_` + `target_vm_pu_`
 + [`min_q_`, `max_q_`] when regulating (VSC only), `target_q_mvar_` otherwise.
-The voltage side is VoltageSourceContainer's; a station always regulates its
-own bus (ITSELF, see RegulatedElements; LSGrid::check_grid refuses anything
-else), which is what leaves remote regulation by a station for later.
+The voltage side is VoltageSourceContainer's: a VSC station regulates its own bus
+(ITSELF, its end of the line) or any other element, as a generator does
+(LSGrid::set_hvdc_station_regulated_element). An LCC one regulates nothing
+(LSGrid::check_grid refuses it).
 
 A station with a (derived) active power of exactly 0 MW is considered
 "pseudo off": it is not PV and does not contribute to Sbus when regulating
@@ -99,7 +100,7 @@ class LS2G_API ConverterStationContainer final : public VoltageSourceContainer<C
            std::vector<real_type>,  // max_q_
            std::vector<real_type>,  // power_factor_
            std::vector<bool>,       // can_be_pv_ (all false by default)
-           std::vector<int>,        // what is regulated: its type (a TerminalKind, ITSELF)
+           std::vector<int>,        // what is regulated: its type (a TerminalKind)
            std::vector<int>         // ... and its id, see RegulatedElements
         >;
         enum StateResIdx {

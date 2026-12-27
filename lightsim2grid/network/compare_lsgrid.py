@@ -136,9 +136,12 @@ ATTR_STORAGES_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     "target_vm_pu",
     "min_q_mvar",
     "max_q_mvar",
+    # the element whose voltage it holds (see LSGrid.set_storage_regulated_element)
+    "regulated_type",
+    "regulated_id",
 ]
 ATTR_STORAGES_DERIVED = [
-    # a storage unit regulates its own bus, the only kind supported
+    # the bus of that element
     "regulated_bus_id",
 ]
 ATTR_STORAGES_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_STORAGES_SETPOINTS + ATTR_STORAGES_DERIVED
@@ -325,6 +328,9 @@ ATTR_STATION_SETPOINTS = [
     "power_factor",
     # a VSC station a caller flagged as frozen at a reactive limit (LSGrid.set_hvdc_can_be_pv)
     "can_be_pv",
+    # the element whose voltage it holds (see LSGrid.set_hvdc_station_regulated_element)
+    "regulated_type",
+    "regulated_id",
 ]
 ATTR_STATION_DERIVED = [
     # its line's target_vm1_pu / target_vm2_pu

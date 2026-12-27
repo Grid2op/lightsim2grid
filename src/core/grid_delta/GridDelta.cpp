@@ -545,7 +545,7 @@ std::unique_ptr<KindDef> make_gen()
 std::unique_ptr<KindDef> make_storage()
 {
     auto k = std::unique_ptr<KindT<StorageInfo> >(new KindT<StorageInfo>());
-    enum {F_STATUS, F_BUS, F_P, F_Q, F_V, F_MIN_Q, F_MAX_Q, F_MIN_P, F_MAX_P, F_VOLTAGE_REGULATOR_ON,
+    enum {F_STATUS, F_BUS, F_P, F_Q, F_V, F_MIN_Q, F_MAX_Q, F_MIN_P, F_MAX_P, F_VOLTAGE_REGULATOR_ON, F_REGULATED_ELEMENT,
           F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "storage";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_storages().nb()); };
@@ -591,6 +591,14 @@ std::unique_ptr<KindDef> make_storage()
     k->follow(F_MAX_P, "max_p", VT::REAL, F_MIN_P, [](const StorageInfo & i, const LSGrid &, int){ return R(i.max_p_mw); });
     k->add(F_VOLTAGE_REGULATOR_ON, "voltage_regulator_on", VT::BOOL, PH_MODE, [](const StorageInfo & i, const LSGrid &, int){ return B(i.voltage_regulator_on); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_storage_voltage_regulator_on(ids[n], (*rows[n])[F_VOLTAGE_REGULATOR_ON].a != 0); });
+    k->add(F_REGULATED_ELEMENT, "regulated_element", VT::ELEMENT, PH_MODE,
+           [](const StorageInfo & i, const LSGrid &, int){ return EL(i.regulated_type, i.regulated_id); },
+           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const Row & row = *rows[n];
+                   g.set_storage_regulated_element(ids[n], kind_of(row[F_REGULATED_ELEMENT]), row[F_REGULATED_ELEMENT].b, row[F_V].r);
+               }
+           });
     add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
                      [](LSGrid & g, int id, bool v){ g.set_storage_can_join_slack(id, v); },
                      [](LSGrid & g, int id, real_type w){ g.set_storage_slack_weight(id, w); },
@@ -1000,6 +1008,7 @@ std::unique_ptr<KindDef> make_dcline()
           F_STATION1_P, F_STATION2_P, F_STATION1_Q, F_STATION2_Q, F_STATION1_MIN_Q, F_STATION1_MAX_Q, F_STATION2_MIN_Q, F_STATION2_MAX_Q,
           F_STATION1_CAN_BE_PV, F_STATION2_CAN_BE_PV, F_STATION1_RANGE, F_STATION2_RANGE,
           F_DROOP_P0, F_DROOP_K, F_PMAX_1TO2, F_PMAX_2TO1, F_DROOP_ENABLED, F_STATION1_VREG, F_STATION2_VREG,
+          F_STATION1_REGULATED_ELEMENT, F_STATION2_REGULATED_ELEMENT,
           F_STATUS_DROOP, F_AC_EMULATION_FROZEN};
     k->name = "dcline";
     std::function<const HvdcLineContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const HvdcLineContainer & { return g.get_dclines(); };
@@ -1131,6 +1140,26 @@ std::unique_ptr<KindDef> make_dcline()
                [side, field](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                    for(std::size_t n = 0; n < ids.size(); ++n) g.set_hvdc_station_voltage_regulator_on(ids[n], side, (*rows[n])[field].a != 0);
                });
+    }
+    for(int side = 1; side <= 2; ++side){
+        const int field = side == 1 ? F_STATION1_REGULATED_ELEMENT : F_STATION2_REGULATED_ELEMENT;
+        const int field_v = side == 1 ? F_V1 : F_V2;
+        k->add(field, side == 1 ? "station1_regulated_element" : "station2_regulated_element", VT::ELEMENT, PH_MODE,
+               [side](const HvdcLineInfo & i, const LSGrid &, int){
+                   const ConverterStationInfo & station = side == 1 ? i.station_side_1 : i.station_side_2;
+                   return EL(station.regulated_type, station.regulated_id);
+               },
+               [side, field, field_v](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+                   for(std::size_t n = 0; n < ids.size(); ++n){
+                       const Row & row = *rows[n];
+                       g.set_hvdc_station_regulated_element(ids[n], side, kind_of(row[field]), row[field].b, row[field_v].r);
+                   }
+               });
+        k->check(field, [side, field](const HvdcLineInfo & i, const Row & row){
+            const int type = (side == 1 ? i.station_side_1 : i.station_side_2).converter_type;
+            if(type != ConverterStationContainer::LCC || kind_of(row[field]) == TerminalKind::ITSELF) return std::string();
+            return std::string("an LCC converter station regulates nothing.");
+        });
     }
     // enabling the droop resets its regime, a moved set-point clears the frozen flag: after them
     k->add(F_STATUS_DROOP, "status_droop", VT::INT, PH_AFTER, [](const HvdcLineInfo & i, const LSGrid &, int){ return I(i.status_droop); },

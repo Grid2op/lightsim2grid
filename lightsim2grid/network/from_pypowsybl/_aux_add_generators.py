@@ -41,6 +41,11 @@ def _aux_can_be_pv_flags(can_be_pv, gen_index, other_ids=None):
     return np.asarray(flags, dtype=bool)
 
 
+def _set_regulated_element(model, gen_id, kind, el_id):
+    # its set-point is relative to that element already
+    model.set_gen_regulated_element(gen_id, kind, el_id, model.get_generators()[gen_id].target_vm_pu)
+
+
 def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
                         can_be_pv=None, can_be_pv_other_ids=None, olf_rules=None):
     """Add every generator of ``net`` to ``model``. Returns ``(df_gen, gen_sub)``:
@@ -91,7 +96,7 @@ def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bu
     # when controlling locally): its target is relative to the nominal voltage of that one. It is
     # set on the grid once all the elements are there.
     voltage_regulator_on = df_gen["voltage_regulator_on"].to_numpy(bool, copy=True)
-    vl_reg = regulated.of_units("set_gen_regulated_element", "generator", df_gen,
+    vl_reg = regulated.of_units(_set_regulated_element, "generator", df_gen,
                                 df_gen["voltage_level_id"].values, voltage_regulator_on)
     target_q = df_gen["target_q"].to_numpy(float)
     if olf_rules is not None:

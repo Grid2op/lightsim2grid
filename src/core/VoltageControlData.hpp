@@ -16,8 +16,8 @@ namespace ls2g {
 
 /**
  * Per-solve data of the ACTIVE voltage-mode controllers (remote-regulating
- * generators, voltage-mode SVCs, and voltage-regulating hvdc converter stations
- * whose bus a group claims), in SOLVER bus labelling and per-unit, as
+ * units of any type, voltage-mode SVCs, and the units regulating locally a bus that a
+ * group claims), in SOLVER bus labelling and per-unit, as
  * consumed by the `VoltageControl` extension of the Newton-Raphson system.
  * Built by LSGrid::fill_voltage_control_solver_data; AC only (DC ignores it).
  *
@@ -44,16 +44,10 @@ struct LS2G_API VoltageControlSolverData
 {
     // Controller kind tag (stored per controller, used for result write-back).
     // HVDC_SIDE_1 / HVDC_SIDE_2 are the two converter stations of an hvdc line;
-    // `elem_id` carries the hvdc LINE id for both, the kind saying which end. A
-    // station is a controller only when a group regulates its bus -- on its own it
-    // pins that bus through the ordinary PV path, like a local generator.
-    // STORAGE is never a controller of the plan (a storage unit only ever pins its
-    // own bus, see StorageContainer); the tag exists for LSGrid's reactive-residual
-    // bookkeeping (QShare), which uses the same kind space. Not being a controller
-    // of the plan does NOT put it outside the reactive physical-violation check:
-    // `BusQCheck` builds its per-bus capability from the elements that hold the bus
-    // whatever path they hold it through, so a voltage-regulating storage unit's
-    // [min_q, max_q] counts towards its bus' the same way a local generator's does.
+    // `elem_id` carries the hvdc LINE id for both, the kind saying which end.
+    // The reactive power of a controller is in generator convention whatever its kind,
+    // a storage unit's included (StorageContainer::set_voltage_control_q turns it).
+    // LSGrid's reactive-residual bookkeeping (QShare) uses the same tags.
     enum Kind { GEN = 0, SVC = 1, HVDC_SIDE_1 = 2, HVDC_SIDE_2 = 3, STORAGE = 4 };
 
     // ---- per controller (flat, grouped contiguously) ------------------------

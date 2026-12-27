@@ -388,6 +388,22 @@ def _box(frame):
                          "max_q": frame["max_q"]}, index=frame.index)
 
 
+def _bus_of_regulated(network, own_bus, element_ids):
+    """Bus-view id of the bus of each of ``element_ids``, "" for one out of service or that has no
+    single bus; ``own_bus`` for a unit that names none, or itself. For the batteries, whose
+    regulated bus pypowsybl does not give."""
+    names = element_ids.reindex(own_bus.index).fillna("").astype(str)
+    remote = (names != "") & (names != names.index.to_series())
+    if not remote.any():
+        return own_bus
+    bus_of = {}
+    for getter in ("get_busbar_sections", "get_loads", "get_generators", "get_static_var_compensators",
+                   "get_shunt_compensators", "get_batteries", "get_vsc_converter_stations",
+                   "get_lcc_converter_stations"):
+        bus_of.update(getattr(network, getter)(attributes=["bus_id"])["bus_id"].fillna("").to_dict())
+    return own_bus.where(~remote, names.map(lambda name: bus_of.get(name, "")))
+
+
 def _units(network, gen):
     """One frame over every generator-like unit of ``network`` (``gen``: the generators'),
     with what the voltage-control rules read: ``kind``, ``bus_id``, ``regulating``,
@@ -406,19 +422,22 @@ def _units(network, gen):
         "target_p": g["target_p"], "min_p": g["min_p"], "max_p": max_p,
         "forced": g["condenser"].fillna(False).astype(bool), "fictitious": g["fictitious"].fillna(False).astype(bool),
         "range_q": generator_max_reactive_range(network, g.index), "standby": False}, index=g.index))
-    # batteries: regulating through the voltageRegulation extension, their own bus
+    # batteries: regulating through the voltageRegulation extension
     b = network.get_batteries(all_attributes=True)
     if len(b):
         ext = _extension(network, "voltageRegulation")
         on = pd.Series(False, index=b.index)
         tv = pd.Series(np.nan, index=b.index)
+        reg_bus = b["bus_id"].fillna("").astype(str)
         if ext is not None and "voltage_regulator_on" in ext.columns:
             ext = ext.reindex(b.index)
             on = ext["voltage_regulator_on"].fillna(False).astype(bool)
             tv = ext["target_v"].astype(float)
+            if "regulated_element_id" in ext.columns:
+                reg_bus = _bus_of_regulated(network, reg_bus, ext["regulated_element_id"])
         parts.append(pd.DataFrame({
             "kind": "battery", "bus_id": b["bus_id"], "regulating": on & b["connected"].astype(bool),
-            "regulated_bus_id": b["bus_id"].fillna("").astype(str), "target_v": tv,
+            "regulated_bus_id": reg_bus, "target_v": tv,
             "target_p": b["target_p"], "min_p": b["min_p"], "max_p": b["max_p"],
             "forced": False, "fictitious": False,
             "range_q": generator_max_reactive_range(network, b.index, _box(b)), "standby": False}, index=b.index))
@@ -438,7 +457,7 @@ def _units(network, gen):
             "regulated_bus_id": sv["regulated_bus_id"].fillna("").astype(str), "target_v": sv["target_v"],
             "target_p": 0., "min_p": -np.inf, "max_p": np.inf, "forced": False, "fictitious": False,
             "range_q": (sv["b_max"] - sv["b_min"]) * v_kv ** 2, "standby": standby}, index=sv.index))
-    # VSC stations: local control only; their active range is the hvdc line's
+    # VSC stations: their active range is the hvdc line's
     vs = network.get_vsc_converter_stations(all_attributes=True)
     if len(vs):
         hvdc = network.get_hvdc_lines(attributes=["converter_station1_id", "converter_station2_id",
@@ -451,7 +470,8 @@ def _units(network, gen):
         parts.append(pd.DataFrame({
             "kind": "vsc", "bus_id": vs["bus_id"],
             "regulating": vs["voltage_regulator_on"].fillna(False).astype(bool) & vs["connected"].astype(bool),
-            "regulated_bus_id": vs["bus_id"].fillna("").astype(str), "target_v": vs["target_v"],
+            "regulated_bus_id": vs["regulated_bus_id" if "regulated_bus_id" in vs.columns else "bus_id"],
+            "target_v": vs["target_v"],
             # the size of the transfer: what the active range is checked against
             "target_p": line_target_p.reindex(vs.index).astype(float).abs(), "min_p": -mp, "max_p": mp,
             "forced": False, "fictitious": False,
@@ -459,6 +479,13 @@ def _units(network, gen):
     units = pd.concat(parts)
     units["regulated_bus_id"] = units["regulated_bus_id"].fillna("").astype(str)
     return units
+
+
+def turned_off(controllers, ids):
+    """Which of the units ``ids`` OpenLoadFlow does not let regulate, by :func:`voltage_controllers`. Not
+    the ones whose regulated element is out of service: the grid suspends such a control by itself."""
+    rows = controllers.reindex(ids)
+    return rows["discarded"].fillna(False).to_numpy(bool) & ~rows["suspended"].fillna(False).to_numpy(bool)
 
 
 def voltage_controllers(network, params=OlfLoadingParameters(), gen=None, bus_nominal_v=None):

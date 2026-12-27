@@ -62,7 +62,7 @@ class RegulatedElements:
 
     def __init__(self, net):
         self._net = net
-        self._units = []     # (setter name, unit position, unit id, element id, target_vm_pu)
+        self._units = []     # (set_unit, what, unit position, unit id, element id)
         self._changers = []  # (position, id, regulating, target kV, deadband kV, side)
         self._shunts = []    # (position, id, regulating, target kV, deadband kV, regulates itself)
         self._levels = None  # element id -> voltage level id (side 1, side 2)
@@ -84,8 +84,10 @@ class RegulatedElements:
                     self._levels.setdefault(el_id, (vl1, vl2))
         return self._levels
 
-    def of_units(self, setter, what, df, own_levels, regulating):
-        """The units of ``df`` (generators or SVCs), from its ``regulated_element_id``.
+    def of_units(self, set_unit, what, df, own_levels, regulating):
+        """The units of ``df`` (generators, batteries, SVCs, converter stations of a side), from its
+        ``regulated_element_id``. ``set_unit(model, unit position, kind, element position)`` sets what
+        one regulates.
 
         Returns the voltage level each regulates (``own_levels`` for local regulation): its set-point
         is relative to it, whether or not the element is connected. ``regulating`` is modified in
@@ -117,7 +119,7 @@ class RegulatedElements:
             if k in skip:
                 continue
             levels[k] = known[el_ids[k]][0]
-            self._units.append((setter, what, int(k), df.index[k], el_ids[k]))
+            self._units.append((set_unit, what, int(k), df.index[k], el_ids[k]))
         return levels
 
     def of_ratio_tap_changer(self, trafo_pos, trafo_id, regulating, target_v, deadband, side):
@@ -165,11 +167,8 @@ class RegulatedElements:
                                    "element of the grid lightsim2grid builds.")
             return res
 
-        for setter, what, pos, unit_id, el_id in self._units:
-            kind, el_pos = locate(f"the {what} {unit_id!r}", el_id, 0)
-            units = model.get_generators() if what == "generator" else model.get_svcs()
-            # the set-point given with the unit is relative to that element already
-            getattr(model, setter)(pos, kind, el_pos, units[pos].target_vm_pu)
+        for set_unit, what, pos, unit_id, el_id in self._units:
+            set_unit(model, pos, *locate(f"the {what} {unit_id!r}", el_id, 0))
 
         for changer in self._changers:
             self._set_ratio_tap_changer(model, *changer, locate, nominal_v, olf_rules)

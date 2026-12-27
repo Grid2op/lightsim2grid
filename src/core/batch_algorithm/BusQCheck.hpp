@@ -97,7 +97,7 @@ namespace ls2g {
  * machine's capability enters the sum iff its reactive output is part of `q_bus`, ie iff
  * it is a controller of the plan (its Q comes back through `get_controller_q`) or it pins
  * its own bus through the classical PV path (its Q is inside the residual). A machine that
- * is neither -- a remote-regulating generator absent from the controller list, which is
+ * is neither -- a remote-regulating unit absent from the controller list, which is
  * what an algorithm that cannot do remote voltage control leaves behind -- is left out
  * rather than counted against a bus that never saw its reactive power.
  */
@@ -128,12 +128,14 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
     const GeneratorContainer & generators = grid_model.get_generators();
     const SvcContainer & svcs = grid_model.get_svcs();
     const HvdcLineContainer & hvdcs = grid_model.get_dclines();
+    const int nb_storage = grid_model.get_storages().nb();
     const int nb_gen = generators.nb();
     const int nb_svc = svcs.nb();
     const int nb_hvdc = hvdcs.nb();
     const int nb_ctrl = ctrl.n_controllers();
 
     std::vector<char> gen_is_ctrl(static_cast<std::size_t>(nb_gen > 0 ? nb_gen : 0), 0);
+    std::vector<char> storage_is_ctrl(static_cast<std::size_t>(nb_storage > 0 ? nb_storage : 0), 0);
     std::vector<char> svc_is_ctrl(static_cast<std::size_t>(nb_svc > 0 ? nb_svc : 0), 0);
     std::vector<char> st1_is_ctrl(static_cast<std::size_t>(nb_hvdc > 0 ? nb_hvdc : 0), 0);
     std::vector<char> st2_is_ctrl(static_cast<std::size_t>(nb_hvdc > 0 ? nb_hvdc : 0), 0);
@@ -145,6 +147,9 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
         switch(ctrl.kind(c)){
             case VoltageControlSolverData::GEN:
                 if(el_id >= 0 && el_id < nb_gen) gen_is_ctrl[static_cast<std::size_t>(el_id)] = 1;
+                break;
+            case VoltageControlSolverData::STORAGE:
+                if(el_id >= 0 && el_id < nb_storage) storage_is_ctrl[static_cast<std::size_t>(el_id)] = 1;
                 break;
             case VoltageControlSolverData::SVC:
                 if(el_id >= 0 && el_id < nb_svc) svc_is_ctrl[static_cast<std::size_t>(el_id)] = 1;
@@ -181,22 +186,18 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
         if(!in_range(b)) continue;
         gens_of_bus[static_cast<std::size_t>(b)].push_back(gen_id);
     }
-    // a storage unit only regulates its own bus (LSGrid::check_grid refuses anything else),
-    // so it is never a controller of the plan: the PV path is the whole rule for it
-    const int nb_storage = grid_model.get_storages().nb();
     for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-        if(!view.storage_is_local_voltage_controller(storage_id)) continue;
+        const bool is_ctrl = storage_is_ctrl[static_cast<std::size_t>(storage_id)] != 0;
+        if(is_ctrl ? !view.storage_on(storage_id) : !view.storage_is_local_voltage_controller(storage_id)) continue;
         const int b = view.storage_bus_solver(storage_id);
         if(!in_range(b)) continue;
         storages_of_bus[static_cast<std::size_t>(b)].push_back(storage_id);
     }
-    // a station always regulates the bus it stands on, so it is either a group controller
-    // or an ordinary PV pin -- `station_is_voltage_controller` covers both
     for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
         if(!view.hvdc_on(hvdc_id)) continue;  // this row takes the line out
         for(int side = 1; side <= 2; ++side){
             const bool is_ctrl = (side == 1 ? st1_is_ctrl : st2_is_ctrl)[static_cast<std::size_t>(hvdc_id)] != 0;
-            if(!is_ctrl && !hvdcs.station_is_voltage_controller(hvdc_id, side)) continue;
+            if(!is_ctrl && !hvdcs.station_is_local_voltage_controller(hvdc_id, side)) continue;
             const int b = solver_of(hvdcs.get_station_bus(hvdc_id, side).cast_int());
             if(!in_range(b)) continue;
             stations_of_bus[static_cast<std::size_t>(b)].push_back(std::make_pair(hvdc_id, side));

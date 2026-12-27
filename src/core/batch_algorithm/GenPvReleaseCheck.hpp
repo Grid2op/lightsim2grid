@@ -58,7 +58,7 @@ namespace ls2g {
  *
  * AND VSC CONVERTER STATIONS. A VSC station of an hvdc line an outer loop froze at a reactive
  * limit (LSGrid::set_hvdc_can_be_pv) too: reported on the HVDC line, `side` the station's end
- * (1 or 2), with the same two types. A station regulates its own bus; its limits and its
+ * (1 or 2), with the same two types. What it regulates may be another element's bus, as for the others; its limits and its
  * setpoint are in the generator convention, like a generator's.
  *
  * WHAT IS CHECKED. A flagged PQ generator, pinned at the NEARER of its two reactive limits
@@ -235,21 +235,25 @@ inline void build_gen_pv_release_plan(const LSGrid & grid_model,
             const bool at_min = std::abs(target_q - min_q) <= std::abs(target_q - max_q);
             const real_type target_vm_pu = stations.get_target_vm_pu(hvdc_id);
             if(!std::isfinite(target_vm_pu) || target_vm_pu <= 0.) continue;
-            const int bus_grid = stations.get_bus_id()(hvdc_id).cast_int();  // its own bus, the one it regulates
+            const int bus_grid = stations.get_bus_id()(hvdc_id).cast_int();
+            const int reg_bus_grid = stations.get_regulated_bus_id(hvdc_id);
             if(bus_grid < 0 || bus_grid >= vn_kv.size()) continue;
+            if(reg_bus_grid < 0 || reg_bus_grid >= vn_kv.size()) continue;
             const int bus_solver = id_me_to_solver[bus_grid].cast_int();
+            const int reg_bus_solver = id_me_to_solver[reg_bus_grid].cast_int();
             if(bus_solver == BaseConstants::_deactivated_bus_id) continue;
+            if(reg_bus_solver == BaseConstants::_deactivated_bus_id) continue;
 
             GenPvReleaseEntry entry;
             entry.el_type = ViolationElementType::HVDC;
             entry.gen_id = hvdc_id;
             entry.side = side;
-            entry.reg_bus_grid = bus_grid;
-            entry.reg_bus_solver = bus_solver;
+            entry.reg_bus_grid = reg_bus_grid;
+            entry.reg_bus_solver = reg_bus_solver;
             entry.gen_bus_solver = bus_solver;
             entry.at_min = at_min;
             entry.target_vm_pu = target_vm_pu;
-            entry.vn_kv = vn_kv(bus_grid);
+            entry.vn_kv = vn_kv(reg_bus_grid);
             if(static_cast<std::size_t>(hvdc_id) < hvdc_names.size()){
                 entry.name = hvdc_names[static_cast<std::size_t>(hvdc_id)];
             }

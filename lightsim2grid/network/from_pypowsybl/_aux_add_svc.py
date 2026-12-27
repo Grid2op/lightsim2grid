@@ -9,6 +9,7 @@
 import numpy as np
 import pandas as pd
 
+from . import _olf_rules
 from ._aux_common import _aux_get_bus, _aux_has_extension
 
 
@@ -49,6 +50,11 @@ def _svc_standby_b0(net, svc_index):
         return b0
     val = automaton["b0"].reindex(pd.Index(svc_index)).to_numpy(float)
     return np.where(np.isfinite(val), val, 0.)
+
+
+def _set_regulated_element(model, svc_id, kind, el_id):
+    # its set-point is relative to that element already
+    model.set_svc_regulated_element(svc_id, kind, el_id, model.get_svcs()[svc_id].target_vm_pu)
 
 
 def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used, regulated,
@@ -98,7 +104,7 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
         # what it regulates, as for the generators: its set-points are relative to the nominal
         # voltage of that element
         in_voltage = svc_mode == VOLTAGE_MODE
-        svc_vl = regulated.of_units("set_svc_regulated_element", "SVC", df_svc,
+        svc_vl = regulated.of_units(_set_regulated_element, "SVC", df_svc,
                                     df_svc["voltage_level_id"].values, in_voltage)
         svc_mode[(svc_mode == VOLTAGE_MODE) & ~in_voltage] = OFF_MODE
         svc_reg_vn = voltage_levels.loc[svc_vl, "nominal_v"].values
@@ -142,8 +148,7 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
             olf_monitor = vc["monitor"].fillna(False).to_numpy(bool)
             # discarded or idle until its automaton switches it on: no reactive output
             # (one whose regulated element is out of service is not turned off: the grid suspends it)
-            discarded = vc["discarded"].fillna(False).to_numpy(bool) & ~vc["suspended"].fillna(False).to_numpy(bool)
-            svc_mode[discarded | olf_monitor] = OFF_MODE
+            svc_mode[_olf_rules.turned_off(olf_vc, df_svc.index) | olf_monitor] = OFF_MODE
 
     if nb_svc:
         target_v = df_svc["target_v"].values.astype(float)

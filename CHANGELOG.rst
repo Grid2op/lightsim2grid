@@ -269,6 +269,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   its share of the active power balancing once a switch connects it.
 - [FIXED] a remote voltage regulator follows the element it regulates when a topology change moves it to another bus.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
+- [FIXED] issue #368: ``init_from_pypowsybl`` ignored the ``regulated_element_id`` of the VSC converter stations, which
+  held their own bus at a target meant for another one.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
@@ -279,6 +281,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.
 - [ADDED] ``LSGrid.set_angle_ref_element``: an angle reference that follows an element or a busbar section.
+- [ADDED] issue #282: storage units and VSC converter stations regulate the voltage of another element, alone or with
+  other units (``set_storage_regulated_element``, ``set_hvdc_station_regulated_element``), as in OpenLoadFlow.
 - [ADDED] ``LSGrid.init_busbar_sections``: busbar sections a unit can regulate on a grid without switches.
 
 

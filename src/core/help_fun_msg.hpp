@@ -565,6 +565,8 @@ struct LS2G_API DocLSGrid
     // remote voltage control (generators)
     static const std::string set_gen_regulated_element;
     static const std::string set_svc_regulated_element;
+    static const std::string set_storage_regulated_element;
+    static const std::string set_hvdc_station_regulated_element;
     static const std::string init_busbar_sections;
     static const std::string set_gen_regulated_bus;
     static const std::string set_svc_regulated_bus;

@@ -218,7 +218,7 @@ int ReactiveLimitsLoop::_resumed_state(const OuterEndState & from, const Control
     };
     if (!bus.local) {
         // a group's bus: each of its controllers, the robust mode's first (the statuses do not
-        // say a generator's side, nor that an SVC or a station is held by it)
+        // say a generator's side, nor that another unit is held by it)
         for (std::size_t c = 0; c < bus.ctrl_kind.size() && c < bus.ctrl_elem.size(); ++c) {
             for (const OuterEndState::RobustHold & hold : from.robust_holds) {
                 if (hold.kind != bus.ctrl_kind[c] || hold.el_id != bus.ctrl_elem[c]) continue;
@@ -231,6 +231,7 @@ int ReactiveLimitsLoop::_resumed_state(const OuterEndState & from, const Control
             int status = OuterEndState::KEEP;
             switch (bus.ctrl_kind[c]) {
                 case VoltageControlSolverData::GEN: status = OuterEndState::status_of(from.gen_voltage_control, el_id); break;
+                case VoltageControlSolverData::STORAGE: status = OuterEndState::status_of(from.storage_voltage_control, el_id); break;
                 case VoltageControlSolverData::SVC: status = OuterEndState::status_of(from.svc_voltage_control, el_id); break;
                 case VoltageControlSolverData::HVDC_SIDE_1: status = OuterEndState::status_of(from.station_1_voltage_control, el_id); break;
                 case VoltageControlSolverData::HVDC_SIDE_2: status = OuterEndState::status_of(from.station_2_voltage_control, el_id); break;
@@ -365,6 +366,7 @@ void ReactiveLimitsLoop::_end_state(OuterEndState & out) const
                 if (bus.realistic) out.robust_holds.push_back(OuterEndState::RobustHold{bus.ctrl_kind[c], el_id, bus.state});
                 switch (bus.ctrl_kind[c]) {
                     case VoltageControlSolverData::GEN: out.set_gen_voltage_control(el_id, status); break;
+                    case VoltageControlSolverData::STORAGE: out.set_storage_voltage_control(el_id, at_limit); break;
                     case VoltageControlSolverData::SVC: out.set_svc_voltage_control(el_id, at_limit); break;
                     case VoltageControlSolverData::HVDC_SIDE_1: out.set_station_voltage_control(el_id, 1, at_limit); break;
                     case VoltageControlSolverData::HVDC_SIDE_2: out.set_station_voltage_control(el_id, 2, at_limit); break;
@@ -391,6 +393,8 @@ real_type ReactiveLimitsLoop::_controller_limit(const OuterContext & ctx, int ct
             grid.gen_limits_at_outer_target(el, _gen_target_p(ctx, el), lo, hi);
             return max ? hi : lo;
         }
+        case VoltageControlSolverData::STORAGE:  // (generator convention, as a controller's output)
+            return max ? grid.get_storages().get_max_q(el) : grid.get_storages().get_min_q(el);
         case VoltageControlSolverData::SVC: {
             const real_type v2_sn = std::norm((*ctx.V)(ctrl.bus(ctrl_pos))) * grid.get_sn_mva();
             return (max ? grid.get_svcs().get_b_max(el) : grid.get_svcs().get_b_min(el)) * v2_sn;

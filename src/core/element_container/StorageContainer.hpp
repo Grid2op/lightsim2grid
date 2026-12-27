@@ -30,7 +30,7 @@ class LS2G_API StorageInfo : public OneSideContainer_PQ::OneSidePQInfo
     public:
         bool voltage_regulator_on;  // was it asked to regulate
         VoltageRegulatorState voltage_regulator_state;
-        TerminalKind regulated_type;  // ITSELF: local control, the only kind supported
+        TerminalKind regulated_type;  // what it regulates: an element (ITSELF: local control)
         int regulated_id;             // -1 for ITSELF
         real_type target_vm_pu;
         real_type min_q_mvar;
@@ -39,7 +39,7 @@ class LS2G_API StorageInfo : public OneSideContainer_PQ::OneSidePQInfo
         // given any) -- see StorageContainer::set_p_limits
         real_type min_p_mw;
         real_type max_p_mw;
-        int regulated_bus_id;   // grid bus id whose voltage is regulated (== bus_id: local control, the only kind supported)
+        int regulated_bus_id;   // grid bus id whose voltage is regulated (-1: what it regulates has none)
         // how it takes part in balancing the active power (see SlackParticipation)
         bool can_join_slack;
         real_type slack_weight;   // its raw weight, kept when can_join_slack is off
@@ -63,17 +63,14 @@ in pandapower and grid2op): positive `target_p` means the unit is charging (powe
 taken from the grid), negative `target_p` means the unit is discharging (power is
 injected in the grid).
 
-A storage unit can also **regulate the voltage of its own bus** (an IIDM battery
-carrying a ``voltageRegulation`` extension, which OpenLoadFlow runs exactly like a
-PV generator): it then holds `target_vm_pu` there and its reactive output is
+A storage unit can also **regulate a voltage**, of its own bus or of another element
+(an IIDM battery carrying a ``voltageRegulation`` extension, which OpenLoadFlow runs
+exactly like a generator): it then holds `target_vm_pu` there and its reactive output is
 solved for -- within `min_q_` / `max_q_` for the reactive-residual split -- instead
 of being the `target_q_mvar` setpoint. The voltage side (regulating or not, the
 setpoint, `set_vm`, the PV path, `set_q`) is VoltageSourceContainer's, shared with
 the generators, converter stations and SVCs; what this leaf adds is the load
-convention of its injection and of the reactive output written back to it. Only
-LOCAL regulation is supported: a storage unit regulating another bus is refused
-by `check_grid` (a remote controller would have to be enrolled in the
-VoltageControl plan, which knows generators, SVCs and converter stations).
+convention of its injection and of the reactive output written back to it.
 
 A storage unit can also **take part in the distributed slack**, like a generator
 (OpenLoadFlow distributes the slack on batteries with the same rule): see
@@ -104,7 +101,7 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
            std::vector<real_type>,         // target_vm_pu_
            std::vector<real_type>,         // min_q_
            std::vector<real_type>,         // max_q_
-           std::vector<int>,               // what is regulated: its type (a TerminalKind, ITSELF)
+           std::vector<int>,               // what is regulated: its type (a TerminalKind)
            std::vector<int>,               // ... and its id, see RegulatedElements
            std::vector<real_type>,         // slack_weight
            std::vector<real_type>,         // p_min_mw_ (appended, optional: empty if unset)
@@ -148,7 +145,8 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
                   const Eigen::Ref<const Eigen::VectorXi> & storage_bus_id
                   );
 
-        /// same, plus the voltage side: which units regulate their bus, at what
+        /// same, plus the voltage side: which units regulate a voltage (their own bus, see
+        /// LSGrid::set_storage_regulated_element for another element), at what
         /// magnitude (pu), and their reactive range (MVAr, generator convention:
         /// `min_q <= max_q`, what the unit can inject) used to split the bus'
         /// reactive residual between the machines holding it
@@ -164,7 +162,7 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
         real_type get_min_q(int storage_id) const {return min_q_.coeff(storage_id);}
         real_type get_max_q(int storage_id) const {return max_q_.coeff(storage_id);}
 
-        /// voltage regulation (of its own bus) on / off, see VoltageSourceContainer::_set_voltage_regulator_on.
+        /// voltage regulation on / off, see VoltageSourceContainer::_set_voltage_regulator_on.
         /// Switching it on needs a finite reactive range and target: `init` fills them with
         /// "never read" values (an unbounded range), which a bus shared with another
         /// controller would turn into inf / inf in its sharing.
@@ -313,7 +311,7 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
         // one too, unless the unit regulates its bus (its Q is then solved for)
         void _fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdVect & id_grid_to_solver, bool /*ac*/) const override;
 
-        // the voltage-source checks, plus "local regulation only" and the slack weights
+        // the voltage-source checks, plus the slack weights
         void _check_valid(int nb_bus,
                           int nb_sub,
                           const SubstationContainer & substations,

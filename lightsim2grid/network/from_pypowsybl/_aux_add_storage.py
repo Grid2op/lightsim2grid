@@ -6,8 +6,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-import warnings
-
 import numpy as np
 import pandas as pd
 
@@ -43,12 +41,18 @@ def _aux_battery_voltage_regulation_table(net):
     }, index=bat.index)
 
 
-def _aux_battery_voltage_regulation(net, df_batt, batt_bus, batt_disco, voltage_levels):
+def _set_regulated_element(model, storage_id, kind, el_id):
+    # its set-point is relative to that element already
+    model.set_storage_regulated_element(storage_id, kind, el_id, model.get_storages()[storage_id].target_vm_pu)
+
+
+def _aux_battery_voltage_regulation(net, df_batt, batt_disco, voltage_levels, regulated):
     """The voltage side of the batteries: ``(voltage_regulator_on, target_vm_pu)``
     read from the IIDM ``voltageRegulation`` extension (OpenLoadFlow runs such a
-    battery as a PV bus), aligned with ``df_batt``. Only LOCAL regulation is
-    supported by lightsim2grid's storage units: a battery whose extension points
-    at another element is left as a PQ injection, with a warning."""
+    battery as a voltage-regulating generator), aligned with ``df_batt``. A battery can
+    regulate the voltage of another element, collected in ``regulated``
+    (:class:`._aux_regulated_element.RegulatedElements`): its target is then relative to
+    the nominal voltage of that one."""
     n = len(df_batt)
     vreg = np.zeros(n, dtype=bool)
     target_vm = np.ones(n, dtype=float)
@@ -57,17 +61,11 @@ def _aux_battery_voltage_regulation(net, df_batt, batt_bus, batt_disco, voltage_
         return vreg, target_vm
     ext = ext.reindex(df_batt.index)
     on = ext["voltage_regulator_on"].fillna(False).to_numpy(bool) & ~np.asarray(batt_disco, dtype=bool)
-    if not on.any():
-        return vreg, target_vm
+    levels = df_batt["voltage_level_id"].values
     if "regulated_element_id" in ext.columns:
-        reg = ext["regulated_element_id"].fillna("").astype(str).to_numpy()
-        remote = on & (reg != "") & (reg != df_batt.index.to_numpy().astype(str))
-        if remote.any():
-            warnings.warn("Batteries regulating the voltage of another element are not supported "
-                          "(lightsim2grid storage units only regulate their own bus): "
-                          f"{list(df_batt.index[remote])} are converted as PQ injections.")
-            on &= ~remote
-    nominal_v = voltage_levels.loc[df_batt["voltage_level_id"].values, "nominal_v"].to_numpy(float)
+        levels = regulated.of_units(_set_regulated_element, "battery", ext.assign(connected=df_batt["connected"]),
+                                    levels, on)
+    nominal_v = voltage_levels.loc[levels, "nominal_v"].to_numpy(float)
     tv = ext["target_v"].to_numpy(float)
     with np.errstate(invalid="ignore", divide="ignore"):
         pu = tv / nominal_v
@@ -127,15 +125,16 @@ def _aux_battery_p_limits(df_batt):
     return min_p_mw, max_p_mw
 
 
-def _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, olf_vc=None, olf_rules=None):
+def _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
+                     olf_vc=None, olf_rules=None):
     """Add every storage unit (IIDM battery) of ``net`` to ``model``. IIDM gives
     the battery setpoints in the *generator* convention (positive target_p =
     power produced / injected) while lightsim2grid stores storage as PQ in the
     *load* convention (positive = power drawn from the grid, *ie* charging), same
     as pandapower and grid2op. We negate to convert, and sanitize NaN (IIDM
     allows an unset target_q). A battery whose IIDM ``voltageRegulation``
-    extension is on regulates the voltage of its own bus (a PV bus, as
-    OpenLoadFlow runs it; see :func:`_aux_battery_voltage_regulation`), unless ``olf_vc``
+    extension is on regulates a voltage, its own or that of another element (see
+    :func:`_aux_battery_voltage_regulation`), unless ``olf_vc``
     (:func:`._olf_rules.voltage_controllers`, with ``olf_rules``) says OpenLoadFlow
     discards its voltage control. Its reactive limits are its capability curve at its target P
     (extrapolated as OpenLoadFlow does with ``olf_rules``, see :func:`_aux_battery_q_limits`). Returns
@@ -151,9 +150,9 @@ def _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_p
     batt_q = df_batt["target_q"].values.astype(float)
     batt_p = np.where(np.isfinite(batt_p), batt_p, 0.)
     batt_q = np.where(np.isfinite(batt_q), batt_q, 0.)
-    vreg, target_vm = _aux_battery_voltage_regulation(net, df_batt, batt_bus, batt_disco, voltage_levels)
+    vreg, target_vm = _aux_battery_voltage_regulation(net, df_batt, batt_disco, voltage_levels, regulated)
     if olf_vc is not None:
-        vreg = vreg & ~olf_vc["discarded"].reindex(df_batt.index).fillna(False).to_numpy(bool)
+        vreg = vreg & ~_olf_rules.turned_off(olf_vc, df_batt.index)
     min_q, max_q = _aux_battery_q_limits(df_batt, net, olf_rules)
     model.init_storages_full(-batt_p,  # IIDM generator convention -> lightsim2grid load convention
                              -batt_q,

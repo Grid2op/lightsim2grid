@@ -288,7 +288,6 @@ void VoltageControlPlan::build_controllers(const VoltageRegulators & units,
     //    regulated solver bus, v_set (pu), sharing key, kind, elem id.
     std::vector<Raw> raws;
     for_each_regulator(units, [&](const auto & container, int el_id, int kind){
-        if(kind == VoltageControlSolverData::STORAGE) return;  // (not enrolled yet)
         if(!_is_group_controller(container, el_id)) return;
         _collect(container, el_id, kind, container.get_target_vm_pu(el_id), false, id_me_to_solver, is_pq, raws);
     });

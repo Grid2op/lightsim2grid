@@ -5482,6 +5482,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         if(ctrl.is_held(first + off)) continue;
                         if(ctrl.kind(first + off) == VoltageControlSolverData::GEN &&
                            _gen_off_in_row(row, ctrl.elem_id(first + off))) continue;  // the row trips it
+                        if(ctrl.kind(first + off) == VoltageControlSolverData::STORAGE &&
+                           _storage_leaves_base_bus(row, ctrl.elem_id(first + off))) continue;
                         if(ctrl.kind(first + off) == VoltageControlSolverData::SVC &&
                            _is_tripped(InjectionTrip::SVC, row, ctrl.elem_id(first + off))) continue;
                         if((ctrl.kind(first + off) == VoltageControlSolverData::HVDC_SIDE_1 ||
@@ -5992,7 +5994,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 throw std::runtime_error(exc_.str());
             }
 
-            // ---- 1. the generators, SVCs and stations that are controllers of a voltage-control group
+            // ---- 1. the units that are controllers of a voltage-control group
             // A remote controller, or a local one on a bus a group holds, lives in the
             // VoltageControl extension: its Q is an unknown of the Jacobian. The row tells the
             // algorithm it is gone, in a pattern reserved up front (_row_tripped_controllers_).
@@ -6001,10 +6003,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const VoltageControlSolverData & vc_ctrl = vc_plan.controllers();
             const std::set<int> & group_buses = vc_plan.group_controlled_buses();
             const std::set<int> & pq_slack = vc_plan.pq_slack_buses();
-            std::map<int, int> controller_of_gen, controller_of_svc;
+            std::map<int, int> controller_of_gen, controller_of_storage, controller_of_svc;
             std::map<std::pair<int, int>, int> controller_of_station;  // (hvdc line, side)
             for(int c = 0; c < vc_ctrl.n_controllers(); ++c){
                 if(vc_ctrl.kind(c) == VoltageControlSolverData::GEN) controller_of_gen[vc_ctrl.elem_id(c)] = c;
+                else if(vc_ctrl.kind(c) == VoltageControlSolverData::STORAGE) controller_of_storage[vc_ctrl.elem_id(c)] = c;
                 else if(vc_ctrl.kind(c) == VoltageControlSolverData::SVC) controller_of_svc[vc_ctrl.elem_id(c)] = c;
                 else if(vc_ctrl.kind(c) == VoltageControlSolverData::HVDC_SIDE_1) controller_of_station[std::make_pair(vc_ctrl.elem_id(c), 1)] = c;
                 else if(vc_ctrl.kind(c) == VoltageControlSolverData::HVDC_SIDE_2) controller_of_station[std::make_pair(vc_ctrl.elem_id(c), 2)] = c;
@@ -6028,6 +6031,21 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 }
                 // (_check_svc_trips has left out the rows an SVC cannot go from)
                 if(!_row_is_batch_unsupported(step)){
+                    for(const auto & storage_ctrl : controller_of_storage){
+                        if(!_storage_leaves_base_bus(step, storage_ctrl.first)) continue;
+                        if(can_trip){
+                            tripped.push_back(storage_ctrl.second);
+                            continue;
+                        }
+                        std::ostringstream msg;
+                        msg << "disconnects storage unit " << storage_ctrl.first << ", which regulates the voltage of a "
+                               "remote bus or stands on a bus a control group holds: the algorithm " << _algo.get_name()
+                            << " cannot take a controller out of a row";
+                        _mark_row_batch_unsupported(step, msg.str());
+                        break;
+                    }
+                }
+                if(!_row_is_batch_unsupported(step)){
                     for(int svc_id : _row_tripped(InjectionTrip::SVC, step)){
                         const auto it = controller_of_svc.find(svc_id);
                         if(it != controller_of_svc.end()) tripped.push_back(it->second);
@@ -6039,8 +6057,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             if(can_trip) tripped.push_back(it->second);
                             else {
                                 std::ostringstream msg;
-                                msg << "disconnects hvdc line " << hvdc_id << ", a station of which stands on a bus a "
-                                       "control group holds: the algorithm " << _algo.get_name()
+                                msg << "disconnects hvdc line " << hvdc_id << ", a station of which regulates the voltage "
+                                       "of a remote bus or stands on a bus a control group holds: the algorithm " << _algo.get_name()
                                     << " cannot take a controller out of a row";
                                 _mark_row_batch_unsupported(step, msg.str());
                             }
@@ -6089,13 +6107,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 gens_of_bus[bus_solver].push_back(gen_id);
             }
 
-            // ... and the storage units regulating their bus, which pin it the same way
-            // (a storage unit only ever regulates its own, see LSGrid::check_grid). No row
-            // places one (refused by _maybe_resolve_topology): a row only takes one out.
+            // ... and the storage units regulating their bus, which pin it the same way (one a
+            // group holds is a controller, step 1). No row places one (refused by
+            // _maybe_resolve_topology): a row only takes one out.
             const auto & storages = _grid_model.get_storages();
             std::map<int, std::vector<int> > storages_of_bus;  // solver bus -> its regulating storage units
             for(int storage_id = 0; storage_id < static_cast<int>(storages.nb()); ++storage_id){
                 if(!storages.is_local_voltage_controller(storage_id)) continue;
+                if(controller_of_storage.count(storage_id) > 0) continue;
                 const int bus_id_me = storages.get_bus_id()(storage_id).cast_int();
                 if(bus_id_me == BaseConstants::_deactivated_bus_id) continue;
                 const int bus_solver = id_me_to_solver[bus_id_me].cast_int();
@@ -6111,7 +6130,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(int hvdc_id = 0; hvdc_id < static_cast<int>(hvdc_lines.nb()); ++hvdc_id){
                 if(!hvdc_lines.get_status_global()[static_cast<size_t>(hvdc_id)]) continue;
                 for(int side = 1; side <= 2; ++side){
-                    if(!hvdc_lines.station_is_voltage_controller(hvdc_id, side)) continue;
+                    if(!hvdc_lines.station_is_local_voltage_controller(hvdc_id, side)) continue;
                     if(controller_of_station.count(std::make_pair(hvdc_id, side)) > 0) continue;
                     const int bus_id_me = hvdc_lines.get_station_bus(hvdc_id, side).cast_int();
                     if(bus_id_me == BaseConstants::_deactivated_bus_id) continue;
@@ -6222,8 +6241,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             std::ostringstream exc_;
                             exc_ << algo_name() << "::set_topo_actions: the action of row " << step
                                  << " reactivates generator " << gen_id << " on a bus whose voltage a control "
-                                    "group holds (a remote generator, an SVC or an HVDC converter station): "
-                                    "not supported yet.";
+                                    "group holds: not supported yet.";
                             refusal = exc_.str();
                             break;
                         }
@@ -6535,7 +6553,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // contingency leaves the row out (_mark_row_batch_unsupported), a topological action is
         // refused as the others (_refuse_row_topo).
         struct RemoteRegulation {
-            TerminalKind unit;   // GEN, SVC, SHUNT, or TRAFO_SIDE_1 for a ratio tap changer
+            TerminalKind unit;   // GEN, STORAGE, SVC, HVDC_SIDE_1 / _2, SHUNT, or TRAFO_SIDE_1 for a ratio tap changer
             int unit_id;
             int unit_bus;        // grid id, -1 for a tap changer (on two buses)
             bool is_on;          // else suspended: it regulates in the rows that bring its element back
@@ -6554,6 +6572,21 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(const int gen_id : gens.get_regulation().remote_units()){
                 // (one off in the base grid may be put back by an action, with its regulator)
                 if(gens.is_regulator_asked(gen_id)) add(TerminalKind::GEN, gen_id, gens.get_bus_id()(gen_id).cast_int(), gens.get_regulation());
+            }
+            const auto & storages = _grid_model.get_storages();
+            for(const int storage_id : storages.get_regulation().remote_units()){
+                // (one off is not put back: a row that places a regulating storage unit is refused)
+                if(storages.get_status(storage_id) && storages.is_regulator_asked(storage_id)){
+                    add(TerminalKind::STORAGE, storage_id, storages.get_bus_id()(storage_id).cast_int(), storages.get_regulation());
+                }
+            }
+            for(const int side : {1, 2}){
+                const auto & stations = _grid_model.get_dclines().get_stations(side);
+                for(const int hvdc_id : stations.get_regulation().remote_units()){
+                    if(!stations.get_status(hvdc_id) || !stations.is_regulator_asked(hvdc_id)) continue;
+                    add(side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2, hvdc_id,
+                        stations.get_bus_id()(hvdc_id).cast_int(), stations.get_regulation());
+                }
             }
             const auto & svcs = _grid_model.get_svcs();
             for(const int svc_id : svcs.get_regulation().remote_units()){
@@ -6668,7 +6701,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     // suspended, and still so in this row
                     if(!reg.is_on && !unit_moved && row_bus < 0) continue;
                     const char * unit = reg.unit == TerminalKind::GEN ? "generator " :
+                                        reg.unit == TerminalKind::STORAGE ? "storage unit " :
                                         reg.unit == TerminalKind::SVC ? "static var compensator " :
+                                        reg.unit == TerminalKind::HVDC_SIDE_1 ? "the side 1 station of hvdc line " :
+                                        reg.unit == TerminalKind::HVDC_SIDE_2 ? "the side 2 station of hvdc line " :
                                         reg.unit == TerminalKind::SHUNT ? "shunt " : "the tap changer of transformer ";
                     std::ostringstream msg;
                     if(el_tripped){
@@ -6723,12 +6759,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _check_shunt_trips(size_t) {}
 
-        // whether some row's action takes out a storage unit that regulates its bus
+        // whether some row takes out a storage unit that regulates a voltage
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         bool _regulating_storage_tripped() const {
             const auto & storages = _grid_model.get_storages();
             return ybus_policy_.any_tripped(InjectionTrip::STORAGE,
-                                            [&storages](int storage_id){ return storages.is_local_voltage_controller(storage_id); });
+                                            [&storages](int storage_id){ return storages.is_voltage_controller(storage_id); });
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         bool _regulating_storage_tripped() const { return false; }
@@ -6737,7 +6773,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(_regulating_storage_tripped()) return true;
             const auto & storages = _grid_model.get_storages();
             for(const std::vector<int> & off : sbus_policy_.topo_storages_off){
-                for(int storage_id : off) if(storages.is_local_voltage_controller(storage_id)) return true;
+                for(int storage_id : off) if(storages.is_voltage_controller(storage_id)) return true;
             }
             return false;
         }
@@ -6772,30 +6808,21 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
         }
 
-        // the storage units the contingencies (or the masks) trip. Their share of the
-        // distributed slack goes (_row_slack_weights), and one regulating a bus a control group
-        // holds is left out of the batch, for the reason a generator there is (see
-        // _maybe_prepare_gen_contingency). Runs after the checks that say which rows are skipped.
+        // the storage units the contingencies (or the masks) trip: their share of the
+        // distributed slack goes (_row_slack_weights). One regulating a voltage: see
+        // _maybe_prepare_gen_contingency. Runs after the checks that say which rows are skipped.
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _prepare_storage_trips(size_t nb_steps){
             // (a topological action filled it just before, for the units it takes out)
             if(!_topology_active_) _row_slack_storages_off_.assign(nb_steps, std::vector<int>());
             const auto & storages = _grid_model.get_storages();
             if(storages.nb() == 0) return;
-            const std::set<int> & group_buses = _grid_model.get_ac_voltage_control_plan().group_controlled_buses();
             for(size_t row = 0; row < nb_steps; ++row){
                 for(int storage_id : _row_tripped(InjectionTrip::STORAGE, row)){
                     if(!storages.get_status()[static_cast<size_t>(storage_id)]) continue;
                     if(abs(storages.get_newton_slack_weight(storage_id)) > BaseConstants::_tol_equal_float){
                         _row_slack_storages_off_[row].push_back(storage_id);
                     }
-                    if(!_algo.ac_solver_used() || !storages.is_local_voltage_controller(storage_id)) continue;
-                    if(group_buses.find(storages.get_bus_id()(storage_id).cast_int()) == group_buses.end()) continue;
-                    std::ostringstream msg;
-                    msg << "disconnects storage unit " << storage_id << ", which stands on a bus whose voltage a "
-                           "control group holds (a remote generator, an SVC or an HVDC converter station): only "
-                           "units regulating their own bus can be disconnected by the batch for now";
-                    _mark_row_batch_unsupported(row, msg.str());
                 }
             }
         }

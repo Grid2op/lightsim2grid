@@ -580,6 +580,14 @@ void bind_gridmodel(py::module_& m) {
              py::arg("svc_id"), py::arg("type"), py::arg("el_id") = -1,
              py::arg("target_vm_pu") = std::numeric_limits<real_type>::quiet_NaN(),
              DocLSGrid::set_svc_regulated_element.c_str())
+        .def("set_storage_regulated_element", &LSGrid::set_storage_regulated_element,
+             py::arg("storage_id"), py::arg("type"), py::arg("el_id") = -1,
+             py::arg("target_vm_pu") = std::numeric_limits<real_type>::quiet_NaN(),
+             DocLSGrid::set_storage_regulated_element.c_str())
+        .def("set_hvdc_station_regulated_element", &LSGrid::set_hvdc_station_regulated_element,
+             py::arg("hvdc_id"), py::arg("side"), py::arg("type"), py::arg("el_id") = -1,
+             py::arg("target_vm_pu") = std::numeric_limits<real_type>::quiet_NaN(),
+             DocLSGrid::set_hvdc_station_regulated_element.c_str())
         .def("init_busbar_sections", &LSGrid::init_busbar_sections,
              py::arg("sub_id"), py::arg("bus_id"), py::arg("names"), DocLSGrid::init_busbar_sections.c_str())
         // a bus is not regulated any more: refused, by name
@@ -602,7 +610,7 @@ void bind_gridmodel(py::module_& m) {
              "The reactive limits of a generator, MVAr. Raises if ``min_q_mvar > max_q_mvar``.")
         .def("set_storage_voltage_regulator_on", &LSGrid::set_storage_voltage_regulator_on,
              py::arg("storage_id"), py::arg("on"),
-             "Switch the voltage regulation (of its own bus) of a storage unit on or off "
+             "Switch the voltage regulation of a storage unit on or off "
              "(``voltage_regulator_on`` of ``init_storages_full``). Switching it on raises if the "
              "unit has no finite reactive range or voltage target (a unit built with "
              "``init_storages``): set them first with ``set_storage_q_limits`` and ``change_v_storage``.")
