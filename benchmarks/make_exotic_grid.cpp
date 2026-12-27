@@ -38,9 +38,12 @@
 // voltage-regulating VSC stations sit on the generator groups' controlled buses,
 // so a generator group and an hvdc station co-regulate one bus.
 //
-// Two constraints the grid has to respect, both enforced by
-// LSGrid::fill_voltage_control_solver_data, and both worth knowing before editing
+// Three constraints the grid has to respect, all enforced by
+// LSGrid::fill_voltage_control_solver_data, and all worth knowing before editing
 // this file:
+//   - the own bus of a generator that regulates another bus must be held by nothing
+//     else, so the generators sharing their bus with an hvdc station keep regulating
+//     it, with the station;
 //   - every controller of one bus must ask for the SAME voltage, so the setpoint
 //     each generator group chooses is propagated to whoever else lands on its bus;
 //   - an SVC must be ALONE in its control group ("not supported in v1"), so the
@@ -150,8 +153,9 @@ int main(int argc, char** argv){
     Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> all_ok(nb_gen);
     all_ok.setConstant(true);
     grid.update_slack_weights(all_ok);
-    std::printf("distributed slack: %d generators\n",
-                (int)grid.get_generators_as_data().get_slack_bus_id().size());
+    int nb_slack = 0;
+    for(int g = 0; g < nb_gen; ++g) nb_slack += (gens.get_status(g) && gens.is_slack(g)) ? 1 : 0;
+    std::printf("distributed slack: %d generators\n", nb_slack);
 
     // ---- hvdc: a pan-European model carries plenty of cross-border links --------
     // 20 of them, chained across a spread of generator buses so consecutive lines
@@ -251,10 +255,18 @@ int main(int argc, char** argv){
     // without the hvdc, the SVCs and the distributed slack proves nothing about the
     // grid that gets saved.
     std::map<int, std::vector<int> > group_of_bus;
-    const int CHUNK = 25;
+    const std::set<int> hvdc_buses(seeds.begin(), seeds.end());
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                    [&](int g){ return hvdc_buses.count(gen_bus[g]) > 0; }),
+                     candidates.end());
+    // the generators of one bus go together: one left regulating it would hold the own bus
+    // of the others
+    std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b){ return gen_bus[a] < gen_bus[b]; });
+    const size_t CHUNK = 25;
     int kept = 0, dropped = 0;
-    for(size_t i = 0; i < candidates.size(); i += CHUNK){
-        const size_t hi = std::min(candidates.size(), i + CHUNK);
+    for(size_t i = 0, hi = 0; i < candidates.size(); i = hi){
+        hi = std::min(candidates.size(), i + CHUNK);
+        while(hi < candidates.size() && gen_bus[candidates[hi]] == gen_bus[candidates[hi - 1]]) ++hi;
         std::vector<std::pair<int, real_type> > undo;
         for(size_t j = i; j < hi; ++j){
             const int g = candidates[j];

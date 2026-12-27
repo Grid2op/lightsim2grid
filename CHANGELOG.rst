@@ -269,6 +269,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   its share of the active power balancing once a switch connects it.
 - [FIXED] a remote voltage regulator follows the element it regulates when a topology change moves it to another bus.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
+- [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
