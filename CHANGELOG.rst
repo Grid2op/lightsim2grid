@@ -273,6 +273,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   held their own bus at a target meant for another one.
 - [FIXED] ``modify_gen_v``: a row moving a generator away from the set-point of a storage unit regulating the same bus
   is refused, as with a converter station; it was solved at the generator's.
+- [FIXED] disconnecting, connecting back or moving a unit that does not regulate, on the bus of a remote regulator,
+  left the reactive power shared as before until something else rebuilt the control groups.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with

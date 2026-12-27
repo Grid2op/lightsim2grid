@@ -634,21 +634,26 @@ class VoltageSourceContainer : public OneSideContainer_PQ
 
         // an element in Sbus whose regulation, when on, pins a bus: its status moves
         // the injections always, and the pv/pq split (and the voltage-control plan
-        // built on it) when it regulates
+        // built on it) when it regulates. One that does not still weighs on the share of
+        // the controllers of its bus, which the split does not read.
         void _on_deactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            _tell_regulation_moved(el_id, solver_control);
         }
         void _on_reactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            _tell_regulation_moved(el_id, solver_control);
         }
         void _on_change_bus(int el_id, GridModelBusId /*new_bus_id*/, DualAlgoControl & solver_control) override {
             // (the regulated bus: its own is read off bus_id_, that of another element does not
             // move with this one)
             solver_control.tell_recompute_sbus();
             solver_control.tell_one_el_changed_bus();
+            _tell_regulation_moved(el_id, solver_control);
+        }
+        void _tell_regulation_moved(int el_id, DualAlgoControl & solver_control) const {
             if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            else solver_control.ac_algo_controler().tell_voltage_control_changed();
         }
 
     protected:

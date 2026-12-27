@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -430,6 +431,43 @@ TEST_CASE("every input of the plan retires it", "[voltage_control][cache_reuse]"
         plan_same_as_freshly_built(make_held_frozen_grid,
             [](LSGrid & grid){ grid.set_gen_can_be_pv({false, false, false}); },
             std::set<int>{3}, std::set<int>{});   // gen 2 released, the group gone
+    }
+}
+
+TEST_CASE("a unit that does not regulate, on the bus of a controller, retires the plan",
+          "[voltage_control][cache_reuse]")
+{
+    // It weighs on the share of the reactive power its bus takes. Disconnected, connected back or
+    // moved away, it left the share of the previous solve in place: the regulated bus was held, by
+    // the wrong reactive powers.
+    const auto make = [](){
+        LSGrid grid = make_skeleton();
+        add_gens(grid, {0, 1, 2, 1}, {1.01, V_SET, V_SET, 1.});
+        ls2g_test::join_slack_gen(grid, 0, 1.);
+        ls2g_tests::gen_regulates_bus(grid, 1, 3);
+        ls2g_tests::gen_regulates_bus(grid, 2, 3);
+        grid.set_gen_voltage_regulator_on(3, false);
+        return grid;
+    };
+    const std::vector<std::function<void(LSGrid &)> > steps = {
+        [](LSGrid & g){ g.deactivate_gen(3); },
+        [](LSGrid & g){ g.reactivate_gen(3); },
+        [](LSGrid & g){ g.change_bus_gen_python(3, 4); }};
+    LSGrid warm = make();
+    REQUIRE(solve(warm).size() == NB_BUS);
+    CplxVect previous = solve(warm);
+    for (size_t step = 0; step < steps.size(); ++step) {
+        CAPTURE(step);
+        steps[step](warm);
+        const CplxVect v_warm = solve(warm);
+        LSGrid cold = make();
+        for (size_t done = 0; done <= step; ++done) steps[done](cold);
+        const CplxVect v_cold = solve(cold);
+        REQUIRE(v_warm.size() == NB_BUS);
+        REQUIRE(v_cold.size() == NB_BUS);
+        CHECK((v_warm - v_cold).cwiseAbs().maxCoeff() < 1e-9);
+        CHECK((v_cold - previous).cwiseAbs().maxCoeff() > 1e-6);   // (it does weigh on it)
+        previous = v_cold;
     }
 }
 
