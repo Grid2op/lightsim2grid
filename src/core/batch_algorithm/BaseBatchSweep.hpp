@@ -1821,8 +1821,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // where it fixes none -- which is the case for a generator that is disconnected,
         // not regulating or treated as off; for one regulating a bus a voltage-control
         // group holds (the set-point is then that group's v_set, not a fixed |V| -- see
-        // get_gen_v_vc_row); and for one whose bus is pinned by an SVC or an hvdc
-        // converter station, whose set-point no batch can move, so the generator's is not
+        // get_gen_v_vc_row); and for one whose bus is pinned by an SVC, an hvdc
+        // converter station or a storage unit, whose set-point no batch can move, so the generator's is not
         // free either. A bus the solve gives a magnitude unknown (a switchable bus) is a
         // target too: its set-point reaches a row while the bus is pinned PV there, and
         // nothing while it is PQ -- which get_gen_v_share_rows says, row by row.
@@ -1866,7 +1866,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // the group's bordered row  F_v = |V_reg| + sum s.Q_c - v_set  keeps |V_reg| an
         // unknown, and the set-point is v_set. dF_v/dv_set = -1, so its gradient is
         // lambda at that row -- no direct half, and no dS/d|V| column. -1 as well for a
-        // group holding an SVC or an hvdc station: their set-point no batch moves, so a
+        // group holding another kind of unit: its set-point no batch moves, so a
         // row moving the generator's is refused (_row_gen_v_conflicts) and there is no
         // derivative to give.
         IntVect get_gen_v_vc_row() const {
@@ -3218,12 +3218,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             std::map<int, std::vector<int> > gens_of_bus;
             _grid_model.get_generators().vm_writers_by_bus(me_to_solver, gens_of_bus);
             // ... and what the elements whose set-point modify_gen_v CANNOT move ask of
-            // those same buses. A converter station and a voltage-mode SVC carry their
-            // own target and the batch has no per-row setter for either, so a row that
+            // those same buses. A converter station, a voltage-mode SVC and a storage unit carry
+            // their own target and the batch has no per-row setter for it, so a row that
             // moves a generator sharing their bus contradicts a value it cannot change.
             std::map<int, real_type> fixed_of_bus;
             _grid_model.get_svcs().vm_targets_by_bus(me_to_solver, fixed_of_bus);
             _grid_model.get_dclines().vm_targets_by_bus(me_to_solver, fixed_of_bus);
+            _grid_model.get_storages().vm_targets_by_bus(me_to_solver, fixed_of_bus);
 
             for(const auto & bus_and_gens : gens_of_bus){
                 const std::map<int, real_type>::const_iterator fixed = fixed_of_bus.find(bus_and_gens.first);

@@ -35,12 +35,13 @@ GenVLayout gen_v_layout(const LSGrid & grid, const SolverBusLayout & layout, con
 
     std::map<int, std::vector<int> > gens_of_bus;   // solver bus -> the generators writing its |V|
     grid.get_generators().vm_writers_by_bus(layout.id_me_to_solver, gens_of_bus);
-    std::map<int, real_type> pinned;                // solver buses an SVC / a station holds
+    std::map<int, real_type> pinned;                // solver buses an SVC / a station / a storage unit holds
     grid.get_svcs().vm_targets_by_bus(layout.id_me_to_solver, pinned);
     grid.get_dclines().vm_targets_by_bus(layout.id_me_to_solver, pinned);
+    grid.get_storages().vm_targets_by_bus(layout.id_me_to_solver, pinned);
 
     // the buses a voltage-control group holds: a generator regulating one fixes no |V|, its
-    // set-point is the group's v_set -- unless the group holds an SVC or a station too, whose
+    // set-point is the group's v_set -- unless the group holds another kind of unit too, whose
     // set-point no input moves (-1: no derivative for anyone there)
     const VoltageControlSolverData & ctrl = plan.controllers();
     std::map<int, int> group_of_bus;

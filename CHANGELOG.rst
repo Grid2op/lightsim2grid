@@ -271,6 +271,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [FIXED] issue #368: ``init_from_pypowsybl`` ignored the ``regulated_element_id`` of the VSC converter stations, which
   held their own bus at a target meant for another one.
+- [FIXED] ``modify_gen_v``: a row moving a generator away from the set-point of a storage unit regulating the same bus
+  is refused, as with a converter station; it was solved at the generator's.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
