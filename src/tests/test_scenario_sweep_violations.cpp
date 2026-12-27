@@ -112,12 +112,11 @@ TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioS
     // mirrors test_batch_voltage_control.cpp's identically-named ContingencyAnalysis
     // test: line 2 is bus2--bus3, and bus 3 is the REGULATED bus. In the default mode
     // the row is skipped outright (zero voltages, one NOT_SIMULATED sentinel
-    // violation). In "handle disconnected grid" mode too: masking would pin Vm(3),
-    // which VoltageControl's bordered row asks to be v_set, a system with no solution,
-    // so the row is skipped before the solve (BaseBatchSweep::
-    // _skip_rows_stranding_regulated_bus) -- it used to run every iteration to a
-    // DIVERGENCE. What must never happen is a converged row with the regulation
-    // quietly dropped.
+    // violation). In "handle disconnected grid" mode it is left out of the batch: masking
+    // would pin Vm(3), which VoltageControl's bordered row asks to be v_set, a system with
+    // no solution (BATCH_UNSUPPORTED, see BaseBatchSweep::
+    // _refuse_rows_stranding_regulated_bus). A one-off solve suspends the control, which
+    // the batch does not do.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -141,7 +140,8 @@ TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioS
         REQUIRE(sweep.get_violations().size() == 1);
         REQUIRE(sweep.get_violations()[0].size() == 1);
         CHECK(sweep.get_violations()[0][0].element_type == ViolationElementType::GRID);
-        CHECK(sweep.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+        CHECK(sweep.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
+                                                                                  : LimitViolationType::NOT_SIMULATED));
         for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(sweep.get_voltages()(0, b)) == 0.);
     }
 }

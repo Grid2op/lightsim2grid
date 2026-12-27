@@ -268,7 +268,7 @@ class TestPartlyStrandedGroup(unittest.TestCase):
             gen_regulates_bus(grid, leaf_gen, 9)
         self._check_partial(setup)
 
-    def test_stranded_regulated_bus_is_skipped(self):
+    def test_stranded_regulated_bus_is_left_out(self):
         def setup(grid, leaf_gen):
             grid.deactivate_gen(leaf_gen)
             gen_regulates_bus(grid, self.LIVE_GEN, self.LEAF_BUS)
@@ -278,8 +278,8 @@ class TestPartlyStrandedGroup(unittest.TestCase):
         row = rows[nb_line + self.TRAFO]
         assert not SA.converged()[row]
         types = [v.violation_type for v in SA.get_violations()[row]]
-        assert types == [LimitViolationType.NOT_SIMULATED], f"expected NOT_SIMULATED, got {types}"
-        assert SA.nb_solved() == 1, "the skipped row should not reach the solver (only the mesh row)"
+        assert types == [LimitViolationType.BATCH_UNSUPPORTED], f"expected BATCH_UNSUPPORTED, got {types}"
+        assert SA.nb_solved() == 1, "the row left out should not reach the solver (only the mesh row)"
         # the other row is solved as usual
         assert SA.converged()[rows[self.MESH_LINE]]
         # one contingency at a time suspends the control, which the batch does not do yet
@@ -287,7 +287,14 @@ class TestPartlyStrandedGroup(unittest.TestCase):
         one.deactivate_trafo(self.TRAFO)
         one.consider_only_main_component(True)
         self.assertEqual(one.get_generators()[self.LIVE_GEN].voltage_regulator_state, VoltageRegulatorState.SUSPENDED)
-        self.assertGreater(len(one.ac_pf(1.0 * V0, self.MAX_IT, self.TOL)), 0)
+        Vref = one.ac_pf(1.0 * V0, self.MAX_IT, self.TOL)
+        self.assertGreater(len(Vref), 0)
+        # ... and its fallback does
+        SA.batch_unsupported_fallback = True
+        SA.compute(1.0 * V0, self.MAX_IT, self.TOL)
+        assert SA.converged()[row]
+        live = [b for b in range(grid.total_bus()) if b != self.LEAF_BUS]
+        np.testing.assert_allclose(SA.get_voltages()[row][live], Vref[live], rtol=0., atol=1e-8)
 
 
 class TestContingencySplitMode(unittest.TestCase):

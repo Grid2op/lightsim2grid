@@ -312,6 +312,17 @@ struct LS2G_API YbusPolicy
             return static_cast<Eigen::Index>(row) < mask.rows() && el_id < mask.cols() &&
                    mask(static_cast<Eigen::Index>(row), el_id);
         }
+        // whether the contingency (or the masks) of row `row` opens that end (1 or 2) of a
+        // branch (gridmodel numbering, lines then transformers)
+        bool branch_side_off_in_row(size_t row, int branch_id, int side, int n_line) const {
+            if(row < li_rows.size()){
+                const std::set<int> & one_side = side == 1 ? li_rows[row].branches_side1 : li_rows[row].branches_side2;
+                return li_rows[row].branches.count(branch_id) > 0 || one_side.count(branch_id) > 0;
+            }
+            const auto & mask = branch_id < n_line ? line_mask : trafo_mask;
+            const Eigen::Index col = branch_id < n_line ? branch_id : branch_id - n_line;
+            return static_cast<Eigen::Index>(row) < mask.rows() && col < mask.cols() && mask(static_cast<Eigen::Index>(row), col);
+        }
         // whether some row trips an element of that kind satisfying `pred`
         template<class Pred>
         bool any_tripped(InjectionTrip kind, Pred pred) const {

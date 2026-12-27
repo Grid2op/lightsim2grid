@@ -478,10 +478,10 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
     // rows replaced by identity rows -- but masking is deliberately a value-only
     // change that must not touch the J pattern, so the VoltageControl extension
     // would keep its bordered row `Vm(3) - v_set = 0` against a bus whose Vm the
-    // mask pins. That system has no solution: the row is skipped before the solve
-    // (NOT_SIMULATED, see BaseBatchSweep::_skip_rows_stranding_regulated_bus), where
-    // it used to run every iteration to a DIVERGENCE. What must never happen is a
-    // converged row computed with the regulation quietly dropped.
+    // mask pins. That system has no solution: the row is left out of the batch
+    // (BATCH_UNSUPPORTED, see BaseBatchSweep::_refuse_rows_stranding_regulated_bus), where
+    // it used to run every iteration to a DIVERGENCE. A one-off solve suspends the
+    // control, which the batch does not do.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -495,7 +495,8 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
         CHECK(ca.converged()[0] == 0);
         REQUIRE(ca.get_violations().size() == 1);
         REQUIRE(ca.get_violations()[0].size() == 1);
-        CHECK(ca.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+        CHECK(ca.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
+                                                                               : LimitViolationType::NOT_SIMULATED));
         CHECK(ca.nb_solved() == 0);  // never reached the solver
         for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(0, b)) == 0.);
     }
@@ -531,6 +532,8 @@ TEST_CASE("tripping a remote-regulating generator solves in the batch as a one-o
         for (int nb_thread : {1, 2}) {
             INFO("handle_disconnected_grid = " << handle_disconnected << ", nb_thread = " << nb_thread);
             LSGrid grid = make_remote_gen_grid();
+            // the end of the line at bus 3: the load there is tripped below
+            grid.set_gen_regulated_element(1, ls2g::TerminalKind::LINE_SIDE_2, 2);
             ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
             ca.set_handle_disconnected_grid(handle_disconnected);
             ca.set_nb_thread(nb_thread);
