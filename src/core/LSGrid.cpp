@@ -61,6 +61,8 @@ LSGrid::LSGrid(const LSGrid & other)
     suspended_ = other.suspended_;
     displaced_angle_ref_bus_ = other.displaced_angle_ref_bus_;
     displaced_angle_ref_by_user_ = other.displaced_angle_ref_by_user_;
+    angle_ref_kind_ = other.angle_ref_kind_;
+    angle_ref_el_id_ = other.angle_ref_el_id_;
     max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
     active_power_balancing_mw_ = other.active_power_balancing_mw_;
     active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
@@ -290,7 +292,9 @@ LSGrid::StateRes LSGrid::get_state() const
                                       projection_discards_same_bus_branches_ ? 1 : 0,
                                       projection_keeps_main_component_ ? 1 : 0,
                                       displaced_angle_ref_bus_,
-                                      displaced_angle_ref_by_user_ ? 1 : 0};
+                                      displaced_angle_ref_by_user_ ? 1 : 0,
+                                      static_cast<int>(angle_ref_kind_),
+                                      angle_ref_el_id_};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -544,10 +548,10 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 11) {
+        if (settings.size() != 13) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
                                      "(expected 3 flags, the angle reference bus, 5 flags, the displaced angle "
-                                     "reference bus and a flag).");
+                                     "reference bus, a flag, and the element the angle reference is on).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -558,9 +562,14 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             angle_ref_bus_ = -1;
             angle_ref_by_user_ = false;
         } else {
-            set_angle_ref_bus(settings[3]);
-            angle_ref_by_user_ = settings[5] != 0;
+            _check_angle_ref_bus("LSGrid::set_state", settings[3]);
+            _choose_angle_ref_bus(settings[3], settings[5] != 0);
         }
+        if (!is_terminal_kind(settings[11])) {
+            throw std::runtime_error("LSGrid::set_state: unknown type of element for the angle reference.");
+        }
+        angle_ref_kind_ = static_cast<TerminalKind>(settings[11]);  // (checked with what is regulated)
+        angle_ref_el_id_ = settings[12];
         if (settings[9] < -1 || settings[9] >= static_cast<int>(substations_.nb_bus())) {
             throw std::runtime_error("LSGrid::set_state: the serialized displaced angle reference is not a bus "
                                      "of the grid.");
@@ -4067,8 +4076,9 @@ void LSGrid::_resolve_angle_ref_bus(){
 
 void LSGrid::_displace_angle_ref(int bus)
 {
-    // only the switches bring a bus back: without them the previous choice is forgotten
-    if(substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
+    // only the switches bring a bus back: without them the previous choice is forgotten. An
+    // element comes back by itself (_refresh_angle_ref_element)
+    if(angle_ref_kind_ == TerminalKind::NONE && substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
         displaced_angle_ref_bus_ = angle_ref_bus_;
         displaced_angle_ref_by_user_ = angle_ref_by_user_;
     }
@@ -4186,19 +4196,67 @@ int LSGrid::_angle_ref_rule(const std::vector<bool> * bus_in_main) const{
     return res;
 }
 
-void LSGrid::set_angle_ref_bus(int bus_id){
-    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::set_angle_ref_bus: " << bus_id << " is not a bus of this grid "
-             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
-        throw std::runtime_error(exc_.str());
-    }
+void LSGrid::_check_angle_ref_bus(const char * where, int bus_id) const{
+    if(bus_id >= 0 && bus_id < static_cast<int>(substations_.nb_bus())) return;
+    std::ostringstream exc_;
+    exc_ << where << ": " << bus_id << " is not a bus of this grid "
+         << "(expected an id in [0, " << substations_.nb_bus() << ")).";
+    throw std::runtime_error(exc_.str());
+}
+
+void LSGrid::_choose_angle_ref_bus(int bus_id, bool by_user){
     _forget_displaced_angle_ref();
-    angle_ref_by_user_ = true;
+    angle_ref_kind_ = TerminalKind::NONE;
+    angle_ref_el_id_ = -1;
+    _move_angle_ref(bus_id, by_user);
+}
+
+void LSGrid::_move_angle_ref(int bus_id, bool by_user){
+    angle_ref_by_user_ = by_user;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
     // which theta column goes: a pattern of both families
     algo_controler_.tell_slack_participate_changed();
+}
+
+void LSGrid::set_angle_ref_bus(int bus_id){
+    _check_angle_ref_bus("LSGrid::set_angle_ref_bus", bus_id);
+    const int sub_id = substations_.sub_id_of_bus(bus_id);
+    if(substations_.has_detailed_topology() && substations_.topology(sub_id).follows_switches()){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_angle_ref_bus: bus " << bus_id << " is in substation " << sub_id << ", which follows its "
+             << "switches: they may give this id to another bus. Choose what the reference is on instead, an "
+             << "element or a busbar section: set_angle_ref_element(type, el_id).";
+        throw std::runtime_error(exc_.str());
+    }
+    _choose_angle_ref_bus(bus_id, true);
+}
+
+void LSGrid::set_angle_ref_element(TerminalKind type, int el_id){
+    const std::string where = "LSGrid::set_angle_ref_element";
+    if(type == TerminalKind::ITSELF || type == TerminalKind::NONE){
+        throw std::runtime_error(where + ": give an element or a busbar section, not " + terminal_kind_name(type) +
+                                 ". choose_angle_ref_bus goes back to the grid's own choice.");
+    }
+    _check_regulated_element(where, type, el_id, false, false);
+    _forget_displaced_angle_ref();
+    angle_ref_kind_ = type;
+    angle_ref_el_id_ = el_id;
+    _mark_regulated(type, el_id);
+    _refresh_angle_ref_element();
+}
+
+void LSGrid::_refresh_angle_ref_element(){
+    if(angle_ref_kind_ == TerminalKind::NONE) return;
+    int bus = _regulated_bus_of(angle_ref_kind_, angle_ref_el_id_);
+    const bool by_user = bus >= 0;
+    if(!by_user){
+        _ensure_bus_counts();
+        // the rule's choice stands in, kept while its bus is connected
+        if(!angle_ref_by_user_ && angle_ref_bus_ >= 0 && substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))) return;
+        bus = _angle_ref_rule(nullptr);  // (-1 on an empty grid: the next solve says so)
+    }
+    _move_angle_ref(bus, by_user);
 }
 
 int LSGrid::choose_angle_ref_bus(){
@@ -4206,12 +4264,7 @@ int LSGrid::choose_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid::choose_angle_ref_bus: no bus is connected, there is no angle reference to choose.");
     }
-    _forget_displaced_angle_ref();
-    angle_ref_by_user_ = false;
-    if(bus != angle_ref_bus_){
-        angle_ref_bus_ = bus;
-        algo_controler_.tell_slack_participate_changed();
-    }
+    _choose_angle_ref_bus(bus, false);
     return bus;
 }
 
@@ -4226,18 +4279,8 @@ int LSGrid::angle_ref_rule_among(const std::vector<bool> & candidates) const{
 }
 
 void LSGrid::adopt_angle_ref_bus(int bus_id){
-    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::adopt_angle_ref_bus: " << bus_id << " is not a bus of this grid "
-             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
-        throw std::runtime_error(exc_.str());
-    }
-    _forget_displaced_angle_ref();
-    angle_ref_by_user_ = false;
-    if(bus_id == angle_ref_bus_) return;
-    angle_ref_bus_ = bus_id;
-    // which theta column goes: a pattern of both families
-    algo_controler_.tell_slack_participate_changed();
+    _check_angle_ref_bus("LSGrid::adopt_angle_ref_bus", bus_id);
+    _choose_angle_ref_bus(bus_id, false);
 }
 
 RealVect LSGrid::_raw_slack_weights_solver(size_t nb_bus_solver,
@@ -4912,7 +4955,13 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
         }
         // on a tie, the component of the angle reference: the one that was displaced if it is back
         const auto is_back = [&](int bus){ return bus >= 0 && bus < static_cast<int>(connected.size()) && connected[at(bus)]; };
-        const int first = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : (is_back(angle_ref_bus_) ? angle_ref_bus_ : -1);
+        int ref = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : angle_ref_bus_;
+        if(angle_ref_kind_ != TerminalKind::NONE){
+            const int el_bus = angle_ref_kind_ == TerminalKind::BUSBAR_SECTION ? substations_.bbs_bus(angle_ref_el_id_)
+                                                                              : after[idx(angle_ref_kind_)][at(angle_ref_el_id_)];
+            if(is_back(el_bus)) ref = el_bus;
+        }
+        const int first = is_back(ref) ? ref : -1;
         std::vector<int> comp;
         const int main_comp = _components(edges, connected, comp, first);
         const auto outside = [&](int bus){ return bus != off && comp[at(bus)] != main_comp; };
@@ -5071,6 +5120,9 @@ void LSGrid::_check_regulated_elements() const
     check(svcs_.get_regulation(), "svc", true, false);
     check(shunts_.get_section_regulation(), "shunt", true, true);
     check(trafos_.get_tap_changers(false).voltage_regulation(), "ratio tap changer", false, true);
+    if(angle_ref_kind_ != TerminalKind::NONE){
+        _check_regulated_element("LSGrid::check_grid: the angle reference", angle_ref_kind_, angle_ref_el_id_, false, false);
+    }
     // (the storage units are StorageContainer's to check: their own bus only)
     for(const int side : {1, 2}){
         const ConverterStationContainer & stations = side == 1 ? hvdc_lines_.get_stations_side_1() : hvdc_lines_.get_stations_side_2();
@@ -5119,6 +5171,7 @@ void LSGrid::_index_regulated_elements()
 {
     for(GenericContainer * container : _all_containers()) container->clear_regulated();
     regulates_a_section_ = false;
+    if(angle_ref_kind_ != TerminalKind::NONE) _mark_regulated(angle_ref_kind_, angle_ref_el_id_);
     for(const RegulatedElements * regulation : {&generators_.get_regulation(), &svcs_.get_regulation(),
                                                 &shunts_.get_section_regulation(),
                                                 &trafos_.get_tap_changers(false).voltage_regulation()}){
@@ -5136,6 +5189,7 @@ void LSGrid::_refresh_regulated_buses()
     const bool shunts_changed = shunts_.refresh_regulated_buses(bus_of);
     const bool trafos_changed = trafos_.refresh_regulated_buses(bus_of);
     if(shunts_changed || trafos_changed) _tell_outer_regulation_changed();
+    _refresh_angle_ref_element();
     algo_controler_.tell_regulated_buses_refreshed();
 }
 
@@ -5260,6 +5314,9 @@ LSGrid::MovedTopologies LSGrid::_move_switches(const std::vector<std::pair<int, 
 void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
 {
     if(moved.empty()) return;
+    // the busbar sections on the bus of the angle reference
+    const int ref_sub = angle_ref_bus_ < 0 ? -1 : substations_.sub_id_of_bus(angle_ref_bus_);
+    const std::vector<int> ref_sections = moved.count(ref_sub) == 0 ? std::vector<int>() : _sections_on(angle_ref_bus_);
     std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
     for(auto & el : moved){
         // a substation back on its switches: nothing is held there any more
@@ -5270,6 +5327,22 @@ void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
         dirty[static_cast<std::size_t>(el.first)] = 1;
     }
     _project_substations(dirty, changed);
+    // a bus id the switches gave to another bus (none of its sections is the same): nobody chose
+    // that one. The rule chooses again (an element moves with its reference)
+    if(ref_sections.empty() || angle_ref_kind_ != TerminalKind::NONE || substations_.nb_connected_bus() == 0) return;
+    if(angle_ref_bus_ < 0 || substations_.sub_id_of_bus(angle_ref_bus_) != ref_sub ||
+       !substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))) return;  // (it left the grid: _displace_angle_ref)
+    const std::vector<int> sections = _sections_on(angle_ref_bus_);
+    const bool same = std::any_of(sections.begin(), sections.end(), [&](int bbs){
+        return std::find(ref_sections.begin(), ref_sections.end(), bbs) != ref_sections.end(); });
+    if(!same) choose_angle_ref_bus();
+}
+
+std::vector<int> LSGrid::_sections_on(int bus) const
+{
+    std::vector<int> res;
+    for(int bbs = 0; bbs < substations_.nb_busbar_sections(); ++bbs) if(substations_.bbs_bus(bbs) == bus) res.push_back(bbs);
+    return res;
 }
 
 TopologyKind LSGrid::get_substation_topology_kind(int sub_id) const

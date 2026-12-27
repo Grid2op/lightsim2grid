@@ -520,6 +520,8 @@ struct LS2G_API DocLSGrid
     static const std::string turnedoff_no_pv;
     static const std::string turnedoff_pv;
     static const std::string set_angle_ref_bus;
+    static const std::string set_angle_ref_element;
+    static const std::string get_angle_ref_element;
     static const std::string adopt_angle_ref_bus;
     static const std::string get_angle_ref_bus;
     static const std::string get_angle_ref_bus_by_user;

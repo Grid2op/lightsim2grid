@@ -563,6 +563,13 @@ def _angle_ref_bus_by_user(grid, rng):
     return True
 
 
+def _angle_ref_element(grid, rng):
+    """the angle reference follows a load, or another one"""
+    kind, el_id = grid.get_angle_ref_element()
+    grid.set_angle_ref_element(TerminalKind.LOAD, 2 if (kind, el_id) == (TerminalKind.LOAD, 1) else 1)
+    return True
+
+
 def _toggle_flag(name):
     def fun(grid, rng):
         getattr(grid, f"set_{name}")(not getattr(grid, f"get_{name}")())
@@ -739,6 +746,7 @@ MUTATIONS = (
         ("buses", "vmax_kv", _bus_limit("vmax_kv")),
         ("grid_settings", "angle_ref_bus", _angle_ref_bus),
         ("grid_settings", "angle_ref_bus_by_user", _angle_ref_bus_by_user),
+        ("grid_settings", "angle_ref_element", _angle_ref_element),
         ("grid_settings", "ignore_status_global", _toggle_flag("ignore_status_global")),
         ("grid_settings", "synch_status_both_side", _toggle_flag("synch_status_both_side")),
     ]

@@ -304,9 +304,22 @@ class LS2G_API LSGrid final
          * chosen yet, the next solve chooses it by the rule (choose_angle_ref_bus) and the
          * user's choice is forgotten.
          *
-         * `set_angle_ref_bus` sets it to any bus of the grid, as the user's choice.
+         * `set_angle_ref_bus` sets it to any bus of the grid, as the user's choice. Refused for a
+         * bus of a substation that follows its switches, which may give its id to another bus:
+         * `set_angle_ref_element` is for these.
          */
         void set_angle_ref_bus(int bus_id);
+        /**
+         * The angle reference on the bus of an element or a busbar section, as the user's choice:
+         * it follows it, as a regulated bus does (see set_gen_regulated_element). While it has no
+         * bus the rule's choice stands in (get_angle_ref_bus_by_user is then false), and the user's
+         * is back with it.
+         */
+        void set_angle_ref_element(TerminalKind type, int el_id);
+        /// what set_angle_ref_element was given, (NONE, -1) if the reference is a bus or the rule's
+        [[nodiscard]] std::pair<TerminalKind, int> get_angle_ref_element() const {
+            return std::make_pair(angle_ref_kind_, angle_ref_el_id_);
+        }
         /// the bus holding the angle reference (grid id), -1 when none was chosen yet (the
         /// next solve applies the rule)
         [[nodiscard]] int get_angle_ref_bus() const {return angle_ref_bus_;}
@@ -3869,6 +3882,14 @@ class LS2G_API LSGrid final
         // the reference moves to `bus` because its own left the grid. With a detailed topology the
         // previous choice is remembered, for _restore_angle_ref to put it back with its bus
         void _displace_angle_ref(int bus);
+        void _check_angle_ref_bus(const char * where, int bus_id) const;
+        // that bus from now on, whatever was chosen before
+        void _choose_angle_ref_bus(int bus_id, bool by_user);
+        void _move_angle_ref(int bus_id, bool by_user);
+        // the reference to the bus its element is on now (see set_angle_ref_element)
+        void _refresh_angle_ref_element();
+        // the busbar sections (grid-wide ids) on that bus
+        [[nodiscard]] std::vector<int> _sections_on(int bus) const;
         void _restore_angle_ref();
         void _forget_displaced_angle_ref() noexcept {
             displaced_angle_ref_bus_ = -1;
@@ -4823,6 +4844,9 @@ class LS2G_API LSGrid final
         // choice (see set_angle_ref_bus)
         int angle_ref_bus_ = -1;
         bool angle_ref_by_user_ = false;
+        // the element it follows, NONE for a bus (see set_angle_ref_element)
+        TerminalKind angle_ref_kind_ = TerminalKind::NONE;
+        int angle_ref_el_id_ = -1;
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
         bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
         bool projection_keeps_main_component_ = false;  // see the setter of that name

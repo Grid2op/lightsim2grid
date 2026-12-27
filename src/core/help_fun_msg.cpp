@@ -4413,6 +4413,26 @@ const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
     rotation: setting it aligns the two. Set it before building the batch object (it works on a
     copy of the grid); ``ContingencyAnalysis.pick_angle_ref_bus`` suggests one.
 
+    With a detailed topology, a bus of a substation that follows its switches is refused: they may
+    give its id to another bus. Use :func:`set_angle_ref_element` there.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_angle_ref_element = R"mydelimiter(
+    Put the angle reference (see :func:`set_angle_ref_bus`) on the bus of an element or of a busbar
+    section, given by its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id. The
+    reference follows it when it moves.
+
+    While it has no bus (disconnected, or a section left alone), the grid's own choice stands in
+    (:func:`choose_angle_ref_bus`) and :func:`get_angle_ref_bus_by_user` is ``False``. It is the
+    reference again once it has one.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_element = R"mydelimiter(
+    What :func:`set_angle_ref_element` was given, as ``(type, id)``: ``(TerminalKind.NONE, -1)`` if
+    the angle reference was chosen as a bus, or by the grid.
+
 )mydelimiter";
 
 const std::string DocLSGrid::adopt_angle_ref_bus = R"mydelimiter(

@@ -262,6 +262,9 @@ void bind_gridmodel(py::module_& m) {
         .def("update_slack_weights", &LSGrid::update_slack_weights, DocLSGrid::update_slack_weights.c_str())
         .def("update_slack_weights_by_id", &LSGrid::update_slack_weights_by_id, DocLSGrid::update_slack_weights_by_id.c_str())
         .def("set_angle_ref_bus", &LSGrid::set_angle_ref_bus, py::arg("bus_id"), DocLSGrid::set_angle_ref_bus.c_str())
+        .def("set_angle_ref_element", &LSGrid::set_angle_ref_element, py::arg("type"), py::arg("el_id"),
+             DocLSGrid::set_angle_ref_element.c_str())
+        .def("get_angle_ref_element", &LSGrid::get_angle_ref_element, DocLSGrid::get_angle_ref_element.c_str())
         .def("adopt_angle_ref_bus", &LSGrid::adopt_angle_ref_bus, py::arg("bus_id"), DocLSGrid::adopt_angle_ref_bus.c_str())
         .def("get_angle_ref_bus", &LSGrid::get_angle_ref_bus, DocLSGrid::get_angle_ref_bus.c_str())
         .def("get_angle_ref_bus_by_user", &LSGrid::get_angle_ref_bus_by_user, DocLSGrid::get_angle_ref_bus_by_user.c_str())

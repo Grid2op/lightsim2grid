@@ -68,12 +68,9 @@ struct GridDeltaAccess {
         g._check_regulated_element(where, kind, id, itself_allowed, none_allowed);
     }
     // no angle reference chosen yet (the next solve applies the rule), which no setter writes
-    static void forget_angle_ref_bus(LSGrid & g){
-        g.angle_ref_by_user_ = false;
-        if(g.angle_ref_bus_ < 0) return;
-        g.angle_ref_bus_ = -1;
-        g.algo_controler_.tell_slack_participate_changed();
-    }
+    static void forget_angle_ref_bus(LSGrid & g){ g._choose_angle_ref_bus(-1, false); }
+    // the bus the rule chose while that element has none
+    static void stand_in_angle_ref_bus(LSGrid & g, int bus){ g._move_angle_ref(bus, false); }
 };
 
 namespace {
@@ -1179,19 +1176,24 @@ std::unique_ptr<KindDef> make_bus()
 std::unique_ptr<KindDef> make_grid()
 {
     auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
-    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER};
+    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER, F_ANGLE_REF_ELEMENT};
     k->name = "grid";
     k->nb_fun = [](const LSGrid &){ return 1; };
     k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
     k->structure_fun = [](const BusInfo &, const LSGrid & g, int, std::vector<real_type> & out){ out.push_back(g.get_sn_mva()); };
-    // the angle reference and whether the user chose it (see LSGrid::set_angle_ref_bus and
-    // LSGrid::adopt_angle_ref_bus)
+    // the angle reference, whether the user chose it and the element it follows (see
+    // LSGrid::set_angle_ref_bus, LSGrid::adopt_angle_ref_bus and LSGrid::set_angle_ref_element)
     k->add(F_ANGLE_REF_BUS, "angle_ref_bus", VT::BUS, PH_GRID,
            [](const BusInfo &, const LSGrid & g, int){ return bus_cell(g.get_angle_ref_bus(), g.get_n_sub()); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                if(ids.empty()) return;
                const Row & row = *rows[0];
                const int bus = bus_of(row[F_ANGLE_REF_BUS], g.get_n_sub());
+               if(kind_of(row[F_ANGLE_REF_ELEMENT]) != TerminalKind::NONE){
+                   g.set_angle_ref_element(kind_of(row[F_ANGLE_REF_ELEMENT]), row[F_ANGLE_REF_ELEMENT].b);
+                   if(!g.get_angle_ref_bus_by_user() && bus >= 0) GridDeltaAccess::stand_in_angle_ref_bus(g, bus);
+                   return;
+               }
                if(bus < 0){
                    GridDeltaAccess::forget_angle_ref_bus(g);
                    return;
@@ -1201,6 +1203,10 @@ std::unique_ptr<KindDef> make_grid()
            });
     k->follow(F_ANGLE_REF_BY_USER, "angle_ref_bus_by_user", VT::BOOL, F_ANGLE_REF_BUS,
               [](const BusInfo &, const LSGrid & g, int){ return B(g.get_angle_ref_bus_by_user()); });
+    k->follow(F_ANGLE_REF_ELEMENT, "angle_ref_element", VT::ELEMENT, F_ANGLE_REF_BUS,
+              [](const BusInfo &, const LSGrid & g, int){
+                  const auto el = g.get_angle_ref_element();
+                  return EL(el.first, el.second); });
     k->check(F_ANGLE_REF_BY_USER, [](const BusInfo &, const Row & row){
         return (row[F_ANGLE_REF_BY_USER].a != 0 && row[F_ANGLE_REF_BUS].a < 0)
             ? std::string("an angle reference chosen by the user on no bus.") : std::string();
@@ -1288,7 +1294,7 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "storage_can_join_slack", "storage_slack_weight", "storage_slack_status",
             "load_can_join_slack", "load_slack_weight", "load_slack_status",
             "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_angle_ref_bus",
-            "grid_angle_ref_bus_by_user"};
+            "grid_angle_ref_bus_by_user", "grid_angle_ref_element"};
         const std::vector<std::string> limits = {
             "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
             "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",
@@ -2415,10 +2421,11 @@ void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
                             " of substation " + std::to_string(c.a) + ", which the grid does not have." + other_grid);
             }
             if(s.vtype == VT::ELEMENT){
-                // (a tap changer regulates no ITSELF; NONE is for it and for a shunt)
+                // (no ITSELF for a tap changer nor the angle reference; NONE is for these and a shunt)
                 if(!is_terminal_kind(c.a)) throw_delta("apply: " + where(s.kind, id) + " regulates an element of unknown type " + std::to_string(c.a) + ".");
                 GridDeltaAccess::check_regulated_element(grid, "GridDelta::apply: " + where(s.kind, id), kind_of(c), c.b,
-                                                         s.kind != TRAFO, s.kind == TRAFO || s.kind == SHUNT);
+                                                         s.kind != TRAFO && s.kind != GRID,
+                                                         s.kind == TRAFO || s.kind == SHUNT || s.kind == GRID);
             }
         }
     }

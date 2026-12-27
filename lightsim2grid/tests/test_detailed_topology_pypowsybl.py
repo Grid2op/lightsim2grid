@@ -484,7 +484,7 @@ def _check_like_a_fresh_load(test, grid, net, what="", same_ref=True, **kwargs):
     reference the fresh load chooses too."""
     fresh = _load(net, detailed_topology=True, **kwargs)
     if not same_ref:
-        fresh.set_angle_ref_bus(grid.get_angle_ref_bus())
+        fresh.adopt_angle_ref_bus(grid.get_angle_ref_bus())
     state, expected = _element_state(grid), _element_state(fresh)
     for kind in expected:
         test.assertEqual(state[kind], expected[kind], f"{what}: the {kind}s differ from a fresh load")
@@ -758,7 +758,10 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
                 with self.subTest(by_user=by_user, only_main_component=only_main):
                     grid = self._load(only_main_component=only_main)
                     bus = [el for el in grid.get_loads() if el.name == "LD6"][0].bus_id
-                    (grid.set_angle_ref_bus if by_user else grid.adopt_angle_ref_bus)(bus)
+                    if by_user:
+                        grid.set_angle_ref_element(TerminalKind.LOAD, [el.id for el in grid.get_loads() if el.name == "LD6"][0])
+                    else:
+                        grid.adopt_angle_ref_bus(bus)
                     V = self._pf(grid)
                     ids = {sw.name: sw.id for sw in grid.get_switches()}
                     # every way out of the substation, so that its bus leaves the grid in both cases
@@ -777,10 +780,13 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
     def test_angle_reference_chosen_meanwhile(self):
         """A reference the user chooses while the first one is cut off is kept."""
         grid = self._load()
-        grid.set_angle_ref_bus([el for el in grid.get_loads() if el.name == "LD6"][0].bus_id)
+        loads = {el.name: el for el in grid.get_loads()}
+        with self.assertRaisesRegex(RuntimeError, "set_angle_ref_element"):
+            grid.set_angle_ref_bus(loads["LD6"].bus_id)  # its switches may give this id to another bus
+        grid.set_angle_ref_element(TerminalKind.LOAD, loads["LD6"].id)
         _operate(grid, self.net, [self.RADIAL], True)
-        bus = [el for el in grid.get_loads() if el.name == "LD1"][0].bus_id
-        grid.set_angle_ref_bus(bus)
+        bus = loads["LD1"].bus_id
+        grid.set_angle_ref_element(TerminalKind.LOAD, loads["LD1"].id)
         _operate(grid, self.net, [self.RADIAL], False)
         assert grid.get_angle_ref_bus() == bus and grid.get_angle_ref_bus_by_user()
 

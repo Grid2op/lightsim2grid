@@ -32,6 +32,8 @@ ATTR_GRID_SETTINGS = [
     # the user chose it: a bus the rule chose counts as much, every angle is measured from it
     "angle_ref_bus",
     "angle_ref_bus_by_user",
+    # the element it follows, if the user chose one
+    "angle_ref_element",
 ]
 # how to solve rather than what is solved: compared under "all" only
 ATTR_GRID_SOLVER_SETTINGS = [

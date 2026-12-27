@@ -380,11 +380,19 @@ class TestPoisonedOuterState(unittest.TestCase):
 
     def test_grid_settings_of_the_wrong_length_are_rejected(self):
         settings = list(_get_at(self.state, (STATE, GRID_SETTINGS_ID)))
-        # settings[:-1] is the 1.3.0 layout (no uniform_voltage_start), which is read
-        # back on purpose: one entry fewer than that is the short case
-        for bad in (settings[:-2], settings + [0], []):
+        for bad in (settings[:-1], settings + [0], []):
             with self.assertRaises(RuntimeError):
                 _rebuild(self._replace((GRID_SETTINGS_ID,), bad))
+
+    def test_angle_ref_element_is_checked(self):
+        settings = list(_get_at(self.state, (STATE, GRID_SETTINGS_ID)))
+        good = _rebuild(self._replace((GRID_SETTINGS_ID,), settings[:-2] + [int(TerminalKind.LOAD), 0]))
+        self.assertEqual(good.get_angle_ref_element(), (TerminalKind.LOAD, 0))
+        self.assertEqual(good.get_angle_ref_bus(), good.get_loads()[0].bus_id)
+        for kind, el_id in ((TerminalKind.LOAD, 10**6), (TerminalKind.LOAD, -1), (TerminalKind.BUSBAR_SECTION, 0),
+                            (TerminalKind.ITSELF, -1), (-1, 0), (10**6, 0)):
+            with self.assertRaises((RuntimeError, IndexError)):
+                _rebuild(self._replace((GRID_SETTINGS_ID,), settings[:-2] + [int(kind), el_id]))
 
     def test_cut_off_substations_are_checked(self):
         """The substations a projection of the switches puts back first (see
@@ -392,8 +400,9 @@ class TestPoisonedOuterState(unittest.TestCase):
         settings = list(_get_at(self.state, (STATE, GRID_SETTINGS_ID)))
         with self.assertRaises(RuntimeError):  # the grid does not keep track of any
             _rebuild(self._replace((CUT_OFF_SUBS_ID,), [0]))
-        tracked = self._replace((GRID_SETTINGS_ID,), settings[:-1] + [1])
-        _rebuild(tracked)
+        settings[8] = 1  # projection_keeps_main_component
+        tracked = self._replace((GRID_SETTINGS_ID,), settings)
+        _rebuild(_set_at(tracked, (STATE, CUT_OFF_SUBS_ID), [0]))
         for bad in (-1, 10**6):
             with self.assertRaises(RuntimeError):
                 _rebuild(_set_at(tracked, (STATE, CUT_OFF_SUBS_ID), [bad]))

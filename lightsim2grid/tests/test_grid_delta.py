@@ -92,7 +92,8 @@ for _kind, _fields in {
                                      "status_droop": "status_droop", "ac_emulation_frozen": "ac_emulation_frozen"}),
     "bus": {"vmin": ("buses", "vmin_kv"), "vmax": ("buses", "vmax_kv")},
     "grid": {"angle_ref_bus": ("grid_settings", "angle_ref_bus"),
-             "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user")},
+             "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user"),
+             "angle_ref_element": ("grid_settings", "angle_ref_element")},
 }.items():
     for _nm, _where in _fields.items():
         FIELD_TO_ATTR[f"{_kind}_{_nm}"] = _where

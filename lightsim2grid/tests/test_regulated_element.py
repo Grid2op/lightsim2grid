@@ -171,6 +171,55 @@ class TestFollowsTheElement(_Base):
         self.assertEqual(self.grid.get_algo().get_linear_solver_stats().nb_analyze, before)
 
 
+class TestAngleReference(_Base):
+    """the user's angle reference follows its element the same way"""
+    def setUp(self):
+        super().setUp()
+        self.grid.set_angle_ref_element(TerminalKind.LOAD, self.LOAD)
+
+    def _check_on(self, grid, bus):
+        self.assertEqual((grid.get_angle_ref_bus(), grid.get_angle_ref_bus_by_user()), (bus, True))
+        self.assertAlmostEqual(np.angle(self.solve(grid)[bus]), 0., places=12)
+
+    def test_follows(self):
+        self.assertEqual(self.grid.get_angle_ref_element(), (TerminalKind.LOAD, self.LOAD))
+        self._check_on(self.grid, self.LOAD_BUS)
+        self._check_on(self.grid, self.move_substation(self.grid))
+
+    def test_out_of_service_then_back(self):
+        flows = lambda: np.asarray(self.grid.get_line_res1()[0]).copy()
+        self.solve()
+        ref = flows()
+        self.grid.deactivate_load(self.LOAD)
+        self.assertFalse(self.grid.get_angle_ref_bus_by_user())
+        rule = self.grid.get_angle_ref_bus()
+        self.solve()
+        self.assertEqual(self.grid.get_angle_ref_bus(), rule)
+        by_rule = self.grid.copy()
+        self.assertEqual(by_rule.choose_angle_ref_bus(), rule)
+        self.assertEqual(by_rule.get_angle_ref_element(), (TerminalKind.NONE, -1))
+        self.grid.reactivate_load(self.LOAD)
+        self._check_on(self.grid, self.LOAD_BUS)
+        np.testing.assert_allclose(flows(), ref, atol=1e-7)
+
+    def test_stored(self):
+        for grid in (self.grid.copy(), pickle.loads(pickle.dumps(self.grid))):
+            self.assertEqual(grid.get_angle_ref_element(), (TerminalKind.LOAD, self.LOAD))
+            self._check_on(grid, self.move_substation(grid))
+
+    def test_refused(self):
+        for kind, el_id, exc in ((TerminalKind.ITSELF, -1, RuntimeError), (TerminalKind.NONE, -1, RuntimeError),
+                                 (TerminalKind.LOAD, 1000, IndexError), (TerminalKind.BUSBAR_SECTION, 0, IndexError)):
+            with self.assertRaises(exc):
+                self.grid.set_angle_ref_element(kind, el_id)
+        self._check_on(self.grid, self.LOAD_BUS)
+
+    def test_a_bus_forgets_the_element(self):
+        self.grid.set_angle_ref_bus(0)
+        self.move_substation(self.grid)
+        self._check_on(self.grid, 0)
+
+
 class TestStored(_Base):
     def _copies(self):
         yield "copy", self.grid.copy()
