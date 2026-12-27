@@ -35,6 +35,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "slack_helpers.hpp"
@@ -104,7 +105,7 @@ LSGrid make_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -157,7 +158,7 @@ LSGrid make_leaf_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, LEAF_BUS_D);
+    ls2g_tests::gen_regulates_bus(grid, 1, LEAF_BUS_D);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -181,8 +182,8 @@ LSGrid make_shared_reg_bus_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -211,7 +212,7 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
     reg << 3;
     bus << 2;
     // SvcContainer::RegulationMode: VOLTAGE = 1
-    grid.init_svcs({1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
+    ls2g_tests::init_svcs_regulating(grid, {1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -577,7 +578,7 @@ TEST_CASE("batch_unsupported_fallback solves the unsupported row as a one-off ac
         none << std::numeric_limits<real_type>::quiet_NaN();
         Eigen::VectorXi bus(1);
         bus << NB_BUS - 2;
-        grid.init_svcs(std::vector<int>{2}, target_vm, q, slope, b_min, b_max, bus, bus);
+        ls2g_tests::init_svcs_regulating(grid, std::vector<int>{2}, target_vm, q, slope, b_min, b_max, bus, bus);
         grid.set_svc_standby(std::vector<bool>{true}, low, high, none, none);
         grid.tell_solver_need_reset();
         return grid;
@@ -770,8 +771,8 @@ TEST_CASE("a stranded member of a SHARED control group is unaffected by the cnt=
     gen_bus << 0, 2, 3;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 1);  // gen on bus 2 regulates bus 1
-    grid.set_gen_regulated_bus(2, 1);  // gen on bus 3 regulates bus 1 too
+    ls2g_tests::gen_regulates_bus(grid, 1, 1);  // gen on bus 2 regulates bus 1
+    ls2g_tests::gen_regulates_bus(grid, 2, 1);  // gen on bus 3 regulates bus 1 too
     grid.tell_solver_need_reset();
 
     LSGrid ref_grid = grid;  // (LSGrid's copy ctor resets solver-side state only, not the model)
@@ -850,7 +851,7 @@ TEST_CASE("stale solver state on the source grid cannot leak into a batch", "[ba
         gb << 0, 1;
         grid.init_generators(gp, gv, gqn, gqx, gb);
         ls2g_test::join_slack_gen(grid, 0, 1.);
-        grid.set_gen_regulated_bus(1, 3);   // remote control: needs id_ac_solver_to_me_
+        ls2g_tests::gen_regulates_bus(grid, 1, 3);   // remote control: needs id_ac_solver_to_me_
         grid.tell_solver_need_reset();
     };
     // takes bus 4 out of the solver: open its only line and its only load

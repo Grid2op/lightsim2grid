@@ -22,6 +22,7 @@ import unittest
 import warnings
 
 import numpy as np
+from _regulated_element import gen_regulates_bus
 
 try:
     import torch
@@ -491,7 +492,7 @@ class TestBatchCPUPowerFlow(unittest.TestCase):
 
     def _remote_grid(self, v_target=None):
         grid = init_from_pandapower(pn.case14())
-        grid.set_gen_regulated_bus(self.REMOTE_GEN, self.REMOTE_REG_BUS)
+        gen_regulates_bus(grid, self.REMOTE_GEN, self.REMOTE_REG_BUS)
         if v_target is not None:
             grid.change_v_gen(self.REMOTE_GEN, float(v_target))
         return grid

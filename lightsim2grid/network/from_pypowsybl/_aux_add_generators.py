@@ -6,12 +6,10 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-import copy
-
 import numpy as np
 import pandas as pd
 
-from ._aux_common import _aux_get_bus, _aux_reactive_limits_at_target_p, _aux_regulated_bus_view_ids
+from ._aux_common import _aux_get_bus, _aux_reactive_limits_at_target_p
 from . import _olf_rules
 
 
@@ -43,7 +41,7 @@ def _aux_can_be_pv_flags(can_be_pv, gen_index, other_ids=None):
     return np.asarray(flags, dtype=bool)
 
 
-def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
                         can_be_pv=None, can_be_pv_other_ids=None, olf_rules=None):
     """Add every generator of ``net`` to ``model``. Returns ``(df_gen, gen_sub)``:
     ``df_gen`` is reused by the slack-assignment phase (`_aux_add_slack.py`),
@@ -89,42 +87,18 @@ def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bu
     max_q[~np.isfinite(max_q)] = max_float_value
     gen_bus, gen_disco, gen_sub = _aux_get_bus(voltage_levels, bus_df, first_bus_per_vl, "gen", df_gen)
 
-    # remote voltage control: a generator may regulate the voltage of a *different*
-    # bus, identified by `regulated_element_id` (its own id when controlling locally).
-    # Resolve that element to the bus-view id of its terminal, then to the regulated
-    # voltage level (used for the target_v -> pu conversion) and, further down, to the
-    # lightsim2grid global bus id threaded into the C++ container.
-    bus_reg = copy.deepcopy(df_gen["regulated_element_id"].values)
-    # for oldest pypowsybl version, we could have "" there
-    bus_reg = np.where(bus_reg == "", df_gen.index, bus_reg)
-    vl_reg = copy.deepcopy(df_gen["voltage_level_id"].values)
-    # a disconnected generator is deactivated below regardless of its (possibly
-    # itself disconnected / unresolvable) regulated element, so exclude it here:
-    # otherwise a disconnected generator remotely "regulating" a disconnected
-    # busbar section (empty bus-view id) crashes the (moot, since deactivated)
-    # bus resolution below.
-    mask_remote_gen = (bus_reg != df_gen.index.values) & ~gen_disco
-    gen_reg_bus_view = None
-    if mask_remote_gen.any():
-        remote_idx = np.nonzero(mask_remote_gen)[0]
-        gen_reg_bus_view = _aux_regulated_bus_view_ids(net, bus_reg[mask_remote_gen])
-        # a *connected* generator can still remotely regulate a busbar section that is
-        # itself disconnected (found on a real grid snapshot: a de-energized
-        # voltage level). pypowsybl's bus-view id for a disconnected element is '',
-        # not NaN, and can't be resolved to any bus_df row. OLF converges fine on such
-        # grids, so it must fall back to local voltage control in this situation;
-        # mirror that instead of crashing.
-        unresolved = gen_reg_bus_view == ""
-        if unresolved.any():
-            mask_remote_gen[remote_idx[unresolved]] = False
-            gen_reg_bus_view = gen_reg_bus_view[~unresolved]
-        vl_reg[mask_remote_gen] = bus_df.loc[gen_reg_bus_view, "voltage_level_id"].values
-    voltage_regulator_on = df_gen["voltage_regulator_on"].to_numpy(bool)
+    # a generator may regulate the voltage of another element (`regulated_element_id`, its own id
+    # when controlling locally): its target is relative to the nominal voltage of that one. It is
+    # set on the grid once all the elements are there.
+    voltage_regulator_on = df_gen["voltage_regulator_on"].to_numpy(bool, copy=True)
+    vl_reg = regulated.of_units("set_gen_regulated_element", "generator", df_gen,
+                                df_gen["voltage_level_id"].values, voltage_regulator_on)
     target_q = df_gen["target_q"].to_numpy(float)
     if olf_rules is not None:
         rules_gen = _olf_rules.generators(net).reindex(df_gen.index)
-        discarded = _olf_rules.generator_voltage_control(net, rules_gen, olf_rules)["discarded"]
-        voltage_regulator_on = voltage_regulator_on & ~discarded.to_numpy(bool)
+        vc = _olf_rules.generator_voltage_control(net, rules_gen, olf_rules)
+        # (a control whose regulated element is out of service is not turned off: the grid suspends it)
+        voltage_regulator_on = voltage_regulator_on & ~(vc["discarded"] & ~vc["suspended"]).to_numpy(bool)
         target_q = _olf_rules.generator_target_q(net, rules_gen, olf_rules).to_numpy(float)
     model.init_generators_full(df_gen["target_p"].values,
                             #    df_gen["target_v"].values / voltage_levels.loc[df_gen["voltage_level_id"].values]["nominal_v"].values,
@@ -158,17 +132,6 @@ def _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bu
     flags = _aux_can_be_pv_flags(can_be_pv, df_gen.index, can_be_pv_other_ids)
     if flags is not None and flags.any():
         model.set_gen_can_be_pv(flags)
-
-    # thread the regulated bus to the C++ generator container. Local generators keep
-    # their own bus (already the C++ default), so a grid without any remote control
-    # stays byte-identical to before this feature.
-    # TODO: the regulated bus is resolved once, here, from the pypowsybl grid. If the
-    # regulated element later changes bus inside lightsim2grid, this stays frozen and
-    # the two grids desynchronise (see `_aux_regulated_bus_view_ids` warning).
-    if mask_remote_gen.any():
-        gen_reg_bus_global = bus_df.loc[gen_reg_bus_view, "bus_global_id"].values
-        for gen_id, reg_bus in zip(np.nonzero(mask_remote_gen)[0], gen_reg_bus_global):
-            model.set_gen_regulated_bus(int(gen_id), int(reg_bus))
 
     # how the generators holding one bus share their reactive power: the same key OLF
     # reads (a missing or zero q_percent is no key, the reactive range then decides)

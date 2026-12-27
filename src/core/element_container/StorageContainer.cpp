@@ -20,7 +20,7 @@ void StorageContainer::init(const Eigen::Ref<const RealVect> & storage_p_mw,
                             const Eigen::Ref<const Eigen::VectorXi> & storage_bus_id)
 {
     // no voltage regulation: the voltage side is filled with "never read" values --
-    // an unbounded reactive range, a 1 pu target, the own bus as regulated bus
+    // an unbounded reactive range, a 1 pu target
     const Eigen::Index n = storage_p_mw.size();
     const real_type unbounded = std::numeric_limits<real_type>::infinity();
     init_full(storage_p_mw,
@@ -60,9 +60,7 @@ void StorageContainer::init_full(const Eigen::Ref<const RealVect> & storage_p_mw
             throw std::runtime_error(exc_.str());
         }
     }
-    voltage_regulator_on_ = voltage_regulator_on;
-    // local control only: the regulated bus is the unit's own bus (see _check_valid)
-    regulated_bus_id_ = storage_bus_id;
+    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // local control only, see _check_valid
     // no unit takes part in the distributed slack until told so (LSGrid::set_storage_can_join_slack)
     slack_.reset(static_cast<std::size_t>(size));
     // the active power limits are optional and belong to the units this call replaces:
@@ -77,16 +75,16 @@ StorageContainer::StateRes StorageContainer::get_state() const
     std::vector<real_type> vm_pu(target_vm_pu_.begin(), target_vm_pu_.end());
     std::vector<real_type> min_q(min_q_.begin(), min_q_.end());
     std::vector<real_type> max_q(max_q_.begin(), max_q_.end());
-    std::vector<int> regulated_bus(regulated_bus_id_.begin(), regulated_bus_id_.end());
     // optional, and stays empty when unset -- see set_p_limits
     std::vector<real_type> p_min(p_min_mw_.begin(), p_min_mw_.end());
     std::vector<real_type> p_max(p_max_mw_.begin(), p_max_mw_.end());
     StorageContainer::StateRes res(get_osc_pq_state(),  // osc : one side container
-                                   voltage_regulator_on_,
+                                   regulation_.asked(),
                                    vm_pu,
                                    min_q,
                                    max_q,
-                                   regulated_bus,
+                                   regulation_.kinds(),
+                                   regulation_.ids(),
                                    slack_.weights(),
                                    p_min,
                                    p_max,
@@ -103,7 +101,6 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     std::vector<real_type> & vm_pu = std::get<StateResIdx::TARGET_VM_PU>(my_state);
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
-    std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
     std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX_MW>(my_state);
@@ -111,11 +108,9 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
     std::vector<int> & slack_status = std::get<StateResIdx::SLACK_STATUS>(my_state);
 
     const auto size = nb();
-    check_size(voltage_regulator_on, size, "voltage_regulator_on");
     check_size(vm_pu, size, "vm_pu");
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
-    check_size(regulated_bus, size, "regulated_bus");
     check_size(slack_weight, size, "slack_weight");
     check_size(can_join_slack, size, "can_join_slack");
     check_size(slack_status, size, "slack_status");
@@ -125,11 +120,11 @@ void StorageContainer::set_state(StorageContainer::StateRes & my_state)
         check_size(p_max, size, "p_max_mw");
     }
 
-    voltage_regulator_on_ = voltage_regulator_on;
+    regulation_.set(std::get<StateResIdx::REGULATED_TYPE>(my_state), std::get<StateResIdx::REGULATED_ID>(my_state),
+                    voltage_regulator_on, size, "StorageContainer::set_state");
     target_vm_pu_ = RealVect::Map(vm_pu.data(), vm_pu.size());
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
-    regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
     slack_.set(can_join_slack, slack_weight, slack_status, "StorageContainer::set_state");
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
@@ -153,7 +148,7 @@ void StorageContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdVec
                                                       "StorageContainer::fillSbus");
         // load convention: drawn from the grid
         cplx_type tmp = {-target_p_mw_(storage_id), 0.};
-        if(!voltage_regulator_on_[storage_id]){
+        if(!regulation_.is_on(storage_id)){
             // a unit that does not regulate its bus is PQ: its reactive setpoint is drawn too
             tmp -= my_i * target_q_mvar_(storage_id);
         }
@@ -166,17 +161,16 @@ void StorageContainer::_check_valid(int nb_bus,
                                     const SubstationContainer & substations,
                                     std::vector<int> & all_pos_topo_vect) const
 {
-    // one-side index checks (bus / subid / pos_topo_vect) + the regulated bus range
+    // one-side index checks (bus / subid / pos_topo_vect)
     VoltageSourceContainer<StorageContainer>::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
 
     // local regulation only: a storage unit is not enrolled in the VoltageControl plan
     const int nb_storage = nb();
     for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-        if(!is_remote_voltage_controller(storage_id)) continue;
+        if(regulation_.is_itself(storage_id)) continue;
         std::ostringstream exc_;
-        exc_ << "LSGrid::check_grid: storage id " << storage_id << " regulates the voltage of bus "
-             << regulated_bus_id_(storage_id) << " while being connected to bus " << bus_id_(storage_id).cast_int()
-             << ": remote voltage regulation is not supported for storage units (only the unit's own bus).";
+        exc_ << "LSGrid::check_grid: storage id " << storage_id << " regulates another element: remote voltage "
+             << "regulation is not supported for storage units (only the unit's own bus).";
         throw std::runtime_error(exc_.str());
     }
 

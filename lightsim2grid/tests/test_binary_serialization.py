@@ -587,6 +587,11 @@ class TestSerializedEnumValues(unittest.TestCase):
                           "HVDC_SIDE_1": 10, "HVDC_SIDE_2": 11,
                           "BUSBAR_SECTION": 12, "ITSELF": 13, "NONE": 14})
 
+    def test_voltage_regulator_state(self):
+        # not serialized as such (what is, is whether the regulator was asked to regulate)
+        from lightsim2grid.lightsim2grid_cpp import VoltageRegulatorState
+        self._check_enum(VoltageRegulatorState, {"OFF": 0, "ON": 1, "SUSPENDED": 2})
+
 
 # reference file saved with binary format 28 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) + a few values it is known to contain, used by

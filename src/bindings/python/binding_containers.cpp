@@ -76,6 +76,9 @@ void bind_containers(py::module_& m) {
         .def_readonly("slack_weight", &GenInfo::slack_weight, DocIterator::slack_weight.c_str())
         .def_readonly("slack_status", &GenInfo::slack_status, DocIterator::slack_status.c_str())
         .def_readonly("voltage_regulator_on", &GenInfo::voltage_regulator_on, DocIterator::voltage_regulator_on.c_str())
+        .def_readonly("voltage_regulator_state", &GenInfo::voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("regulated_type", &GenInfo::regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("regulated_id", &GenInfo::regulated_id, DocIterator::regulated_id.c_str())
         .def_readonly("target_p_mw", &GenInfo::target_p_mw, DocIterator::gen_target_p_mw.c_str())
         .def_readonly("target_vm_pu", &GenInfo::target_vm_pu, DocIterator::gen_target_vm_pu.c_str())
         .def_readonly("target_q_mvar", &GenInfo::target_q_mvar, DocIterator::target_q_mvar.c_str())
@@ -137,6 +140,10 @@ void bind_containers(py::module_& m) {
         .def_readonly("slope_pu", &SvcInfo::slope_pu, DocIterator::slope_pu.c_str())
         .def_readonly("b_min", &SvcInfo::b_min, DocIterator::b_min.c_str())
         .def_readonly("b_max", &SvcInfo::b_max, DocIterator::b_max.c_str())
+        .def_readonly("voltage_regulator_on", &SvcInfo::voltage_regulator_on, "Whether it is asked to regulate a voltage: :attr:`regulation_mode` is ``VOLTAGE``.")
+        .def_readonly("voltage_regulator_state", &SvcInfo::voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("regulated_type", &SvcInfo::regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("regulated_id", &SvcInfo::regulated_id, DocIterator::regulated_id.c_str())
         .def_readonly("regulated_bus_id", &SvcInfo::regulated_bus_id, DocIterator::svc_regulated_bus_id.c_str())
         .def_readonly("standby", &SvcInfo::standby, DocIterator::svc_standby.c_str())
         .def_readonly("can_be_pv", &SvcInfo::can_be_pv, DocIterator::svc_can_be_pv.c_str())
@@ -251,6 +258,9 @@ void bind_containers(py::module_& m) {
         .def_readonly("target_p_mw", &StorageInfo::target_p_mw, DocIterator::storage_target_p_mw.c_str())
         .def_readonly("target_q_mvar", &StorageInfo::target_q_mvar, DocIterator::storage_target_q_mvar.c_str())
         .def_readonly("voltage_regulator_on", &StorageInfo::voltage_regulator_on, DocIterator::storage_voltage_regulator_on.c_str())
+        .def_readonly("voltage_regulator_state", &StorageInfo::voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("regulated_type", &StorageInfo::regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("regulated_id", &StorageInfo::regulated_id, DocIterator::regulated_id.c_str())
         .def_readonly("target_vm_pu", &StorageInfo::target_vm_pu, DocIterator::storage_target_vm_pu.c_str())
         .def_readonly("min_q_mvar", &StorageInfo::min_q_mvar, DocIterator::storage_min_q_mvar.c_str())
         .def_readonly("max_q_mvar", &StorageInfo::max_q_mvar, DocIterator::storage_max_q_mvar.c_str())
@@ -319,7 +329,11 @@ void bind_containers(py::module_& m) {
         .def_readonly("target_vm_pu", &ShuntInfo::target_vm_pu,
              "The voltage they regulate, in pu of the regulated bus' nominal voltage.")
         .def_readonly("target_deadband_pu", &ShuntInfo::target_deadband_pu, "Its deadband, in the same pu.")
-        .def_readonly("regulated_bus", &ShuntInfo::regulated_bus, "The grid bus id they regulate, -1 for none.")
+        .def_readonly("voltage_regulator_state", &ShuntInfo::voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("regulated_type", &ShuntInfo::regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("regulated_id", &ShuntInfo::regulated_id, DocIterator::regulated_id.c_str())
+        .def_readonly("regulated_bus", &ShuntInfo::regulated_bus,
+             "The grid bus of what they regulate, -1 for none. Read only: it follows from regulated_type / regulated_id.")
         .def_readonly("res_section_count", &ShuntInfo::res_section_count,
              "Its section count in the last results: the input one unless an outer loop (ShuntVoltageControl) "
              "switched it, the flows being those at that count.");
@@ -419,7 +433,11 @@ void bind_containers(py::module_& m) {
         .def_readonly("ratio_target", &TrafoInfo::ratio_target,
              "The voltage it regulates, in pu of the regulated bus' nominal voltage.")
         .def_readonly("ratio_deadband", &TrafoInfo::ratio_deadband, "Its deadband, in the same pu.")
-        .def_readonly("ratio_regulated", &TrafoInfo::ratio_regulated, "The grid bus id it regulates, -1 for none.")
+        .def_readonly("ratio_voltage_regulator_state", &TrafoInfo::ratio_voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("ratio_regulated_type", &TrafoInfo::ratio_regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("ratio_regulated_id", &TrafoInfo::ratio_regulated_id, DocIterator::regulated_id.c_str())
+        .def_readonly("ratio_regulated", &TrafoInfo::ratio_regulated,
+             "The grid bus of what it regulates, -1 for none. Read only: it follows from ratio_regulated_type / ratio_regulated_id.")
         .def_readonly("has_phase_tap_changer", &TrafoInfo::has_phase_tap_changer,
              "Whether it has a phase tap changer (LSGrid.set_trafo_phase_tap_changer); its tap fields are "
              "meaningless otherwise.")
@@ -546,6 +564,10 @@ void bind_containers(py::module_& m) {
         .def_readonly("converter_type", &ConverterStationInfo::converter_type, DocIterator::converter_type.c_str())
         .def_readonly("loss_factor", &ConverterStationInfo::loss_factor, DocIterator::loss_factor.c_str())
         .def_readonly("voltage_regulator_on", &ConverterStationInfo::voltage_regulator_on, DocIterator::voltage_regulator_on.c_str())
+        .def_readonly("voltage_regulator_state", &ConverterStationInfo::voltage_regulator_state, DocIterator::voltage_regulator_state.c_str())
+        .def_readonly("regulated_type", &ConverterStationInfo::regulated_type, DocIterator::regulated_type.c_str())
+        .def_readonly("regulated_id", &ConverterStationInfo::regulated_id, DocIterator::regulated_id.c_str())
+        .def_readonly("regulated_bus_id", &ConverterStationInfo::regulated_bus_id, DocIterator::storage_regulated_bus_id.c_str())
         .def_readonly("target_p_mw", &ConverterStationInfo::target_p_mw, DocIterator::target_p_mw.c_str())
         .def_readonly("target_vm_pu", &ConverterStationInfo::target_vm_pu, DocIterator::target_vm_pu.c_str())
         .def_readonly("target_q_mvar", &ConverterStationInfo::target_q_mvar, DocIterator::target_q_mvar.c_str())

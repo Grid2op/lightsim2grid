@@ -87,8 +87,8 @@ std::vector<TransformerVoltageControlLoop::Group> TransformerVoltageControlLoop:
 
     std::map<int, std::size_t> group_of_bus;
     for (int t = 0; t < trafos.nb(); ++t) {
-        if (!rtc.has(t) || !rtc.regulating(t) || rtc.mode(t) != RegulationMode::VOLTAGE) continue;
-        const int reg = rtc.regulated(t);
+        if (!rtc.has(t) || !rtc.is_voltage_regulator_on(t)) continue;
+        const int reg = rtc.regulated_bus(t);
         int b1, b2;
         if (reg < 0 || reg >= static_cast<int>(to_solver.size()) || !view.trafo_closed(t, b1, b2)) continue;
         const int bus = to_solver[reg].cast_int();

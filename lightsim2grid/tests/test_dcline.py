@@ -16,6 +16,7 @@ import numpy as np
 import warnings
 import pdb
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from _regulated_element import gen_regulates_bus
 
 
 class TestDCLine(unittest.TestCase):
@@ -185,7 +186,7 @@ class TestDCLineHoldsASlackBus(unittest.TestCase):
             self.assertEqual(len(gen_on_5), 1)
             if is_slack:
                 join_slack_gen(grid, gen_on_5[0], 0.5)
-            grid.set_gen_regulated_bus(gen_on_5[0], regulated_bus)
+            gen_regulates_bus(grid, gen_on_5[0], regulated_bus)
             for algo in (AlgorithmType.NR_SparseLU, AlgorithmType.NRSing_SparseLU):
                 with self.subTest(is_slack=is_slack, algo=algo):
                     grid.change_algorithm(algo)

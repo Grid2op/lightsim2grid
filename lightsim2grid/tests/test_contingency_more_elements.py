@@ -28,6 +28,7 @@ from lightsim2grid.lightEnv import TopoAction, ElementType
 from lightsim2grid import LightSimBackend, ContingencyAnalysis
 from lightsim2grid.scenarioSweep import ScenarioSweep
 from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 MAX_IT = 30
 TOL = 1e-10
@@ -75,7 +76,7 @@ class _ContingencyMoreElements(unittest.TestCase):
 
     def _add_standby_svc(self):
         """an SVC with a standby automaton, what the batch leaves out"""
-        self.grid.init_svcs([2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
+        init_svcs_regulating(self.grid, [2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
                             np.array([4], dtype=np.int32), np.array([4], dtype=np.int32))
         self.grid.set_svc_standby([True], np.full(1, 0.9), np.full(1, 1.1))
         self.grid.tell_solver_need_reset()
@@ -375,7 +376,7 @@ class TestStorageUnits(_ContingencyMoreElements):
         self._check_sweep(trips, self._sweep(trips))
 
     def test_scenario_sweep_a_regulating_unit_on_a_group_bus_is_left_out(self):
-        self.grid.set_gen_regulated_bus(GEN_REMOTE, self.BUS_REGULATING)
+        gen_regulates_bus(self.grid, GEN_REMOTE, self.BUS_REGULATING)
         self.grid.change_v_gen(GEN_REMOTE, 1.03)
         self.grid.tell_solver_need_reset()
         sweep = self._sweep([([self.REGULATING], []), ([self.PQ], [])])
@@ -401,7 +402,7 @@ class TestStorageUnits(_ContingencyMoreElements):
 
     def test_a_regulating_unit_on_a_group_bus_is_left_out(self):
         # a remote generator holds the bus the unit regulates: their group owns that bus
-        self.grid.set_gen_regulated_bus(GEN_REMOTE, self.BUS_REGULATING)
+        gen_regulates_bus(self.grid, GEN_REMOTE, self.BUS_REGULATING)
         self.grid.change_v_gen(GEN_REMOTE, 1.03)
         self.grid.tell_solver_need_reset()
         ca = self._analysis([([self.REGULATING], []), ([self.PQ], [])], compute_limit_violations=True)
@@ -417,7 +418,7 @@ class TestStaticVarCompensators(_ContingencyMoreElements):
     FIXED_Q, OFF_B0, VOLTAGE = 0, 1, 2   # REACTIVE_POWER, OFF with a b0, VOLTAGE
 
     def _setup_grid(self, grid):
-        grid.init_svcs([2, 0, 1], np.array([1., 1., 1.03]), np.array([5., 0., 0.]),
+        init_svcs_regulating(grid, [2, 0, 1], np.array([1., 1., 1.03]), np.array([5., 0., 0.]),
                        np.zeros(3), np.full(3, -0.5), np.full(3, 0.5),
                        np.array([12, 13, 4], dtype=np.int32), np.array([12, 13, 4], dtype=np.int32))
         grid.set_svc_b0(np.array([0.02, 0.03, 0.]))
@@ -483,7 +484,7 @@ class TestStaticVarCompensators(_ContingencyMoreElements):
         self.assertGreater(abs(abs(np.asarray(ca.get_voltages())[0][4]) - 1.03), 1e-4)
 
     def test_a_voltage_mode_one_with_a_slope_regulating_a_remote_bus(self):
-        self.grid.init_svcs([1], np.array([1.03]), np.zeros(1), np.array([0.02]), np.full(1, -0.5), np.full(1, 0.5),
+        init_svcs_regulating(self.grid, [1], np.array([1.03]), np.zeros(1), np.array([0.02]), np.full(1, -0.5), np.full(1, 0.5),
                             np.array([13], dtype=np.int32), np.array([8], dtype=np.int32))
         self.grid.tell_solver_need_reset()
         ca = self._analysis([([0], [])])
@@ -803,7 +804,7 @@ class TestRegulatingStationsSharingABus(_ContingencyMoreElements):
     def test_a_station_of_a_control_group(self):
         # a remote generator regulating the bus of the stations: they are all of its group
         other = next(g.id for g in self.grid.get_generators() if not g.is_slack and g.id != self.gen_id)
-        self.grid.set_gen_regulated_bus(other, self.bus)
+        gen_regulates_bus(self.grid, other, self.bus)
         self.grid.change_v_gen(other, self.vm)
         self.grid.tell_solver_need_reset()
         self.assertIn(self.bus, set(self.grid.get_group_controlled_buses()))
@@ -829,7 +830,7 @@ class TestRemoteVoltageControllers(unittest.TestCase):
             warnings.filterwarnings("ignore")
             grid = init_from_pandapower(net)
         for gen_id in group:
-            grid.set_gen_regulated_bus(gen_id, reg_bus)
+            gen_regulates_bus(grid, gen_id, reg_bus)
             grid.change_v_gen(gen_id, 1.04)
         if algo is not None:
             grid.change_algorithm(algo)
@@ -931,7 +932,7 @@ class TestRemoteVoltageControllers(unittest.TestCase):
             warnings.filterwarnings("ignore")
             grid = init_from_pandapower(pn.case14())
         slack = next(g for g in grid.get_generators() if g.is_slack)
-        grid.set_gen_regulated_bus(1, slack.bus_id)
+        gen_regulates_bus(grid, 1, slack.bus_id)
         grid.change_v_gen(1, slack.target_vm_pu)
         grid.tell_solver_need_reset()
         v0 = np.ones(grid.total_bus(), dtype=complex)
@@ -1036,7 +1037,7 @@ class TestWrappers(unittest.TestCase):
     def test_static_var_compensators(self):
         env = self._env()
         grid = env.backend._grid
-        grid.init_svcs([2, 2], np.array([1., 1.]), np.array([5., 3.]), np.zeros(2), np.full(2, -0.5), np.full(2, 0.5),
+        init_svcs_regulating(grid, [2, 2], np.array([1., 1.]), np.array([5., 3.]), np.zeros(2), np.full(2, -0.5), np.full(2, 0.5),
                        np.array([12, 13], dtype=np.int32), np.array([12, 13], dtype=np.int32))
         grid.tell_solver_need_reset()
         self._check(env, "svcs", "svc_ids", "svc_ids", 1, "set_contingency_svcs", 2)

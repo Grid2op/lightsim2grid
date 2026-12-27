@@ -29,6 +29,7 @@ from lightsim2grid.lightsim2grid_cpp import (TimeSeriesCPP, ContingencyAnalysisC
                                              LimitViolationType, violation_category)
 from lightsim2grid.algorithm import AlgorithmType
 from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage, leave_slack_gen, leave_slack_storage
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 
 def _case14_tight_q(max_q_mvar=5.):
@@ -239,7 +240,7 @@ class TestSvcCapabilityFromPython(unittest.TestCase):
                              np.array([1000.]), np.array([0]))
         join_slack_gen(grid, 0, 1.)
         # a voltage-mode SVC holding the load bus, with a susceptance range too small for it
-        grid.init_svcs([int(SvcContainer.RegulationMode.VOLTAGE)], np.array([1.05]), np.array([0.]),
+        init_svcs_regulating(grid, [int(SvcContainer.RegulationMode.VOLTAGE)], np.array([1.05]), np.array([0.]),
                        np.array([0.]), np.array([-b_max]), np.array([b_max]),
                        np.array([1]), np.array([1]))
         grid.tell_solver_need_reset()
@@ -834,7 +835,7 @@ class TestGenPvReleaseFromPython(unittest.TestCase):
                                   np.array([0., min_q]), [True, False],
                                   np.array([-1e3, min_q]), np.array([1e3, max_q]), np.array([0, 4]))
         grid.set_gen_names(["slack", "pinned"])
-        grid.set_gen_regulated_bus(1, 1)
+        gen_regulates_bus(grid, 1, 1)
         grid.set_gen_can_be_pv(np.array([False, True]))
         join_slack_gen(grid, 0, 1.)
         grid.tell_solver_need_reset()

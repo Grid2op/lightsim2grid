@@ -20,6 +20,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
@@ -79,7 +80,7 @@ LSGrid make_grid(int mode = 0, real_type target_vm = 1., int reg_bus = 2, real_t
     Eigen::VectorXi reg(1), bus(1);
     reg << reg_bus;
     bus << 2;
-    grid.init_svcs({mode}, target, q, slope, b_min, b_max, reg, bus);
+    ls2g_tests::init_svcs_regulating(grid, {mode}, target, q, slope, b_min, b_max, reg, bus);
     return grid;
 }
 

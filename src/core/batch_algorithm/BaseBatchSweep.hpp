@@ -5235,7 +5235,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(const TopoElPlacement & st : plan.storages){
                 if(st.row_bus_me == BaseConstants::_deactivated_bus_id) continue;
                 std::ostringstream exc_;
-                if(storages.get_voltage_regulator_on(st.el_id)){
+                if(storages.is_regulator_on(st.el_id)){
                     exc_ << algo_name() << "::set_topo_actions: the action of row " << row
                          << " places storage unit " << st.el_id << ", which regulates voltage: not supported yet.";
                     return exc_.str();
@@ -6217,7 +6217,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             // does not regulate (or regulates remotely): an injection, the
                             // bus keeps its label. A remote one lives in the VoltageControl
                             // extension, out of scope here.
-                            if(generators.regulates_remote(gen_id) && generators.get_voltage_regulator_on(gen_id)){
+                            if(generators.regulates_remote(gen_id) && generators.is_regulator_on(gen_id)){
                                 std::ostringstream exc_;
                                 exc_ << algo_name() << "::set_topo_actions: the action of row " << step
                                      << " reactivates generator " << gen_id << ", which regulates the voltage "
@@ -6558,7 +6558,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const ShuntContainer & shunts = _grid_model.get_shunts();
             for(size_t row = 0; row < nb_steps; ++row){
                 for(int shunt_id : _row_tripped_shunts(row)){
-                    if(!shunts.has_sections(shunt_id) || !shunts.get_section_regulating(shunt_id) ||
+                    if(!shunts.has_sections(shunt_id) || !shunts.is_section_regulator_on(shunt_id) ||
                        !shunts.get_status(shunt_id)) continue;
                     std::ostringstream msg;
                     msg << "trips shunt " << shunt_id << ", which regulates a voltage, with an algorithm "

@@ -29,6 +29,7 @@ from lightsim2grid.network import LSGrid  # noqa: E402
 from lightsim2grid.elements import VoltageControlStatus, SlackStatus, StandbyStatus, HvdcDroopStatus  # noqa: E402
 from lightsim2grid.lightsim2grid_cpp import LimitViolationType  # noqa: E402
 from lightsim2grid.tests._slack_helpers import join_slack_gen, join_slack_storage
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 try:
     import pandapower.networks as pn
@@ -152,7 +153,7 @@ class TestVoltageControlStatus(unittest.TestCase):
         grid = _case14()
         gen_bus = grid.get_generators()[1].bus_id
         remote = 3 if gen_bus != 3 else 4
-        grid.set_gen_regulated_bus(1, remote)
+        gen_regulates_bus(grid, 1, remote)
         _ac(grid)
         self.assertEqual(grid.get_generators()[1].res_voltage_control_status, VoltageControlStatus.REGULATING)
 
@@ -313,7 +314,7 @@ def _svc_feeder(svc_mode=VOLTAGE_MODE, b_min=-1., b_max=1.):
     grid.init_generators_full(np.array([0.]), np.array([1.02]), np.array([0.]), [True],
                               np.array([-1e3]), np.array([1e3]), np.array([0]))
     join_slack_gen(grid, 0, 1.)
-    grid.init_svcs([svc_mode], np.array([1.0]), np.array([0.]), np.array([0.]),
+    init_svcs_regulating(grid, [svc_mode], np.array([1.0]), np.array([0.]), np.array([0.]),
                    np.array([b_min]), np.array([b_max]), np.array([2], dtype=np.int32),
                    np.array([2], dtype=np.int32))
     grid.tell_solver_need_reset()

@@ -47,7 +47,7 @@ std::vector<ShuntVoltageControlLoop::Group> ShuntVoltageControlLoop::groups(cons
     std::map<int, std::vector<int> > shunts_of_bus;
     std::map<int, int> regulated_of_bus;  // the bus its first shunt regulates (grid id)
     for (int s = 0; s < shunts.nb(); ++s) {
-        if (!shunts.has_sections(s) || !shunts.get_section_regulating(s) || !shunts.get_status(s)) continue;
+        if (!shunts.has_sections(s) || !shunts.is_section_regulator_on(s) || !shunts.get_status(s)) continue;
         const int reg = shunts.get_section_regulated_bus(s);
         if (reg < 0 || reg >= static_cast<int>(to_solver.size()) || to_solver[reg].cast_int() < 0) continue;
         const int bus = to_solver[shunts.get_bus_id()(s).cast_int()].cast_int();

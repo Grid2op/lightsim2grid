@@ -19,6 +19,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "batch_algorithm/YbusPolicy.hpp"
@@ -93,7 +94,7 @@ LSGrid make_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
     grid.tell_solver_need_reset();
     return grid;
 }

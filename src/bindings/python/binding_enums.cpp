@@ -7,6 +7,7 @@
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 #include "binding_declarations.hpp"
+#include "element_container/RegulatedElements.hpp"
 #include "BaseConstants.hpp"
 #include "AlgorithmSelector.hpp"
 #include "Utils.hpp"
@@ -40,6 +41,13 @@ void bind_enums(py::module_& m) {
         .value("NODE_BREAKER", TopologyKind::NODE_BREAKER, "its switches");
 
     // (no export_values: LOAD, GEN... are too generic for the module's namespace)
+    py::enum_<VoltageRegulatorState>(m, "VoltageRegulatorState",
+        "Whether a unit regulates a voltage. SUSPENDED: it was asked to, but what it regulates is disconnected "
+        "(or its busbar section on no bus); it regulates again once that is back. Never asked for.")
+        .value("OFF", VoltageRegulatorState::OFF, "it does not regulate")
+        .value("ON", VoltageRegulatorState::ON, "it regulates")
+        .value("SUSPENDED", VoltageRegulatorState::SUSPENDED, "it would regulate if what it regulates had a bus");
+
     py::enum_<TerminalKind>(m, "TerminalKind",
                             "Which element, and which end of it: a terminal of the detailed topology (see "
                             "TerminalTarget), or what a voltage regulator regulates (see "

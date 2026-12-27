@@ -34,6 +34,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "slack_helpers.hpp"
 
@@ -99,7 +100,7 @@ void add_voltage_svc(LSGrid & grid, int svc_bus, int reg_bus,
     tv << target_vm_pu; qs << 0.; sl << slope_pu; bmin << -100.; bmax << 100.;
     Eigen::VectorXi reg(1), bus(1);
     reg << reg_bus; bus << svc_bus;
-    grid.init_svcs({1}, tv, qs, sl, bmin, bmax, reg, bus);   // RegulationMode::VOLTAGE
+    ls2g_tests::init_svcs_regulating(grid, {1}, tv, qs, sl, bmin, bmax, reg, bus);   // RegulationMode::VOLTAGE
 }
 
 // One VSC-VSC hvdc line between `bus_1` and `bus_2`, fixed active setpoint (no
@@ -189,7 +190,7 @@ TEST_CASE("a locally regulated bus stays PV unless a group claims it", "[reclass
         LSGrid g = make_skeleton();
         add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 2000.});
         ls2g_test::join_slack_gen(g, 0, 1.);
-        g.set_gen_regulated_bus(1, 3);
+        ls2g_tests::gen_regulates_bus(g, 1, 3);
         const std::set<int> grp = g.get_group_controlled_buses();
         REQUIRE(grp.size() == 1);
         CHECK(*grp.begin() == 3);
@@ -228,7 +229,7 @@ TEST_CASE("a remote regulator may target a locally regulated bus", "[reclassify]
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 2);
+    ls2g_tests::gen_regulates_bus(g, 1, 2);
     g.tell_solver_need_reset();
 
     const CplxVect V = solve(g);
@@ -253,7 +254,7 @@ TEST_CASE("a remote regulator disagreeing with the local one is rejected on setp
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET + 0.02, V_SET}, {2000., 2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 2);
+    ls2g_tests::gen_regulates_bus(g, 1, 2);
     g.tell_solver_need_reset();
 
     REQUIRE_THROWS_WITH(solve(g), Catch::Matchers::ContainsSubstring("conflicting voltage setpoints"));
@@ -337,7 +338,7 @@ TEST_CASE("a remote regulator may target a locally pinned slack bus", "[reclassi
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {V_SET, V_SET}, {2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 0);   // -> the slack bus
+    ls2g_tests::gen_regulates_bus(g, 1, 0);   // -> the slack bus
     g.tell_solver_need_reset();
 
     const CplxVect V = solve(g);
@@ -359,7 +360,7 @@ TEST_CASE("a remote regulator may target an unpinned slack bus", "[reclassify]")
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 2000.}, {false, true});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 0);
+    ls2g_tests::gen_regulates_bus(g, 1, 0);
     g.tell_solver_need_reset();
 
     const CplxVect V = solve(g);
@@ -377,7 +378,7 @@ TEST_CASE("a remote regulator on a bus pinned by another machine is still reject
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 1}, {1.02, V_SET, V_SET}, {2000., 2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(g, 1, 3);
     g.tell_solver_need_reset();
 
     REQUIRE_THROWS_WITH(solve(g),
@@ -444,7 +445,7 @@ TEST_CASE("a voltage-regulating hvdc station joins the group that claims its bus
     LSGrid g = make_skeleton();
     add_gens(g, {0, 2}, {1.02, V_SET}, {2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 1);          // gen 1 -> bus 1, where the station is
+    ls2g_tests::gen_regulates_bus(g, 1, 1);          // gen 1 -> bus 1, where the station is
     add_vreg_hvdc(g, 1, 3, true, false, V_SET, /*q_range_mvar=*/2000.);
 
     CHECK(g.get_group_controlled_buses().count(1) == 1);
@@ -473,7 +474,7 @@ TEST_CASE("the far hvdc station may be the one in the group", "[reclassify][hvdc
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1}, {1.02, V_SET}, {2000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(1, 2);          // gen 1 -> bus 2, the side-2 station bus
+    ls2g_tests::gen_regulates_bus(g, 1, 2);          // gen 1 -> bus 2, the side-2 station bus
     add_vreg_hvdc(g, 1, 2, false, true, V_SET, /*q_range_mvar=*/2000.);
 
     CHECK(g.get_group_controlled_buses().count(2) == 1);
@@ -495,7 +496,7 @@ TEST_CASE("a generator, an hvdc station and one regulated bus share it three way
     LSGrid g = make_skeleton();
     add_gens(g, {0, 1, 2}, {1.02, V_SET, V_SET}, {2000., 1000., 500.});
     ls2g_test::join_slack_gen(g, 0, 1.);
-    g.set_gen_regulated_bus(2, 1);          // gen 2 (bus 2) -> bus 1
+    ls2g_tests::gen_regulates_bus(g, 2, 1);          // gen 2 (bus 2) -> bus 1
     add_vreg_hvdc(g, 1, 3, true, false, V_SET, /*q_range_mvar=*/2000.);
 
     const CplxVect V = solve(g);

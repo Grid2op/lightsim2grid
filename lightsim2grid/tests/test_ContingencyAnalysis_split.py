@@ -23,6 +23,8 @@ from lightsim2grid.gridmodel import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP, LimitViolationType
 from lightsim2grid.algorithm import AlgorithmType, ErrorType
 from lightsim2grid.tests._slack_helpers import join_slack_gen, leave_slack_gen, user_angle_ref_bus
+from _regulated_element import gen_regulates_bus
+from lightsim2grid.elements import VoltageRegulatorState
 
 
 def _line(net, f, t):
@@ -66,12 +68,12 @@ class TestStrandedRemoteControllerEveryAlgo(unittest.TestCase):
             ref = init_from_pandapower(pn.case14())
         self.nb = self.grid.total_bus()
         self.nb_line = len(self.grid.get_lines())
-        self.grid.set_gen_regulated_bus(3, 9)
+        gen_regulates_bus(self.grid, 3, 9)
         self.V0 = self.grid.ac_pf(np.ones(self.nb, dtype=complex), self.max_it, self.tol)
         assert self.V0.shape[0] == self.nb, "base case did not converge"
         # single-shot reference of the post-contingency grid: trafo out, and the
         # controller it stranded out with it
-        ref.set_gen_regulated_bus(3, 9)
+        gen_regulates_bus(ref, 3, 9)
         ref.deactivate_trafo(3)
         ref.deactivate_gen(3)
         self.Vref = ref.ac_pf(np.ones(self.nb, dtype=complex), self.max_it, self.tol)
@@ -119,7 +121,7 @@ class TestStrandedRemoteGroup(unittest.TestCase):
         gen_ids = [gen.id for gen in grid.get_generators() if gen.bus_id == self.LEAF_BUS]
         assert len(gen_ids) == 2, f"expected 2 generators on bus {self.LEAF_BUS}, got {gen_ids}"
         for gen_id in gen_ids:
-            grid.set_gen_regulated_bus(gen_id, self.REG_BUS)
+            gen_regulates_bus(grid, gen_id, self.REG_BUS)
         return grid, gen_ids
 
     def setUp(self):
@@ -254,22 +256,22 @@ class TestPartlyStrandedGroup(unittest.TestCase):
 
     def test_partly_stranded_group_is_solved(self):
         def setup(grid, leaf_gen):
-            grid.set_gen_regulated_bus(leaf_gen, 9)
-            grid.set_gen_regulated_bus(self.LIVE_GEN, 9)
+            gen_regulates_bus(grid, leaf_gen, 9)
+            gen_regulates_bus(grid, self.LIVE_GEN, 9)
         self._check_partial(setup)
 
     def test_partly_stranded_group_is_solved_other_order(self):
         # the stranded controller is the group's first one or not, depending on the
         # registration order: both must give the same answer
         def setup(grid, leaf_gen):
-            grid.set_gen_regulated_bus(self.LIVE_GEN, 9)
-            grid.set_gen_regulated_bus(leaf_gen, 9)
+            gen_regulates_bus(grid, self.LIVE_GEN, 9)
+            gen_regulates_bus(grid, leaf_gen, 9)
         self._check_partial(setup)
 
     def test_stranded_regulated_bus_is_skipped(self):
         def setup(grid, leaf_gen):
             grid.deactivate_gen(leaf_gen)
-            grid.set_gen_regulated_bus(self.LIVE_GEN, self.LEAF_BUS)
+            gen_regulates_bus(grid, self.LIVE_GEN, self.LEAF_BUS)
         grid, _ = self._grid(setup)
         nb_line = len(grid.get_lines())
         SA, V0, rows = self._batch(grid, [self.MESH_LINE, nb_line + self.TRAFO])
@@ -280,12 +282,12 @@ class TestPartlyStrandedGroup(unittest.TestCase):
         assert SA.nb_solved() == 1, "the skipped row should not reach the solver (only the mesh row)"
         # the other row is solved as usual
         assert SA.converged()[rows[self.MESH_LINE]]
-        # and one contingency at a time refuses it as well
+        # one contingency at a time suspends the control, which the batch does not do yet
         one = grid.copy()
         one.deactivate_trafo(self.TRAFO)
         one.consider_only_main_component(True)
-        with self.assertRaises(Exception):
-            one.ac_pf(1.0 * V0, self.MAX_IT, self.TOL)
+        self.assertEqual(one.get_generators()[self.LIVE_GEN].voltage_regulator_state, VoltageRegulatorState.SUSPENDED)
+        self.assertGreater(len(one.ac_pf(1.0 * V0, self.MAX_IT, self.TOL)), 0)
 
 
 class TestContingencySplitMode(unittest.TestCase):

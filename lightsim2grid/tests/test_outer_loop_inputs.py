@@ -24,6 +24,8 @@ from lightsim2grid.lightsim2grid_cpp import LSGrid, ScenarioSweepCPP, Regulation
 from lightsim2grid.algorithm import ShuntVoltageControl, TransformerVoltageControl, DistributedSlack
 from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from lightsim2grid.elements import TerminalKind
+from _regulated_element import ratio_tap_regulates_bus, shunt_regulates_bus
 
 INT_MAX = 2 ** 31 - 1
 INT_MIN = -2 ** 31
@@ -41,9 +43,9 @@ GEN_RAW_TARGET_Q_ID = 33
 GEN_CURVE_GEN_ID_ID = 34
 # TrafoContainer::StateResIdx, then TapChangers::StateResIdx
 RATIO_TAPS = 10
-LOW_TAP, POSITION, REGULATED = 0, 1, 12
+LOW_TAP, POSITION, REGULATED_TYPE, REGULATED_ID = 0, 1, 13, 14
 # ShuntContainer::StateResIdx
-SECTION_COUNT, REGULATED_BUS, MIN_SECTION_COUNT = 3, 7, 8
+SECTION_COUNT, SHUNT_REGULATED_TYPE, SHUNT_REGULATED_ID, MIN_SECTION_COUNT = 3, 7, 8, 9
 
 
 def _rebuild(state):
@@ -88,7 +90,7 @@ def _trafo_grid(n_steps=2001):
     rho = [0.9 + 0.2 * k / (n_steps - 1) for k in range(n_steps)]
     zero = [0.] * n_steps
     grid.set_trafo_ratio_tap_changer(0, 0, (n_steps - 1) // 2, rho, zero, zero, zero, zero)
-    grid.set_trafo_ratio_tap_regulation(0, True, 1.0, 0.002, 1)
+    ratio_tap_regulates_bus(grid, 0, True, 1.0, 0.002, 1)
     grid.change_algorithm("NROuter_SparseLU")
     grid.clear_outer_loops()
     grid.add_outer_loop(TransformerVoltageControl())
@@ -109,7 +111,7 @@ def _shunt_grid(n_sections=40):
     grid.init_generators(np.zeros(1), np.ones(1), np.full(1, -1000.), np.full(1, 1000.), np.array([0]))
     join_slack_gen(grid, 0, 1.)
     grid.set_shunt_sections(0, 0, [0.] * n_sections, [-5. * k for k in range(1, n_sections + 1)])
-    grid.set_shunt_section_regulation(0, True, 0.99, 0., 2)
+    shunt_regulates_bus(grid, 0, True, 0.99, 0., 2)
     grid.change_algorithm("NROuter_SparseLU")
     grid.clear_outer_loops()
     grid.add_outer_loop(ShuntVoltageControl())
@@ -175,17 +177,23 @@ class TestSettersRejectBadInput(unittest.TestCase):
         self.assertEqual(self.grid.get_trafos()[0].ratio_tap_position, 1)
 
     def test_tap_regulation(self):
-        for bus in (-2, self.n_bus):
+        for load_id in (-1, len(self.grid.get_loads())):
             with self.assertRaises(IndexError):
-                self.grid.set_trafo_ratio_tap_regulation(0, True, 1., 0., bus)
+                self.grid.set_trafo_ratio_tap_regulation(0, True, 1., 0., TerminalKind.LOAD, load_id)
         with self.assertRaises(IndexError):
-            self.grid.set_trafo_ratio_tap_regulation(self.n_trafo, True, 1., 0., 0)
+            self.grid.set_trafo_ratio_tap_regulation(self.n_trafo, True, 1., 0., TerminalKind.LOAD, 0)
+        for kind in (TerminalKind.ITSELF, TerminalKind.NONE):  # which side? and nothing to regulate
+            with self.assertRaises(RuntimeError):
+                self.grid.set_trafo_ratio_tap_regulation(0, True, 1., 0., kind)
+        with self.assertRaisesRegex(RuntimeError, "set_trafo_ratio_tap_regulation"):  # a bus
+            self.grid.set_trafo_ratio_tap_regulation(0, True, 1., 0., 1)
         for side in (0, 3, -1):
             with self.assertRaises(RuntimeError):
                 self.grid.set_trafo_phase_tap_regulation(0, RegulationMode.ACTIVE_POWER, True, 1., 0., side)
         with self.assertRaises(RuntimeError):  # a phase tap changer does not regulate a voltage
             self.grid.set_trafo_phase_tap_regulation(0, RegulationMode.VOLTAGE, True, 1., 0., 1)
-        self.grid.set_trafo_ratio_tap_regulation(0, True, 1., 0., -1)  # -1: none
+        self.grid.set_trafo_ratio_tap_regulation(0, False, 1., 0., TerminalKind.NONE)
+        self.assertEqual(self.grid.get_trafos()[0].ratio_regulated, -1)
 
     def test_shunt_sections(self):
         for bad in (-1, self.n_shunt):
@@ -194,7 +202,7 @@ class TestSettersRejectBadInput(unittest.TestCase):
             with self.assertRaises(IndexError):
                 self.grid.change_shunt_section_count(bad, 0)
             with self.assertRaises(IndexError):
-                self.grid.set_shunt_section_regulation(bad, True, 1., 0., 0)
+                self.grid.set_shunt_section_regulation(bad, True, 1., 0., TerminalKind.ITSELF)
         # no table yet: no count to change, the shunt kept as it is
         self.assertFalse(self.grid.get_shunts()[0].has_sections)
         q_before = self.grid.get_shunts()[0].target_q_mvar
@@ -211,9 +219,13 @@ class TestSettersRejectBadInput(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.grid.change_shunt_section_count(0, count)
         self.assertEqual(self.grid.get_shunts()[0].section_count, 1)
-        for bus in (-2, self.n_bus):
+        for load_id in (-1, len(self.grid.get_loads())):
             with self.assertRaises(IndexError):
-                self.grid.set_shunt_section_regulation(0, True, 1., 0., bus)
+                self.grid.set_shunt_section_regulation(0, True, 1., 0., TerminalKind.LOAD, load_id)
+        with self.assertRaises(RuntimeError):
+            self.grid.set_shunt_section_regulation(0, True, 1., 0., TerminalKind.NONE)
+        with self.assertRaisesRegex(RuntimeError, "set_shunt_section_regulation"):  # a bus
+            self.grid.set_shunt_section_regulation(0, True, 1., 0., 0)
 
     def test_svc_b0(self):
         with self.assertRaises(RuntimeError):
@@ -281,9 +293,9 @@ class TestPoisonedOuterState(unittest.TestCase):
         grid = build_exotic_elements_case_grid()
         z3 = [0.] * 3
         grid.set_trafo_ratio_tap_changer(0, 0, 1, [0.95, 1., 1.05], z3, z3, z3, z3)
-        grid.set_trafo_ratio_tap_regulation(0, True, 1., 0.01, 1)
+        ratio_tap_regulates_bus(grid, 0, True, 1., 0.01, 1)
         grid.set_shunt_sections(0, 1, [0., 0.], [10., 20.])
-        grid.set_shunt_section_regulation(0, True, 1., 0.01, 0)
+        shunt_regulates_bus(grid, 0, True, 1., 0.01, 0)
         grid.set_gen_capability_curves(np.array([0, 0], dtype=np.int32), np.array([0., 100.]),
                                        np.array([-10., -20.]), np.array([10., 20.]))
         n_gen = len(grid.get_generators())
@@ -334,10 +346,17 @@ class TestPoisonedOuterState(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 _rebuild(self._poison((TRAFO_ID, RATIO_TAPS, POSITION), pos))
 
-    def test_tap_regulated_bus_out_of_range_is_rejected(self):
-        for bus in (-2, self.n_bus, 10 ** 6):
+    def _check_poisoned_regulated(self, path_type, path_id):
+        for el_id in (-1, -2, 10 ** 6):
             with self.assertRaises(IndexError):
-                _rebuild(self._poison((TRAFO_ID, RATIO_TAPS, REGULATED), bus))
+                state = self._poison(path_type, int(TerminalKind.LOAD))
+                _rebuild(_set_at(state, (STATE,) + path_id, [el_id] + list(_get_at(state, (STATE,) + path_id))[1:]))
+        for kind in (-1, int(TerminalKind.NONE) + 1, 10 ** 6):
+            with self.assertRaises(RuntimeError):
+                _rebuild(self._poison(path_type, kind))
+
+    def test_tap_regulated_element_out_of_range_is_rejected(self):
+        self._check_poisoned_regulated((TRAFO_ID, RATIO_TAPS, REGULATED_TYPE), (TRAFO_ID, RATIO_TAPS, REGULATED_ID))
 
     def test_shunt_min_section_count_outside_its_table_is_rejected(self):
         # segfaulted: the ShuntVoltageControl loop walks the table from that count
@@ -350,10 +369,8 @@ class TestPoisonedOuterState(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 _rebuild(self._poison((SHUNT_ID, SECTION_COUNT), count))
 
-    def test_shunt_regulated_bus_out_of_range_is_rejected(self):
-        for bus in (-2, self.n_bus, 10 ** 6):
-            with self.assertRaises(IndexError):
-                _rebuild(self._poison((SHUNT_ID, REGULATED_BUS), bus))
+    def test_shunt_regulated_element_out_of_range_is_rejected(self):
+        self._check_poisoned_regulated((SHUNT_ID, SHUNT_REGULATED_TYPE), (SHUNT_ID, SHUNT_REGULATED_ID))
 
     def test_unknown_outer_loop_is_rejected(self):
         with self.assertRaises(RuntimeError):

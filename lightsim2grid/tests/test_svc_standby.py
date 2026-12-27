@@ -30,6 +30,7 @@ from lightsim2grid.lightsim2grid_cpp import (
 from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
 from lightsim2grid.timeSerie import TimeSeriesCPP
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from _regulated_element import init_svcs_regulating
 
 try:
     import pypowsybl as pp
@@ -71,7 +72,7 @@ def _feeder(svc_bus=2, svc_reg_bus=None, svc_mode=REACTIVE_POWER_MODE, nb_extra_
     grid.set_gen_names(["slack"])
     join_slack_gen(grid, 0, 1.)
     reg_bus = svc_bus if svc_reg_bus is None else svc_reg_bus
-    grid.init_svcs([svc_mode], np.array([1.0]), np.array([0.]), np.array([0.]),
+    init_svcs_regulating(grid, [svc_mode], np.array([1.0]), np.array([0.]), np.array([0.]),
                    np.array([-1.]), np.array([1.]), np.array([reg_bus], dtype=np.int32),
                    np.array([svc_bus], dtype=np.int32))
     grid.set_svc_names(["svc"])
@@ -128,7 +129,7 @@ class TestSvcStandbyFlag(unittest.TestCase):
         self.assertTrue(svc.standby)
         self.assertEqual((svc.standby_low_vm_pu, svc.standby_high_vm_pu), (0.95, 1.05))
         # a fresh init of the SVCs describes other SVCs: nothing flagged
-        grid.init_svcs([REACTIVE_POWER_MODE], np.array([1.0]), np.array([0.]), np.array([0.]),
+        init_svcs_regulating(grid, [REACTIVE_POWER_MODE], np.array([1.0]), np.array([0.]), np.array([0.]),
                        np.array([-1.]), np.array([1.]), np.array([2], dtype=np.int32),
                        np.array([2], dtype=np.int32))
         self.assertFalse(grid.get_svcs()[0].standby)

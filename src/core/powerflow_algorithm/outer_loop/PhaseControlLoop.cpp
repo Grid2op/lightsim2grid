@@ -69,7 +69,7 @@ std::vector<PhaseControlLoop::Shifter> PhaseControlLoop::shifters(const OuterGri
         if (!ptc.has(t) || !ptc.regulating(t)) continue;
         const RegulationMode mode = ptc.mode(t);
         if (mode != RegulationMode::ACTIVE_POWER && mode != RegulationMode::CURRENT_LIMITER) continue;
-        const int side = ptc.regulated(t);
+        const int side = ptc.regulated_side(t);
         if (side != 1 && side != 2) continue;
         int b1, b2;
         if (!view.trafo_closed(t, b1, b2) || b1 == b2) continue;

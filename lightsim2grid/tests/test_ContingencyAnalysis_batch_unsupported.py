@@ -32,6 +32,7 @@ with warnings.catch_warnings():
 from lightsim2grid.lightsim2grid_cpp import (ContingencyAnalysisCPP, LimitViolationType,  # noqa: E402
                                              ViolationCategory, ViolationElementType)
 from lightsim2grid.tests._slack_helpers import set_gens_can_join
+from _regulated_element import init_svcs_regulating
 
 MAX_IT = 30
 TOL = 1e-11
@@ -52,7 +53,7 @@ def _grid(trafo_i0_percent=0.):
         warnings.filterwarnings("ignore")
         grid = init_from_pandapower(net)
     grid.deactivate_gen(GEN_ON_LEAF)
-    grid.init_svcs([2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
+    init_svcs_regulating(grid, [2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
                    np.array([7], dtype=np.int32), np.array([7], dtype=np.int32))
     grid.set_svc_standby([True], np.full(1, 0.9), np.full(1, 1.1))
     grid.tell_solver_need_reset()
@@ -83,7 +84,7 @@ def _grid_with_half_open_hvdc():
         grid = init_from_pandapower(net)
     grid.deactivate_dcline_side1(0)
     grid.deactivate_gen(GEN_ON_LEAF)
-    grid.init_svcs([2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
+    init_svcs_regulating(grid, [2], np.ones(1), np.array([5.]), np.zeros(1), np.full(1, -0.5), np.full(1, 0.5),
                    np.array([7], dtype=np.int32), np.array([7], dtype=np.int32))
     grid.set_svc_standby([True], np.full(1, 0.9), np.full(1, 1.1))
     grid.tell_solver_need_reset()

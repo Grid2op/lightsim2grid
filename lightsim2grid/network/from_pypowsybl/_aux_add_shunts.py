@@ -12,7 +12,7 @@ import pandas as pd
 from ._aux_common import _aux_get_bus
 
 
-def _aux_shunt_sections(model, net, df_shunt, shunt_kv, bus_df, voltage_levels, olf_rules=None):
+def _aux_shunt_sections(model, net, df_shunt, shunt_kv, regulated):
     """The sections of every shunt of ``df_shunt`` (cumulative p / q per section count, the
     same convention as ``init_shunt``) and the voltage they regulate. With ``olf_rules``, a
     shunt with an implausible target voltage does not regulate (OpenLoadFlow's
@@ -39,24 +39,16 @@ def _aux_shunt_sections(model, net, df_shunt, shunt_kv, bus_df, voltage_levels, 
         g, b = np.nan_to_num(g), np.nan_to_num(b)
         model.set_shunt_sections(k, int(count[k]), list(g * kv2[sid]), list(-b * kv2[sid]))
     if "voltage_regulation_on" in df_shunt:
-        from ._aux_add_trafos import _aux_bus_pu
-        bus, vn = _aux_bus_pu(df_shunt["regulating_bus_id"].fillna("").to_numpy(object), bus_df, voltage_levels)
-        target = df_shunt["target_v"].to_numpy(float) / vn
-        deadband = df_shunt["target_deadband"].to_numpy(float) / vn
-        regulating = df_shunt["voltage_regulation_on"].to_numpy(bool)
-        if olf_rules is not None:
-            implausible = ((vn > olf_rules.min_nominal_voltage_target_voltage_check) &
-                           ((target < olf_rules.min_plausible_target_v) | (target > olf_rules.max_plausible_target_v)))
-            regulating = regulating & ~implausible
-        for k, on in enumerate(regulating):
-            if not (on or np.isfinite(target[k])):
-                continue
-            model.set_shunt_section_regulation(
-                k, bool(on and bus[k] >= 0), float(target[k]) if np.isfinite(target[k]) else 0.,
-                float(deadband[k]) if np.isfinite(deadband[k]) else 0., int(bus[k]))
+        target_v = df_shunt["target_v"].to_numpy(float)
+        deadband = df_shunt["target_deadband"].to_numpy(float)
+        # pypowsybl names the bus it regulates, not the element: on its own bus, it is itself
+        itself = (df_shunt["regulating_bus_id"].fillna("") == df_shunt["bus_id"].fillna("")).to_numpy(bool)
+        for k, on in enumerate(df_shunt["voltage_regulation_on"].to_numpy(bool)):
+            if on or np.isfinite(target_v[k]):
+                regulated.of_shunt(k, df_shunt.index[k], bool(on), target_v[k], deadband[k], bool(itself[k]))
 
 
-def _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, olf_rules=None):
+def _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated):
     """Add every shunt compensator of ``net`` to ``model``. Returns
     ``(df_shunt, sh_sub)``, used by the final substation-id bookkeeping and
     ``return_sub_id`` in `initLSGrid.py`."""
@@ -78,6 +70,6 @@ def _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_pe
            model.deactivate_shunt(shunt_id)
     model.set_shunt_names(df_shunt.index)
     if "section_count" in df_shunt:
-        _aux_shunt_sections(model, net, df_shunt, shunt_kv, bus_df, voltage_levels, olf_rules=olf_rules)
+        _aux_shunt_sections(model, net, df_shunt, shunt_kv, regulated)
 
     return df_shunt, sh_sub

@@ -24,7 +24,7 @@ import pypowsybl.network as pn
 from lightsim2grid.network import GridDelta, init_from_pypowsybl, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.network.from_pypowsybl._aux_add_detailed_topology import _aux_scan_detailed_topology
-from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind, TopologyKind
+from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind, TopologyKind, VoltageRegulatorState
 
 
 def _load(net, **kwargs):
@@ -954,7 +954,7 @@ class TestRegulatedBusCutOff(unittest.TestCase):
 
     @staticmethod
     def _regulates(el):
-        return el.voltage_regulator_on if hasattr(el, "voltage_regulator_on") else el.regulation_mode == 1
+        return el.voltage_regulator_state == VoltageRegulatorState.ON
 
     def test_like_a_fresh_load(self):
         for build in (self._generator, self._svc):
@@ -995,16 +995,16 @@ class TestRegulatedBusCutOff(unittest.TestCase):
             _operate(grid, net, [switch], False)
             assert not self._regulates(unit(grid))
 
-    def test_only_with_olf_rules(self):
-        """Without them a fresh load keeps the control too, and the powerflow says what is wrong."""
-        net, switch, unit = self._generator()
-        grid = _load(net, detailed_topology=True)
-        assert not grid.get_projection_suspends_voltage_controls()
-        _operate(grid, net, [switch], True)
-        for each in (grid, _load(net, detailed_topology=True)):
-            assert self._regulates(unit(each))
-            with self.assertRaisesRegex(RuntimeError, "regulates a disconnected bus"):
-                each.ac_pf(_flat(each), 30, 1e-8)
+    def test_without_olf_rules_too(self):
+        """The control is suspended whatever the loading rules, by the switch as by a fresh load."""
+        for build in (self._generator, self._svc):
+            net, switch, unit = build()
+            grid = _load(net, detailed_topology=True)
+            _operate(grid, net, [switch], True)
+            for each in (grid, _load(net, detailed_topology=True), _load(net)):
+                assert unit(each).voltage_regulator_state == VoltageRegulatorState.SUSPENDED
+                assert unit(each).voltage_regulator_on
+                self.assertGreater(len(each.ac_pf(_flat(each), 30, 1e-8)), 0)
 
 
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):

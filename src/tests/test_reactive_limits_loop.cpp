@@ -19,6 +19,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/ReactiveLimitsLoop.hpp"
 #include "powerflow_algorithm/outer_loop/VoltageMonitoringLoop.hpp"
@@ -193,8 +194,8 @@ LSGrid make_group_grid(real_type max_q1, real_type max_q3, bool regulating1 = tr
     Eigen::VectorXi gen_bus(3);
     gen_bus << 0, 1, 3;
     grid.init_generators_full(gen_p, gen_v, q, {true, regulating1, with_gen3}, gen_min_q, gen_max_q, gen_bus);
-    grid.set_gen_regulated_bus(1, 2);
-    grid.set_gen_regulated_bus(2, 2);
+    ls2g_tests::gen_regulates_bus(grid, 1, 2);
+    ls2g_tests::gen_regulates_bus(grid, 2, 2);
     ls2g_test::join_slack_gen(grid, 0, 1.);
     return grid;
 }
@@ -470,7 +471,7 @@ TEST_CASE("a resumed solve reads the previous voltages at the buses they belong 
         b_max << 0.05;
         Eigen::VectorXi svc_bus(1);
         svc_bus << 9;
-        grid.init_svcs({1}, target_vm, q_set, slope, b_min, b_max, svc_bus, svc_bus);
+        ls2g_tests::init_svcs_regulating(grid, {1}, target_vm, q_set, slope, b_min, b_max, svc_bus, svc_bus);
         grid.change_algorithm("NROuter_SparseLU");
         grid.clear_outer_loops();
         grid.add_outer_loop(std::make_shared<ReactiveLimitsLoop>());
@@ -517,7 +518,7 @@ TEST_CASE("a resumed solve leaves an idle voltage monitor at the bus of a frozen
     b_max << 0.5;
     Eigen::VectorXi svc_bus(1);
     svc_bus << 1;
-    grid.init_svcs({0}, target_vm, q_set, slope, b_min, b_max, svc_bus, svc_bus);
+    ls2g_tests::init_svcs_regulating(grid, {0}, target_vm, q_set, slope, b_min, b_max, svc_bus, svc_bus);
     RealVect low(1), high(1), low_target(1), high_target(1);
     low << 0.5;
     high << 1.5;

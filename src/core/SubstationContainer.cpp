@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <algorithm>
 #include <sstream>
 
 namespace ls2g {
@@ -33,7 +34,10 @@ SubstationContainer::StateRes SubstationContainer::get_state() const
         sub_names_,
         bus_vmin_kv,
         bus_vmax_kv,
-        topologies);
+        topologies,
+        fixed_bbs_sub_,
+        fixed_bbs_bus_,
+        fixed_bbs_names_);
      return res;
 }
 
@@ -98,6 +102,15 @@ void SubstationContainer::set_state(SubstationContainer::StateRes & my_state)
     for(std::size_t sub_id = 0; sub_id < topo_states.size(); ++sub_id){
         topologies[sub_id].set_state(topo_states[sub_id]);
     }
+    const std::vector<int> & fixed_bbs_sub = std::get<8>(my_state);
+    const std::vector<int> & fixed_bbs_bus = std::get<9>(my_state);
+    const std::vector<std::string> & fixed_bbs_names = std::get<10>(my_state);
+    _check_fixed_busbar_sections(fixed_bbs_sub, fixed_bbs_bus, fixed_bbs_names, n_sub,
+                                 static_cast<int>(bus_vn_kv.size()), "SubstationContainer::set_state");
+    if(!fixed_bbs_sub.empty() && !topo_states.empty()){
+        throw std::runtime_error("SubstationContainer::set_state: a grid with a detailed topology cannot have "
+                                 "busbar sections besides those of its substations.");
+    }
 
     // assign data (nothing above has modified `this`, so a rejected state leaves
     // the container untouched)
@@ -115,10 +128,79 @@ void SubstationContainer::set_state(SubstationContainer::StateRes & my_state)
     bus_vmin_kv_ = bus_vmin_kv.empty() ? RealVect() : RealVect::Map(bus_vmin_kv.data(), bus_vmin_kv.size());
     bus_vmax_kv_ = bus_vmax_kv.empty() ? RealVect() : RealVect::Map(bus_vmax_kv.data(), bus_vmax_kv.size());
     topologies_ = std::move(topologies);
+    fixed_bbs_sub_ = fixed_bbs_sub;
+    fixed_bbs_bus_ = fixed_bbs_bus;
+    fixed_bbs_names_ = fixed_bbs_names;
     _rebuild_topology_offsets();
 }
 
 // ---- detailed topology ------------------------------------------------------
+
+void SubstationContainer::_check_fixed_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
+                                                       const std::vector<std::string> & names, int n_sub, int nb_bus,
+                                                       const char * where)
+{
+    std::ostringstream exc_;
+    exc_ << where << ": ";
+    if(bus_id.size() != sub_id.size() || (!names.empty() && names.size() != sub_id.size())){
+        exc_ << sub_id.size() << " busbar sections with " << bus_id.size() << " buses and " << names.size() << " names.";
+        throw std::runtime_error(exc_.str());
+    }
+    for(std::size_t i = 0; i < sub_id.size(); ++i){
+        if(sub_id[i] < 0 || sub_id[i] >= n_sub){
+            exc_ << "busbar section " << i << " belongs to substation " << sub_id[i] << ", out of range [0, " << n_sub << ").";
+            throw std::out_of_range(exc_.str());
+        }
+        if(i > 0 && sub_id[i] < sub_id[i - 1]){
+            exc_ << "the busbar sections must be given sorted by substation (their position is their id), but "
+                 << "section " << i << " belongs to substation " << sub_id[i] << " after substation " << sub_id[i - 1] << ".";
+            throw std::runtime_error(exc_.str());
+        }
+        if(bus_id[i] == BaseConstants::_deactivated_bus_id) continue;
+        if(bus_id[i] < 0 || bus_id[i] >= nb_bus || bus_id[i] % n_sub != sub_id[i]){
+            exc_ << "busbar section " << i << " is on bus " << bus_id[i] << ", not a bus of its substation (" << sub_id[i] << ").";
+            throw std::out_of_range(exc_.str());
+        }
+    }
+}
+
+void SubstationContainer::init_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
+                                               const std::vector<std::string> & names)
+{
+    if(has_detailed_topology()){
+        throw std::runtime_error("SubstationContainer::init_busbar_sections: the detailed topology of this grid "
+                                 "declares its busbar sections already.");
+    }
+    _check_fixed_busbar_sections(sub_id, bus_id, names, n_sub_, static_cast<int>(bus_vn_kv_.size()),
+                                 "SubstationContainer::init_busbar_sections");
+    fixed_bbs_sub_ = sub_id;
+    fixed_bbs_bus_ = bus_id;
+    fixed_bbs_names_ = names;
+}
+
+int SubstationContainer::bbs_local(int bbs_id) const
+{
+    const int sub_id = bbs_sub(bbs_id);
+    if(!topologies_.empty()) return bbs_id - bbs_offset_[static_cast<std::size_t>(sub_id)];
+    const auto first = std::lower_bound(fixed_bbs_sub_.begin(), fixed_bbs_sub_.end(), sub_id);
+    return bbs_id - static_cast<int>(std::distance(fixed_bbs_sub_.begin(), first));
+}
+
+int SubstationContainer::bbs_bus(int bbs_id) const
+{
+    const int sub_id = bbs_sub(bbs_id);
+    if(topologies_.empty()) return fixed_bbs_bus_[static_cast<std::size_t>(bbs_id)];
+    const int local_bus = topologies_[static_cast<std::size_t>(sub_id)].bbs_bus(bbs_local(bbs_id));
+    if(local_bus == BaseConstants::_deactivated_bus_id) return local_bus;
+    return local_to_gridmodel(sub_id, LocalBusId(local_bus)).cast_int();
+}
+
+std::string SubstationContainer::bbs_name(int bbs_id) const
+{
+    const int sub_id = bbs_sub(bbs_id);
+    if(!topologies_.empty()) return topologies_[static_cast<std::size_t>(sub_id)].bbs_name(bbs_local(bbs_id));
+    return fixed_bbs_names_.empty() ? std::string() : fixed_bbs_names_[static_cast<std::size_t>(bbs_id)];
+}
 
 void SubstationContainer::init_detailed_topology(std::vector<SubstationTopology> topologies)
 {
@@ -141,6 +223,9 @@ void SubstationContainer::init_detailed_topology(std::vector<SubstationTopology>
         topologies[sub_id].check_valid(static_cast<int>(sub_id));
     }
     topologies_ = std::move(topologies);
+    fixed_bbs_sub_.clear();
+    fixed_bbs_bus_.clear();
+    fixed_bbs_names_.clear();
     _rebuild_topology_offsets();
 }
 
@@ -157,7 +242,7 @@ void SubstationContainer::_rebuild_topology_offsets()
     bbs_offset_.clear();
     switch_sub_.clear();
     bbs_sub_.clear();
-    if(topologies_.empty()) return;
+    if(topologies_.empty()) return;  // (nor any fixed section: see init_busbar_sections)
     const std::size_t n_sub = topologies_.size();
     node_offset_.assign(n_sub + 1, 0);
     switch_offset_.assign(n_sub + 1, 0);
@@ -265,7 +350,7 @@ void SubstationContainer::fill_busbar_section_results(const Eigen::Ref<const Rea
         const int nb_bbs = topo.nb_busbar_sections();
         RealVect v_kv = RealVect::Constant(nb_bbs, nan);
         RealVect theta_deg = RealVect::Constant(nb_bbs, nan);
-        if(topo.follows_switches() && topo.labels_ready()){
+        if(topo.bbs_bus_ready()){
             for(int bbs_id = 0; bbs_id < nb_bbs; ++bbs_id){
                 const int local_bus = topo.bbs_bus(bbs_id);
                 if(local_bus == BaseConstants::_deactivated_bus_id) continue;
@@ -317,6 +402,7 @@ void SubstationContainer::set_busbar_section_names(const std::vector<std::string
              << nb_busbar_sections() << " busbar sections.";
         throw std::runtime_error(exc_.str());
     }
+    if(topologies_.empty()) fixed_bbs_names_ = names;
     for(std::size_t sub_id = 0; sub_id < topologies_.size(); ++sub_id){
         const auto first = names.begin() + bbs_offset_[sub_id];
         const auto last = names.begin() + bbs_offset_[sub_id + 1];
@@ -417,7 +503,7 @@ void SubstationContainer::check_valid() const
             throw std::runtime_error(exc_.str());
         }
         for(std::size_t sub_id = 0; sub_id < topologies_.size(); ++sub_id){
-            topologies_[sub_id].check_valid(static_cast<int>(sub_id));
+            topologies_[sub_id].check_valid(static_cast<int>(sub_id), nmax_busbar_per_sub_);
         }
         const std::size_t expected = topologies_.size() + 1;
         if((node_offset_.size() != expected) || (switch_offset_.size() != expected) ||
@@ -429,6 +515,9 @@ void SubstationContainer::check_valid() const
                                      "derived, see SubstationContainer::_rebuild_topology_offsets).");
         }
     }
+
+    _check_fixed_busbar_sections(fixed_bbs_sub_, fixed_bbs_bus_, fixed_bbs_names_, n_sub_,
+                                 static_cast<int>(bus_vn_kv_.size()), "LSGrid::check_grid");
 
     // every nominal voltage must be a finite, strictly positive number
     check_vn_kv_positive();

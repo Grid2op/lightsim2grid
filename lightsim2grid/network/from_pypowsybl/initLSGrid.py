@@ -23,10 +23,11 @@ import numpy as np
 import pandas as pd
 import pypowsybl as pypo
 
-from ...lightsim2grid_cpp import LSGrid  # type: ignore
+from ...lightsim2grid_cpp import LSGrid, TerminalKind  # type: ignore
 
 from ._aux_common import _aux_ensure_net_pu, _aux_get_operational_limits_current
 from ._aux_add_buses import _aux_add_buses
+from ._aux_regulated_element import RegulatedElements, _aux_busbar_sections
 from ._aux_add_generators import _aux_add_generators
 from . import _olf_rules
 from ._olf_rules import OlfLoadingParameters
@@ -390,11 +391,13 @@ def init(net : pypo.network.Network,
 
     # generators (`can_be_pv` may also hold static var compensator ids, see _aux_add_svc)
     # (and VSC converter station ids, see _aux_add_hvdc)
+    # what the voltage regulators regulate is collected on the way, and set at the end
+    regulated = RegulatedElements(net)
     svc_ids = None
     if can_be_pv is not None:
         svc_ids = net.get_static_var_compensators(attributes=["connected"]).index.append(
             net.get_vsc_converter_stations(attributes=["connected"]).index)
-    df_gen, gen_sub = _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+    df_gen, gen_sub = _aux_add_generators(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
                                           can_be_pv=can_be_pv, can_be_pv_other_ids=svc_ids,
                                           olf_rules=olf_rules)
 
@@ -418,7 +421,7 @@ def init(net : pypo.network.Network,
     # trafos
     df_trafo, tor_sub, tex_sub = _aux_add_trafos(
         model, net, net_pu, sort_index, voltage_levels, bus_df, first_bus_per_vl,
-        ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_trafo_ids,
+        ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_trafo_ids, regulated,
         olf_rules=olf_rules,
     )
 
@@ -426,12 +429,11 @@ def init(net : pypo.network.Network,
     olf_vc = _olf_rules.voltage_controllers(net, olf_rules) if olf_rules is not None else None
 
     # shunts
-    df_shunt, sh_sub = _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
-                                       olf_rules=olf_rules)
+    df_shunt, sh_sub = _aux_add_shunts(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated)
 
     # SVCs
     df_svc, svc_sub = _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
-                          can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
+                          regulated, can_be_pv=can_be_pv, olf_rules=olf_rules, olf_vc=olf_vc)
 
     # HVDC lines
     df_dc, hvdc_sub_from_id, hvdc_sub_to_id = _aux_add_hvdc(
@@ -485,6 +487,27 @@ def init(net : pypo.network.Network,
         _aux_add_detailed_topology(model, topo_scan, df_gen, df_load, df_line, df_trafo, df_shunt,
                                    df_svc, df_dc, df_batt, hvdc_sub_from_id, hvdc_sub_to_id,
                                    olf_rules=olf_rules is not None)
+
+    # what the voltage regulators regulate: every element that can be is in the grid now
+
+    def busbar_sections():
+        # called if something regulates neither an element nor itself
+        if topo_scan is not None:
+            return topo_scan.bbs["name"].values  # the detailed topology declared them
+        ids, sub, bus = _aux_busbar_sections(net, sort_index, voltage_levels, bus_df, first_bus_per_vl)
+        model.init_busbar_sections(sub.astype(np.int32), bus.astype(np.int32), [str(name) for name in ids])
+        return ids
+
+    has_dc = df_dc.shape[0] > 0
+    regulated.set_on(
+        model,
+        [(TerminalKind.LOAD, df_load.index), (TerminalKind.GEN, df_gen.index), (TerminalKind.SHUNT, df_shunt.index),
+         (TerminalKind.SVC, df_svc.index), (TerminalKind.STORAGE, df_batt.index),
+         (TerminalKind.LINE_SIDE_1, df_line.index), (TerminalKind.LINE_SIDE_2, df_line.index),
+         (TerminalKind.TRAFO_SIDE_1, df_trafo.index), (TerminalKind.TRAFO_SIDE_2, df_trafo.index),
+         (TerminalKind.HVDC_SIDE_1, df_dc["converter_station1_id"].values if has_dc else []),
+         (TerminalKind.HVDC_SIDE_2, df_dc["converter_station2_id"].values if has_dc else [])],
+        busbar_sections, voltage_levels["nominal_v"], olf_rules=olf_rules)
 
     # and now deactivate all elements and nodes not in the main component
     if only_main_component:

@@ -19,7 +19,7 @@ The deep ``set_state`` cases are covered exhaustively (and under
 valgrind/ASan) by the C++ suite, ``src/tests/test_state_poisoning.cpp``; what is
 checked here is that the same poisoned states raise a clean Python exception
 through the real ``pickle.loads`` path, and that the checks reachable without any
-serialization at all (an out-of-range SVC regulated bus set by a grid loader)
+serialization at all (a wrong bus id set by a grid loader)
 raise too.
 """
 
@@ -30,6 +30,7 @@ import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid, PandaPowerConverter, ContingencyAnalysisCPP
 from lightsim2grid.tests._exotic_elements_case_ls import build_exotic_elements_case_grid
+from lightsim2grid.elements import TerminalKind
 
 
 # state indices, mirroring LSGrid::StateRes (see LSGrid.hpp). They shifted down by
@@ -40,6 +41,7 @@ SHUNT_ID = 8
 TRAFO_ID = 9
 HVDC_ID = 14
 SVC_ID = 15
+SVC_REGULATED_TYPE, SVC_REGULATED_ID = 6, 7
 
 BIG = 10 ** 7
 
@@ -143,35 +145,28 @@ class TestPoisonedState(unittest.TestCase):
             _rebuild(self._poison((HVDC_ID, 0, 3), tuple(status) + (True,)))
 
     # ------------------------------------------------------------------
-    # SvcContainer: the regulated bus id, used as an index by the powerflow.
+    # SvcContainer: what it regulates, a type (cast to an enum) and an id (used as an index).
     # ------------------------------------------------------------------
-    def test_out_of_range_svc_regulated_bus_is_rejected(self):
-        reg = _get_at(self.state, (3, SVC_ID, 6))
-        self.assertGreater(len(reg), 0)
-        with self.assertRaises(IndexError):
-            _rebuild(self._poison((SVC_ID, 6), (BIG,) * len(reg)))
+    def _svc_regulates(self, kind, el_id):
+        state = self._poison((SVC_ID, SVC_REGULATED_TYPE), (int(kind),))
+        return _set_at(state, (3, SVC_ID, SVC_REGULATED_ID), (int(el_id),))
 
-    def test_negative_svc_regulated_bus_is_rejected(self):
-        reg = _get_at(self.state, (3, SVC_ID, 6))
-        with self.assertRaises(IndexError):
-            _rebuild(self._poison((SVC_ID, 6), (-5,) * len(reg)))
-
-    def test_minus_one_svc_regulated_bus_is_accepted(self):
-        reg = _get_at(self.state, (3, SVC_ID, 6))
-        grid = _rebuild(self._poison((SVC_ID, 6), (-1,) * len(reg)))
+    def test_svc_regulating_an_element_the_grid_has_is_accepted(self):
+        self.assertEqual(len(_get_at(self.state, (3, SVC_ID, SVC_REGULATED_TYPE))), 1)
+        grid = _rebuild(self._svc_regulates(TerminalKind.LOAD, 0))
         self.assertIsNone(grid.check_grid())
+        self.assertEqual((grid.get_svcs()[0].regulated_type, grid.get_svcs()[0].regulated_id), (TerminalKind.LOAD, 0))
 
-    def test_out_of_range_svc_regulated_bus_from_init_svcs_is_rejected(self):
-        # the same hole with no serialization involved: this is what
-        # init_from_pypowsybl does with the bus ids it reads from the source grid
-        grid = build_exotic_elements_case_grid()
-        grid.init_svcs([1],
-                       np.array([1.0]), np.array([0.0]), np.array([0.0]),
-                       np.array([-0.03]), np.array([0.03]),
-                       np.array([BIG], dtype=np.int32),   # regulated bus, out of range
-                       np.array([5], dtype=np.int32))
-        with self.assertRaises(IndexError):
-            grid.check_grid()
+    def test_out_of_range_svc_regulated_element_is_rejected(self):
+        for kind, el_id in ((TerminalKind.LOAD, BIG), (TerminalKind.LOAD, -5), (TerminalKind.LOAD, -1),
+                            (TerminalKind.BUSBAR_SECTION, 0)):  # no section in this grid
+            with self.subTest(kind=kind, el_id=el_id), self.assertRaises(IndexError):
+                _rebuild(self._svc_regulates(kind, el_id))
+
+    def test_unknown_svc_regulated_type_is_rejected(self):
+        for kind in (-1, int(TerminalKind.NONE), int(TerminalKind.NONE) + 1, BIG):
+            with self.subTest(kind=kind), self.assertRaises(RuntimeError):
+                _rebuild(self._svc_regulates(kind, -1))
 
     # ------------------------------------------------------------------
     # pos_topo_vect on an element that is not in the grid2op topology vector.

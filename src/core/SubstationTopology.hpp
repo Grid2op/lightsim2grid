@@ -77,7 +77,8 @@ class LS2G_API SubstationTopology final
             std::vector<bool>,         // sw_open_
             std::vector<bool>,         // sw_retained_
             std::vector<std::string>,  // sw_names_ (optional: empty, or one per switch)
-            int                        // kind_ (TopologyKind, as its integer value)
+            int,                       // kind_ (TopologyKind, as its integer value)
+            std::vector<int>           // kept_bbs_bus_ (BUS_BREAKER: one per busbar section, else empty)
             >;
         enum StateResIdx {
             NB_NODES = 0,
@@ -90,6 +91,7 @@ class LS2G_API SubstationTopology final
             SW_RETAINED,
             SW_NAMES,
             TOPOLOGY_KIND,
+            KEPT_BBS_BUS,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -116,6 +118,9 @@ class LS2G_API SubstationTopology final
          * nodes gives), or the elements do (BUS_BREAKER): the switches are then kept, but neither
          * projected nor trusted. A substation without nodes is BUS_BREAKER, and stays so.
          * LSGrid is what moves a substation from one to the other.
+         *
+         * Leaving NODE_BREAKER, each busbar section keeps the bus the switches gave it (see
+         * bbs_bus), as the elements do: the labels must be up to date.
          */
         TopologyKind kind() const { return kind_; }
         bool follows_switches() const { return kind_ == TopologyKind::NODE_BREAKER; }
@@ -187,8 +192,13 @@ class LS2G_API SubstationTopology final
         /// the local bus (1-based) of every node, -1 for a node in no valid component
         const IntVect & node_bus() const { return node_bus_; }
         int node_bus(int node) const;  // range-checked
-        /// the local bus of a busbar section (-1: isolated, or no feeder reaches it)
-        int bbs_bus(int bbs_id) const { return node_bus(bbs_node(bbs_id)); }
+        /// the local bus of a busbar section (-1: isolated, or no feeder reaches it): what the
+        /// switches say, or what they said when the substation was taken off them
+        int bbs_bus(int bbs_id) const {
+            return follows_switches() ? node_bus(bbs_node(bbs_id)) : kept_bbs_bus_(_checked_bbs_id(bbs_id, "bbs_bus"));
+        }
+        /// can bbs_bus answer: always, but for switches whose labels are not computed
+        bool bbs_bus_ready() const { return !follows_switches() || labels_ready_; }
 
         // ---- results: the voltage of each busbar section after a powerflow --------
         // Filled by LSGrid::compute_results (a section reads its bus' voltage),
@@ -220,12 +230,13 @@ class LS2G_API SubstationTopology final
         void set_state(StateRes & my_state);
         /**
          * Consistency of the declaration: every node referenced exists, no switch
-         * joins a node to itself, no two busbar sections share a node, an internal
+         * joins a node to itself, no two busbar sections share a node, a section kept on a
+         * bus has one among the `nmax_busbar_per_sub` (when given) of the substation, an internal
          * connection is closed, optional names are absent or complete. `sub_id`
          * only names the substation in error messages. Throws std::runtime_error /
          * std::out_of_range.
          */
-        void check_valid(int sub_id = -1) const;
+        void check_valid(int sub_id = -1, int nmax_busbar_per_sub = -1) const;
 
     private:
         static void _check(int nb_nodes,
@@ -239,6 +250,8 @@ class LS2G_API SubstationTopology final
                            const std::vector<std::string> & sw_names,
                            int kind,
                            int sub_id);
+        // the buses the sections keep in BUS_BREAKER (see bbs_bus): one each, or none otherwise
+        static void _check_kept_bbs_bus(const std::vector<int> & kept, int nb_bbs, int kind, int nmax_busbar_per_sub);
         void _find_own_breakers();  // see own_breakers
         int _checked_bbs_id(int bbs_id, const char * fun_name) const;
         int _checked_sw_id(int sw_id, const char * fun_name) const;
@@ -255,6 +268,7 @@ class LS2G_API SubstationTopology final
         // busbar sections
         IntVect bbs_node_;
         std::vector<std::string> bbs_names_;  // optional
+        IntVect kept_bbs_bus_;  // BUS_BREAKER only: see bbs_bus
 
         // switches
         IntVect sw_node1_;

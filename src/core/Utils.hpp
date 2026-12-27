@@ -126,6 +126,27 @@ inline bool is_element_terminal(TerminalKind kind) {
 inline bool is_terminal_kind(int value) {
     return value >= static_cast<int>(TerminalKind::LOAD) && value <= static_cast<int>(TerminalKind::NONE);
 }
+/// its name, for the messages
+inline const char * terminal_kind_name(TerminalKind kind) {
+    switch(kind){
+        case TerminalKind::LOAD: return "LOAD";
+        case TerminalKind::GEN: return "GEN";
+        case TerminalKind::SGEN: return "SGEN";
+        case TerminalKind::STORAGE: return "STORAGE";
+        case TerminalKind::SHUNT: return "SHUNT";
+        case TerminalKind::SVC: return "SVC";
+        case TerminalKind::LINE_SIDE_1: return "LINE_SIDE_1";
+        case TerminalKind::LINE_SIDE_2: return "LINE_SIDE_2";
+        case TerminalKind::TRAFO_SIDE_1: return "TRAFO_SIDE_1";
+        case TerminalKind::TRAFO_SIDE_2: return "TRAFO_SIDE_2";
+        case TerminalKind::HVDC_SIDE_1: return "HVDC_SIDE_1";
+        case TerminalKind::HVDC_SIDE_2: return "HVDC_SIDE_2";
+        case TerminalKind::BUSBAR_SECTION: return "BUSBAR_SECTION";
+        case TerminalKind::ITSELF: return "ITSELF";
+        case TerminalKind::NONE: return "NONE";
+    }
+    return "?";
+}
 // a branch has two terminals, numbered one after the other
 inline bool is_branch_end(TerminalKind kind) {
     return kind >= TerminalKind::LINE_SIDE_1 && kind <= TerminalKind::HVDC_SIDE_2;
@@ -456,9 +477,22 @@ class DualAlgoControl final
         void tell_ybus_some_coeffs_zero() noexcept {ac_algo_controler_.tell_ybus_some_coeffs_zero(); dc_algo_controler_.tell_ybus_some_coeffs_zero();}
         void tell_one_el_changed_bus() noexcept {ac_algo_controler_.tell_one_el_changed_bus(); dc_algo_controler_.tell_one_el_changed_bus();}
 
+        // the regulated buses LSGrid resolved may be out of date (see
+        // LSGrid::_refresh_regulated_buses, which is what clears these): an element another one
+        // regulates moved, or a bus gained its first element or lost its last one (which only
+        // matters to what regulates a busbar section). Neither is a change of its own for the
+        // solvers, unlike everything above
+        void tell_regulated_element_moved() noexcept {regulated_element_moved_ = true;}
+        void tell_bus_set_changed() noexcept {bus_set_changed_ = true;}
+        bool regulated_element_moved() const noexcept {return regulated_element_moved_;}
+        bool bus_set_changed() const noexcept {return bus_set_changed_;}
+        void tell_regulated_buses_refreshed() noexcept {regulated_element_moved_ = false; bus_set_changed_ = false;}
+
     private:
         AlgoControl ac_algo_controler_;  // change tracking consumed by the AC solver
         AlgoControl dc_algo_controler_;  // change tracking consumed by the DC solver
+        bool regulated_element_moved_ = false;
+        bool bus_set_changed_ = false;
 };
 
 template<int U>

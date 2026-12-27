@@ -32,6 +32,7 @@ with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
     from lightsim2grid.gridmodel import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import TimeSeriesCPP, ContingencyAnalysisCPP  # noqa: E402
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 MAX_IT = 30
 TOL = 1e-11
@@ -56,10 +57,10 @@ def _make(kind):
     """case14 plus one remote voltage controller; ``kind`` selects which."""
     net, model = _case14()
     if kind == "remote_gen":
-        model.set_gen_regulated_bus(GEN_ID, REG_BUS)
+        gen_regulates_bus(model, GEN_ID, REG_BUS)
     elif kind in ("svc_flat", "svc_sloped"):
         slope_pu = 0.02 if kind == "svc_sloped" else 0.
-        model.init_svcs([SVC_VOLTAGE_MODE], np.array([SVC_V_SET]), np.array([0.]),
+        init_svcs_regulating(model, [SVC_VOLTAGE_MODE], np.array([SVC_V_SET]), np.array([0.]),
                         np.array([slope_pu]), np.array([-100.]), np.array([100.]),
                         np.array([REG_BUS], dtype=np.int32),
                         np.array([SVC_BUS], dtype=np.int32))

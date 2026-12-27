@@ -27,6 +27,7 @@ from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ContingencyAnalysisCPP
 from lightsim2grid.algorithm import DistributedSlack, OuterLoopStatus, ReactiveLimits
 from lightsim2grid.tests._slack_helpers import set_gens_can_join
+from _regulated_element import gen_regulates_bus
 
 try:
     from lightsim2grid.algorithm import NROuter_KLU  # noqa: F401
@@ -156,7 +157,7 @@ class TestOuterIslandedGroupController(unittest.TestCase):
             grid = init_from_pandapower(pn.case14())
         for el in grid.get_generators():
             if el.bus_id in self.CONTROLLER_BUSES:
-                grid.set_gen_regulated_bus(el.id, self.REGULATED)
+                gen_regulates_bus(grid, el.id, self.REGULATED)
                 grid.change_v_gen(el.id, self.TARGET)
         grid.set_keep_vinit_at_group_controlled_buses(True)
         grid.clear_outer_loops()

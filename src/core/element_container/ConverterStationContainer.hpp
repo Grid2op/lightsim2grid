@@ -28,7 +28,11 @@ class LS2G_API ConverterStationInfo final : public OneSideContainer_PQ::OneSideP
         int converter_type;  // 0 = VSC, 1 = LCC (ConverterStationContainer::ConverterType)
         real_type loss_factor;  // fraction (0 - 1)
 
-        bool voltage_regulator_on;
+        bool voltage_regulator_on;  // was it asked to regulate
+        VoltageRegulatorState voltage_regulator_state;
+        TerminalKind regulated_type;  // ITSELF: local control, the only kind supported
+        int regulated_id;             // -1 for ITSELF
+        int regulated_bus_id;         // the bus of what it regulates (its own)
         real_type target_vm_pu;
         real_type min_q_mvar;
         real_type max_q_mvar;
@@ -55,11 +59,11 @@ convention) is NOT an input: it is derived and written by the owning
 `HvdcLineContainer` (from the line active power setpoint and the loss model).
 Same for the LCC reactive consumption (stored in `target_q_mvar_`).
 
-Reactive "personality" (input data): `voltage_regulator_on_` + `target_vm_pu_`
+Reactive "personality" (input data): `regulation_` + `target_vm_pu_`
 + [`min_q_`, `max_q_`] when regulating (VSC only), `target_q_mvar_` otherwise.
 The voltage side is VoltageSourceContainer's; a station always regulates its
-own bus (`regulated_bus_id_` is not an input and follows the bus), which is
-what leaves remote regulation by a station for later.
+own bus (ITSELF, see RegulatedElements; LSGrid::check_grid refuses anything
+else), which is what leaves remote regulation by a station for later.
 
 A station with a (derived) active power of exactly 0 MW is considered
 "pseudo off": it is not PV and does not contribute to Sbus when regulating
@@ -89,12 +93,14 @@ class LS2G_API ConverterStationContainer final : public VoltageSourceContainer<C
            OneSideContainer_PQ::StateRes,
            std::vector<int>,        // type_
            std::vector<real_type>,  // loss_factor_
-           std::vector<bool>,       // voltage_regulator_on_
+           std::vector<bool>,       // asked to regulate the voltage
            std::vector<real_type>,  // target_vm_pu_
            std::vector<real_type>,  // min_q_
            std::vector<real_type>,  // max_q_
            std::vector<real_type>,  // power_factor_
-           std::vector<bool>        // can_be_pv_ (appended; all false by default)
+           std::vector<bool>,       // can_be_pv_ (all false by default)
+           std::vector<int>,        // what is regulated: its type (a TerminalKind, ITSELF)
+           std::vector<int>         // ... and its id, see RegulatedElements
         >;
         enum StateResIdx {
             OSC_PQ_STATE = 0,
@@ -106,6 +112,8 @@ class LS2G_API ConverterStationContainer final : public VoltageSourceContainer<C
             MAX_Q,
             POWER_FACTOR,
             CAN_BE_PV,
+            REGULATED_TYPE,
+            REGULATED_ID,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -218,6 +226,10 @@ OneSidePQInfo(r_data_station, my_id),
 converter_type(ConverterStationContainer::ConverterType::VSC),
 loss_factor(0.),
 voltage_regulator_on(false),
+voltage_regulator_state(VoltageRegulatorState::OFF),
+regulated_type(TerminalKind::ITSELF),
+regulated_id(-1),
+regulated_bus_id(-1),
 target_vm_pu(0.),
 min_q_mvar(0.),
 max_q_mvar(0.),
@@ -229,7 +241,11 @@ res_voltage_control_status(VoltageControlStatus::NOT_REGULATING)
     {
         converter_type = r_data_station.type_(my_id);
         loss_factor = r_data_station.loss_factor_(my_id);
-        voltage_regulator_on = r_data_station.voltage_regulator_on_[my_id];
+        voltage_regulator_on = r_data_station.is_regulator_asked(my_id);
+        voltage_regulator_state = r_data_station.get_voltage_regulator_state(my_id);
+        regulated_type = r_data_station.get_regulated_type(my_id);
+        regulated_id = r_data_station.get_regulated_id(my_id);
+        regulated_bus_id = r_data_station.get_regulated_bus_id(my_id);
         target_vm_pu = r_data_station.target_vm_pu_.coeff(my_id);
         min_q_mvar = r_data_station.min_q_.coeff(my_id);
         max_q_mvar = r_data_station.max_q_.coeff(my_id);

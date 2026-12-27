@@ -30,6 +30,7 @@ from lightsim2grid.lightsim2grid_cpp import (
 from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
 from lightsim2grid.timeSerie import TimeSeriesCPP
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from _regulated_element import init_svcs_regulating
 
 try:
     import pypowsybl as pp
@@ -74,7 +75,7 @@ def _frozen_svc_grid(target_vm=1.0, at_min=True, flagged=True, mode=REACTIVE_POW
     join_slack_gen(grid, 0, 1.)
     q_limit = (B_MIN if at_min else B_MAX) * target_vm ** 2 * 100.
     reg = svc_bus if svc_reg_bus is None else svc_reg_bus
-    grid.init_svcs([mode], np.array([target_vm]), np.array([q_limit]), np.array([0.]),
+    init_svcs_regulating(grid, [mode], np.array([target_vm]), np.array([q_limit]), np.array([0.]),
                    np.array([B_MIN]), np.array([B_MAX]), np.array([reg], dtype=np.int32),
                    np.array([svc_bus], dtype=np.int32))
     grid.set_svc_names(["frozen"])

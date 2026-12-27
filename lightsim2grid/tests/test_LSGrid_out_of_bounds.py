@@ -41,6 +41,8 @@ import pandapower.networks as pn
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import LSGrid, RegulationMode, NR_SparseLU
 from lightsim2grid.algorithm import PhaseControl
+from lightsim2grid.elements import TerminalKind
+from _regulated_element import gen_regulates_bus
 from lightsim2grid.tests._slack_helpers import join_slack_gen
 
 try:
@@ -129,15 +131,18 @@ class TestOutOfBoundsBindings(unittest.TestCase):
         ]
         self._assert_raises_each(IndexError, calls)
 
-    def test_set_gen_regulated_bus_out_of_bounds(self):
+    def test_set_gen_regulated_element_out_of_bounds(self):
         calls = [
-            # bad gen_id (valid bus)
-            ("set_gen_regulated_bus(-1, 0)", lambda: self.grid.set_gen_regulated_bus(-1, 0)),
-            ("set_gen_regulated_bus(BIG, 0)", lambda: self.grid.set_gen_regulated_bus(BIG, 0)),
-            # valid gen_id, bad bus_id (-1 is valid: no regulated bus, as a converter gives a
-            # disconnected generator)
-            ("set_gen_regulated_bus(0, -2)", lambda: self.grid.set_gen_regulated_bus(0, -2)),
-            ("set_gen_regulated_bus(0, BIG)", lambda: self.grid.set_gen_regulated_bus(0, BIG)),
+            # bad gen_id (valid element)
+            ("set_gen_regulated_element(-1, LOAD, 0)",
+             lambda: self.grid.set_gen_regulated_element(-1, TerminalKind.LOAD, 0)),
+            ("set_gen_regulated_element(BIG, LOAD, 0)",
+             lambda: self.grid.set_gen_regulated_element(BIG, TerminalKind.LOAD, 0)),
+            # valid gen_id, bad element, of each type
+            *((f"set_gen_regulated_element(0, {kind}, {bad})",
+               lambda kind=kind, bad=bad: self.grid.set_gen_regulated_element(0, kind, bad))
+              for kind in TerminalKind.__members__.values() if kind not in (TerminalKind.ITSELF, TerminalKind.NONE)
+              for bad in (-1, BIG)),
         ]
         self._assert_raises_each(IndexError, calls)
 
@@ -253,7 +258,7 @@ class TestOutOfBoundsBindings(unittest.TestCase):
         # unknown plus a sharing row. Either way it is not the argument check under
         # test here, and it makes the compute_Vs call below raise -- which used to slip
         # through only because the batch algorithms silently dropped voltage control.
-        self.grid.set_gen_regulated_bus(0, 9)
+        gen_regulates_bus(self.grid, 0, 9)
 
         has_changed = np.zeros(self.n_gen, dtype=bool)
         new_values = np.zeros(self.n_gen, dtype=np.float32)

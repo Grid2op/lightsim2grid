@@ -580,7 +580,7 @@ real_type OuterInjections::move_gen_target_p(const OuterGridView & view, int gen
     }
     const real_type delta = mw - gen_target_p_in_force(view, gen_id);
     cplx_type ds = {delta / sn_mva, 0.};
-    const bool pq = !grid.get_generators().get_voltage_regulator_on(gen_id);
+    const bool pq = !grid.get_generators().is_regulator_on(gen_id);
     const real_type q_before = pq ? grid.gen_target_q_at_outer_target(
         gen_id, view.gen_target_p_override(gen_target_p, gen_id)) : 0.;
     gen_target_p[static_cast<std::size_t>(gen_id)] = mw;

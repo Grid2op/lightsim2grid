@@ -43,6 +43,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "AlgorithmRegistry.hpp"
 #include "powerflow_algorithm/BaseAlgo.hpp"
@@ -163,7 +164,7 @@ std::vector<NamedMutation> all_mutations()
         {"turnedoff_no_pv",        [](LSGrid & g){ g.turnedoff_no_pv(); }},
         {"set_angle_ref_bus",          [](LSGrid & g){ ls2g_test::join_slack_gen(g, 1, 1.); g.set_angle_ref_bus(6); }},
         {"consider_only_main_component",   [](LSGrid & g){ g.deactivate_powerline(4); g.consider_only_main_component(); }},
-        {"set_gen_regulated_bus",      [](LSGrid & g){ g.set_gen_regulated_bus(3, 9); }},
+        {"set_gen_regulated_bus",      [](LSGrid & g){ ls2g_tests::gen_regulates_bus(g, 3, 9); }},
         // deactivate_bus is a deprecated no-op since the per-bus element counts became the
         // only statement of bus connectivity; it stays in the sweep to check it stays inert
         {"deactivate_bus (no-op)",     [](LSGrid & g){ g.deactivate_load(8); g.deactivate_bus_python(8); }},

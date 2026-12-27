@@ -99,7 +99,12 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
             // the detailed topology: one entry per substation, or empty when the
             // grid has none (see has_detailed_topology). Local to each substation;
             // the grid-wide offsets are derived from it, not stored.
-            std::vector<SubstationTopology::StateRes>
+            std::vector<SubstationTopology::StateRes>,
+            // the busbar sections of a grid without detailed topology (see
+            // init_busbar_sections): substation, grid bus (-1: none), name (optional)
+            std::vector<int>,
+            std::vector<int>,
+            std::vector<std::string>
             >;
 
         int nb() const {return n_sub_;}
@@ -320,6 +325,9 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
             n_sub_ = n_sub;
             nmax_busbar_per_sub_ = nmax_busbar_per_sub;
             bus_vn_kv_ = bus_vn_kv;  // base_kv
+            fixed_bbs_sub_.clear();  // sections of the previous substations
+            fixed_bbs_bus_.clear();
+            fixed_bbs_names_.clear();
 
             // no bus holds anything yet, and nothing has counted: the elements are
             // declared after this, and LSGrid::init_bus_status() counts them
@@ -559,7 +567,7 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
         // grid-wide counts (0 without detailed topology)
         int nb_nodes() const { return topologies_.empty() ? 0 : node_offset_.back(); }
         int nb_switches() const { return topologies_.empty() ? 0 : switch_offset_.back(); }
-        int nb_busbar_sections() const { return topologies_.empty() ? 0 : bbs_offset_.back(); }
+        int nb_busbar_sections() const { return topologies_.empty() ? static_cast<int>(fixed_bbs_sub_.size()) : bbs_offset_.back(); }
         // where a substation's local ids start in the grid-wide numbering
         int first_node(int sub_id) const { return node_offset_[static_cast<std::size_t>(_checked_sub_id(sub_id, "first_node"))]; }
         int first_switch(int sub_id) const { return switch_offset_[static_cast<std::size_t>(_checked_sub_id(sub_id, "first_switch"))]; }
@@ -567,8 +575,25 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
         // a grid-wide switch / busbar-section id, resolved to (substation, local id)
         int switch_sub(int switch_id) const { return switch_sub_[static_cast<std::size_t>(_checked_switch_id(switch_id, "switch_sub"))]; }
         int switch_local(int switch_id) const { return switch_id - switch_offset_[static_cast<std::size_t>(switch_sub(switch_id))]; }
-        int bbs_sub(int bbs_id) const { return bbs_sub_[static_cast<std::size_t>(_checked_bbs_id(bbs_id, "bbs_sub"))]; }
-        int bbs_local(int bbs_id) const { return bbs_id - bbs_offset_[static_cast<std::size_t>(bbs_sub(bbs_id))]; }
+        int bbs_sub(int bbs_id) const {
+            const std::size_t i = static_cast<std::size_t>(_checked_bbs_id(bbs_id, "bbs_sub"));
+            return topologies_.empty() ? fixed_bbs_sub_[i] : bbs_sub_[i];
+        }
+        int bbs_local(int bbs_id) const;
+        /// the grid bus of a busbar section, -1 if it is on none: what the switches of its
+        /// substation say (or said, see SubstationTopology::bbs_bus), or its fixed bus
+        int bbs_bus(int bbs_id) const;
+        std::string bbs_name(int bbs_id) const;  // "" when no names were set
+
+        /**
+         * Declare the busbar sections of a grid without detailed topology, so that a voltage
+         * regulator can name one: `sub_id` its substation (in increasing order, as
+         * init_detailed_topology wants them: the position is the grid-wide id) and `bus_id` the
+         * grid bus it is on, for good (-1 for none). Refused with a detailed topology, which
+         * declares its own, and replaced by it.
+         */
+        void init_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
+                                  const std::vector<std::string> & names);
 
         // names, in the grid-wide order (one per switch / per busbar section)
         void set_switch_names(const std::vector<std::string> & names);
@@ -612,6 +637,10 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
         int _checked_sub_id(int sub_id, const char * fun_name) const;
         int _checked_switch_id(int switch_id, const char * fun_name) const;
         int _checked_bbs_id(int bbs_id, const char * fun_name) const;
+        // see init_busbar_sections
+        static void _check_fixed_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
+                                                 const std::vector<std::string> & names, int n_sub, int nb_bus,
+                                                 const char * where);
         // the grid-wide numbering, from the per-substation counts
         void _rebuild_topology_offsets();
 
@@ -674,6 +703,11 @@ class LS2G_API SubstationContainer final : public IteratorAdder<SubstationContai
         std::vector<int> switch_sub_;
         std::vector<int> bbs_sub_;
 
+        // the busbar sections of a grid without detailed topology (see init_busbar_sections)
+        std::vector<int> fixed_bbs_sub_;
+        std::vector<int> fixed_bbs_bus_;  // grid bus ids
+        std::vector<std::string> fixed_bbs_names_;  // optional
+
 };
 
 /**
@@ -728,11 +762,10 @@ class BusbarSectionInfo
         std::string name;
         int sub_id;
         int local_id;  // inside the substation
-        int node;      // substation-local
-        // the electrical bus this section is part of, given the current switch
-        // positions: `connected` iff its component is a bus (see
-        // SubstationTopology::label), `bus_id` that bus in the grid numbering
-        // (-1 otherwise)
+        int node;      // substation-local, -1 without detailed topology
+        // the electrical bus this section is part of, in the grid numbering (-1 and not
+        // `connected` when it is on none): given by the current switch positions
+        // (SubstationTopology::label), or the one it keeps without them (see bbs_bus)
         bool connected;
         int bus_id;
         // its bus' voltage after the last powerflow (NaN while disconnected)
@@ -810,15 +843,17 @@ inline BusbarSectionInfo::BusbarSectionInfo(const BusbarSectionContainer & r_dat
     id = my_id;
     sub_id = subs.bbs_sub(my_id);
     local_id = subs.bbs_local(my_id);
+    name = subs.bbs_name(my_id);
+    if(!subs.has_detailed_topology()){
+        bus_id = subs.bbs_bus(my_id);
+        connected = bus_id != BaseConstants::_deactivated_bus_id;
+        return;
+    }
     const SubstationTopology & topo = subs.topology(sub_id);
-    name = topo.bbs_name(local_id);
     node = topo.bbs_node(local_id);
-    if(topo.follows_switches() && topo.labels_ready()){
-        const int local_bus = topo.bbs_bus(local_id);
-        if(local_bus != BaseConstants::_deactivated_bus_id){
-            connected = true;
-            bus_id = subs.local_to_gridmodel(sub_id, LocalBusId(local_bus)).cast_int();
-        }
+    if(topo.bbs_bus_ready()){
+        bus_id = subs.bbs_bus(my_id);
+        connected = bus_id != BaseConstants::_deactivated_bus_id;
     }
     has_res = topo.has_bbs_results();
     if(has_res){

@@ -17,7 +17,8 @@ namespace ls2g {
 ShuntContainer::StateRes ShuntContainer::get_state() const
 {
      ShuntContainer::StateRes res(get_osc_pq_state(), section_p_mw_, section_q_mvar_, section_count_,
-                                  regulating_, target_vm_pu_, target_deadband_pu_, regulated_bus_,
+                                  regulation_.asked(), target_vm_pu_, target_deadband_pu_,
+                                  regulation_.kinds(), regulation_.ids(),
                                   min_section_count_);
      return res;
 }
@@ -32,10 +33,8 @@ void ShuntContainer::set_state(ShuntContainer::StateRes & my_state )
     GenericContainer::check_size(p, size, "section_p_mw");
     GenericContainer::check_size(q, size, "section_q_mvar");
     GenericContainer::check_size(count, size, "section_count");
-    GenericContainer::check_size(std::get<StateResIdx::REGULATING>(my_state), size, "regulating");
     GenericContainer::check_size(std::get<StateResIdx::TARGET_VM>(my_state), size, "target_vm_pu");
     GenericContainer::check_size(std::get<StateResIdx::TARGET_DEADBAND>(my_state), size, "target_deadband_pu");
-    GenericContainer::check_size(std::get<StateResIdx::REGULATED_BUS>(my_state), size, "regulated_bus");
     GenericContainer::check_size(std::get<StateResIdx::MIN_SECTION_COUNT>(my_state), size, "min_section_count");
     // the tables are read by count: each must be complete and the counts in it (the
     // ShuntVoltageControl loop walks them from the fewest a control may leave)
@@ -53,29 +52,12 @@ void ShuntContainer::set_state(ShuntContainer::StateRes & my_state )
     section_p_mw_ = p;
     section_q_mvar_ = q;
     section_count_ = count;
-    regulating_ = std::get<StateResIdx::REGULATING>(my_state);
+    regulation_.set(std::get<StateResIdx::REGULATED_TYPE>(my_state), std::get<StateResIdx::REGULATED_ID>(my_state),
+                    std::get<StateResIdx::REGULATING>(my_state), size, "ShuntContainer::set_state");
     target_vm_pu_ = std::get<StateResIdx::TARGET_VM>(my_state);
     target_deadband_pu_ = std::get<StateResIdx::TARGET_DEADBAND>(my_state);
-    regulated_bus_ = std::get<StateResIdx::REGULATED_BUS>(my_state);
     min_section_count_ = std::get<StateResIdx::MIN_SECTION_COUNT>(my_state);
     reset_results();
-}
-
-void ShuntContainer::_check_valid(int nb_bus,
-                                  int nb_sub,
-                                  const SubstationContainer & substations,
-                                  std::vector<int> & all_pos_topo_vect) const
-{
-    OneSideContainer_PQ::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
-    // a grid bus id, -1 for none: the ShuntVoltageControl loop maps it to the solver's
-    for(std::size_t el = 0; el < regulated_bus_.size(); ++el){
-        if(regulated_bus_[el] < -1 || regulated_bus_[el] >= nb_bus){
-            std::ostringstream exc_;
-            exc_ << "ShuntContainer::check_valid: shunt " << el << " regulates bus " << regulated_bus_[el]
-                 << ", there are " << nb_bus << " buses (-1 for none).";
-            throw std::out_of_range(exc_.str());
-        }
-    }
 }
 
 void ShuntContainer::_check_section_count(int el, int section_count, const char * where) const
@@ -122,14 +104,16 @@ void ShuntContainer::set_sections(int el, int section_count,
 }
 
 void ShuntContainer::set_section_regulation(int el, bool regulating, real_type target_vm_pu,
-                                            real_type target_deadband_pu, int regulated_bus)
+                                            real_type target_deadband_pu, TerminalKind kind,
+                                            int id, int bus)
 {
     _check_in_range(el, section_count_, "ShuntContainer::set_section_regulation");
     const std::size_t k = static_cast<std::size_t>(el);
-    regulating_[k] = regulating;
+    regulation_.set_target(el, kind, id);
+    if(regulation_.is_remote(el)) regulation_.refresh(el, bus);
+    regulation_.ask(el, regulating);
     target_vm_pu_[k] = target_vm_pu;
     target_deadband_pu_[k] = target_deadband_pu;
-    regulated_bus_[k] = regulated_bus;
 }
 
 void ShuntContainer::change_section_count(int el, int section_count, DualAlgoControl & solver_control)

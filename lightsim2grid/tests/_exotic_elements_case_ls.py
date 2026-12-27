@@ -89,7 +89,6 @@ def build_exotic_elements_case_grid() -> LSGrid:
         np.array([0.08333333333333333], dtype=np.float64),
         np.array([-0.0288], dtype=np.float64),
         np.array([0.0288], dtype=np.float64),
-        np.array([5], dtype=np.int32),
         np.array([5], dtype=np.int32)
     )
     model.init_hvdc_lines(

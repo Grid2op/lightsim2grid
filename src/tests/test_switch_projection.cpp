@@ -667,7 +667,7 @@ TEST_CASE("without breakers, or when a bus is named, a substation leaves its swi
         CHECK(open_switches(grid) == START_OPEN);
         CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, NB, NB});
         CHECK(grid.get_node_bus()(0) == -1);
-        CHECK_FALSE(grid.get_busbar_sections()[0].connected);
+        CHECK(grid.get_busbar_sections()[0].bus_id == 0);  // the bus it had on its switches
         CHECK(grid.get_substations()[0].topology_kind == BB);
         grid.reactivate_gen(0);
         CHECK(buses_of(grid) == start);

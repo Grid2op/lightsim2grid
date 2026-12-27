@@ -28,7 +28,10 @@ class StorageContainer;
 class LS2G_API StorageInfo : public OneSideContainer_PQ::OneSidePQInfo
 {
     public:
-        bool voltage_regulator_on;
+        bool voltage_regulator_on;  // was it asked to regulate
+        VoltageRegulatorState voltage_regulator_state;
+        TerminalKind regulated_type;  // ITSELF: local control, the only kind supported
+        int regulated_id;             // -1 for ITSELF
         real_type target_vm_pu;
         real_type min_q_mvar;
         real_type max_q_mvar;
@@ -101,7 +104,8 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
            std::vector<real_type>,         // target_vm_pu_
            std::vector<real_type>,         // min_q_
            std::vector<real_type>,         // max_q_
-           std::vector<int>,               // regulated_bus_id_ (== own bus)
+           std::vector<int>,               // what is regulated: its type (a TerminalKind, ITSELF)
+           std::vector<int>,               // ... and its id, see RegulatedElements
            std::vector<real_type>,         // slack_weight
            std::vector<real_type>,         // p_min_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,         // p_max_mw_ (appended, optional: empty if unset)
@@ -114,7 +118,8 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
             TARGET_VM_PU,
             MIN_Q,
             MAX_Q,
-            REGULATED_BUS_ID,
+            REGULATED_TYPE,
+            REGULATED_ID,
             SLACK_WEIGHT,
             P_MIN_MW,
             P_MAX_MW,
@@ -346,6 +351,9 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
 inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_id) noexcept:
         OneSidePQInfo(r_data_storage, my_id),
         voltage_regulator_on(false),
+        voltage_regulator_state(VoltageRegulatorState::OFF),
+        regulated_type(TerminalKind::ITSELF),
+        regulated_id(-1),
         target_vm_pu(0.),
         min_q_mvar(0.),
         max_q_mvar(0.),
@@ -361,13 +369,16 @@ inline StorageInfo::StorageInfo(const StorageContainer & r_data_storage, int my_
 {
     if((my_id >= 0) && (my_id < r_data_storage.nb()))
     {
-        voltage_regulator_on = r_data_storage.voltage_regulator_on_[my_id];
+        voltage_regulator_on = r_data_storage.is_regulator_asked(my_id);
+        voltage_regulator_state = r_data_storage.get_voltage_regulator_state(my_id);
+        regulated_type = r_data_storage.get_regulated_type(my_id);
+        regulated_id = r_data_storage.get_regulated_id(my_id);
         target_vm_pu = r_data_storage.target_vm_pu_.coeff(my_id);
         min_q_mvar = r_data_storage.min_q_.coeff(my_id);
         max_q_mvar = r_data_storage.max_q_.coeff(my_id);
         min_p_mw = r_data_storage.get_min_p(my_id);
         max_p_mw = r_data_storage.get_max_p(my_id);
-        regulated_bus_id = r_data_storage.regulated_bus_id_(my_id);
+        regulated_bus_id = r_data_storage.get_regulated_bus_id(my_id);
         can_join_slack = r_data_storage.slack_.can_join(my_id);
         slack_weight = r_data_storage.slack_.weight(my_id);
         slack_status = r_data_storage.slack_.status(my_id);

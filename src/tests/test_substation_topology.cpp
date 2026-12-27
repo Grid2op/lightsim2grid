@@ -259,11 +259,32 @@ TEST_CASE("a SubstationTopology follows its switches iff it has nodes, until tol
     SubstationTopology topo = make_sub0_topology();
     CHECK(topo.kind() == ls2g::TopologyKind::NODE_BREAKER);
     CHECK(topo.nb_operable_switches() == 4);
+    // its busbar sections keep the bus its switches give them: these have to be known
+    CHECK_FALSE(topo.bbs_bus_ready());
+    CHECK_THROWS_AS(topo.set_kind(ls2g::TopologyKind::BUS_BREAKER), std::runtime_error);
+    CHECK(topo.kind() == ls2g::TopologyKind::NODE_BREAKER);
+    topo.label(2);
+    std::vector<int> kept;
+    for(int bbs_id = 0; bbs_id < topo.nb_busbar_sections(); ++bbs_id) kept.push_back(topo.bbs_bus(bbs_id));
     topo.set_kind(ls2g::TopologyKind::BUS_BREAKER);
     SubstationTopology restored;
     SubstationTopology::StateRes state = topo.get_state();
     restored.set_state(state);
     CHECK(restored.kind() == ls2g::TopologyKind::BUS_BREAKER);
+    CHECK(restored.bbs_bus_ready());
+    for(int bbs_id = 0; bbs_id < topo.nb_busbar_sections(); ++bbs_id){
+        CHECK(topo.bbs_bus(bbs_id) == kept[static_cast<std::size_t>(bbs_id)]);
+        CHECK(restored.bbs_bus(bbs_id) == kept[static_cast<std::size_t>(bbs_id)]);
+    }
+    {
+        // one bus per section, on a busbar
+        SubstationTopology::StateRes bad = topo.get_state();
+        std::get<SubstationTopology::KEPT_BBS_BUS>(bad).pop_back();
+        CHECK_THROWS_AS(restored.set_state(bad), std::runtime_error);
+        bad = topo.get_state();
+        std::get<SubstationTopology::KEPT_BBS_BUS>(bad)[0] = 0;
+        CHECK_THROWS_AS(restored.set_state(bad), std::runtime_error);
+    }
     state = none.get_state();
     std::get<SubstationTopology::TOPOLOGY_KIND>(state) = 1;
     CHECK_THROWS_AS(restored.set_state(state), std::runtime_error);

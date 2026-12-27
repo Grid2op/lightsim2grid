@@ -13,7 +13,21 @@
 #include "LSGrid.hpp"
 #include "help_fun_msg.hpp"
 
+#include <limits>
+#include <sstream>
+
 using namespace ls2g;
+
+namespace {
+// the setters that took a regulated bus: kept to name what replaces them
+[[noreturn]] void refuse_regulated_bus(const char * old_fun, const char * new_fun){
+    std::ostringstream exc_;
+    exc_ << "LSGrid." << old_fun << ": a regulator does not regulate a bus any more, but an element (or a "
+         << "busbar section), which its bus follows from. Use LSGrid." << new_fun << ", `type` being a "
+         << "lightsim2grid.elements.TerminalKind (ITSELF for its own bus).";
+    throw std::runtime_error(exc_.str());
+}
+}  // namespace
 
 void bind_gridmodel(py::module_& m) {
     py::class_<slack_redistribution::Report>(m, "SlackRedistributionReport",
@@ -212,6 +226,10 @@ void bind_gridmodel(py::module_& m) {
         .def("init_dclines", &LSGrid::init_dclines, DocLSGrid::init_dclines.c_str())
         .def("init_hvdc_lines", &LSGrid::init_hvdc_lines, DocLSGrid::init_hvdc_lines.c_str())
         .def("init_svcs", &LSGrid::init_svcs, DocLSGrid::init_svcs.c_str())
+        .def("init_svcs", [](LSGrid &, const std::vector<int> &, const RealVect &, const RealVect &, const RealVect &,
+                             const RealVect &, const RealVect &, const Eigen::VectorXi &, const Eigen::VectorXi &){
+                refuse_regulated_bus("init_svcs with regulated buses", "init_svcs without them, then set_svc_regulated_element(svc_id, type, el_id)"); },
+             "Refused: the regulated buses are not an argument any more.")
         .def("get_bus_vn_kv", &LSGrid::get_bus_vn_kv, DocLSGrid::get_bus_vn_kv.c_str(), py::return_value_policy::reference_internal)
         // NB no return_value_policy::reference: get_bus_status() now BUILDS the vector from the
         // per-bus element counts and returns it by value, so pybind must copy (the default).
@@ -508,10 +526,17 @@ void bind_gridmodel(py::module_& m) {
              "The same for its phase tap changer, `alpha_deg` the shift of each step in degree.")
         .def("set_trafo_ratio_tap_regulation", &LSGrid::set_trafo_ratio_tap_regulation,
              py::arg("trafo_id"), py::arg("regulating"), py::arg("target_vm_pu"), py::arg("deadband_pu"),
-             py::arg("regulated_bus"),
-             "What the ratio tap changer regulates: the voltage of `regulated_bus` (grid bus id, -1 for "
-             "none), target and deadband in pu of its nominal voltage. Read by the TransformerVoltageControl "
-             "outer loop.")
+             py::arg("type"), py::arg("el_id") = -1,
+             "What the ratio tap changer regulates: the voltage of the element `(type, el_id)` (TerminalKind, "
+             "see set_gen_regulated_element), target and deadband in pu of its nominal voltage. Usually a side "
+             "of the transformer itself, (TRAFO_SIDE_1 or TRAFO_SIDE_2, trafo_id): ITSELF, which does not say "
+             "which, is refused. NONE for a changer that does not regulate. Read by the "
+             "TransformerVoltageControl outer loop.")
+        .def("set_trafo_ratio_tap_regulation", [](LSGrid &, int, bool, real_type, real_type, int){
+                refuse_regulated_bus("set_trafo_ratio_tap_regulation with a regulated bus",
+                                     "set_trafo_ratio_tap_regulation(trafo_id, regulating, target_vm_pu, deadband_pu, type, el_id)"); },
+             py::arg("trafo_id"), py::arg("regulating"), py::arg("target_vm_pu"), py::arg("deadband_pu"),
+             py::arg("regulated_bus"), "Refused: a bus is not regulated any more.")
         .def("set_trafo_phase_tap_regulation", &LSGrid::set_trafo_phase_tap_regulation,
              py::arg("trafo_id"), py::arg("mode"), py::arg("regulating"), py::arg("target"), py::arg("deadband"),
              py::arg("regulated_side"),
@@ -544,10 +569,23 @@ void bind_gridmodel(py::module_& m) {
         .def("change_q_gen", &LSGrid::change_q_gen, py::arg("gen_id"), py::arg("new_q_mvar"),
              "The reactive set-point (MVar) of a generator, injected when it does not regulate.")
         .def("change_v_gen", &LSGrid::change_v_gen, DocLSGrid::change_v_gen.c_str())
-        .def("set_gen_regulated_bus", &LSGrid::set_gen_regulated_bus, DocLSGrid::set_gen_regulated_bus.c_str())
-        .def("set_svc_regulated_bus", &LSGrid::set_svc_regulated_bus, py::arg("svc_id"), py::arg("bus_id"),
-             "The grid bus whose voltage an SVC regulates in VOLTAGE mode (its own bus: local control, "
-             "-1: none, refused for a connected SVC in VOLTAGE mode).")
+        .def("set_gen_regulated_element", &LSGrid::set_gen_regulated_element,
+             py::arg("gen_id"), py::arg("type"), py::arg("el_id") = -1,
+             py::arg("target_vm_pu") = std::numeric_limits<real_type>::quiet_NaN(),
+             DocLSGrid::set_gen_regulated_element.c_str())
+        .def("set_svc_regulated_element", &LSGrid::set_svc_regulated_element,
+             py::arg("svc_id"), py::arg("type"), py::arg("el_id") = -1,
+             py::arg("target_vm_pu") = std::numeric_limits<real_type>::quiet_NaN(),
+             DocLSGrid::set_svc_regulated_element.c_str())
+        .def("init_busbar_sections", &LSGrid::init_busbar_sections,
+             py::arg("sub_id"), py::arg("bus_id"), py::arg("names"), DocLSGrid::init_busbar_sections.c_str())
+        // a bus is not regulated any more: refused, by name
+        .def("set_gen_regulated_bus", [](LSGrid &, int, int){
+                refuse_regulated_bus("set_gen_regulated_bus", "set_gen_regulated_element(gen_id, type, el_id)"); },
+             py::arg("gen_id"), py::arg("bus_id"), DocLSGrid::set_gen_regulated_bus.c_str())
+        .def("set_svc_regulated_bus", [](LSGrid &, int, int){
+                refuse_regulated_bus("set_svc_regulated_bus", "set_svc_regulated_element(svc_id, type, el_id)"); },
+             py::arg("svc_id"), py::arg("bus_id"), DocLSGrid::set_svc_regulated_bus.c_str())
         .def("set_gen_reactive_key", &LSGrid::set_gen_reactive_key, DocLSGrid::set_gen_reactive_key.c_str())
 
         // the remaining non-structural setters: values only `init_*` used to take, which a
@@ -574,8 +612,7 @@ void bind_gridmodel(py::module_& m) {
         .def("change_q_svc", &LSGrid::change_q_svc, py::arg("svc_id"), py::arg("new_q_mvar"),
              "The reactive setpoint of an SVC, MVAr, injected in REACTIVE_POWER mode.")
         .def("set_svc_regulation_mode", &LSGrid::set_svc_regulation_mode, py::arg("svc_id"), py::arg("mode"),
-             "The regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (as ``init_svcs``). "
-             "Raises for VOLTAGE on a connected SVC that regulates no bus.")
+             "The regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (as ``init_svcs``).")
         .def("set_svc_slope", &LSGrid::set_svc_slope, py::arg("svc_id"), py::arg("slope_pu"),
              "The voltage / reactive slope of an SVC (0: none), same unit as ``init_svcs``.")
         .def("set_svc_b_limits", &LSGrid::set_svc_b_limits, py::arg("svc_id"), py::arg("b_min"), py::arg("b_max"),
@@ -652,9 +689,15 @@ void bind_gridmodel(py::module_& m) {
              "allowNonLinearShuntZeroSection=false).")
         .def("set_shunt_section_regulation", &LSGrid::set_shunt_section_regulation,
              py::arg("shunt_id"), py::arg("regulating"), py::arg("target_vm_pu"), py::arg("deadband_pu"),
-             py::arg("regulated_bus"),
-             "The voltage its sections regulate: `regulated_bus` (grid bus id, -1 for none), target and "
-             "deadband in pu of its nominal voltage. Read by the ShuntVoltageControl outer loop.")
+             py::arg("type"), py::arg("el_id") = -1,
+             "The voltage its sections regulate: that of the element `(type, el_id)` (TerminalKind, see "
+             "set_gen_regulated_element), target and deadband in pu of its nominal voltage. NONE for a shunt "
+             "that does not regulate. Read by the ShuntVoltageControl outer loop.")
+        .def("set_shunt_section_regulation", [](LSGrid &, int, bool, real_type, real_type, int){
+                refuse_regulated_bus("set_shunt_section_regulation with a regulated bus",
+                                     "set_shunt_section_regulation(shunt_id, regulating, target_vm_pu, deadband_pu, type, el_id)"); },
+             py::arg("shunt_id"), py::arg("regulating"), py::arg("target_vm_pu"), py::arg("deadband_pu"),
+             py::arg("regulated_bus"), "Refused: a bus is not regulated any more.")
         .def("change_shunt_section_count", &LSGrid::change_shunt_section_count,
              py::arg("shunt_id"), py::arg("section_count"),
              "Switch that many sections of a shunt on: its p and q follow. A shunt without sections "
@@ -978,10 +1021,6 @@ void bind_gridmodel(py::module_& m) {
              py::arg("value"), DocLSGrid::set_projection_keeps_main_component.c_str())
         .def("get_projection_keeps_main_component", &LSGrid::get_projection_keeps_main_component,
              "See set_projection_keeps_main_component.")
-        .def("set_projection_suspends_voltage_controls", &LSGrid::set_projection_suspends_voltage_controls,
-             py::arg("value"), DocLSGrid::set_projection_suspends_voltage_controls.c_str())
-        .def("get_projection_suspends_voltage_controls", &LSGrid::get_projection_suspends_voltage_controls,
-             "See set_projection_suspends_voltage_controls.")
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
         .def("preview_switches", &LSGrid::preview_switches, py::arg("has_changed"), py::arg("new_open"), DocLSGrid::preview_switches.c_str())

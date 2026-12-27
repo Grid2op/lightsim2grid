@@ -136,7 +136,7 @@ class LS2G_API LSGrid final
                 // bus (-1: none), uniform_voltage_start, whether the angle reference is the
                 // user's choice, fixed_phasor_slack, projection_discards_same_bus_branches,
                 // projection_keeps_main_component (0 / 1), the displaced angle reference bus (-1:
-                // none) and whether it was the user's choice, projection_suspends_voltage_controls
+                // none) and whether it was the user's choice
                 std::vector<int>,
                 // OpenLoadFlow's reactive data (empty: none): set_gen_reactive_range_max,
                 // set_station_reactive_range_max (side 1, side 2), set_gen_raw_target_q
@@ -957,6 +957,7 @@ class LS2G_API LSGrid final
          */
         void _elements_replaced_wholesale(){
             substations_.reset_bus_element_counts();
+            regulated_index_ready_ = false;  // ... nor do its regulated elements, or their marks
             _has_just_been_init = true;
         }
 
@@ -1103,10 +1104,9 @@ class LS2G_API LSGrid final
                        const Eigen::Ref<const RealVect> & slope_pu,
                        const Eigen::Ref<const RealVect> & b_min,
                        const Eigen::Ref<const RealVect> & b_max,
-                       const Eigen::Ref<const Eigen::VectorXi> & regulated_bus_id,
                        const Eigen::Ref<const Eigen::VectorXi> & svc_bus_id){
             svcs_.init(regulation_mode, target_vm_pu, q_setpoint_mvar, slope_pu,
-                       b_min, b_max, regulated_bus_id, svc_bus_id);
+                       b_min, b_max, svc_bus_id);
             _elements_replaced_wholesale();
         }
         void init_storages(const Eigen::Ref<const RealVect> & storages_p,
@@ -1419,17 +1419,6 @@ class LS2G_API LSGrid final
         void check_grid() const;
 
     private:
-        // A generator, or an SVC, that regulates the voltage and has no regulated bus (-1,
-        // which the regulated-bus setters accept) cannot be reconnected as it is: it would
-        // regulate nothing, which only the next powerflow would say. Throws, naming the
-        // setter to call first. An id out of range is left to the reconnection itself.
-        //
-        // Not for an element with no bus of its own either, the state a converter gives one
-        // disconnected in its source grid: it is reconnected, then given a bus (the order
-        // LightSimBackend and TopoAction use), and change_bus makes its regulated bus follow.
-        void _check_gen_regulates_a_bus(int gen_id, const char * fun_name) const;
-        void _check_svc_regulates_a_bus(int svc_id, const char * fun_name) const;
-
         // Re-select, by registry name, the algorithm a grid was saved with.
         // Throws a message naming the missing solver (and how to get it) when it
         // is not registered here -- typically a plugin that has not been loaded,
@@ -2165,20 +2154,15 @@ class LS2G_API LSGrid final
                                     r_pct, x_pct, g_pct, b_pct, algo_controler_);
         }
         /**
-         * What the ratio tap changer of transformer `trafo_id` regulates: the voltage of
-         * `regulated_bus` (a grid bus id, -1 for none) at `target_vm_pu` within
-         * `deadband_pu`, both in pu of that bus' nominal voltage. Read by the
+         * What the ratio tap changer of transformer `trafo_id` regulates: the voltage of the
+         * element `(type, el_id)` (see set_gen_regulated_element) at `target_vm_pu` within
+         * `deadband_pu`, both in pu of its nominal voltage. Usually one side of the transformer
+         * itself, `(TRAFO_SIDE_1 or TRAFO_SIDE_2, trafo_id)`: ITSELF does not say which, and is
+         * refused. NONE: nothing, for a changer that does not regulate. Read by the
          * TransformerVoltageControl outer loop.
          */
         void set_trafo_ratio_tap_regulation(int trafo_id, bool regulating, real_type target_vm_pu,
-                                            real_type deadband_pu, int regulated_bus){
-            if(regulated_bus < -1 || regulated_bus >= static_cast<int>(total_bus())){
-                throw std::out_of_range("LSGrid::set_trafo_ratio_tap_regulation: no bus with that id.");
-            }
-            trafos_.set_tap_regulation(false, trafo_id, RegulationMode::VOLTAGE, regulating, target_vm_pu,
-                                       deadband_pu, regulated_bus);
-            _tell_outer_regulation_changed();
-        }
+                                            real_type deadband_pu, TerminalKind type, int el_id = -1);
         /**
          * What the phase tap changer of transformer `trafo_id` regulates: `mode` FIXED,
          * ACTIVE_POWER (`target` and `deadband` in MW) or CURRENT_LIMITER (in A), through
@@ -2265,10 +2249,7 @@ class LS2G_API LSGrid final
         // AT_UPPER_BOUND) is released when its set-point lies strictly inside that range, off 0 MW,
         // reconnected or not (SlackParticipation::release_if_inside; update_topo does the same).
         // A disconnected slack unit never left the slack: it takes its share again on its own.
-        // Refused for a generator that regulates the voltage, has a bus of its own and no
-        // regulated bus (-1, which set_gen_regulated_bus accepts): see _check_gen_regulates_a_bus.
         void reactivate_gen(int gen_id) {
-            _check_gen_regulates_a_bus(gen_id, "reactivate_gen");
             generators_.reactivate(gen_id, algo_controler_, substations_);
             generators_.release_slack_if_inside(gen_id, algo_controler_);
             _acted(BusAsk::ON, TerminalKind::GEN, gen_id);
@@ -2276,7 +2257,6 @@ class LS2G_API LSGrid final
         // reactivate_gen without its second half: the generator is back as deactivate_gen
         // found it, held or not. For a caller undoing a deactivation of its own.
         void reactivate_gen_keep_slack(int gen_id) {
-            _check_gen_regulates_a_bus(gen_id, "reactivate_gen_keep_slack");
             generators_.reactivate(gen_id, algo_controler_, substations_);
             _acted(BusAsk::ON, TerminalKind::GEN, gen_id);
         }
@@ -2312,10 +2292,7 @@ class LS2G_API LSGrid final
             svcs_.deactivate(svc_id, algo_controler_, substations_);
             _acted(BusAsk::OFF, TerminalKind::SVC, svc_id);
         }
-        // refused for an SVC in VOLTAGE mode with a bus of its own and no regulated bus (see
-        // _check_svc_regulates_a_bus)
         void reactivate_svc(int svc_id) {
-            _check_svc_regulates_a_bus(svc_id, "reactivate_svc");
             svcs_.reactivate(svc_id, algo_controler_, substations_);
             _acted(BusAsk::ON, TerminalKind::SVC, svc_id);
         }
@@ -2362,16 +2339,11 @@ class LS2G_API LSGrid final
                                 int min_section_count = 0){
             shunts_.set_sections(shunt_id, section_count, p_mw, q_mvar, algo_controler_, min_section_count);
         }
-        /// the voltage they regulate, see ShuntContainer::set_section_regulation. Read by the
-        /// ShuntVoltageControl outer loop.
+        /// the voltage they regulate, that of the element `(type, el_id)`: see
+        /// ShuntContainer::set_section_regulation and set_gen_regulated_element. NONE: nothing, for
+        /// a shunt that does not regulate. Read by the ShuntVoltageControl outer loop.
         void set_shunt_section_regulation(int shunt_id, bool regulating, real_type target_vm_pu,
-                                          real_type deadband_pu, int regulated_bus){
-            if(regulated_bus < -1 || regulated_bus >= static_cast<int>(total_bus())){
-                throw std::out_of_range("LSGrid::set_shunt_section_regulation: no bus with that id.");
-            }
-            shunts_.set_section_regulation(shunt_id, regulating, target_vm_pu, deadband_pu, regulated_bus);
-            _tell_outer_regulation_changed();
-        }
+                                          real_type deadband_pu, TerminalKind type, int el_id = -1);
         /// switch `section_count` sections of shunt `shunt_id` on
         void change_shunt_section_count(int shunt_id, int section_count){
             shunts_.change_section_count(shunt_id, section_count, algo_controler_);
@@ -2589,51 +2561,36 @@ class LS2G_API LSGrid final
          */
         std::set<int> get_group_controlled_buses() const;
         /**
-         * Set the grid bus whose voltage generator `gen_id` regulates (remote
-         * voltage control). `bus_id` == the generator's own bus restores ordinary
-         * local PV control, -1 regulates no bus (what a converter gives a disconnected
-         * generator; a connected one regulating no bus sets no voltage).
+         * What generator `gen_id` regulates the voltage of: the element `(type, el_id)`, never a
+         * bus. The bus follows from it, here and after every change of topology.
+         *
+         * `type` ITSELF: its own terminal (local regulation, the default), `el_id` left out. A
+         * load, a generator, one side of a line, ...: `el_id` its position in the grid. A
+         * BUSBAR_SECTION: its grid-wide id (see get_busbar_sections). While that element is
+         * disconnected, the regulation is suspended (VoltageRegulatorState): the generator is PQ
+         * at its reactive set-point, and regulates again once the element is back.
+         *
+         * `target_vm_pu` is the new set-point, in pu of the nominal voltage of what is regulated;
+         * left out (NaN), the current one is kept, which is refused when that nominal voltage
+         * changes.
          */
-        void set_gen_regulated_bus(int gen_id, int bus_id) {
-            // bus_id is stored verbatim and later dereferenced during solve, so reject
-            // an out-of-range bus here (gen_id is validated inside set_regulated_bus).
-            // -1 is never dereferenced: every reader skips it, as check_grid accepts it.
-            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
-                std::ostringstream exc_;
-                exc_ << "LSGrid::set_gen_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
-                exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
-                throw std::out_of_range(exc_.str());
-            }
-            generators_.set_regulated_bus(gen_id, bus_id, algo_controler_);
+        void set_gen_regulated_element(int gen_id, TerminalKind type, int el_id = -1,
+                                       real_type target_vm_pu = std::numeric_limits<real_type>::quiet_NaN());
+        /// the same for an SVC, read in VOLTAGE mode (suspended, it injects nothing)
+        void set_svc_regulated_element(int svc_id, TerminalKind type, int el_id = -1,
+                                       real_type target_vm_pu = std::numeric_limits<real_type>::quiet_NaN());
+        /// the busbar sections of a grid without detailed topology, for a regulator to name one:
+        /// see SubstationContainer::init_busbar_sections
+        void init_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
+                                  const std::vector<std::string> & names){
+            substations_.init_busbar_sections(sub_id, bus_id, names);
+            regulated_index_ready_ = false;
+            _has_just_been_init = true;  // something may regulate a section that is gone
         }
         /**
          * Set the reactive sharing key of generator `gen_id` (NaN, 0 or a negative
          * value: no key). See GeneratorContainer::set_reactive_key.
          */
-        /**
-         * The grid bus whose voltage SVC `svc_id` regulates in VOLTAGE mode (remote voltage
-         * control); its own bus for local control, -1 for none (refused for a connected SVC
-         * in VOLTAGE mode, see SvcContainer::set_regulation_mode).
-         */
-        void set_svc_regulated_bus(int svc_id, int bus_id) {
-            if(bus_id != GenericContainer::_deactivated_bus_id && (bus_id < 0 || bus_id >= static_cast<int>(total_bus()))){
-                std::ostringstream exc_;
-                exc_ << "LSGrid::set_svc_regulated_bus: regulated bus id should be -1 or >= 0 and < ";
-                exc_ << total_bus() << " (number of buses on the grid), you provided " << bus_id << ".";
-                throw std::out_of_range(exc_.str());
-            }
-            if(bus_id == GenericContainer::_deactivated_bus_id && svcs_.get_status(svc_id)
-               && svcs_.get_regulation_mode(svc_id) == SvcContainer::RegulationMode::VOLTAGE){
-                std::ostringstream exc_;
-                exc_ << "LSGrid::set_svc_regulated_bus: svc " << svc_id << " is connected and in VOLTAGE mode, "
-                     << "it cannot regulate no bus.";
-                throw std::runtime_error(exc_.str());
-            }
-            // an SVC in VOLTAGE mode is always the controller of a group, at its regulated
-            // bus: the plan is retired with the pv/pq split, by set_regulated_bus, when
-            // the bus moves for a connected SVC in that mode. Nothing reads it otherwise.
-            svcs_.set_regulated_bus(svc_id, bus_id, algo_controler_);
-        }
         void set_gen_reactive_key(int gen_id, real_type key) {
             generators_.set_reactive_key(gen_id, key, algo_controler_);
         }
@@ -2646,7 +2603,6 @@ class LS2G_API LSGrid final
         /// voltage regulation on / off (`voltage_regulator_on` of init_generators_full)
         void set_gen_voltage_regulator_on(int gen_id, bool on) {
             generators_.set_voltage_regulator_on(gen_id, on, algo_controler_);
-            suspended_.erase(_terminal_key(TerminalKind::GEN, gen_id));
         }
         /// reactive limits, MVAr (refuses min_q > max_q)
         void set_gen_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar) {
@@ -2668,7 +2624,6 @@ class LS2G_API LSGrid final
         /// regulation mode of an SVC: 0 OFF, 1 VOLTAGE, 2 REACTIVE_POWER (see SvcContainer::set_regulation_mode)
         void set_svc_regulation_mode(int svc_id, int mode) {
             svcs_.set_regulation_mode(svc_id, mode, algo_controler_);
-            suspended_.erase(_terminal_key(TerminalKind::SVC, svc_id));
         }
         /// voltage / reactive slope (pu, 0: none) of an SVC, same unit as init_svcs
         void set_svc_slope(int svc_id, real_type slope_pu) {svcs_.set_slope(svc_id, slope_pu, algo_controler_); }
@@ -3411,14 +3366,6 @@ class LS2G_API LSGrid final
             if(!value) cut_off_subs_.clear();
         }
         [[nodiscard]] bool get_projection_keeps_main_component() const noexcept {return projection_keeps_main_component_;}
-        /**
-         * Whether a projection switches off the voltage regulation of a connected generator or SVC
-         * whose regulated bus left the grid, as OpenLoadFlow discards such a control, and back on
-         * with that bus. Without it the control stays, and the powerflow refuses the grid. Set by
-         * init_from_pypowsybl with its `olf_rules`; read by the projections only.
-         */
-        void set_projection_suspends_voltage_controls(bool value) noexcept {projection_suspends_voltage_controls_ = value;}
-        [[nodiscard]] bool get_projection_suspends_voltage_controls() const noexcept {return projection_suspends_voltage_controls_;}
         /**
          * What says on which bus the elements of a substation are, see TopologyKind.
          *
@@ -4317,14 +4264,16 @@ class LS2G_API LSGrid final
             return term.node >= 0 && substations_.topology(term.sub_id).follows_switches();
         }
         // the hooks of the public mutators, run once the containers are modified: a grid without a
-        // detailed topology leaves on the first test
+        // detailed topology, nor any remote voltage regulation, leaves after a few tests
         void _acted(BusAsk ask, TerminalKind kind, int el_id){
             if(substations_.has_detailed_topology()) _record_bus_actions({BusAction{ask, kind, el_id, false, false}});
+            _elements_moved();
         }
         void _acted_both_ends(BusAsk ask, TerminalKind kind_1, TerminalKind kind_2, int el_id){
             if(substations_.has_detailed_topology()){
                 _record_bus_actions({BusAction{ask, kind_1, el_id, true, false}, BusAction{ask, kind_2, el_id, true, false}});
             }
+            _elements_moved();
         }
         /// an action on one end; the other may have followed it (synch_status_both_side)
         void _acted_one_end(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on){
@@ -4332,6 +4281,7 @@ class LS2G_API LSGrid final
                 _record_bus_actions({BusAction{ask, kind, el_id, false, false},
                                      BusAction{_followed(other_kind, el_id, other_was_on), other_kind, el_id, false, false}});
             }
+            _elements_moved();
         }
         /// an action on one end ALONE, which a projection cannot reproduce when it synchs the ends
         void _acted_one_end_alone(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on);
@@ -4418,11 +4368,42 @@ class LS2G_API LSGrid final
         /// (_restore_droops) once both stations are connected
         void _suspend_droops(const std::vector<bool> & droop_before);
         void _restore_droops();
-        /// the bus this generator or SVC regulates, -1 when it does not regulate a voltage
-        [[nodiscard]] int _regulated_bus_if_on(TerminalKind kind, int el_id) const;
-        /// put back the voltage controls whose regulated bus is back, and suspend those whose bus
-        /// is gone (set_projection_suspends_voltage_controls)
-        void _update_voltage_controls();
+        // ---- what is regulated: an element, whose bus is resolved here -----------------
+        /**
+         * The bus of a regulated element (not ITSELF, nor NONE), -1 when it is on none: it is
+         * disconnected, or its busbar section is isolated or on a bus without any element. So
+         * does an id that does not exist, which check_grid is there to refuse.
+         */
+        [[nodiscard]] int _regulated_bus_of(TerminalKind kind, int el_id) const;
+        /// its nominal voltage, kV (NaN when neither its bus nor its substation is known)
+        [[nodiscard]] real_type _regulated_vn_kv(TerminalKind kind, int el_id) const;
+        /// can that be regulated: throws, naming `where`, if it does not exist, or for ITSELF and
+        /// NONE where they are not `allowed`
+        void _check_regulated_element(const std::string & where, TerminalKind kind, int el_id,
+                                      bool itself_allowed, bool none_allowed) const;
+        /// the same for everything the grid holds (check_grid)
+        void _check_regulated_elements() const;
+        /// mark that element (see GenericContainer::mark_regulated)
+        void _mark_regulated(TerminalKind kind, int el_id);
+        /// the marks, all over again
+        void _index_regulated_elements();
+        /**
+         * Resolve again the bus of every regulated element, the only place that does (with the
+         * setters, for the one unit they change), once all the elements have moved. Raises the
+         * change flags of the units whose bus, or state (ON, SUSPENDED), really changed.
+         */
+        void _refresh_regulated_buses();
+        void _refresh_regulated_buses_if_stale(){
+            if(!regulated_index_ready_ || algo_controler_.regulated_element_moved() ||
+               (regulates_a_section_ && algo_controler_.bus_set_changed())) _refresh_regulated_buses();
+        }
+        /// at the end of everything that moves elements. Not within a BusActionScope, whose end
+        /// does it: the elements may still move
+        void _elements_moved(){ if(bus_action_depth_ == 0) _refresh_regulated_buses_if_stale(); }
+        /// set_gen_regulated_element and its siblings
+        template<class Container>
+        void _set_regulated_element(Container & units, const char * fun_name, TerminalKind own_kind, int unit_id,
+                                    TerminalKind kind, int el_id, real_type target_vm_pu);
         /// project the switch positions of ONE substation onto its terminals, returns whether any
         /// of them changed
         bool _project_substation(int sub_id);
@@ -4845,7 +4826,6 @@ class LS2G_API LSGrid final
         bool fixed_phasor_slack_ = false;  // see set_fixed_phasor_slack
         bool projection_discards_same_bus_branches_ = false;  // see the setter of that name
         bool projection_keeps_main_component_ = false;  // see the setter of that name
-        bool projection_suspends_voltage_controls_ = false;  // see the setter of that name
         // the substations holding something consider_only_main_component cut off, sorted (only
         // filled with projection_keeps_main_component_)
         std::vector<int> cut_off_subs_;
@@ -4855,9 +4835,13 @@ class LS2G_API LSGrid final
         // on a terminal takes it out
         std::set<TerminalKey> held_off_;
         // what a projection switched off and will switch on again: the angle droop of an HVDC line
-        // (HVDC_1, line id) without one of its stations, the voltage regulation of a generator or an
-        // SVC without its regulated bus. Setting the control explicitly takes it out
+        // (HVDC_SIDE_1, line id) without one of its stations. Setting the droop explicitly takes it
+        // out. (a voltage regulation is suspended by its container, see RegulatedElements)
         std::set<TerminalKey> suspended_;
+        // derived from what is regulated, see _index_regulated_elements: are the marks of the
+        // containers up to date, is a busbar section regulated
+        bool regulated_index_ready_ = false;
+        bool regulates_a_section_ = false;
         // the angle reference before its bus left the grid (-1: none), see _displace_angle_ref
         int displaced_angle_ref_bus_ = -1;
         bool displaced_angle_ref_by_user_ = false;

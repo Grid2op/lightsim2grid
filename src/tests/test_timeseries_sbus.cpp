@@ -31,6 +31,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "slack_helpers.hpp"
@@ -158,7 +159,7 @@ void add_q_mode_svc(LSGrid & g, int bus, real_type q_set_mvar)
     Eigen::VectorXi reg(1), b(1); reg << bus; b << bus;
     // SvcContainer::RegulationMode: REACTIVE_POWER = 2 (the mode that stamps Sbus;
     // VOLTAGE mode is solved by the VoltageControl extension instead)
-    g.init_svcs({2}, tv, qs, sl, bmin, bmax, reg, b);
+    ls2g_tests::init_svcs_regulating(g, {2}, tv, qs, sl, bmin, bmax, reg, b);
 }
 
 // a phase-shifting transformer in parallel with line 1-2. In DC its shift enters the

@@ -19,6 +19,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
@@ -74,7 +75,7 @@ LSGrid make_grid(bool regulating)
     ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_trafo_ratio_tap_changer(0, 0, 2, {0.9, 0.95, 1., 1.05, 1.1}, {-20., -10., 10., 20., 30.},
                                      {-10., -5., 10., 15., 20.}, {0., 0., 0., 0., 0.}, {0., 0., 0., 0., 0.});
-    grid.set_trafo_ratio_tap_regulation(0, regulating, 1.0, 0.002, 1);
+    ls2g_tests::ratio_tap_regulates_bus(grid, 0, regulating, 1.0, 0.002, 1);
     return grid;
 }
 

@@ -65,24 +65,24 @@ _PHASE_REGULATION_MODES = {"CURRENT_LIMITER": "CURRENT_LIMITER", "ACTIVE_POWER_C
 _SIDES = {"ONE": 1, "TWO": 2}
 
 
-def _aux_bus_pu(bus_ids, bus_df, voltage_levels):
-    """The grid bus id (-1 if unknown) and the nominal voltage (kV, NaN) of each bus-view id."""
-    known = pd.Index(bus_ids).isin(bus_df.index)
-    bus = np.full(len(bus_ids), -1, dtype=int)
-    vn = np.full(len(bus_ids), np.nan)
-    if known.any():
-        rows = bus_df.loc[np.asarray(bus_ids)[known]]
-        bus[known] = rows["bus_global_id"].to_numpy(int)
-        vn[known] = voltage_levels.loc[rows["voltage_level_id"].values, "nominal_v"].to_numpy(float)
-    return bus, vn
+def _aux_regulated_sides(changers, df_trafo):
+    """The side (1 or 2) of its own transformer each ratio tap changer regulates, 0 if another element."""
+    if "regulated_side" in changers:
+        return [_SIDES.get(side, 0) for side in changers["regulated_side"].values]
+    # not in this pypowsybl: the side whose bus it regulates
+    bus = changers["regulating_bus_id"].fillna("").to_numpy(object)
+    own = df_trafo.loc[changers.index]
+    return [1 if b != "" and b == b1 else (2 if b != "" and b == b2 else 0)
+            for b, b1, b2 in zip(bus, own["bus1_id"].values, own["bus2_id"].values)]
 
 
-def _aux_tap_changers(model, net, trafo_index, bus_df, voltage_levels, olf_rules=None):
-    """The ratio and phase tap changers of the 2-winding transformers ``trafo_index``: their
+def _aux_tap_changers(model, net, df_trafo, regulated):
+    """The ratio and phase tap changers of the 2-winding transformers ``df_trafo``: their
     step tables and positions (the pi model is then taken at the taps, as OpenLoadFlow takes
-    it), and what they regulate. Legs of 3-winding transformers are not in ``trafo_index``.
-    With ``olf_rules``, a ratio tap changer with an implausible target voltage does not regulate
-    (OpenLoadFlow's VoltageControl.checkTargetV, as for the generators)."""
+    it), and what they regulate (collected in ``regulated`` for the ratio ones, see
+    :class:`._aux_regulated_element.RegulatedElements`). Legs of 3-winding transformers are not in
+    ``df_trafo``."""
+    trafo_index = df_trafo.index
     pos = pd.Series(np.arange(len(trafo_index)), index=trafo_index)
     for phase in (False, True):
         try:
@@ -122,28 +122,21 @@ def _aux_tap_changers(model, net, trafo_index, bus_df, voltage_levels, olf_rules
                 model.set_trafo_phase_tap_regulation(int(pos[tid]), mode, bool(row["regulating"]), value, deadband,
                                                      side)
         else:
-            bus, vn = _aux_bus_pu(changers["regulating_bus_id"].fillna("").to_numpy(object), bus_df, voltage_levels)
             # a copy: it is modified in place below, and under pandas' copy-on-write `to_numpy`
             # returns a read-only view of the frame when no conversion is needed
             regulating = changers["regulating"].to_numpy(bool, copy=True)
             if "oltc" in changers:
                 # OpenLoadFlow only regulates with a changer able to move on load
                 regulating &= changers["oltc"].to_numpy(bool)
-            target = changers["target_v"].to_numpy(float) / vn
-            deadband = changers["target_deadband"].to_numpy(float) / vn
-            if olf_rules is not None:
-                implausible = ((vn > olf_rules.min_nominal_voltage_target_voltage_check) &
-                               ((target < olf_rules.min_plausible_target_v) | (target > olf_rules.max_plausible_target_v)))
-                regulating &= ~implausible
+            target_v = changers["target_v"].to_numpy(float)
+            deadband = changers["target_deadband"].to_numpy(float)
+            sides = _aux_regulated_sides(changers, df_trafo)
             for k, tid in enumerate(changers.index):
-                model.set_trafo_ratio_tap_regulation(
-                    int(pos[tid]), bool(regulating[k] and bus[k] >= 0),
-                    float(target[k]) if np.isfinite(target[k]) else 0.,
-                    float(deadband[k]) if np.isfinite(deadband[k]) else 0., int(bus[k]))
+                regulated.of_ratio_tap_changer(int(pos[tid]), tid, bool(regulating[k]), target_v[k], deadband[k], sides[k])
 
 
 def _aux_add_trafos(model, net, net_pu, sort_index, voltage_levels, bus_df, first_bus_per_vl,
-                    ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_trafo_ids, olf_rules=None):
+                    ol_current, keep_half_open_lines, fuse_zero_impedance_branches, fused_trafo_ids, regulated, olf_rules=None):
     """Add every 2-winding transformer of ``net`` to ``model``. ``ol_current``
     (``net.get_operational_limits()`` filtered to CURRENT, or ``None``) is shared
     with `_aux_add_lines.py`, computed once in `initLSGrid.py`. With ``olf_rules``, a
@@ -225,6 +218,6 @@ def _aux_add_trafos(model, net, net_pu, sort_index, voltage_levels, bus_df, firs
     if any(len(a) for a in ps_alpha):
         model.set_trafo_shift_dependent_rx(True, ps_alpha, ps_rx_corr)
     # the tap changers: the pi model at the taps (r, x, g, b corrected by each step)
-    _aux_tap_changers(model, net, df_trafo.index, bus_df, voltage_levels, olf_rules=olf_rules)
+    _aux_tap_changers(model, net, df_trafo, regulated)
 
     return df_trafo, tor_sub, tex_sub

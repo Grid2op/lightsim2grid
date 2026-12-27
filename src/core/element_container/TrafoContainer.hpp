@@ -41,10 +41,13 @@ class LS2G_API TrafoInfo : public BranchContainer::BranchInfo
         int ratio_low_tap;
         int ratio_high_tap;
         RegulationMode ratio_regulation_mode;
-        bool ratio_regulating;
+        bool ratio_regulating;  // was it asked to regulate (true for ON and SUSPENDED)
+        VoltageRegulatorState ratio_voltage_regulator_state;
         real_type ratio_target;  // a voltage in pu of the regulated bus' nominal voltage
         real_type ratio_deadband;
-        int ratio_regulated;  // the regulated grid bus id
+        TerminalKind ratio_regulated_type;  // what it regulates (NONE: nothing)
+        int ratio_regulated_id;             // ... and which one (-1 for NONE)
+        int ratio_regulated;  // the bus of what it regulates, -1 for none
         // its phase tap changer, the same
         bool has_phase_tap_changer;
         int phase_tap_position;
@@ -198,9 +201,17 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
                              const std::vector<real_type> & g_pct,
                              const std::vector<real_type> & b_pct,
                              DualAlgoControl & solver_control);
-        /// what that tap changer regulates (see RegulationMode for `target`'s unit), data only
+        /// the flow or the current that tap changer regulates through one side of its transformer
+        /// (see RegulationMode for `target`'s unit), data only. A voltage:
+        /// set_ratio_tap_voltage_regulation
         void set_tap_regulation(bool phase, int el, RegulationMode mode, bool regulating,
-                                real_type target, real_type deadband, int regulated);
+                                real_type target, real_type deadband, int regulated_side);
+        /// the voltage the ratio tap changer regulates, see TapChangers::set_voltage_regulation
+        void set_ratio_tap_voltage_regulation(int el, bool regulating, real_type target, real_type deadband,
+                                              TerminalKind kind, int id, int bus);
+        /// see TapChangers::refresh_regulated_buses
+        template<class BusOf>
+        bool refresh_regulated_buses(const BusOf & bus_of) { return ratio_taps_.refresh_regulated_buses(bus_of); }
         /// move that tap changer to `position`: the pi model follows, ratio and shift included
         void change_tap_position(bool phase, int el, int position, DualAlgoControl & solver_control);
         /**
@@ -509,12 +520,6 @@ class LS2G_API TrafoContainer final : public BranchContainer, public IteratorAdd
         }
 
         FDPFCoeffs _fdpf_coeffs(int tr_id, FDPFMethod xb_or_bx) const override;
-
-        // the branch checks plus the bus a ratio tap changer regulates
-        void _check_valid(int nb_bus,
-                          int nb_sub,
-                          const SubstationContainer & substations,
-                          std::vector<int> & all_pos_topo_vect) const override;
 };
 
 inline TrafoInfo::TrafoInfo(const TrafoContainer & r_data_trafo, int my_id) noexcept:
@@ -528,8 +533,11 @@ ratio_low_tap(0),
 ratio_high_tap(0),
 ratio_regulation_mode(RegulationMode::FIXED),
 ratio_regulating(false),
+ratio_voltage_regulator_state(VoltageRegulatorState::OFF),
 ratio_target(0.),
 ratio_deadband(0.),
+ratio_regulated_type(TerminalKind::NONE),
+ratio_regulated_id(-1),
 ratio_regulated(-1),
 has_phase_tap_changer(false),
 phase_tap_position(0),
@@ -558,9 +566,12 @@ res_ratio_tap_position(0)
     if(rtc.nb() > my_id){
         ratio_regulation_mode = rtc.mode(my_id);
         ratio_regulating = rtc.regulating(my_id);
+        ratio_voltage_regulator_state = rtc.voltage_regulation().state(my_id);
         ratio_target = rtc.target(my_id);
         ratio_deadband = rtc.deadband(my_id);
-        ratio_regulated = rtc.regulated(my_id);
+        ratio_regulated_type = rtc.voltage_regulation().kind(my_id);
+        ratio_regulated_id = rtc.voltage_regulation().id(my_id);
+        ratio_regulated = rtc.regulated_bus(my_id);
     }
     const TapChangers & ptc = r_data_trafo.phase_taps_;
     if(ptc.nb() > my_id && ptc.has(my_id)){
@@ -574,7 +585,7 @@ res_ratio_tap_position(0)
         phase_regulating = ptc.regulating(my_id);
         phase_target = ptc.target(my_id);
         phase_deadband = ptc.deadband(my_id);
-        phase_regulated = ptc.regulated(my_id);
+        phase_regulated = ptc.regulated_side(my_id);
     }
     const std::vector<int> & res_pos = r_data_trafo.get_res_phase_tap_position();
     res_phase_tap_position = static_cast<std::size_t>(my_id) < res_pos.size() ? res_pos[static_cast<std::size_t>(my_id)]

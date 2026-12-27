@@ -127,11 +127,9 @@ inline ls2g::LSGrid make_exotic_elements_grid()
     svc_b_min << -0.0288;
     RealVect svc_b_max(1);
     svc_b_max << 0.0288;
-    Eigen::VectorXi svc_regulated_bus_id(1);
-    svc_regulated_bus_id << 5;
     Eigen::VectorXi svc_bus_id(1);
     svc_bus_id << 5;
-    grid.init_svcs(svc_regulation_mode, svc_target_vm_pu, svc_q_setpoint_mvar, svc_slope_pu, svc_b_min, svc_b_max, svc_regulated_bus_id, svc_bus_id);
+    grid.init_svcs(svc_regulation_mode, svc_target_vm_pu, svc_q_setpoint_mvar, svc_slope_pu, svc_b_min, svc_b_max, svc_bus_id);
 
     Eigen::VectorXi hvdc_bus1_id(3);
     hvdc_bus1_id << 5, 1, 3;

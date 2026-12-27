@@ -182,6 +182,22 @@ class LS2G_API GenericContainer : public BaseConstants
         }
 
         /**
+         * The elements (either end of them, for a two-sided one) that something else regulates the
+         * voltage of. LSGrid marks them (LSGrid::_index_regulated_elements), so that moving one
+         * says that the regulated buses have to be resolved again. Derived, never serialized;
+         * empty as long as nothing is regulated here, which is the usual case and the fast one. An
+         * element may stay marked once nothing regulates it any more: that costs a refresh.
+         */
+        bool is_regulated(int el_id) const noexcept {
+            return static_cast<std::size_t>(el_id) < regulated_.size() && regulated_[static_cast<std::size_t>(el_id)];
+        }
+        void mark_regulated(int el_id, int nb_el){
+            if(regulated_.empty()) regulated_.assign(static_cast<std::size_t>(nb_el), 0);
+            regulated_[static_cast<std::size_t>(el_id)] = 1;
+        }
+        void clear_regulated() noexcept { regulated_.clear(); }
+
+        /**
          * Does this element type have a position in the grid2op topology vector?
          * True for what `LSGrid::update_topo` drives (loads, generators, storage
          * units, lines, transformers); false for the rest (shunts, static
@@ -404,6 +420,7 @@ class LS2G_API GenericContainer : public BaseConstants
          * transiently hit 0 and report a crossing that did not happen, costing a
          * needless rebuild. Mutators guard the no-op cases before calling in.
          */
+        // (the marks: see mark_regulated)
         template<class Mutation>
         void _apply_and_track_buses(int el_id,
                                     SubstationContainer & substation,
@@ -446,7 +463,12 @@ class LS2G_API GenericContainer : public BaseConstants
             // out, which is what the try / catch cost.
             mutate();
             contribute_to_buses(el_id, substation, +1, crossed);
-            if(crossed) solver_control.tell_dimension_changed();
+            if(crossed){
+                solver_control.tell_dimension_changed();
+                solver_control.tell_bus_set_changed();
+            }
+            // (no exception here either, see above)
+            if(is_regulated(el_id)) solver_control.tell_regulated_element_moved();
         }
 
         /**
@@ -619,6 +641,9 @@ class LS2G_API GenericContainer : public BaseConstants
     protected:
         std::vector<std::string> names_;
         real_type setpoint_change_tol_ = _tol_equal_float;
+
+    private:
+        std::vector<char> regulated_;  // see mark_regulated
 };
 
 

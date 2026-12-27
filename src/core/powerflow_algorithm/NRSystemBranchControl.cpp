@@ -128,7 +128,7 @@ void BranchControl::_reset(Entry & e)
     e.rexp = trafos.ratio_exponent(e.trafo);
     e.control_on = false;
     e.r_control_on = false;
-    e.side = ptc.has(e.trafo) && ptc.regulated(e.trafo) == 2 ? 2 : 1;
+    e.side = ptc.has(e.trafo) && ptc.regulated_side(e.trafo) == 2 ? 2 : 1;
     e.p_target = ptc.has(e.trafo) ? ptc.target(e.trafo) / lsgrid_->get_sn_mva() : 0.;
     e.pos = ptc.has(e.trafo) ? ptc.position(e.trafo) : 0;
     e.rpos = rtc.has(e.trafo) ? rtc.position(e.trafo) : 0;
