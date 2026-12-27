@@ -388,8 +388,8 @@ the change in the losses it causes is left to the powerflow's distributed slack.
 
 .. warning::
 
-    A generator that is a controller of a voltage-control group (it regulates a remote bus, or
-    a bus such a group holds) is taken out of its group for the row: the others keep regulating,
+    A generator, a storage unit or a converter station that is a controller of a voltage-control group
+    (it regulates a remote bus, or a bus such a group holds) is taken out of its group for the row: the others keep regulating,
     and the regulated bus is free when none is left. A row taking out every controller of a group
     that regulates a slack bus is reported `BATCH_UNSUPPORTED`, and so is one with an algorithm
     that cannot take a controller out of a row (a plugin without the capability).

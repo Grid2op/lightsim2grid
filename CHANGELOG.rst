@@ -82,23 +82,6 @@ Change Log
   sweep, and their ``gen_v`` gradient is zero. Lifting it means a per-row set-point for
   the other two families as well, and deciding what a control GROUP's set-point means
   when its members are given different ones.
-- Several inputs of the voltage-control plan can only be set at construction, so a caller
-  cannot change them on a live grid at all. None of them is a missing-flag bug -- there is no
-  setter to raise a flag from -- but each is a missing capability, and adding the setter means
-  adding ``tell_voltage_control_changed()`` (or, where it moves who is in a group,
-  ``tell_pv_changed()``) with it:
-
-  * a generator's ``voltage_regulator_on_``: no way to take a machine out of voltage
-    regulation, or put it back, without rebuilding the container (``init_generators_full``).
-    ``set_gen_regulated_bus`` exists and does raise what it must, so only the on/off is missing.
-  * an hvdc converter station's ``voltage_regulator_on_``: same, through ``init_hvdc_lines``.
-  * an SVC's ``regulation_mode_`` (OFF / VOLTAGE / REACTIVE_POWER) and its
-    ``regulated_bus_id_``: neither has a setter, so an SVC cannot be switched between modes,
-    nor pointed at another bus, after ``init_svcs``.
-  * remote regulation BY an hvdc converter station is not modelled at all: the container
-    stores no regulated bus for a station, so a regulating one always regulates the bus it
-    stands on. A station only ever joins a control group somebody else created (see
-    ``VoltageControlPlan::build_groups``).
 - ``compute_physical_violations`` checks a voltage controller's reactive capability per
   BUS, which is right for the machines that pin it locally but says nothing per element
   where the solver DID solve each one: a generator regulating a remote bus, and the hvdc
