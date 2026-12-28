@@ -375,15 +375,11 @@ class TestStorageUnits(_ContingencyMoreElements):
         trips = [([self.PQ], [])]
         self._check_sweep(trips, self._sweep(trips))
 
-    def test_scenario_sweep_a_regulating_unit_on_a_group_bus_is_left_out(self):
+    def test_scenario_sweep_a_unit_of_a_control_group(self):
         gen_regulates_bus(self.grid, GEN_REMOTE, self.BUS_REGULATING)
         self.grid.change_v_gen(GEN_REMOTE, 1.03)
         self.grid.tell_solver_need_reset()
-        sweep = self._sweep([([self.REGULATING], []), ([self.PQ], [])])
-        sweep.compute(1.0 * self.v0, MAX_IT, TOL)
-        self.assertIn("control group", sweep.get_batch_unsupported_reasons()[0])
-        self.assertFalse(sweep.converged_mask()[0])
-        self.assertTrue(sweep.converged_mask()[1])
+        self._check_sweep(self.TRIPS, self._sweep(self.TRIPS))
 
     def test_scenario_sweep_unit_also_in_the_action_contingency_wins(self):
         """the mask and the action both take the unit out: the contingency wins, the unit is
@@ -400,16 +396,18 @@ class TestStorageUnits(_ContingencyMoreElements):
         self.assertTrue(sweep.converged_mask()[0])
         np.testing.assert_allclose(np.asarray(sweep.get_voltages()), V_mask_only, atol=1e-10, rtol=0.)
 
-    def test_a_regulating_unit_on_a_group_bus_is_left_out(self):
-        # a remote generator holds the bus the unit regulates: their group owns that bus
+    def test_a_unit_of_a_control_group(self):
+        # a remote generator holds the bus the unit regulates, with the unit: it goes on alone
         gen_regulates_bus(self.grid, GEN_REMOTE, self.BUS_REGULATING)
         self.grid.change_v_gen(GEN_REMOTE, 1.03)
         self.grid.tell_solver_need_reset()
-        ca = self._analysis([([self.REGULATING], []), ([self.PQ], [])], compute_limit_violations=True)
-        row = self._row(ca, [self.REGULATING])
-        self.assertIn("control group", ca.get_batch_unsupported_reasons()[row])
-        self.assertFalse(ca.converged_mask()[row])
-        self.assertTrue(ca.converged_mask()[self._row(ca, [self.PQ])])
+        ca = self._analysis(self.TRIPS)
+        V = np.asarray(ca.get_voltages())
+        for el_ids, branches in self.TRIPS:
+            row = self._row(ca, el_ids, branches)
+            self.assertTrue(ca.converged_mask()[row])
+            np.testing.assert_allclose(V[row], self._reference(el_ids, branches), atol=1e-8, rtol=0.)
+            np.testing.assert_allclose(abs(V[row][self.BUS_REGULATING]), 1.03, atol=1e-8, rtol=0.)
 
 
 class TestStaticVarCompensators(_ContingencyMoreElements):

@@ -277,6 +277,7 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
 
         real_type get_min_q(int gen_id) const {return min_q_.coeff(gen_id);}
         real_type get_max_q(int gen_id) const {return max_q_.coeff(gen_id);}
+        real_type get_reactive_range(int gen_id) const {return get_max_q(gen_id) - get_min_q(gen_id);}
 
         /// voltage regulation on / off, see VoltageSourceContainer::_set_voltage_regulator_on
         void set_voltage_regulator_on(int gen_id, bool on, DualAlgoControl & solver_control){

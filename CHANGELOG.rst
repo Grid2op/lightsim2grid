@@ -82,23 +82,6 @@ Change Log
   sweep, and their ``gen_v`` gradient is zero. Lifting it means a per-row set-point for
   the other two families as well, and deciding what a control GROUP's set-point means
   when its members are given different ones.
-- Several inputs of the voltage-control plan can only be set at construction, so a caller
-  cannot change them on a live grid at all. None of them is a missing-flag bug -- there is no
-  setter to raise a flag from -- but each is a missing capability, and adding the setter means
-  adding ``tell_voltage_control_changed()`` (or, where it moves who is in a group,
-  ``tell_pv_changed()``) with it:
-
-  * a generator's ``voltage_regulator_on_``: no way to take a machine out of voltage
-    regulation, or put it back, without rebuilding the container (``init_generators_full``).
-    ``set_gen_regulated_bus`` exists and does raise what it must, so only the on/off is missing.
-  * an hvdc converter station's ``voltage_regulator_on_``: same, through ``init_hvdc_lines``.
-  * an SVC's ``regulation_mode_`` (OFF / VOLTAGE / REACTIVE_POWER) and its
-    ``regulated_bus_id_``: neither has a setter, so an SVC cannot be switched between modes,
-    nor pointed at another bus, after ``init_svcs``.
-  * remote regulation BY an hvdc converter station is not modelled at all: the container
-    stores no regulated bus for a station, so a regulating one always regulates the bus it
-    stands on. A station only ever joins a control group somebody else created (see
-    ``VoltageControlPlan::build_groups``).
 - ``compute_physical_violations`` checks a voltage controller's reactive capability per
   BUS, which is right for the machines that pin it locally but says nothing per element
   where the solver DID solve each one: a generator regulating a remote bus, and the hvdc
@@ -269,6 +252,15 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   its share of the active power balancing once a switch connects it.
 - [FIXED] a remote voltage regulator follows the element it regulates when a topology change moves it to another bus.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
+- [FIXED] issue #368: ``init_from_pypowsybl`` ignored the ``regulated_element_id`` of the VSC converter stations, which
+  held their own bus at a target meant for another one.
+- [FIXED] ``init_from_pypowsybl(olf_rules=True)`` with pypowsybl 1.17 and later: a battery whose voltage control
+  OpenLoadFlow finds implausible kept regulating.
+- [FIXED] ``modify_gen_v``: a row moving a generator away from the set-point of a storage unit regulating the same bus
+  is refused, as with a converter station; it was solved at the generator's.
+- [FIXED] disconnecting, connecting back or moving a unit that does not regulate, on the bus of a remote regulator,
+  left the reactive power shared as before until something else rebuilt the control groups.
+- [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
@@ -278,6 +270,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.
 - [ADDED] ``LSGrid.set_angle_ref_element``: an angle reference that follows an element or a busbar section.
+- [ADDED] issue #282: storage units and VSC converter stations regulate the voltage of another element, alone or with
+  other units (``set_storage_regulated_element``, ``set_hvdc_station_regulated_element``), as in OpenLoadFlow.
 - [ADDED] ``LSGrid.init_busbar_sections``: busbar sections a unit can regulate on a grid without switches.
 
 

@@ -38,12 +38,25 @@ def _hvdc_pmax_per_direction(net, hvdc_ids, max_p_mw):
     return pmax_1to2, pmax_2to1
 
 
-def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, can_be_pv=None,
+def _set_regulated_element(side):
+    def set_unit(model, hvdc_id, kind, el_id):
+        # its set-point is relative to that element already
+        line = model.get_dclines()[hvdc_id]
+        station = line.station1 if side == 1 else line.station2
+        model.set_hvdc_station_regulated_element(hvdc_id, side, kind, el_id, station.target_vm_pu)
+    return set_unit
+
+
+def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated, can_be_pv=None,
                   ac_emulation_frozen=None, olf_vc=None, olf_rules=None):
     """Add every HVDC line of ``net`` (VSC / LCC converter stations, possibly
     carrying the angle-droop ("AC emulation") extension) to ``model``. Returns
     ``(df_dc, hvdc_sub_from_id, hvdc_sub_to_id)``, used by the final
     substation-id bookkeeping and ``return_sub_id`` in `initLSGrid.py`.
+
+    What the voltage-regulating VSC stations regulate is collected in ``regulated``
+    (:class:`._aux_regulated_element.RegulatedElements`): their own bus or another element,
+    whose nominal voltage their target is then relative to.
 
     The converter station ids ``can_be_pv`` holds (what `bake_outer_loops` returns for
     the VSC stations it froze at a reactive limit, or a boolean Series indexed by id)
@@ -77,7 +90,7 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
     hvdc_bus_from_id, hvdc_from_disco, hvdc_sub_from_id = _aux_get_bus(voltage_levels, bus_df, first_bus_per_vl, "hvdc (side 1)", df_station1)
     hvdc_bus_to_id, hvdc_to_disco, hvdc_sub_to_id = _aux_get_bus(voltage_levels, bus_df, first_bus_per_vl, "hvdc (side 2)", df_station2)
 
-    def _aux_hvdc_station_data(df_side):
+    def _aux_hvdc_station_data(df_side, side):
         # type: 0 = VSC, 1 = LCC (ConverterStationContainer convention)
         is_lcc = df_side.index.isin(df_lcc.index)
         types = np.where(is_lcc, 1, 0).astype(int)
@@ -85,9 +98,11 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         loss_factor = np.where(np.isfinite(loss_factor), loss_factor, 0.)
         vreg_on = df_side["voltage_regulator_on"].values.astype(bool) if nb_dc else np.zeros(0, dtype=bool)
         vreg_on = vreg_on & ~is_lcc  # lcc never regulates (NaN -> random bool otherwise)
+        levels = regulated.of_units(_set_regulated_element(side), "converter station", df_side,
+                                    df_side["voltage_level_id"].values, vreg_on)
         if olf_vc is not None:
-            vreg_on = vreg_on & ~olf_vc["discarded"].reindex(df_side.index).fillna(False).to_numpy(bool)
-        vl_kv = voltage_levels.loc[df_side["voltage_level_id"].values]["nominal_v"].values
+            vreg_on = vreg_on & ~_olf_rules.turned_off(olf_vc, df_side.index)
+        vl_kv = voltage_levels.loc[levels]["nominal_v"].values
         vset_pu = df_side["target_v"].values / vl_kv
         vset_pu = np.where(np.isfinite(vset_pu), vset_pu, 1.0)
         qset = df_side["target_q"].values
@@ -106,8 +121,8 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         power_factor = np.where(np.isfinite(power_factor), power_factor, 1.0)
         return types, loss_factor, vreg_on, vset_pu, qset, min_q, max_q, power_factor
 
-    type1, lf1, vreg1, vset1, qset1, min_q1, max_q1, pf1 = _aux_hvdc_station_data(df_station1)
-    type2, lf2, vreg2, vset2, qset2, min_q2, max_q2, pf2 = _aux_hvdc_station_data(df_station2)
+    type1, lf1, vreg1, vset1, qset1, min_q1, max_q1, pf1 = _aux_hvdc_station_data(df_station1, 1)
+    type2, lf2, vreg2, vset2, qset2, min_q2, max_q2, pf2 = _aux_hvdc_station_data(df_station2, 2)
 
     # 0 = side 1 rectifier, 1 = side 2 rectifier (HvdcLineContainer convention)
     converters_mode = np.where(df_dc["converters_mode"].values.astype(str) == "SIDE_1_RECTIFIER_SIDE_2_INVERTER", 0, 1).astype(int)

@@ -437,7 +437,7 @@ def init(net : pypo.network.Network,
 
     # HVDC lines
     df_dc, hvdc_sub_from_id, hvdc_sub_to_id = _aux_add_hvdc(
-        model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+        model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
         can_be_pv=can_be_pv,
         ac_emulation_frozen=hvdc_ac_emulation_frozen,
         olf_vc=olf_vc,
@@ -445,7 +445,7 @@ def init(net : pypo.network.Network,
     )
 
     # storage units
-    df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl,
+    df_batt, batt_sub = _aux_add_storage(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, regulated,
                                          olf_vc=olf_vc, olf_rules=olf_rules)
 
     # slack bus(es). With switches, a unit out of service (or outside the main component, which is

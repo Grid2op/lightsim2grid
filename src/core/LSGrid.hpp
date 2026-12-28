@@ -2441,7 +2441,7 @@ class LS2G_API LSGrid final
             storages_.release_slack_if_inside(storage_id, algo_controler_);
         }
         void change_q_storage(int storage_id, real_type new_q) {storages_.change_q_nothrow(storage_id, new_q, algo_controler_); }
-        /// the voltage setpoint (pu) of a storage unit that regulates its bus (see init_storages_full)
+        /// the voltage setpoint (pu) of a storage unit that regulates (see init_storages_full)
         void change_v_storage(int storage_id, real_type new_v_pu) {storages_.change_v_nothrow(storage_id, new_v_pu, algo_controler_); }
         [[nodiscard]] int get_bus_storage(int storage_id) const {return storages_.get_bus(storage_id).cast_int();}
 
@@ -2592,6 +2592,13 @@ class LS2G_API LSGrid final
         /// the same for an SVC, read in VOLTAGE mode (suspended, it injects nothing)
         void set_svc_regulated_element(int svc_id, TerminalKind type, int el_id = -1,
                                        real_type target_vm_pu = std::numeric_limits<real_type>::quiet_NaN());
+        /// the same for a storage unit (suspended, it injects its reactive set-point)
+        void set_storage_regulated_element(int storage_id, TerminalKind type, int el_id = -1,
+                                           real_type target_vm_pu = std::numeric_limits<real_type>::quiet_NaN());
+        /// the same for the VSC converter station of `side` (1 or 2) of a hvdc line, ITSELF being
+        /// that end of the line. Refused for an LCC one, which regulates nothing
+        void set_hvdc_station_regulated_element(int hvdc_id, int side, TerminalKind type, int el_id = -1,
+                                                real_type target_vm_pu = std::numeric_limits<real_type>::quiet_NaN());
         /// the busbar sections of a grid without detailed topology, for a regulator to name one:
         /// see SubstationContainer::init_busbar_sections
         void init_busbar_sections(const std::vector<int> & sub_id, const std::vector<int> & bus_id,
@@ -2621,7 +2628,7 @@ class LS2G_API LSGrid final
         void set_gen_q_limits(int gen_id, real_type min_q_mvar, real_type max_q_mvar) {
             generators_.set_q_limits(gen_id, min_q_mvar, max_q_mvar, algo_controler_);
         }
-        /// voltage regulation (of its own bus) on / off (`voltage_regulator_on` of init_storages_full)
+        /// voltage regulation on / off (`voltage_regulator_on` of init_storages_full)
         void set_storage_voltage_regulator_on(int storage_id, bool on) {
             storages_.set_voltage_regulator_on(storage_id, on, algo_controler_);
         }
@@ -4220,6 +4227,10 @@ class LS2G_API LSGrid final
         // containers to ask, which is what owning them means.
         /// every container that can pin a bus' magnitude through the classical PV path
         [[nodiscard]] std::vector<const GenericContainer *> _pv_capable_containers() const;
+        /// what VoltageControlPlan reads
+        [[nodiscard]] VoltageRegulators _voltage_regulators() const {
+            return VoltageRegulators{generators_, storages_, svcs_, hvdc_lines_};
+        }
 
         /**
          * Every element container, behind the one interface LSGrid drives them
@@ -4504,6 +4515,9 @@ class LS2G_API LSGrid final
         /// places it on): every field filled, what either dispatch reads. Its limits at the
         /// target the outer loops moved it to (`outer_target_p`, see gen_limits_at_outer_target)
         QShare _gen_q_share(int gen_id, int bus_id, const std::vector<real_type> & outer_target_p) const;
+        /// the same for a storage unit, and for the converter station of `side` of a hvdc line
+        QShare _storage_q_share(int storage_id) const;
+        QShare _station_q_share(int hvdc_id, int side) const;
         /// OpenLoadFlow's split of one bus' reactive power between its units (see
         /// set_reactive_dispatch_olf): `q_mvar` shared out, written into `q_out` (aligned
         /// with `units`)
@@ -4522,23 +4536,18 @@ class LS2G_API LSGrid final
         /// the active imbalance shared among the participating slack buses (DC)
         void _fill_bus_mismatch_dc(Eigen::Index nb_bus_solver, RealVect & active_mismatch) const;
 
-        /// flag, per element, the ones whose reactive output the ALGORITHM solved for,
-        /// straight from the controller list it hands back (the vectors sized by the caller);
-        /// the SVCs too when `svc_solved` is given (nullable)
-        void _mark_q_solved_by_algo(const IntVect & ctrl_kind,
-                                    const IntVect & ctrl_elem,
-                                    std::vector<bool> & gen_solved,
-                                    std::vector<bool> & hvdc1_solved,
-                                    std::vector<bool> & hvdc2_solved,
-                                    std::vector<bool> * svc_solved = nullptr) const;
+        /// per element, whether the ALGORITHM solved for its reactive output (all empty in DC)
+        struct SolvedByAlgo {
+            std::vector<bool> gens, storages, svcs, stations_1, stations_2;
+        };
+        /// ... straight from the controller list it hands back
+        SolvedByAlgo _q_solved_by_algo(const IntVect & ctrl_kind, const IntVect & ctrl_elem) const;
 
         /// the machines that take a share of their bus' reactive residual, as a flat list.
         /// `gen_off` (null, or one entry per generator): generators to leave out as if
         /// disconnected -- what a batch row that disconnected them needs. `outer_target_p`: see
         /// _gen_q_share
-        std::vector<QShare> _collect_q_residual_shares(const std::vector<bool> & gen_solved,
-                                                       const std::vector<bool> & hvdc1_solved,
-                                                       const std::vector<bool> & hvdc2_solved,
+        std::vector<QShare> _collect_q_residual_shares(const SolvedByAlgo & solved,
                                                        const std::vector<real_type> & outer_target_p,
                                                        const std::vector<bool> * gen_off = nullptr) const;
 
@@ -4557,23 +4566,24 @@ class LS2G_API LSGrid final
                                       const IntVect & ctrl_kind,
                                       const IntVect & ctrl_elem);
 
+        /// write one unit's solved reactive output (MVAr, generator convention), `kind` a
+        /// VoltageControlSolverData::Kind
+        void _set_unit_q(int kind, int elem_id, real_type q_mvar);
+
         static void _throw_unknown_controller_kind(const std::string & fun_name, int kind);
 
         /**
          * Where the solve left each element an outer loop can act on, besides its p, q and v:
          * the voltage-control, slack and standby statuses, the generators' reactive limits in
          * force (see ResultStatus.hpp). Read off the solve's labelling, the elements its
-         * controller list names (`*_solved`, see _mark_q_solved_by_algo; empty in DC) and the
+         * controller list names (`solved`, see _q_solved_by_algo; empty in DC) and the
          * targets the outer loops moved, then what the loops report over it (`end_state`, see
          * BaseAlgo::get_outer_end_state); called by compute_results once the containers
          * published theirs.
          */
         void _compute_result_status(bool ac,
                                     const SolverBusIdVect & id_me_to_solver,
-                                    const std::vector<bool> & gen_solved,
-                                    const std::vector<bool> & svc_solved,
-                                    const std::vector<bool> & hvdc1_solved,
-                                    const std::vector<bool> & hvdc2_solved,
+                                    const SolvedByAlgo & solved,
                                     const OuterEndState & end_state,
                                     const std::vector<bool> & sharing);
         /// the solver buses whose units took a share of the active imbalance in that solve

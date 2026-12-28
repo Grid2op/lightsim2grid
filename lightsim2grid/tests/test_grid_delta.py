@@ -45,7 +45,7 @@ def _two_sides(kind_key, extra):
 
 _STATION = {"p": "target_p_mw", "q": "target_q_mvar", "min_q": "min_q_mvar", "max_q": "max_q_mvar",
             "power_factor": "power_factor", "can_be_pv": "can_be_pv", "reactive_range_max": "reactive_range_max",
-            "voltage_regulator_on": "voltage_regulator_on"}
+            "voltage_regulator_on": "voltage_regulator_on", "regulated_element": ("regulated_type", "regulated_id")}
 
 # each field of a delta, and where compare_network_input reports it: the two lists name the
 # same fields, the delta after the per-field switches, the comparison after the element infos
@@ -65,6 +65,7 @@ for _kind, _fields in {
     "storage": _one_side("storages", {"p": "target_p_mw", "q": "target_q_mvar", "v": "target_vm_pu",
                                       "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
                                       "max_p": "max_p_mw", "voltage_regulator_on": "voltage_regulator_on",
+                                      "regulated_element": ("regulated_type", "regulated_id"),
                                       "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
     "shunt": _one_side("shunts", {"section_count": "section_count", "p": "target_p_mw", "q": "target_q_mvar",
                                   "min_section_count": "min_section_count", "regulating": "regulating",

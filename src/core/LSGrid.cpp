@@ -1656,12 +1656,12 @@ void LSGrid::fill_voltage_control_solver_data(VoltageControlSolverData & data, b
     data.clear();
     if(!ac) return;  // DC: no voltage control (no-op, SVC contributes nothing)
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     // layer 2 for the slack buses' voltage role; the split itself is the cache's
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                      ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
-    plan.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
+    plan.build_controllers(_voltage_regulators(),
                            ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                            ac_cache_.bus_pq,
                            sn_mva_, hold_frozen_regulators_, _holds_svc_monitors(_algo.supports_outer_loops()));
@@ -1683,14 +1683,14 @@ void LSGrid::_throw_if_voltage_control_needed() const
     // needs a setpoint nobody has (the one it carries is the target for a DIFFERENT
     // bus). So: refuse, and name everything affected so the caller can decide.
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_);
-    const VoltageControlPlan::Unsupported bad = plan.list_unsupported(generators_, svcs_, hvdc_lines_);
+    plan.build_groups(_voltage_regulators());
+    const VoltageControlPlan::Unsupported bad = plan.list_unsupported(_voltage_regulators());
     if(bad.empty()) return;
 
     std::ostringstream exc_;
     exc_ << "LSGrid::ac_pf: this grid uses voltage control that only the Newton-Raphson "
-            "algorithms implement (a generator or an hvdc converter station regulating a "
-            "bus other than its own, several machines regulating the same bus, or a "
+            "algorithms implement (a generator, a storage unit or an hvdc converter station "
+            "regulating a bus other than its own, several machines regulating the same bus, or a "
             "voltage-mode SVC), and the selected algorithm '" << _algo.get_name()
          << "' does not. Concerned elements:";
     if(!bad.gen_ids.empty()){
@@ -1703,13 +1703,18 @@ void LSGrid::_throw_if_voltage_control_needed() const
         for(int svc_id : bad.svc_ids) exc_ << " " << svc_id;
         exc_ << " (voltage mode);";
     }
+    if(!bad.storage_ids.empty()){
+        exc_ << " storage unit(s)";
+        for(int storage_id : bad.storage_ids) exc_ << " " << storage_id;
+        exc_ << " (enrolled in a control group);";
+    }
     if(!bad.station_ids.empty()){
         exc_ << " hvdc converter station(s)";
         for(const auto & station : bad.station_ids) exc_ << " " << station.first << "/side" << station.second;
         exc_ << " (enrolled in a control group);";
     }
     exc_ << " Please `change_algorithm` to a Newton-Raphson one, or take those elements "
-            "out of voltage control (`set_gen_regulated_element` back to ITSELF, or "
+            "out of voltage control (`set_gen_regulated_element` and its siblings back to ITSELF, or "
             "turn the regulator / the SVC off) -- lightsim2grid will not do it for you, "
             "because either choice changes the answer.";
     throw std::runtime_error(exc_.str());
@@ -1718,7 +1723,7 @@ void LSGrid::_throw_if_voltage_control_needed() const
 std::set<int> LSGrid::get_group_controlled_buses() const
 {
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     return plan.group_controlled_buses();
 }
 
@@ -1728,7 +1733,7 @@ std::set<int> LSGrid::get_pq_slack_solver_buses() const
     // it here would make a query that cannot fail start throwing on a configuration the
     // bordered formulation cannot express.
     VoltageControlPlan plan;
-    plan.build_groups(generators_, svcs_, true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                      ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
@@ -2086,7 +2091,7 @@ CplxVect LSGrid::_build_into_cache(
     // the AC bordered block only: the DC family never sees it.
     const bool hold_frozen = is_ac_family && supports_voltage_control && hold_frozen_regulators_;
     if (rebuild_voltage_control){
-        cache.voltage_control.build_groups(generators_, svcs_,
+        cache.voltage_control.build_groups(_voltage_regulators(),
                                            !is_ac_family || supports_voltage_control,
                                            hold_frozen);
     }
@@ -2100,7 +2105,7 @@ CplxVect LSGrid::_build_into_cache(
     // compile-time constant, so the DC instantiation of this template does not even
     // contain the call.
     if (rebuild_voltage_control && supports_voltage_control && is_ac_family){
-        cache.voltage_control.build_controllers(generators_, storages_, svcs_, hvdc_lines_,
+        cache.voltage_control.build_controllers(_voltage_regulators(),
                                                 cache.id_me_to_solver, cache.id_solver_to_me,
                                                 cache.bus_pq,
                                                 sn_mva_, hold_frozen, holds_svc_monitors);
@@ -2890,31 +2895,21 @@ void LSGrid::_compute_results(bool ac, const SolveReadout & readout){
 
     // the elements the algorithm solved the voltage control of, off its controller list
     // (none in DC): read by the reactive split below and by the voltage-control status
-    std::vector<bool> gen_solved, svc_solved, hvdc1_solved, hvdc2_solved;
+    SolvedByAlgo solved;
     if(ac){
-        gen_solved.assign(static_cast<std::size_t>(generators_.nb()), false);
-        svc_solved.assign(static_cast<std::size_t>(svcs_.nb()), false);
-        hvdc1_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
-        hvdc2_solved.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
-        _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved, &svc_solved);
-
+        solved = _q_solved_by_algo(ctrl_kind, ctrl_elem);
         if(reactive_mismatch.size() > 0){
-            _split_q_residual_per_bus(_collect_q_residual_shares(gen_solved, hvdc1_solved, hvdc2_solved,
-                                                                 results_gen_target_p_),
-                                      reactive_mismatch);
+            _split_q_residual_per_bus(_collect_q_residual_shares(solved, results_gen_target_p_), reactive_mismatch);
         }
         _write_back_controller_q(ctrl_q, ctrl_kind, ctrl_elem);
     }
-    _compute_result_status(ac, id_me_to_solver, gen_solved, svc_solved, hvdc1_solved, hvdc2_solved, end_state, sharing);
+    _compute_result_status(ac, id_me_to_solver, solved, end_state, sharing);
     results_gen_target_p_.clear();
 }
 
 void LSGrid::_compute_result_status(bool ac,
                                     const SolverBusIdVect & id_me_to_solver,
-                                    const std::vector<bool> & gen_solved,
-                                    const std::vector<bool> & svc_solved,
-                                    const std::vector<bool> & hvdc1_solved,
-                                    const std::vector<bool> & hvdc2_solved,
+                                    const SolvedByAlgo & solved,
                                     const OuterEndState & end_state,
                                     const std::vector<bool> & sharing)
 {
@@ -2935,11 +2930,10 @@ void LSGrid::_compute_result_status(bool ac,
         for(std::size_t k = 0; k < layout.bus_pv.size(); ++k) pin(layout.bus_pv[k].cast_int());
         for(std::size_t k = 0; k < layout.slack_bus_id_solver.size(); ++k) pin(layout.slack_bus_id_solver[k].cast_int());
     }
-    const std::vector<bool> none;
-    generators_.compute_res_voltage_control_status(vm_pinned, gen_solved, id_me_to_solver, ac);
-    storages_.compute_res_voltage_control_status(vm_pinned, none, id_me_to_solver, ac);
-    svcs_.compute_res_voltage_control_status(vm_pinned, svc_solved, id_me_to_solver, ac);
-    hvdc_lines_.compute_res_voltage_control_status(vm_pinned, hvdc1_solved, hvdc2_solved, id_me_to_solver, ac);
+    generators_.compute_res_voltage_control_status(vm_pinned, solved.gens, id_me_to_solver, ac);
+    storages_.compute_res_voltage_control_status(vm_pinned, solved.storages, id_me_to_solver, ac);
+    svcs_.compute_res_voltage_control_status(vm_pinned, solved.svcs, id_me_to_solver, ac);
+    hvdc_lines_.compute_res_voltage_control_status(vm_pinned, solved.stations_1, solved.stations_2, id_me_to_solver, ac);
 
     // ---- the slack: the units that took a share of the imbalance --------------------
     generators_.compute_res_slack_status(id_me_to_solver, sharing);
@@ -3240,10 +3234,7 @@ void LSGrid::generator_results(bool ac,
         if(status[gen_id] && !generators_.is_regulator_on(gen_id)) q_mvar(gen_id) = target_q(gen_id);
         else if(generators_.q_without_powerflow(gen_id, q)) q_mvar(gen_id) = q;
     }
-    std::vector<bool> gen_solved(static_cast<std::size_t>(nb_gen), false);
-    std::vector<bool> hvdc1_solved(hvdc_lines_.nb(), false);
-    std::vector<bool> hvdc2_solved(hvdc_lines_.nb(), false);
-    _mark_q_solved_by_algo(ctrl_kind, ctrl_elem, gen_solved, hvdc1_solved, hvdc2_solved);
+    const SolvedByAlgo solved = _q_solved_by_algo(ctrl_kind, ctrl_elem);
     if(reactive_mismatch_mvar.size() > 0){
         // a placed generator is left out of its base bus' shares ...
         std::vector<bool> share_off;
@@ -3253,8 +3244,7 @@ void LSGrid::generator_results(bool ac,
         }
         const std::vector<bool> * share_off_ptr = !share_off.empty() ? &share_off :
                                                   (gen_off.empty() ? nullptr : &gen_off);
-        std::vector<QShare> shares = _collect_q_residual_shares(gen_solved, hvdc1_solved, hvdc2_solved,
-                                                                outer_gen_target_p, share_off_ptr);
+        std::vector<QShare> shares = _collect_q_residual_shares(solved, outer_gen_target_p, share_off_ptr);
         // ... and, when it pins the bus it is placed on, takes a share of that one. The
         // others publish what needs no powerflow: their setpoint, or 0 for one treated
         // as off (q_without_powerflow, without its base-status test).
@@ -3363,39 +3353,31 @@ void LSGrid::_fill_bus_mismatch_dc(Eigen::Index nb_bus_solver, RealVect & active
     }
 }
 
-void LSGrid::_mark_q_solved_by_algo(const IntVect & ctrl_kind,
-                                    const IntVect & ctrl_elem,
-                                    std::vector<bool> & gen_solved,
-                                    std::vector<bool> & hvdc1_solved,
-                                    std::vector<bool> & hvdc2_solved,
-                                    std::vector<bool> * svc_solved) const
+LSGrid::SolvedByAlgo LSGrid::_q_solved_by_algo(const IntVect & ctrl_kind, const IntVect & ctrl_elem) const
 {
+    SolvedByAlgo res;
+    res.gens.assign(static_cast<std::size_t>(generators_.nb()), false);
+    res.storages.assign(static_cast<std::size_t>(storages_.nb()), false);
+    res.svcs.assign(static_cast<std::size_t>(svcs_.nb()), false);
+    res.stations_1.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+    res.stations_2.assign(static_cast<std::size_t>(hvdc_lines_.nb()), false);
+    const auto mark = [](std::vector<bool> & of_kind, int elem_id){
+        if(elem_id >= 0 && elem_id < static_cast<int>(of_kind.size())) of_kind[static_cast<std::size_t>(elem_id)] = true;
+    };
     for(int i = 0; i < static_cast<int>(ctrl_kind.size()); ++i){
         const int elem_id = ctrl_elem(i);
         switch(ctrl_kind(i)){
-            case VoltageControlSolverData::GEN:
-                if(elem_id >= 0 && elem_id < static_cast<int>(gen_solved.size()))
-                    gen_solved[elem_id] = true;
-                break;
-            case VoltageControlSolverData::HVDC_SIDE_1:
-                // elem_id is the hvdc LINE id for both station kinds
-                if(elem_id >= 0 && elem_id < static_cast<int>(hvdc1_solved.size()))
-                    hvdc1_solved[elem_id] = true;
-                break;
-            case VoltageControlSolverData::HVDC_SIDE_2:
-                if(elem_id >= 0 && elem_id < static_cast<int>(hvdc2_solved.size()))
-                    hvdc2_solved[elem_id] = true;
-                break;
-            case VoltageControlSolverData::SVC:
-                // an SVC never takes part in the reactive redistribution: marked only for
-                // the caller that asks (the voltage-control status)
-                if(svc_solved != nullptr && elem_id >= 0 && elem_id < static_cast<int>(svc_solved->size()))
-                    (*svc_solved)[static_cast<std::size_t>(elem_id)] = true;
-                break;
+            case VoltageControlSolverData::GEN: mark(res.gens, elem_id); break;
+            case VoltageControlSolverData::STORAGE: mark(res.storages, elem_id); break;
+            case VoltageControlSolverData::SVC: mark(res.svcs, elem_id); break;
+            // elem_id is the hvdc LINE id for both station kinds
+            case VoltageControlSolverData::HVDC_SIDE_1: mark(res.stations_1, elem_id); break;
+            case VoltageControlSolverData::HVDC_SIDE_2: mark(res.stations_2, elem_id); break;
             default:
-                _throw_unknown_controller_kind("LSGrid::_mark_q_solved_by_algo", ctrl_kind(i));
+                _throw_unknown_controller_kind("LSGrid::_q_solved_by_algo", ctrl_kind(i));
         }
     }
+    return res;
 }
 
 LSGrid::QShare LSGrid::_gen_q_share(int gen_id, int bus_id, const std::vector<real_type> & outer_target_p) const
@@ -3410,15 +3392,35 @@ LSGrid::QShare LSGrid::_gen_q_share(int gen_id, int bus_id, const std::vector<re
     return sh;
 }
 
-std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const std::vector<bool> & gen_solved,
-                                                               const std::vector<bool> & hvdc1_solved,
-                                                               const std::vector<bool> & hvdc2_solved,
+LSGrid::QShare LSGrid::_station_q_share(int hvdc_id, int side) const
+{
+    QShare sh{hvdc_lines_.get_station_bus(hvdc_id, side).cast_int(),
+              hvdc_lines_.get_station_q_range_mvar(hvdc_id, side),
+              side == 1 ? VoltageControlSolverData::HVDC_SIDE_1 : VoltageControlSolverData::HVDC_SIDE_2,
+              hvdc_id};
+    sh.min_q = hvdc_lines_.get_station_min_q_mvar(hvdc_id, side);
+    sh.max_q = hvdc_lines_.get_station_max_q_mvar(hvdc_id, side);
+    sh.range_max = _station_range_max(hvdc_id, side, sh.span);
+    return sh;
+}
+
+LSGrid::QShare LSGrid::_storage_q_share(int storage_id) const
+{
+    QShare sh{storages_.get_bus_id()(storage_id).cast_int(), storages_.get_reactive_range(storage_id),
+              VoltageControlSolverData::STORAGE, storage_id};
+    sh.min_q = storages_.get_min_q(storage_id);
+    sh.max_q = storages_.get_max_q(storage_id);
+    sh.range_max = sh.span;
+    return sh;
+}
+
+std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const SolvedByAlgo & solved,
                                                                const std::vector<real_type> & outer_target_p,
                                                                const std::vector<bool> * gen_off) const
 {
     // Everything else has already been published: set_q wrote the ones whose value
     // needs no powerflow, and the write-back writes the ones the algorithm solved for.
-    // What is left is the generators and stations that pin their own bus' voltage
+    // What is left is the units (an SVC never) that pin their own bus' voltage
     // without any "fancy" control on it -- a plain PV bus.
     //
     // They are collected as a flat list rather than through three nb_bus vectors
@@ -3430,41 +3432,21 @@ std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const std::vector
     const GlobalBusIdVect & gen_buses = generators_.get_bus_id();
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         if(gen_off != nullptr && static_cast<std::size_t>(gen_id) < gen_off->size() && (*gen_off)[gen_id]) continue;
-        if(!generators_.takes_q_residual_share(gen_id, gen_solved)) continue;
+        if(!generators_.takes_q_residual_share(gen_id, solved.gens)) continue;
         shares.push_back(_gen_q_share(gen_id, gen_buses(gen_id).cast_int(), outer_target_p));
     }
     const int nb_hvdc = static_cast<int>(hvdc_lines_.nb());
     for(int hvdc_id = 0; hvdc_id < nb_hvdc; ++hvdc_id){
         for(int side = 1; side <= 2; ++side){
-            const std::vector<bool> & mask = (side == 1) ? hvdc1_solved : hvdc2_solved;
+            const std::vector<bool> & mask = (side == 1) ? solved.stations_1 : solved.stations_2;
             if(!hvdc_lines_.station_takes_q_residual_share(hvdc_id, side, mask)) continue;
-            QShare sh{hvdc_lines_.get_station_bus(hvdc_id, side).cast_int(),
-                      hvdc_lines_.get_station_q_range_mvar(hvdc_id, side),
-                      side == 1 ? VoltageControlSolverData::HVDC_SIDE_1
-                                : VoltageControlSolverData::HVDC_SIDE_2,
-                      hvdc_id};
-            sh.min_q = hvdc_lines_.get_station_min_q_mvar(hvdc_id, side);
-            sh.max_q = hvdc_lines_.get_station_max_q_mvar(hvdc_id, side);
-            sh.range_max = _station_range_max(hvdc_id, side, sh.span);
-            shares.push_back(sh);
+            shares.push_back(_station_q_share(hvdc_id, side));
         }
     }
-    // a voltage-regulating storage unit pins its own bus (never a controller of the
-    // plan, so nothing of it is ever solved by the algorithm: an all-false mask)
     const int nb_storage = static_cast<int>(storages_.nb());
-    if(nb_storage > 0){
-        const std::vector<bool> storage_solved(static_cast<std::size_t>(nb_storage), false);
-        const GlobalBusIdVect & storage_buses = storages_.get_bus_id();
-        for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-            if(!storages_.takes_q_residual_share(storage_id, storage_solved)) continue;
-            QShare sh{storage_buses(storage_id).cast_int(),
-                      storages_.get_max_q(storage_id) - storages_.get_min_q(storage_id),
-                      VoltageControlSolverData::STORAGE, storage_id};
-            sh.min_q = storages_.get_min_q(storage_id);
-            sh.max_q = storages_.get_max_q(storage_id);
-            sh.range_max = sh.span;
-            shares.push_back(sh);
-        }
+    for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
+        if(!storages_.takes_q_residual_share(storage_id, solved.storages)) continue;
+        shares.push_back(_storage_q_share(storage_id));
     }
     return shares;
 }
@@ -3739,23 +3721,20 @@ void LSGrid::_split_q_residual_per_bus(const std::vector<QShare> & shares,
                                        const Eigen::Ref<const RealVect> & reactive_mismatch)
 {
     const std::vector<real_type> q_values = _q_residual_values(shares, reactive_mismatch, ac_cache_.id_me_to_solver);
-    for(std::size_t k = 0; k < shares.size(); ++k){
-        const QShare & sh = shares[k];
-        const real_type q = q_values[k];
-        switch(sh.kind){
-            case VoltageControlSolverData::GEN:
-                generators_.set_voltage_control_q(sh.elem_id, q);
-                break;
-            case VoltageControlSolverData::STORAGE:
-                storages_.set_voltage_control_q(sh.elem_id, q);  // stored in the load convention there
-                break;
-            case VoltageControlSolverData::HVDC_SIDE_1:
-                hvdc_lines_.set_station_voltage_control_q(sh.elem_id, 1, q);
-                break;
-            default:
-                hvdc_lines_.set_station_voltage_control_q(sh.elem_id, 2, q);
-                break;
-        }
+    for(std::size_t k = 0; k < shares.size(); ++k) _set_unit_q(shares[k].kind, shares[k].elem_id, q_values[k]);
+}
+
+void LSGrid::_set_unit_q(int kind, int elem_id, real_type q_mvar)
+{
+    switch(kind){
+        case VoltageControlSolverData::GEN: generators_.set_voltage_control_q(elem_id, q_mvar); break;
+        // (stored in the load convention there)
+        case VoltageControlSolverData::STORAGE: storages_.set_voltage_control_q(elem_id, q_mvar); break;
+        case VoltageControlSolverData::SVC: svcs_.set_voltage_control_q(elem_id, q_mvar); break;
+        // elem_id is the hvdc LINE id for both station kinds
+        case VoltageControlSolverData::HVDC_SIDE_1: hvdc_lines_.set_station_voltage_control_q(elem_id, 1, q_mvar); break;
+        case VoltageControlSolverData::HVDC_SIDE_2: hvdc_lines_.set_station_voltage_control_q(elem_id, 2, q_mvar); break;
+        default: _throw_unknown_controller_kind("LSGrid::_set_unit_q", kind);
     }
 }
 
@@ -3763,7 +3742,7 @@ void LSGrid::_write_back_controller_q(const RealVect & ctrl_q,
                                       const IntVect & ctrl_kind,
                                       const IntVect & ctrl_elem)
 {
-    // VoltageControl (gen / SVC / hvdc converter station) write-back: the reactive
+    // VoltageControl (gen / storage unit / SVC / hvdc converter station) write-back: the reactive
     // output of the voltage-mode controllers is solved inside the NR system (not by
     // the per-bus redistribution, which skips them -- see the masks). Pull it from the
     // AC algorithm and store it (pu -> MVAr). Empty for DC / non-NR algorithms.
@@ -3774,7 +3753,7 @@ void LSGrid::_write_back_controller_q(const RealVect & ctrl_q,
     RealVect q_mvar_out = ctrl_q * sn_mva_;
     if(reactive_dispatch_olf_ && ctrl_q.size() > 1){
         const GlobalBusIdVect & gen_buses = generators_.get_bus_id();
-        std::map<int, std::vector<int> > by_bus;  // grid bus -> controllers (gens / stations)
+        std::map<int, std::vector<int> > by_bus;  // grid bus -> controllers (but the SVCs)
         std::vector<QShare> units(static_cast<std::size_t>(ctrl_q.size()));
         for(int i = 0; i < static_cast<int>(ctrl_q.size()); ++i){
             const int el = ctrl_elem(i);
@@ -3791,12 +3770,9 @@ void LSGrid::_write_back_controller_q(const RealVect & ctrl_q,
                               ? gen_reactive_range_max_(el) : u.span;
             } else if(ctrl_kind(i) == VoltageControlSolverData::HVDC_SIDE_1 ||
                       ctrl_kind(i) == VoltageControlSolverData::HVDC_SIDE_2){
-                const int side = ctrl_kind(i) == VoltageControlSolverData::HVDC_SIDE_1 ? 1 : 2;
-                u.bus_id = hvdc_lines_.get_station_bus(el, side).cast_int();
-                u.min_q = hvdc_lines_.get_station_min_q_mvar(el, side);
-                u.max_q = hvdc_lines_.get_station_max_q_mvar(el, side);
-                u.span = u.max_q - u.min_q;
-                u.range_max = _station_range_max(el, side, u.span);
+                u = _station_q_share(el, ctrl_kind(i) == VoltageControlSolverData::HVDC_SIDE_1 ? 1 : 2);
+            } else if(ctrl_kind(i) == VoltageControlSolverData::STORAGE){
+                u = _storage_q_share(el);
             } else {
                 continue;  // an SVC is alone in its group
             }
@@ -3812,26 +3788,7 @@ void LSGrid::_write_back_controller_q(const RealVect & ctrl_q,
             for(std::size_t a = 0; a < bus_ctrl.second.size(); ++a) q_mvar_out(bus_ctrl.second[a]) = q_split[a];
         }
     }
-    for(int i = 0; i < static_cast<int>(ctrl_q.size()); ++i){
-        const real_type q_mvar = q_mvar_out(i);
-        switch(ctrl_kind(i)){
-            case VoltageControlSolverData::GEN:
-                generators_.set_voltage_control_q(ctrl_elem(i), q_mvar);
-                break;
-            case VoltageControlSolverData::SVC:
-                svcs_.set_voltage_control_q(ctrl_elem(i), q_mvar);
-                break;
-            case VoltageControlSolverData::HVDC_SIDE_1:
-                // elem_id is the hvdc LINE id for both station kinds
-                hvdc_lines_.set_station_voltage_control_q(ctrl_elem(i), 1, q_mvar);
-                break;
-            case VoltageControlSolverData::HVDC_SIDE_2:
-                hvdc_lines_.set_station_voltage_control_q(ctrl_elem(i), 2, q_mvar);
-                break;
-            default:
-                _throw_unknown_controller_kind("LSGrid::_write_back_controller_q", ctrl_kind(i));
-        }
-    }
+    for(int i = 0; i < static_cast<int>(ctrl_q.size()); ++i) _set_unit_q(ctrl_kind(i), ctrl_elem(i), q_mvar_out(i));
 }
 
 void LSGrid::reset_results(){
@@ -5117,24 +5074,22 @@ void LSGrid::_check_regulated_elements() const
         }
     };
     check(generators_.get_regulation(), "generator", true, false);
+    check(storages_.get_regulation(), "storage", true, false);
     check(svcs_.get_regulation(), "svc", true, false);
     check(shunts_.get_section_regulation(), "shunt", true, true);
     check(trafos_.get_tap_changers(false).voltage_regulation(), "ratio tap changer", false, true);
     if(angle_ref_kind_ != TerminalKind::NONE){
         _check_regulated_element("LSGrid::check_grid: the angle reference", angle_ref_kind_, angle_ref_el_id_, false, false);
     }
-    // (the storage units are StorageContainer's to check: their own bus only)
     for(const int side : {1, 2}){
-        const ConverterStationContainer & stations = side == 1 ? hvdc_lines_.get_stations_side_1() : hvdc_lines_.get_stations_side_2();
+        const ConverterStationContainer & stations = hvdc_lines_.get_stations(side);
+        const RegulatedElements & regulation = stations.get_regulation();
+        const std::string what = "the converter station of side " + std::to_string(side) + " of hvdc line";
+        check(regulation, what.c_str(), true, false);
         for(int hvdc_id = 0; hvdc_id < stations.nb(); ++hvdc_id){
-            const RegulatedElements & regulation = stations.get_regulation();
-            const bool lcc_on = stations.is_lcc(hvdc_id) && regulation.is_asked(hvdc_id);
-            if(regulation.is_itself(hvdc_id) && regulation.id(hvdc_id) == -1 && !lcc_on) continue;
-            std::ostringstream exc_;
-            exc_ << "LSGrid::check_grid: the converter station of side " << side << " of hvdc line " << hvdc_id
-                 << (lcc_on ? " is an LCC one and cannot regulate a voltage."
-                            : " regulates another element: remote voltage regulation is not supported for converter stations.");
-            throw std::runtime_error(exc_.str());
+            if(!stations.is_lcc(hvdc_id) || !(regulation.is_asked(hvdc_id) || regulation.is_remote(hvdc_id))) continue;
+            throw std::runtime_error("LSGrid::check_grid: " + what + " " + std::to_string(hvdc_id) +
+                                     " is an LCC one and cannot regulate a voltage.");
         }
     }
 }
@@ -5172,7 +5127,9 @@ void LSGrid::_index_regulated_elements()
     for(GenericContainer * container : _all_containers()) container->clear_regulated();
     regulates_a_section_ = false;
     if(angle_ref_kind_ != TerminalKind::NONE) _mark_regulated(angle_ref_kind_, angle_ref_el_id_);
-    for(const RegulatedElements * regulation : {&generators_.get_regulation(), &svcs_.get_regulation(),
+    for(const RegulatedElements * regulation : {&generators_.get_regulation(), &storages_.get_regulation(), &svcs_.get_regulation(),
+                                                &hvdc_lines_.get_stations(1).get_regulation(),
+                                                &hvdc_lines_.get_stations(2).get_regulation(),
                                                 &shunts_.get_section_regulation(),
                                                 &trafos_.get_tap_changers(false).voltage_regulation()}){
         for(const int el : regulation->remote_units()) _mark_regulated(regulation->kind(el), regulation->id(el));
@@ -5185,6 +5142,8 @@ void LSGrid::_refresh_regulated_buses()
     if(!regulated_index_ready_) _index_regulated_elements();
     const auto bus_of = [this](TerminalKind kind, int el_id){ return _regulated_bus_of(kind, el_id); };
     generators_.refresh_regulated_buses(bus_of, algo_controler_);
+    storages_.refresh_regulated_buses(bus_of, algo_controler_);
+    hvdc_lines_.refresh_regulated_buses(bus_of, algo_controler_);
     svcs_.refresh_regulated_buses(bus_of, algo_controler_);
     const bool shunts_changed = shunts_.refresh_regulated_buses(bus_of);
     const bool trafos_changed = trafos_.refresh_regulated_buses(bus_of);
@@ -5238,6 +5197,24 @@ void LSGrid::set_gen_regulated_element(int gen_id, TerminalKind type, int el_id,
 void LSGrid::set_svc_regulated_element(int svc_id, TerminalKind type, int el_id, real_type target_vm_pu)
 {
     _set_regulated_element(svcs_, "set_svc_regulated_element", TerminalKind::SVC, svc_id, type, el_id, target_vm_pu);
+}
+
+void LSGrid::set_storage_regulated_element(int storage_id, TerminalKind type, int el_id, real_type target_vm_pu)
+{
+    _set_regulated_element(storages_, "set_storage_regulated_element", TerminalKind::STORAGE, storage_id, type, el_id, target_vm_pu);
+}
+
+void LSGrid::set_hvdc_station_regulated_element(int hvdc_id, int side, TerminalKind type, int el_id, real_type target_vm_pu)
+{
+    ConverterStationContainer & stations = hvdc_lines_.stations_to_regulate(side, "set_hvdc_station_regulated_element");
+    if(hvdc_id >= 0 && hvdc_id < stations.nb() && stations.is_lcc(hvdc_id)){
+        throw std::runtime_error("LSGrid::set_hvdc_station_regulated_element: the converter station of side " +
+                                 std::to_string(side) + " of hvdc line " + std::to_string(hvdc_id) +
+                                 " is an LCC one and cannot regulate a voltage.");
+    }
+    _set_regulated_element(stations, "set_hvdc_station_regulated_element",
+                           side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2,
+                           hvdc_id, type, el_id, target_vm_pu);
 }
 
 void LSGrid::set_trafo_ratio_tap_regulation(int trafo_id, bool regulating, real_type target_vm_pu, real_type deadband_pu,

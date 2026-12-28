@@ -3886,8 +3886,8 @@ const std::string DocIterator::storage_max_p_mw = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::storage_regulated_bus_id = R"mydelimiter(
-    Grid bus id whose voltage this element regulates: always its own bus (remote voltage
-    regulation is not supported for storage units and converter stations).
+    Grid bus id whose voltage this element regulates: the bus of the element ``regulated_type`` /
+    ``regulated_id`` give, its own bus unless told otherwise. -1 if that element is out of service.
 
 )mydelimiter";
 
@@ -4717,6 +4717,22 @@ const std::string DocLSGrid::set_svc_regulated_element = R"mydelimiter(
     What SVC ``svc_id`` regulates the voltage of in ``VOLTAGE`` mode, as
     :func:`set_gen_regulated_element` for a generator. Suspended, an SVC injects nothing (but its
     :attr:`~lightsim2grid.elements.SvcInfo.b0_pu`), as in ``OFF`` mode.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_storage_regulated_element = R"mydelimiter(
+    What storage unit ``storage_id`` regulates the voltage of, as :func:`set_gen_regulated_element`
+    for a generator. It shares the reactive power with the other units regulating the same bus, by
+    their reactive ranges. Suspended, it injects its reactive set-point.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_hvdc_station_regulated_element = R"mydelimiter(
+    What the VSC converter station of ``side`` (1 or 2) of HVDC line ``hvdc_id`` regulates the voltage
+    of, as :func:`set_gen_regulated_element` for a generator, ``ITSELF`` being that end of the line.
+    It shares the reactive power with the other units regulating the same bus, by their reactive
+    ranges. Suspended, it injects its reactive set-point. Refused (``RuntimeError``) for an LCC
+    station, which regulates nothing.
 
 )mydelimiter";
 
@@ -8426,7 +8442,7 @@ const std::string DocLSGrid::init_storages = R"mydelimiter(
     Construct every storage unit of the grid at once from these per-storage arrays (active /
     reactive power and bus) -- see :class:`~lightsim2grid.elements.StorageContainer` /
     :class:`~lightsim2grid.elements.StorageInfo`. Called once by the grid loaders. Every unit is a
-    plain PQ injection; see :func:`init_storages_full` for units regulating their bus' voltage.
+    plain PQ injection; see :func:`init_storages_full` for units regulating a voltage.
 
 )mydelimiter";
 
@@ -8437,13 +8453,14 @@ const std::string DocLSGrid::init_storages_full = R"mydelimiter(
     convention: what the unit can inject), used to split the bus' reactive residual among the
     machines holding it. A regulating unit is a PV bus exactly like a local voltage-regulating
     generator (an IIDM battery with a ``voltageRegulation`` extension, which OpenLoadFlow runs
-    that way); its ``target_q`` is then ignored and its reactive output solved for. Only the
-    unit's OWN bus can be regulated. Active / reactive setpoints stay in the load convention.
+    that way); its ``target_q`` is then ignored and its reactive output solved for. See
+    :func:`set_storage_regulated_element` for a unit regulating another element. Active / reactive
+    setpoints stay in the load convention.
 
 )mydelimiter";
 
 const std::string DocLSGrid::change_v_storage = R"mydelimiter(
-    Change the voltage magnitude setpoint (pu, NOT kV) of a storage unit regulating its bus
+    Change the voltage magnitude setpoint (pu, NOT kV) of a storage unit regulating a voltage
     (see :func:`init_storages_full`). Has no effect on a unit that does not regulate.
 
 )mydelimiter";

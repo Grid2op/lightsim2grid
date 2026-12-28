@@ -10,6 +10,7 @@
 #define VOLTAGE_SOURCE_CONTAINER_H
 
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <map>
 #include <vector>
@@ -30,8 +31,8 @@ namespace ls2g {
  * On top of the setpoints of OneSideContainer_PQ it owns the three facts that
  * make an element a voltage source: whether it regulates at all and what (an
  * element, itself by default, from which the regulated bus follows: `regulation_`,
- * see RegulatedElements), and what magnitude it holds (`target_vm_pu_`). Everything the solver asks a voltage source is written
- * once here and read by every leaf: the voltage initialisation (`set_vm`), the
+ * see RegulatedElements), and what magnitude it holds (`target_vm_pu_`). Everything
+ * the solver asks a voltage source is written once here and read by every leaf: the voltage initialisation (`set_vm`), the
  * classical PV path (`_fillpv`), the reactive output that needs no solve
  * (`set_q`, `_compute_res_pq`), the controller predicates the voltage-control
  * plan is built from, and the flags a status, bus or setpoint change raises.
@@ -64,6 +65,13 @@ namespace ls2g {
  *       A/B harness of benchmarks/cache_profiling compares answers to the ulp.
  *   static const char * _element_name();
  *       the noun of the error messages ("generator", ...).
+ *   real_type get_reactive_range(int el_id) const;
+ *       what the controllers of a group share its reactive power by, without a key:
+ *       max_q - min_q, or an SVC's susceptance range. No default here: an exported leaf
+ *       has MSVC compile every member of its base, which an SVC has no min_q / max_q for.
+ *
+ * and may hide what the voltage-control plan reads, where the default is not its own:
+ * `always_in_a_group`, `get_reactive_key`, `get_slope_pu`.
  *
  * and, being a leaf, its own `init` / state, `_fillSbus` (the injection differs
  * per element), and whatever it adds to the `_on_xxx` flags (a generator's
@@ -125,6 +133,15 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             if(leaf()._treated_as_off(el_id)) return false;
             return !regulates_remote(el_id);
         }
+
+        // ---- what the voltage-control plan reads on top (a leaf hides what differs) ----
+        /// a controller of a VoltageControl group even when it regulates its own bus, instead of
+        /// pinning it the PV way (an SVC)
+        static constexpr bool always_in_a_group = false;
+        /// explicit sharing key (NaN: none). Only a generator can have one, as in OpenLoadFlow
+        real_type get_reactive_key(int /*el_id*/) const {return std::numeric_limits<real_type>::quiet_NaN();}
+        /// voltage / reactive slope, pu (an SVC's)
+        real_type get_slope_pu(int /*el_id*/) const {return 0.;}
 
         /**
          * Is this element one of those that share the reactive residual of their bus?
@@ -616,21 +633,26 @@ class VoltageSourceContainer : public OneSideContainer_PQ
 
         // an element in Sbus whose regulation, when on, pins a bus: its status moves
         // the injections always, and the pv/pq split (and the voltage-control plan
-        // built on it) when it regulates
+        // built on it) when it regulates. One that does not still weighs on the share of
+        // the controllers of its bus, which the split does not read.
         void _on_deactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            _tell_regulation_moved(el_id, solver_control);
         }
         void _on_reactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            _tell_regulation_moved(el_id, solver_control);
         }
         void _on_change_bus(int el_id, GridModelBusId /*new_bus_id*/, DualAlgoControl & solver_control) override {
             // (the regulated bus: its own is read off bus_id_, that of another element does not
             // move with this one)
             solver_control.tell_recompute_sbus();
             solver_control.tell_one_el_changed_bus();
+            _tell_regulation_moved(el_id, solver_control);
+        }
+        void _tell_regulation_moved(int el_id, DualAlgoControl & solver_control) const {
             if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
+            else solver_control.ac_algo_controler().tell_voltage_control_changed();
         }
 
     protected:

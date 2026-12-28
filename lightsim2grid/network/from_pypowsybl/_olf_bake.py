@@ -170,8 +170,7 @@ from ._olf_const import (
 )
 from ._aux_add_hvdc import _hvdc_pmax_per_direction
 from ._aux_add_svc import _svc_standby_b0
-from ._aux_add_storage import _aux_battery_voltage_regulation_table
-from ._aux_common import _aux_has_extension
+from ._aux_common import _aux_battery_voltage_regulation_table, _aux_has_extension
 
 
 def _q_limit_tol(qmin, qmax):

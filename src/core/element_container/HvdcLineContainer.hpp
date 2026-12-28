@@ -493,15 +493,19 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
     public:
 
         // ---- voltage-regulating converter stations as VoltageControl controllers ----
-        // A VSC station with voltage_regulator_on pins its own bus through the PV
-        // path, exactly like a local generator. When a control group regulates that
-        // bus instead, the station joins the group; its sharing key is a reactive
-        // range in MVAr, the same currency as a generator's, so a mixed
+        // A VSC station regulating its own bus pins it through the PV path, exactly like
+        // a local generator, or joins the control group that regulates that bus instead;
+        // one regulating another bus is always a controller of a group. Its sharing key is
+        // a reactive range in MVAr, the same currency as a generator's, so a mixed
         // generator/station group shares reactive power correctly.
         // `side` is 1 or 2 (see VoltageControlSolverData::HVDC_SIDE_1 / _SIDE_2).
         bool station_is_voltage_controller(int hvdc_id, int side) const {
             return side == 1 ? side_1_.is_voltage_controller(hvdc_id)
                              : side_2_.is_voltage_controller(hvdc_id);
+        }
+        /// ... of its own bus (see VoltageSourceContainer::is_local_voltage_controller)
+        bool station_is_local_voltage_controller(int hvdc_id, int side) const {
+            return get_stations(side).is_local_voltage_controller(hvdc_id);
         }
         GlobalBusId get_station_bus(int hvdc_id, int side) const {
             return side == 1 ? get_bus_side_1(hvdc_id) : get_bus_side_2(hvdc_id);
@@ -563,6 +567,16 @@ class LS2G_API HvdcLineContainer final : public TwoSidesContainer<ConverterStati
 
         const ConverterStationContainer & get_stations_side_1() const {return side_1_;}
         const ConverterStationContainer & get_stations_side_2() const {return side_2_;}
+        /// `side` is 1 or 2
+        const ConverterStationContainer & get_stations(int side) const {return side == 1 ? side_1_ : side_2_;}
+        /// the stations of `side`, for LSGrid to change what one regulates (throws on another side)
+        ConverterStationContainer & stations_to_regulate(int side, const char * fun_name){return station_of(side, fun_name);}
+        /// see VoltageSourceContainer::refresh_regulated_buses
+        template<class BusOf>
+        void refresh_regulated_buses(const BusOf & bus_of, DualAlgoControl & solver_control){
+            side_1_.refresh_regulated_buses(bus_of, solver_control);
+            side_2_.refresh_regulated_buses(bus_of, solver_control);
+        }
         /**
          * The angle-droop ("AC emulation") lines a caller knows an outer loop froze at their
          * active power limit -- `bake_outer_loops` turns them into a fixed set-point at that

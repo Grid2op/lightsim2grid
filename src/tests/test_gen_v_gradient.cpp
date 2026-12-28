@@ -537,6 +537,33 @@ TEST_CASE("a row cannot move a generator sharing its bus with an hvdc station")
 }
 
 
+TEST_CASE("a row cannot move a generator sharing its bus with a regulating storage unit")
+{
+    // as with a converter station: no batch moves the set-point of a storage unit, so the row
+    // was solved at the generator's, which the unit does not ask for, and was given a gradient
+    LSGrid grid = ls2g_test::make_exotic_elements_grid();
+    grid.deactivate_svc(0);
+    const int gen_id = 1;
+    grid.change_bus_storage_python(0, grid.get_generators_as_data().get_bus_id()(gen_id).cast_int());
+    grid.change_v_gen(gen_id, 1.0);
+    grid.set_storage_q_limits(0, -100., 100.);
+    grid.change_v_storage(0, 1.0);
+    grid.set_storage_voltage_regulator_on(0, true);
+
+    const int nb_gen = static_cast<int>(grid.get_generators_as_data().nb());
+    const Eigen::Index nb_bus = static_cast<Eigen::Index>(grid.total_bus());
+    InjectionSweep sweep(grid);
+    sweep.change_algorithm(AlgorithmType::NR_SparseLU);
+    RealMatRM gen_v = RealMatRM::Constant(2, nb_gen, 1.0);
+    gen_v(1, gen_id) = 1.04;
+    sweep.modify_gen_v(gen_v);
+    sweep.compute(CplxVect::Constant(nb_bus, cplx_type(1., 0.)), 30, 1e-10);
+
+    REQUIRE(sweep.converged_mask()[0] == 1);
+    REQUIRE(sweep.converged_mask()[1] == 0);
+}
+
+
 TEST_CASE("a generator alone on its bus is free to move")
 {
     // the same grid without the co-location: nothing else asks that bus for anything,

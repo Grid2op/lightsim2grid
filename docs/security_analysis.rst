@@ -113,7 +113,7 @@ what each row trips.
 
 A static generator, a storage unit, a static var compensator or an HVDC line can be tripped
 too (`sgens`, `storages`, `svcs`, `hvdcs` of `add_contingency`, each listed in the results). What the batch cannot do with a single analysis is reported ``BATCH_UNSUPPORTED`` for now: a
-row taking out every controller of the group regulating a slack bus, a storage unit on a bus a control group holds, a
+row taking out every controller of the group regulating a slack bus, a
 shunt that regulates a voltage when the algorithm runs a ShuntVoltageControl outer loop (its
 sections belong to that loop), a static var compensator with a standby automaton or frozen at
 a reactive limit, an HVDC line in AC emulation in DC, and in AC an element whose voltage another unit

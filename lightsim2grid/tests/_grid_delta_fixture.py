@@ -484,7 +484,8 @@ def _station(field, side):
     def fun(grid, rng):
         dclines = grid.get_dclines()
         vsc = lambda el: getattr(el, f"station{side}").converter_type == 0
-        i = _pick(rng, dclines, vsc if field in ("voltage_regulator_on", "target_q_mvar", "can_be_pv") else None)
+        i = _pick(rng, dclines, vsc if field in ("voltage_regulator_on", "target_q_mvar", "can_be_pv",
+                                             "regulated_type", "regulated_id") else None)
         if i is None:
             return False
         st = getattr(dclines[i], f"station{side}")
@@ -507,6 +508,8 @@ def _station(field, side):
             flags = [[el.station1.can_be_pv for el in dclines], [el.station2.can_be_pv for el in dclines]]
             flags[side - 1][i] = not flags[side - 1][i]
             grid.set_hvdc_can_be_pv(flags[0], flags[1])
+        elif field in ("regulated_type", "regulated_id"):
+            grid.set_hvdc_station_regulated_element(i, side, *_other_regulated(field)(st, rng), st.target_vm_pu)
         return True
     return fun
 
@@ -677,6 +680,8 @@ MUTATIONS = (
         ("storages", "max_p_mw", _p_limits(STO, "set_storage_p_limits", "max")),
         ("storages", "voltage_regulator_on", _setter(STO, "", lambda g, i, v: g.set_storage_voltage_regulator_on(i, v), lambda el, r: not el.voltage_regulator_on)),
         ("storages", "target_vm_pu", _setter(STO, "", lambda g, i, v: g.change_v_storage(i, v), lambda el, r: _plus(0.01)(el.target_vm_pu))),
+        ("storages", "regulated_type", _regulated(STO, "set_storage_regulated_element", "regulated_type")),
+        ("storages", "regulated_id", _regulated(STO, "set_storage_regulated_element", "regulated_id")),
         ("storages", "min_q_mvar", _q_limits(STO, "set_storage_q_limits", "min")),
         ("storages", "max_q_mvar", _q_limits(STO, "set_storage_q_limits", "max")),
     ] + _slack_mutations("storages", STO, "storage") +
@@ -740,7 +745,8 @@ MUTATIONS = (
         # a station's active target follows its line's set-point
         ("stations", "target_p_mw", _hvdc_setpoint("p_setpoint_mw")),
     ] + [("stations", f"{field}", _station(field, side)) for side in (1, 2)
-         for field in ("voltage_regulator_on", "target_q_mvar", "min_q_mvar", "max_q_mvar", "power_factor", "can_be_pv")] +
+         for field in ("voltage_regulator_on", "target_q_mvar", "min_q_mvar", "max_q_mvar", "power_factor", "can_be_pv",
+                       "regulated_type", "regulated_id")] +
     [("stations", "reactive_range_max", _station_range(side)) for side in (1, 2)] + [
         ("buses", "vmin_kv", _bus_limit("vmin_kv")),
         ("buses", "vmax_kv", _bus_limit("vmax_kv")),

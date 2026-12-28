@@ -60,7 +60,7 @@ void StorageContainer::init_full(const Eigen::Ref<const RealVect> & storage_p_mw
             throw std::runtime_error(exc_.str());
         }
     }
-    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // local control only, see _check_valid
+    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // see LSGrid::set_storage_regulated_element
     // no unit takes part in the distributed slack until told so (LSGrid::set_storage_can_join_slack)
     slack_.reset(static_cast<std::size_t>(size));
     // the active power limits are optional and belong to the units this call replaces:
@@ -163,16 +163,6 @@ void StorageContainer::_check_valid(int nb_bus,
 {
     // one-side index checks (bus / subid / pos_topo_vect)
     VoltageSourceContainer<StorageContainer>::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
-
-    // local regulation only: a storage unit is not enrolled in the VoltageControl plan
-    const int nb_storage = nb();
-    for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
-        if(regulation_.is_itself(storage_id)) continue;
-        std::ostringstream exc_;
-        exc_ << "LSGrid::check_grid: storage id " << storage_id << " regulates another element: remote voltage "
-             << "regulation is not supported for storage units (only the unit's own bus).";
-        throw std::runtime_error(exc_.str());
-    }
 
     // every slack weight finite and >= 0
     slack_.check_weights(_element_name());

@@ -341,10 +341,10 @@ voltage elsewhere than at its own terminal: see :ref:`regulated-element`.
 What a voltage regulator regulates
 ++++++++++++++++++++++++++++++++++
 
-A generator, an SVC, a ratio tap changer or the sections of a shunt regulate the voltage of an
-**element**, never of a bus: a load, one side of a line, a busbar section, ... or, for a generator, an
-SVC or a shunt, their own terminal (``ITSELF``, the default of a generator and of an SVC). It is given by
-its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id:
+A generator, a storage unit, an SVC, a VSC converter station, a ratio tap changer or the sections of a
+shunt regulate the voltage of an **element**, never of a bus: a load, one side of a line, a busbar section,
+... or, for all but a tap changer, their own terminal (``ITSELF``, the default of the first four). It is
+given by its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id:
 
 .. code-block:: python
 
@@ -353,6 +353,8 @@ its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id:
     grid.set_gen_regulated_element(gen_id, TerminalKind.LOAD, load_id, target_vm_pu=1.02)
     grid.set_gen_regulated_element(gen_id, TerminalKind.ITSELF)
     grid.set_svc_regulated_element(svc_id, TerminalKind.BUSBAR_SECTION, section_id)
+    grid.set_storage_regulated_element(storage_id, TerminalKind.LOAD, load_id, target_vm_pu=1.02)
+    grid.set_hvdc_station_regulated_element(hvdc_id, 2, TerminalKind.LINE_SIDE_1, line_id)  # its side 2
     grid.set_trafo_ratio_tap_regulation(
         trafo_id, True, target_vm_pu, deadband_pu, TerminalKind.TRAFO_SIDE_2, trafo_id)
 
@@ -364,9 +366,13 @@ its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id:
 The target is in pu of the nominal voltage of what is regulated: it can be left out only when that
 nominal voltage does not change.
 
+Generators, storage units and converter stations regulating the same bus share the reactive power it
+takes by the same rule, as in OpenLoadFlow: they must ask for the same voltage. An SVC must be the only one
+to regulate its bus, and an LCC converter station regulates nothing.
+
 The regulated bus follows from it, after every topology change: a regulator follows the element it
 regulates when it moves to another busbar. While that element is disconnected, the regulation is
-``SUSPENDED``, as in OpenLoadFlow: a generator is PQ, at its reactive set-point, and an SVC injects nothing
+``SUSPENDED``, as in OpenLoadFlow: a unit is PQ, at its reactive set-point, and an SVC injects nothing
 but its fixed susceptance. It resumes by itself when the element is back. ``voltage_regulator_on``
 is what was asked: it stays ``True`` meanwhile.
 
@@ -410,6 +416,9 @@ the unit is charging (power drawn from the grid), a negative ``target_p`` means 
 discharging (power injected in the grid). Note that this is the opposite of the
 PowSyBl / IIDM (generator) convention; :func:`lightsim2grid.network.init_from_pypowsybl`
 negates the battery setpoints accordingly.
+
+A storage unit can also regulate a voltage, its own or that of another element (see
+:ref:`regulated-element`), within its reactive limits (in the generator convention).
 
 .. autoclass:: lightsim2grid.elements.StorageContainer
     :members:
@@ -487,7 +496,8 @@ link is made of two converter stations (VSC or LCC, see
 a fixed active power setpoint or in angle-droop (AC emulation) mode. The droop
 regime can be inspected / forced with
 :func:`lightsim2grid.network.LSGrid.set_status_droop_hvdc` and
-:func:`lightsim2grid.network.LSGrid.get_status_droop_hvdc`.
+:func:`lightsim2grid.network.LSGrid.get_status_droop_hvdc`. A VSC station can regulate a voltage, its
+own or that of another element (see :ref:`regulated-element`).
 
 .. note::
     The container used to be called ``DCLineContainer`` (and the info object

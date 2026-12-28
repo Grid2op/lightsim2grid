@@ -63,7 +63,7 @@ void ConverterStationContainer::init(const std::vector<int> & type,
         }
     }
     loss_factor_ = loss_factor;
-    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // a station regulates its own bus
+    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // see LSGrid::set_hvdc_station_regulated_element
     target_vm_pu_ = target_vm_pu;
     min_q_ = min_q;
     max_q_ = max_q;
