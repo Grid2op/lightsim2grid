@@ -235,7 +235,8 @@ voltage level's nodes and switches by local id, for debugging.
 
 The detailed topology is part of the grid's state: it survives ``copy()``, pickling and the
 :ref:`binary format <binary-serialization>`, and a restored grid operates its
-switches exactly like the original.
+switches exactly like the original. A :class:`~lightsim2grid.network.GridDelta` between two states of the
+grid holds the switches that move (see :ref:`grid_delta`), and ``compare_network_input`` compares them.
 
 Building one by hand
 ----------------------

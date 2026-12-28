@@ -383,6 +383,12 @@ class GridDelta:
             shunt, SVC or HVDC line moved or switched; one end of a branch opened alone; a busbar
             changed on an element that is disconnected in the end (it does not change the
             powerflow, only a later reconnection, and is not dropped silently).
+
+        Notes
+        -----
+        With a detailed topology, the elements that the switches of the delta connect, disconnect or
+        move are in the action, where these switches lead: the positions themselves are not, a
+        ``TopoAction`` knows of buses only.
         """
         from lightsim2grid.lightEnv import TopoAction, ElementType
         state = self._cpp._get_state()
@@ -401,6 +407,8 @@ class GridDelta:
                 continue
             sec_ids = range(counts[kind_id]) if dense else ids[sec]
             values.setdefault(kind, {}).setdefault(field, {}).update(zip(sec_ids, ints[sec]))
+        if any(kinds[meta[3 * sec]] in ("substation", "switch", "busbar_section") for sec in range(len(vtypes))):
+            self._add_what_switches_say(grid, values)
         for kind, name in (("sgen", "static generator"), ("shunt", "shunt"), ("svc", "SVC"), ("dcline", "HVDC line")):
             if kind in values:
                 el_id = min(min(vals) for vals in values[kind].values())
@@ -452,6 +460,36 @@ class GridDelta:
                     act.add_element(side1, el_id, int(bus1.get(el_id, busbar_of(stored1[el_id]))))
                     act.add_element(side2, el_id, int(bus2.get(el_id, busbar_of(stored2[el_id]))))
         return act
+
+    def _add_what_switches_say(self, grid, values):
+        """complete the statuses and busbars of the delta (``values``, see :func:`to_topo_action`) with
+        those of the elements its switches connect, disconnect or move: read on a copy of the grid"""
+        after = self.select(["topology", "status"]).apply(grid, copy=True)
+        n_sub = grid.get_n_sub()
+
+        def ends(el, two_sides):
+            if two_sides:
+                return (("1", el.connected1, el.bus1_id), ("2", el.connected2, el.bus2_id))
+            return (("", el.connected, el.bus_id), )
+
+        for kind, get in (("load", "get_loads"), ("gen", "get_generators"), ("sgen", "get_static_generators"),
+                          ("storage", "get_storages"), ("shunt", "get_shunts"), ("svc", "get_svcs"),
+                          ("line", "get_lines"), ("trafo", "get_trafos"), ("dcline", "get_dclines")):
+            two_sides = kind in ("line", "trafo", "dcline")
+            kind_values = values.get(kind, {})
+            in_delta = set().union(*kind_values.values())
+            for el1, el2 in zip(getattr(grid, get)(), getattr(after, get)()):
+                before, now = ends(el1, two_sides), ends(el2, two_sides)
+                same = all(on1 == on2 and (bus1 == bus2 or not on2) for (_, on1, bus1), (_, on2, bus2) in zip(before, now))
+                if same and el1.id not in in_delta:
+                    continue
+                kind_values = values.setdefault(kind, {})
+                if two_sides:
+                    kind_values.setdefault("status", {})[el1.id] = int(el2.connected_global)
+                for side, connected, bus in now:
+                    kind_values.setdefault(f"status{side}", {})[el1.id] = int(connected)
+                    if connected:
+                        kind_values.setdefault(f"bus{side}", {})[el1.id] = bus // n_sub + 1
 
     # ---- files -----------------------------------------------------------------------
     def save_binary(self, path: str, atomic: bool = True) -> None:

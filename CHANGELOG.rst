@@ -272,6 +272,10 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``LSGrid.set_angle_ref_element``: an angle reference that follows an element or a busbar section.
 - [ADDED] issue #282: storage units and VSC converter stations regulate the voltage of another element, alone or with
   other units (``set_storage_regulated_element``, ``set_hvdc_station_regulated_element``), as in OpenLoadFlow.
+- [ADDED] ``GridDelta`` and ``compare_network_input`` on grids with a detailed topology: a delta holds the switches
+  that move and the substations off their switches, and not the buses that follow from them.
+- [ADDED] ``LSGrid.get_terminals_held_off``, ``get_droops_suspended``, ``get_substations_cut_off`` and
+  ``get_angle_ref_bus_displaced``: what a projection of the switches remembers for the next one.
 - [ADDED] ``LSGrid.init_busbar_sections``: busbar sections a unit can regulate on a grid without switches.
 
 

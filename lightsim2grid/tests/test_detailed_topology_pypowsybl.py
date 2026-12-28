@@ -290,7 +290,8 @@ class TestBusActions(unittest.TestCase):
         assert nb_done > 5
 
     def test_grid_delta(self):
-        """A delta gives buses: the elements end where it says, the substations off their switches."""
+        """A bus action of the second grid stays one: its substation ends off its switches in both, and
+        these did not move (for the switches, see test_grid_delta_switches.py)."""
         after = self.grid.copy()
         load = [el for el in after.get_loads() if el.connected][0]
         after.set_substation_topology_kind(load.sub_id, TopologyKind.BUS_BREAKER)

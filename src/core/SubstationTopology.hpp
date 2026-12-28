@@ -197,6 +197,9 @@ class LS2G_API SubstationTopology final
         int bbs_bus(int bbs_id) const {
             return follows_switches() ? node_bus(bbs_node(bbs_id)) : kept_bbs_bus_(_checked_bbs_id(bbs_id, "bbs_bus"));
         }
+        /// give a busbar section the local bus it keeps without the switches (-1: none). Refused
+        /// in a NODE_BREAKER substation, whose switches say it
+        void keep_bbs_bus(int bbs_id, int local_bus);
         /// can bbs_bus answer: always, but for switches whose labels are not computed
         bool bbs_bus_ready() const { return !follows_switches() || labels_ready_; }
 

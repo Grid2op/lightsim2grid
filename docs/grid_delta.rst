@@ -31,7 +31,8 @@ What a delta holds
 A grid is split in two:
 
 - its **structure**: the elements, their ids and names, the substation each end belongs to, its
-  position in the grid2op topology vector, and the physical parameters (impedances, a
+  position in the grid2op topology vector, with a detailed topology the switches and the nodes of
+  each substation (not the positions of the switches), and the physical parameters (impedances, a
   transformer's neutral values and tap tables, a shunt's section table, an HVDC line's losses,
   a converter station's type, a generator's capability curve, the nominal voltages, ``sn_mva``).
   :func:`GridDelta.from_grids` requires it to be the same in both grids, up to its ``tol``
@@ -51,6 +52,9 @@ and the like), nor the solver settings (the algorithm, the outer loops, the init
 
 A disconnected element's set-points are part of it: after ``delta.apply(g1)``, reconnecting an
 element gives the same grid as reconnecting it in ``g2``.
+
+A grid loaded with its switches (see :doc:`detailed_topology`) has more to hold: see
+`Grids with a detailed topology`_.
 
 Every element needs a substation id, the busbar of an element being stored as "busbar ``k`` of
 its substation". Every converter sets them; :func:`GridDelta.from_grids` refuses a grid that has
@@ -72,6 +76,8 @@ It checks, before writing anything:
   :func:`LSGrid.set_synch_status_both_side`) are those of the first grid, the two grids having
   the same. A delta between grids with different flags is refused: what it should do is not
   decided yet;
+- that the grid has a detailed topology if, and only if, they had one, its switches being
+  projected as theirs;
 - with ``names_robust=True``, that every element it writes has the name it had when the delta
   was made (which needs a delta made with ``store_names=True``).
 
@@ -98,8 +104,9 @@ fields off:
 
 A switch is a field (:func:`GridDelta.all_fields`: ``load_p``, ``gen_v``, ``line_status``,
 ``trafo_ratio``, ...), an element kind (``load``, ``gen``, ``sgen``, ``storage``, ``shunt``,
-``svc``, ``line``, ``trafo``, ``dcline``, ``bus``, ``grid``) or a group: ``topology`` (the busbar
-of the elements' own ends), ``status``, ``injections``, ``slack``, ``limits``
+``svc``, ``line``, ``trafo``, ``dcline``, ``bus``, ``grid``, and ``substation``, ``switch``,
+``busbar_section`` for the detailed topology) or a group: ``topology`` (the busbar
+of the elements' own ends, and the detailed topology), ``status``, ``injections``, ``slack``, ``limits``
 (:func:`GridDelta.switch_fields` lists what each stands for).
 
 The status and the busbar of an element go together. With the status switched on and the busbar
@@ -243,6 +250,59 @@ only. It is not split there: ``cut_branches`` says what happens to it, as for ``
 ``d_b`` does; ``"grid"`` leaves it as it is in the grid the result is applied to; ``"split"``
 opens the end that differs only, which needs that grid as ``grid``.
 
+Grids with a detailed topology
+------------------------------
+
+In a grid with a :doc:`detailed topology <detailed_topology>`, the switches of a ``NODE_BREAKER``
+substation say on which bus each of its elements is. The delta then holds the switches that move
+and not what follows from them:
+
+.. code-block:: python
+
+    g2 = g1.copy()
+    g2.deactivate_load(0)                     # opens the breaker of the load
+    delta = GridDelta.from_grids(g1, g2)
+    delta.fields()                            # ['switch_open']
+    delta.apply(g1)                           # the breaker opened, the load is disconnected
+    g1.set_switch_open(breaker, False)        # and connected again, as in g2
+
+It has three more kinds of fields: ``substation_topology_kind`` (whether each substation follows its
+switches), ``switch_open``, and ``busbar_section_kept_bus`` (the bus of the busbar sections of a
+``BUS_BREAKER`` substation). In a ``BUS_BREAKER`` substation the statuses and the busbars of the
+elements are in the delta, as in a grid without switches.
+
+:func:`GridDelta.apply` gives these substations to the grid and projects them once, all together, then
+writes the rest. What the last projection left for the next one is part of the delta too: the ends it
+put off and that a later one connects again (the ``status`` of an end is then ``2``, off until a
+projection, where ``0`` is off), the droop of an HVDC line that lost a station (``dcline_droop_enabled``
+is ``2``), ``substation_cut_off`` and ``grid_angle_ref_bus_displaced``. The grid applied to and ``g2``
+then do the same at the next switch that moves.
+
+An element can be elsewhere than where its switches lead without its substation being off them, when
+the clean-up of the main component disconnected it for instance. :func:`GridDelta.from_grids` checks
+what its delta gives, and adds these elements to it. As in ``g2``, the next projection of their
+substation puts them back on their switches.
+
+**The topology of a substation goes whole.** One switch says nothing without the others, so its kind, its
+switches and its busbar sections are taken or left together, by substation:
+
+.. code-block:: python
+
+    delta.select(substations=[3], grid=g1)                  # what changes at substation 3
+    delta.select(elements={"substation": [3]}, grid=g1)     # its topology only
+    delta.select(["load_p"], elements={"load": [0]})        # no topology asked for: as usual
+    delta.select(elements={"load": [0]}, grid=g1)           # refused if the switches of its
+                                                            # substation move: take the substation
+
+Taking the substation takes what its switches do to all its elements, whatever the ``status`` switch says.
+:func:`GridDelta.without` keeps the whole topology of a substation as soon as one of its switches ends
+differently. Both need ``grid`` then, which says in which substation a switch is.
+
+:func:`GridDelta.from_grids` and :func:`GridDelta.apply` refuse a grid with a detailed topology and one
+without, two grids whose switches differ by more than their positions, and two grids whose switches are
+not projected the same way (:func:`LSGrid.set_projection_discards_same_bus_branches`,
+:func:`LSGrid.set_projection_keeps_main_component`).
+
 Its topology as a TopoAction
 ----------------------------
 
@@ -264,6 +324,9 @@ element the delta only moves. A branch is written with both its ends, so that it
 buses of the delta whatever its state before. What a ``TopoAction`` cannot express raises a
 ``ValueError`` naming the element: a static generator, shunt, SVC or HVDC line moved or switched,
 one end of a branch opened alone, a busbar changed on an element that is disconnected in the end.
+
+A ``TopoAction`` knows of buses, not of switches: with a detailed topology, the action puts the elements
+where the switches of the delta lead.
 
 Saving it
 ---------

@@ -79,6 +79,9 @@ from the projection: nothing to fix on `dev_1.4.1`.
 
 ## 2. `GridDelta` knows nothing of the switches
 
+**Implemented** (step 4 of section 8). The gaps as they were, then what was decided, then what the
+implementation adds.
+
 - A delta stores no switch position and its structure check ignores the node ids and the switch
   graph (`one_side_structure` / `two_sides_structure` in `src/core/grid_delta/GridDelta.cpp`).
   `from_grids(g1, g2).apply(g1)` reproduces g2's element buses but leaves g1's switches: the
@@ -114,7 +117,28 @@ relies on the tag of section 6:
 - `to_topo_action` speaks of buses: for a `NODE_BREAKER` substation it gives the ones the switches
   of the delta lead to (the preview of section 4).
 
-`docs/grid_delta.rst` and `docs/detailed_topology.rst` mention each other nowhere.
+**What the implementation adds.**
+
+- *Three kinds of fields*, last in the table: `substation` (`topology_kind`, `cut_off`), `switch`
+  (`open`), `busbar_section` (`kept_bus`, in a `BUS_BREAKER` substation only). `apply` turns them into
+  whole `SubstationTopology`s before anything is written, and commits them in one projection
+  (`LSGrid::_commit_switches`), with the buses of the ends that follow no switch: a branch between the
+  two kinds of substations must not be put off by the projection, then on again.
+- *What a projection remembers is part of the delta*: `held_off_`, `suspended_`, `cut_off_subs_` and the
+  displaced angle reference. Without them the two grids are equal until the next switch. The first
+  two are a third value of the statuses and of `droop_enabled`, not fields of their own: they say
+  something of an end that is off, and must move with it.
+- *`from_grids` checks itself*. The projection does not always give what `g2` has: `g2` may hold an
+  element its switches connect and that `consider_only_main_component` cut off once, or an island that
+  a bus action made and nothing cleaned up. The delta is applied to a copy of `g1`, and what differs is
+  added to it, with the tag of the substation so that `apply` keeps it on its switches. The cost is that
+  of a copy and of an `apply`, on the grids with a detailed topology only.
+- *On another grid than its first*, the delta and the switches can ask for statuses that do not go
+  together. The rules of the containers decide (`settle_branch_status`): an end that is off wins.
+- *The header* has the detailed topology and the two rules of a projection: with other rules, the same
+  switches do not give the same grid. Refused.
+- *In a part of a delta*, `{"substation": [s]}` names the topology of `s`. The switches `status=False` and
+  `status=True` do nothing to what follows from switches.
 
 ## 3. Bus labels move with the switches
 
@@ -539,8 +563,7 @@ contingency is refused (`add_contingencies` rejects switch names).
 
 ## 6. A per-substation view, so that switch and bus actions can be mixed
 
-**Implemented** (step 2 of section 8), but for what it says of the batches and of `GridDelta`'s
-fields. See "What the implementation adds" below. Each substation (a voltage level in powsybl)
+**Implemented** (step 2 of section 8), but for what it says of the batches. See "What the implementation adds" below. Each substation (a voltage level in powsybl)
 carries a tag saying which description of its topology is authoritative:
 
 - `NODE_BREAKER`: the switches are. Element buses are what the projection of the switch
@@ -656,8 +679,9 @@ so there is no reason to give up on them:
   on that end. It is grid state: copied, and saved.
 - *One action is one action*: a `TopoAction` calls the mutators one by one, and a `GridDelta` too.
   `LSGrid::BusActionScope` gathers what they ask, and works out what it means for the switches once.
-- *A delta gives buses*: `GridDelta.apply` never opens a breaker, as every element must end with the
-  values of the delta. A substation is taken off its switches if they do not lead there.
+- *A delta gives switches or buses, and translates neither*: `GridDelta.apply` moves the switches the delta
+  holds (section 2), and no other. A substation it says nothing of is taken off its switches if a
+  bus of the delta is not where they lead.
 - *The batches* take their private copy of the grid off its switches (`detach_switches`) where they
   solve a row on it: the rows do what they did.
 
@@ -836,8 +860,8 @@ that touches the saved state, and the fixtures are regenerated at each.
    bus-breaker voltage levels. `_project_substation` is split here into "targets" and "apply",
    which gives the preview of section 4. Every topology change gains a test, `update_topo`
    included: measure it before and after, a grid without switches must not slow down.
-3. **Section 3**: the regulated elements, in the order given there (its batches come at step 5).
-4. **Section 2**: `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
+3. **Section 3** (done): the regulated elements, in the order given there (its batches come at step 5).
+4. **Section 2** (done): `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
 5. **The batches**: a row that moves or trips a regulated element (refused until then), or that
    leaves a feeder alone on a bus without section.
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies

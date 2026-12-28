@@ -1032,6 +1032,10 @@ void bind_gridmodel(py::module_& m) {
              py::arg("value"), DocLSGrid::set_projection_keeps_main_component.c_str())
         .def("get_projection_keeps_main_component", &LSGrid::get_projection_keeps_main_component,
              "See set_projection_keeps_main_component.")
+        .def("get_terminals_held_off", &LSGrid::get_terminals_held_off, DocLSGrid::get_terminals_held_off.c_str())
+        .def("get_droops_suspended", &LSGrid::get_droops_suspended, DocLSGrid::get_droops_suspended.c_str())
+        .def("get_substations_cut_off", &LSGrid::get_substations_cut_off, DocLSGrid::get_substations_cut_off.c_str())
+        .def("get_angle_ref_bus_displaced", &LSGrid::get_angle_ref_bus_displaced, DocLSGrid::get_angle_ref_bus_displaced.c_str())
         .def("set_switch_open", &LSGrid::set_switch_open, DocLSGrid::set_switch_open.c_str())
         .def("update_switches", &LSGrid::update_switches, DocLSGrid::update_switches.c_str())
         .def("preview_switches", &LSGrid::preview_switches, py::arg("has_changed"), py::arg("new_open"), DocLSGrid::preview_switches.c_str())
