@@ -24,6 +24,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "LSGrid.hpp"
+#include "grid_delta/GridDelta.hpp"
 #include "light_env/topo_action.hpp"
 #include "slack_helpers.hpp"
 
@@ -31,6 +32,7 @@ using Catch::Matchers::ContainsSubstring;
 using Catch::Matchers::MessageMatches;
 using ls2g::AlgoControl;
 using ls2g::CplxVect;
+using ls2g::GridDelta;
 using ls2g::IntVect;
 using ls2g::LSGrid;
 using ls2g::RealVect;
@@ -974,5 +976,77 @@ TEST_CASE("the angle reference when its bus is renumbered", "[LSGrid][switches]"
         set_switches(grid, {6}, {true});
         CHECK(grid.get_angle_ref_bus() == 0);
         CHECK(grid.get_angle_ref_bus_by_user());
+    }
+}
+
+// ---- GridDelta on a grid with switches (field by field against compare_network_input, on random
+// pairs of grids: test_grid_delta_switches.py)
+
+TEST_CASE("GridDelta: the switches that move, not the buses that follow", "[LSGrid][switches][grid_delta]")
+{
+    const LSGrid g1 = make_switch_grid();
+    LSGrid g2 = g1.copy();
+    set_switches(g2, {1, 2, 3, 4, 10}, {true, false, true, false, true});  // the generator and line 0 on B, the load out
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+    for(const auto & section : delta.sections()) CHECK(section.kind == GridDelta::SWITCH);
+
+    LSGrid grid = g1.copy();
+    solve_and_settle(grid);
+    delta.apply(grid);
+    CHECK(grid.get_generators()[0].bus_id == 3);
+    CHECK_FALSE(grid.get_loads()[0].connected);
+    CHECK(GridDelta::from_grids(grid, g2).empty());
+    require_counts_exact(grid, "a delta of switches");
+    // on its switches still: the load comes back with its breaker
+    set_switches(grid, {10}, {false});
+    CHECK(grid.get_loads()[0].connected);
+    CHECK(grid.ac_pf(flat_start(grid), 30, 1e-10).size() > 0);
+}
+
+TEST_CASE("GridDelta: substations on and off their switches", "[LSGrid][switches][grid_delta]")
+{
+    const LSGrid g1 = make_switch_grid();
+    LSGrid g2 = g1.copy();
+    g2.change_bus_load(0, ls2g::GridModelBusId(5));  // no switch leads there
+    REQUIRE(g2.get_substation_topology_kind(2) == TopologyKind::BUS_BREAKER);
+    for(int way = 0; way < 2; ++way){
+        const LSGrid & from = way == 0 ? g1 : g2;
+        const LSGrid & to = way == 0 ? g2 : g1;
+        LSGrid grid = from.copy();
+        GridDelta::from_grids(from, to).apply(grid);
+        CHECK(grid.get_loads()[0].bus_id == to.get_loads()[0].bus_id);
+        CHECK(grid.get_substation_topology_kind(2) == to.get_substation_topology_kind(2));
+        CHECK(GridDelta::from_grids(grid, to).empty());
+        require_counts_exact(grid, "a delta on the kind of a substation");
+    }
+}
+
+TEST_CASE("GridDelta: what a grid with switches refuses leaves it as it was", "[LSGrid][switches][grid_delta]")
+{
+    const LSGrid g1 = make_switch_grid();
+    LSGrid g2 = g1.copy();
+    set_switches(g2, {10}, {true});
+    const GridDelta delta = GridDelta::from_grids(g1, g2);
+    SECTION("another way to project"){
+        LSGrid grid = g1.copy();
+        grid.set_projection_keeps_main_component(!g1.get_projection_keeps_main_component());
+        CHECK_THROWS_WITH(delta.apply(grid), ContainsSubstring("projected"));
+        CHECK(grid.get_loads()[0].connected);
+    }
+    SECTION("an internal connection cannot open"){
+        // (as a corrupted file could ask)
+        GridDelta::StateRes state = delta.get_state();
+        std::get<5>(state).back() = {5};
+        GridDelta bad;
+        bad.set_state(state);
+        LSGrid grid = g1.copy();
+        CHECK_THROWS_WITH(bad.apply(grid), ContainsSubstring("internal"));
+        CHECK(GridDelta::from_grids(grid, g1).empty());
+    }
+    SECTION("part of a substation"){
+        CHECK_THROWS_WITH(delta.select({}, {{"load", {0}}}, {}, &g1), ContainsSubstring("as a whole"));
+        CHECK_THROWS_WITH(delta.select({}, {{"load", {0}}}, {}, nullptr), ContainsSubstring("needs the grid"));
+        CHECK(delta.select({}, {}, {2}, &g1) == delta);
+        CHECK(delta.drop({}, {}, {2}, &g1).empty());
     }
 }

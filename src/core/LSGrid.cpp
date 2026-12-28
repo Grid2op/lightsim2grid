@@ -4687,19 +4687,23 @@ int LSGrid::_nb_of(TerminalKind kind) const
     return 0;
 }
 
-GridModelBusId LSGrid::_end_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const
+GridModelBusId LSGrid::_end_target(TerminalKind kind, int el_id, const MovedTopologies * moved, const WishedBuses * wished) const
 {
     const TerminalState term = _terminal_state(kind, el_id);
     if(term.node >= 0 && _topology_in(term.sub_id, moved).follows_switches()) return _node_target(term.sub_id, term.node, moved);
+    if(wished != nullptr){
+        const auto it = wished->find(_terminal_key(kind, el_id));
+        if(it != wished->end()) return it->second;
+    }
     if(term.on || held_off_.count(_terminal_key(kind, el_id))) return term.bus;
     return GridModelBusId(GenericContainer::_deactivated_bus_id);
 }
 
-LSGrid::ElementTarget LSGrid::_element_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const
+LSGrid::ElementTarget LSGrid::_element_target(TerminalKind kind, int el_id, const MovedTopologies * moved, const WishedBuses * wished) const
 {
-    if(!is_branch_end(kind)) return ElementTarget{kind, el_id, _end_target(kind, el_id, moved), GridModelBusId(GenericContainer::_deactivated_bus_id)};
+    if(!is_branch_end(kind)) return ElementTarget{kind, el_id, _end_target(kind, el_id, moved, wished), GridModelBusId(GenericContainer::_deactivated_bus_id)};
     const TerminalKind kind_1 = branch_end_1(kind);
-    return ElementTarget{kind_1, el_id, _end_target(kind_1, el_id, moved), _end_target(other_branch_end(kind_1), el_id, moved)};
+    return ElementTarget{kind_1, el_id, _end_target(kind_1, el_id, moved, wished), _end_target(other_branch_end(kind_1), el_id, moved, wished)};
 }
 
 bool LSGrid::_ends_are_synched(TerminalKind kind) const
@@ -4767,8 +4771,8 @@ void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
 {
     const TerminalState term = _terminal_state(kind, el_id);
     if(_follows_switches(term)) return;
-    if(term.on) held_off_.erase(_terminal_key(kind, el_id));
-    else if(wanted.cast_int() != GenericContainer::_deactivated_bus_id) held_off_.insert(_terminal_key(kind, el_id));
+    if(term.on || wanted.cast_int() == GenericContainer::_deactivated_bus_id) held_off_.erase(_terminal_key(kind, el_id));
+    else held_off_.insert(_terminal_key(kind, el_id));
 }
 
 void LSGrid::_hold_outside_main_component(const std::vector<bool> & bus_in_main_cc)
@@ -4797,7 +4801,17 @@ bool LSGrid::_project_substation(int sub_id)
     return changed;
 }
 
-void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
+void LSGrid::_apply_wished(const WishedBuses & wished)
+{
+    for(const auto & el : wished){
+        const ElementTarget target = _element_target(static_cast<TerminalKind>(el.first.first), el.first.second, nullptr, &wished);
+        _apply_target(target);
+        _update_held(target.kind, target.el_id, target.bus1);
+        if(is_branch_end(target.kind)) _update_held(other_branch_end(target.kind), target.el_id, target.bus2);
+    }
+}
+
+void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed, const WishedBuses * wished)
 {
     // the held units a projection reconnects are released, as a topology-vector action
     // releases them (see _release_slack_if_reconnected)
@@ -4807,12 +4821,13 @@ void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
     const std::vector<bool> sgen_status_before = sgens_.get_status();
     const std::vector<bool> droop_before = hvdc_lines_.get_droop_enabled();
     if(projection_keeps_main_component_){
-        _project_onto_main_component(dirty, changed);
+        _project_onto_main_component(dirty, changed, wished);
     }else{
         for(std::size_t i = 0; i < dirty.size(); ++i){
             const int sub_id = static_cast<int>(i);
             if(dirty[i] && substations_.topology(sub_id).follows_switches()) _project_substation(sub_id);
         }
+        if(wished != nullptr) _apply_wished(*wished);
         _ensure_bus_counts();
         _restore_angle_ref();
     }
@@ -4828,7 +4843,7 @@ void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
     }
 }
 
-void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool changed)
+void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool changed, const WishedBuses * wished)
 {
     // The state the grid ends in is worked out first and only the difference is applied: connecting
     // what the main component leaves out, to cut it off again, would flag a change of the matrix
@@ -4848,7 +4863,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
         const TerminalKind first = is_branch_end(kind) ? branch_end_1(kind) : kind;
         if(met[idx(first)][at(el_id)]) return;
         met[idx(first)][at(el_id)] = true;
-        wanted.push_back(_element_target(first, el_id, nullptr));
+        wanted.push_back(_element_target(first, el_id, nullptr, wished));
     };
     const auto want_substation = [&](int sub_id){
         const SubstationTopology & topo = substations_.topology(sub_id);
@@ -4857,6 +4872,9 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
     };
     for(std::size_t i = 0; i < dirty.size(); ++i){
         if(dirty[i]) want_substation(static_cast<int>(i));
+    }
+    if(wished != nullptr){
+        for(const auto & el : *wished) want(static_cast<TerminalKind>(el.first.first), el.first.second);
     }
     const auto bus_now = [&](TerminalKind kind, int el_id){
         const TerminalState term = _terminal_state(kind, el_id);
@@ -5288,7 +5306,7 @@ LSGrid::MovedTopologies LSGrid::_move_switches(const std::vector<std::pair<int, 
     return res;
 }
 
-void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
+void LSGrid::_commit_switches(MovedTopologies & moved, bool changed, const WishedBuses * wished)
 {
     if(moved.empty()) return;
     // the busbar sections on the bus of the angle reference
@@ -5297,13 +5315,13 @@ void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
     std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
     for(auto & el : moved){
         // a substation back on its switches: nothing is held there any more
-        if(!held_off_.empty()){
+        if(!held_off_.empty() && el.second.follows_switches()){
             for(const Terminal & term : el.second.terminals()) held_off_.erase(_terminal_key(term.kind, term.el_id));
         }
         substations_.topology(el.first) = std::move(el.second);
         dirty[static_cast<std::size_t>(el.first)] = 1;
     }
-    _project_substations(dirty, changed);
+    _project_substations(dirty, changed, wished);
     // a bus id the switches gave to another bus (none of its sections is the same): nobody chose
     // that one. The rule chooses again (an element moves with its reference)
     if(ref_sections.empty() || angle_ref_kind_ != TerminalKind::NONE || substations_.nb_connected_bus() == 0) return;

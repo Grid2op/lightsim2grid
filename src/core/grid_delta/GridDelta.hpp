@@ -36,6 +36,12 @@ class LSGrid;
  * lightsim2grid/network/compare_lsgrid.py, and docs/dev_notes/grid_delta.md lists it. Solver
  * settings and results are neither.
  *
+ * With a detailed topology, a delta holds the switches that move and whether each substation follows
+ * its own (TopologyKind). Where one does, the statuses and the buses of its elements follow from
+ * the switches: they are not in the delta, and `apply` projects these substations once. They are
+ * in it only where the projection does not give what g2 has (from_grids tries), and always for a
+ * substation that does not follow its switches.
+ *
  * A delta is a header (the element count of each kind, the number of substations and of
  * busbars per substation, both grids' line-status flags) and a list of sections, one per
  * (element kind, field) that differs: either the value of every element of the kind (dense)
@@ -53,9 +59,12 @@ class LS2G_API GridDelta
 {
     public:
         // the element kinds, in the order of the header's counts. BUS holds the bus voltage
-        // limits (one "element" per grid bus), GRID the grid-level fields (one element).
-        enum Kind : int {LOAD = 0, GEN, SGEN, STORAGE, SHUNT, SVC, LINE, TRAFO, DCLINE, BUS, GRID};
-        static constexpr int NB_KINDS = 11;
+        // limits (one "element" per grid bus), GRID the grid-level fields (one element). The last
+        // three are the detailed topology: whether each substation follows its switches, the
+        // position of these, and the bus of the busbar sections of the ones that do not.
+        enum Kind : int {LOAD = 0, GEN, SGEN, STORAGE, SHUNT, SVC, LINE, TRAFO, DCLINE, BUS, GRID,
+                         SUBSTATION, SWITCH, BUSBAR_SECTION};
+        static constexpr int NB_KINDS = 14;
 
         // how a section's values are stored. BUSBAR: the busbar of the element's own end
         // (1-based, -1 none); BUS: a (substation, busbar) pair ((-1, -1) none); ELEMENT: a
@@ -87,6 +96,12 @@ class LS2G_API GridDelta
             bool synch_status_both_side_1 = false;
             bool ignore_status_global_2 = false;
             bool synch_status_both_side_2 = false;
+            // do the grids have a detailed topology, and how their switches are projected (see
+            // LSGrid::set_projection_discards_same_bus_branches, _keeps_main_component): the
+            // same for both
+            bool has_detailed_topology = false;
+            bool discards_same_bus_branches = false;
+            bool keeps_main_component = false;
             bool operator==(const Header & other) const;
         };
 
@@ -94,7 +109,8 @@ class LS2G_API GridDelta
 
         /**
          * The delta that turns `g1` into `g2`. Throws when a grid has an element without a
-         * substation id, when the two do not have the same element counts, substations and
+         * substation id, when only one has a detailed topology, when their switches are not
+         * projected the same way, when the two do not have the same element counts, substations and
          * busbars per substation, or when their structure differs by more than `tol` (names
          * exactly). With `store_names`, the names of the elements it holds are stored too
          * (see apply's `names_robust`), and an element without a name throws.
@@ -115,6 +131,11 @@ class LS2G_API GridDelta
          * a field one setter changes as a side effect of another (opening a converter
          * station disables the angle droop, moving a branch end can change its global
          * status) is written back. The grid's set-point tolerance is 0 for the duration.
+         *
+         * With a detailed topology, the switches first: the substations of the delta are given to
+         * the grid and projected, all at once. A substation the delta says nothing of is taken off its
+         * switches if an element it holds is put elsewhere than where they lead, as with any
+         * action on buses.
          */
         void apply(LSGrid & grid, bool names_robust = false) const;
 
@@ -143,6 +164,10 @@ class LS2G_API GridDelta
          * switch says. A weight that changes alone obeys its own switch, and so does
          * `slack_status`. The same goes for an SVC's standby thresholds and set-points,
          * which follow its `standby` flag.
+         *
+         * The topology of a substation (its kind, its switches, its busbar sections) goes whole,
+         * as `switch_open` does: naming another of these fields, or its kind, with the opposite
+         * value throws. It gives the statuses of the elements that follow these switches too.
          */
         GridDelta filtered(const std::map<std::string, bool> & switches) const;
 
@@ -179,6 +204,11 @@ class LS2G_API GridDelta
          * `grid` is the grid the result will be applied to: needed for `substations` (a delta
          * holds no substation ids) and for a branch whose statuses are split, and checked
          * against the header as `apply` does. An unknown name, kind, id or substation throws.
+         *
+         * The topology of a substation (its kind, its switches, its busbar sections) is taken or left
+         * as a whole, by `substations`, or by the kind `substation` in `elements`. Naming the
+         * status or the busbar of an element (`elements`) whose switches the delta moves, or some
+         * of these switches, throws.
          */
         GridDelta select(const std::vector<std::string> & fields,
                          const std::map<std::string, std::vector<int> > & elements,
@@ -202,7 +232,7 @@ class LS2G_API GridDelta
          *
          * What is set together is taken whole: the connection of an element's end (its status
          * and its busbar), the fields one setter writes, a slack participant's weight with its
-         * flag. When one differs from `other`, the others are kept with it. A branch whose two end statuses both
+         * flag, the topology of a substation (which needs `grid`, unless all or none of it is kept). When one differs from `other`, the others are kept with it. A branch whose two end statuses both
          * change, with the connection of one end differing from `other` and that of the other
          * end not, is taken as `cut_branches` says (see select). `grid`, the grid the result
          * will be applied to, is needed only for a branch whose statuses are split.
@@ -233,7 +263,8 @@ class LS2G_API GridDelta
         using StateRes = std::tuple<
             int,                                     // layout of this state (1)
             std::vector<int>,                        // header: the counts, n_sub, busbars per substation,
-                                                     // the four line-status flags, has_names
+                                                     // the four line-status flags, has_names, has a
+                                                     // detailed topology, its two projection flags
             std::vector<std::uint8_t>,               // per section: its ValueType
             std::vector<std::uint8_t>,               // per section: the RealEncoding of its reals (F64)
             std::vector<int>,                        // per section: kind, field, dense

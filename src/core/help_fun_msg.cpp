@@ -10011,6 +10011,40 @@ const std::string DocLSGrid::set_projection_keeps_main_component = R"mydelimiter
 
 )mydelimiter";
 
+const std::string DocLSGrid::get_terminals_held_off = R"mydelimiter(
+    The ends of elements that follow no switch and that a projection of the switches put off, with
+    the other end of their branch or outside the main component: a list of
+    (:class:`lightsim2grid.elements.TerminalKind`, id of the element). A later projection puts them
+    back when nothing keeps them off any more. An action on such an end takes it out of the list.
+
+    It is part of the state of the grid (copy, pickle, binary format,
+    :class:`lightsim2grid.network.GridDelta`), as are :func:`get_droops_suspended`,
+    :func:`get_substations_cut_off` and :func:`get_angle_ref_bus_displaced`. All are empty without
+    detailed topology.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_droops_suspended = R"mydelimiter(
+    The ids of the HVDC lines whose angle droop a projection of the switches turned off with one of
+    their stations. A later projection turns it on again once both stations are connected (see
+    :func:`get_terminals_held_off`).
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_substations_cut_off = R"mydelimiter(
+    The ids of the substations where the clean-up of the main component disconnected something (see
+    :func:`set_projection_keeps_main_component`): the next projection that changes something looks at
+    them again (see :func:`get_terminals_held_off`).
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_bus_displaced = R"mydelimiter(
+    The angle reference the grid had before its bus was disconnected, ``-1`` for none, and whether
+    the user had chosen it (:func:`set_angle_ref_bus`). A later projection of the switches goes back
+    to it when that bus is connected again (see :func:`get_terminals_held_off`).
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_switch_open = R"mydelimiter(
     Open (``open=True``) or close (``open=False``) one switch, by grid-wide id (see
     :func:`get_switches`), and project the switches of its substation onto the elements (see

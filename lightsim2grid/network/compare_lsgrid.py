@@ -10,7 +10,7 @@ from functools import partial
 import numpy as np
 
 
-from ..lightsim2grid_cpp import LSGrid # type: ignore
+from ..lightsim2grid_cpp import LSGrid, TopologyKind # type: ignore
 
 
 # Every list below comes in up to three parts:
@@ -46,11 +46,60 @@ ATTR_GRID_STRUCTURE = [
 ]
 
 
-ATTR_SUBSTATIONS_INPUT = [
+ATTR_SUBSTATIONS_STRUCTURE = [
     "name",
     "id",
     "nb_max_busbars",
-    "vn_kv"
+    "vn_kv",
+    # its detailed topology (0 without any)
+    "nb_nodes",
+    "nb_switches",
+    "nb_busbar_sections",
+]
+ATTR_SUBSTATIONS_SETPOINTS = [
+    # do its switches say on which bus its elements are (see LSGrid.get_substation_topology_kind)
+    "topology_kind",
+]
+ATTR_SUBSTATIONS_INPUT = ATTR_SUBSTATIONS_STRUCTURE + ATTR_SUBSTATIONS_SETPOINTS
+
+
+# the detailed topology: the switches and the busbar sections of every substation
+ATTR_SWITCHES_STRUCTURE = [
+    "id",
+    "name",
+    "sub_id",
+    "node1",
+    "node2",
+    "kind",
+    "retained",
+]
+ATTR_SWITCHES_SETPOINTS = [
+    "open",
+]
+ATTR_BUSBAR_SECTIONS_STRUCTURE = [
+    "id",
+    "name",
+    "sub_id",
+    "node",
+]
+# the bus of a section: a set-point in a substation that does not follow its switches (it keeps the one
+# it had), derived from the switches in the others. Reported as `kept_bus_id` for the first
+ATTR_BUSBAR_SECTIONS_DERIVED = [
+    "bus_id",
+]
+# what a projection of the switches starts from, read with `LSGrid.get_<name>()`. The two flags must be
+# the same for a GridDelta, as the line-status flags
+ATTR_PROJECTION_SETTINGS = [
+    "projection_discards_same_bus_branches",
+    "projection_keeps_main_component",
+]
+# ... and what it left for the next one: (the ends to put back, the droops, the substations to
+# look at, the angle reference)
+ATTR_PROJECTION_SETPOINTS = [
+    "terminals_held_off",
+    "droops_suspended",
+    "substations_cut_off",
+    "angle_ref_bus_displaced",
 ]
 
 
@@ -60,6 +109,8 @@ ATTR_1SIDE_STRUCTURE = [
     "id",
     "name",
     "sub_id",
+    # its node in the detailed topology (-1: none)
+    "node_id",
     "pos_topo_vect",
 ]
 ATTR_1SIDE_SETPOINTS = [
@@ -172,6 +223,8 @@ ATTR_2SIDES_STRUCTURE = [
     "name",
     "sub1_id",
     "sub2_id",
+    "node1_id",
+    "node2_id",
     "pos1_topo_vect",
     "pos2_topo_vect",
 ]
@@ -496,18 +549,56 @@ def _compare_grid_structure(network1: LSGrid, network2: LSGrid, tol=1e-8):
     val1, val2 = network1._max_nb_bus_per_sub, network2._max_nb_bus_per_sub
     if val1 != val2:
         res["n_busbar_per_sub"] = val1, val2
+    val1, val2 = network1.has_detailed_topology(), network2.has_detailed_topology()
+    if val1 != val2:
+        res["has_detailed_topology"] = val1, val2
     return res
 
 
-def _compare_substations(network1: LSGrid, network2: LSGrid, tol=1e-8):
-    res_sub = _aux_compare(
+def _compare_substations(network1: LSGrid, network2: LSGrid, tol=1e-8, what="all"):
+    return _aux_compare(
         network1,
         network2,
         "get_substations",
-        ATTR_SUBSTATIONS_INPUT,
+        _attrs(what, ATTR_SUBSTATIONS_STRUCTURE, ATTR_SUBSTATIONS_SETPOINTS, []),
         tol,
     )
-    return res_sub
+
+
+def _compare_switches(network1: LSGrid, network2: LSGrid, what="all"):
+    if not network1.has_detailed_topology() and not network2.has_detailed_topology():
+        return {}
+    return _aux_compare(network1, network2, "get_switches",
+                        _attrs(what, ATTR_SWITCHES_STRUCTURE, ATTR_SWITCHES_SETPOINTS, []), 0.)
+
+
+def _compare_busbar_sections(network1: LSGrid, network2: LSGrid, what="all"):
+    res = _aux_compare(network1, network2, "get_busbar_sections",
+                       _attrs(what, ATTR_BUSBAR_SECTIONS_STRUCTURE, [], ATTR_BUSBAR_SECTIONS_DERIVED), 0.)
+    if "size" in res or not network1.has_detailed_topology() or not network2.has_detailed_topology():
+        if what == "structure" and not res:
+            # without switches, a section is on its bus for good
+            res = _aux_compare(network1, network2, "get_busbar_sections", ATTR_BUSBAR_SECTIONS_DERIVED, 0.)
+        return res
+    if what != "structure":
+        kinds = [[sub.topology_kind for sub in network.get_substations()] for network in (network1, network2)]
+        for el1, el2 in zip(network1.get_busbar_sections(), network2.get_busbar_sections()):
+            follows = [kind[el.sub_id] == TopologyKind.NODE_BREAKER for kind, el in zip(kinds, (el1, el2))]
+            if el1.bus_id != el2.bus_id and not all(follows):
+                res.setdefault(f"{el1.id}", {})["kept_bus_id"] = el1.bus_id, el2.bus_id
+    return res
+
+
+def _compare_projection(network1: LSGrid, network2: LSGrid):
+    """how the switches are projected, and what the last projection left for the next one"""
+    if not network1.has_detailed_topology() and not network2.has_detailed_topology():
+        return {}
+    res = {}
+    for attr_nm in ATTR_PROJECTION_SETTINGS + ATTR_PROJECTION_SETPOINTS:
+        val1, val2 = getattr(network1, f"get_{attr_nm}")(), getattr(network2, f"get_{attr_nm}")()
+        if val1 != val2:
+            res[attr_nm] = val1, val2
+    return res
 
 
 def _compare_capability_curves(res, network1: LSGrid, network2: LSGrid, nb_gen, tol):
@@ -638,9 +729,15 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
     reference and whether the user chose it, and, with ``what="all"``, ``setpoint_change_tol``)
     are reported under
     ``grid_settings``, the number of substations, of busbars per substation and ``sn_mva``
-    under ``grid_structure``, the bus voltage limits under ``buses`` (their two numbers, as
+    and whether the grid has a detailed topology under ``grid_structure``, the bus voltage limits under ``buses`` (their two numbers, as
     ``size``, when the grids do not have the same number of buses: the limits are then not
     compared).
+
+    With a detailed topology, the switches and the busbar sections are compared under ``switches``
+    and ``busbar_sections``, whether each substation follows its switches under ``substations``, and
+    under ``projection`` how the switches are projected and what the last projection left for the
+    next one (:func:`LSGrid.get_terminals_held_off` and the like): two grids that differ by nothing
+    behave the same at the next switch that moves.
 
     Parameters
     ----------
@@ -670,10 +767,15 @@ def compare_network_input(network1: LSGrid, network2: LSGrid, tol=1e-8, what="al
         structure = _compare_grid_structure(network1, network2, tol)
         if len(structure) > 0:
             res["grid_structure"] = structure
-        subs = _compare_substations(network1, network2, tol)
-        if len(subs) > 0:
-            res["substations"] = subs
+    for key, tmp in (("substations", _compare_substations(network1, network2, tol, what)),
+                     ("switches", _compare_switches(network1, network2, what)),
+                     ("busbar_sections", _compare_busbar_sections(network1, network2, what))):
+        if len(tmp) > 0:
+            res[key] = tmp
     if what != "structure":
+        projection = _compare_projection(network1, network2)
+        if len(projection) > 0:
+            res["projection"] = projection
         nb_bus, nb_bus2 = network1.total_bus(), network2.total_bus()
         if nb_bus != nb_bus2:
             # their limits cannot be compared bus for bus, and "setpoints" does not look at

@@ -17,7 +17,8 @@ import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import SlackStatus, TerminalKind, VoltageRegulatorState
 from lightsim2grid.network import GridDelta
-from lightsim2grid.network.compare_lsgrid import compare_network_input
+from lightsim2grid.network.compare_lsgrid import (ATTR_PROJECTION_SETPOINTS, ATTR_SUBSTATIONS_SETPOINTS,
+                                                  ATTR_SWITCHES_SETPOINTS, compare_network_input)
 from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
 from test_compare_lsgrid_fields import SETPOINT_LISTS
 from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen, join_slack_storage, leave_slack_gen
@@ -94,7 +95,13 @@ for _kind, _fields in {
     "bus": {"vmin": ("buses", "vmin_kv"), "vmax": ("buses", "vmax_kv")},
     "grid": {"angle_ref_bus": ("grid_settings", "angle_ref_bus"),
              "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user"),
-             "angle_ref_element": ("grid_settings", "angle_ref_element")},
+             "angle_ref_element": ("grid_settings", "angle_ref_element"),
+             "angle_ref_bus_displaced": ("projection", "angle_ref_bus_displaced"),
+             "angle_ref_bus_displaced_by_user": ("projection", "angle_ref_bus_displaced")},
+    # the detailed topology, see test_grid_delta_switches.py
+    "substation": {"topology_kind": ("substations", "topology_kind"), "cut_off": ("projection", "substations_cut_off")},
+    "switch": {"open": ("switches", "open")},
+    "busbar_section": {"kept_bus": ("busbar_sections", "kept_bus_id")},
 }.items():
     for _nm, _where in _fields.items():
         FIELD_TO_ATTR[f"{_kind}_{_nm}"] = _where
@@ -111,6 +118,13 @@ def _attrs(field):
 
 # compared, but in the header of a delta (both grids' values), not in its sections
 HEADER_SETTINGS = {("grid_settings", "ignore_status_global"), ("grid_settings", "synch_status_both_side")}
+
+# compared on grids with a detailed topology only
+SWITCHES_SETPOINTS = {(key, attr) for key, attrs in (("substations", ATTR_SUBSTATIONS_SETPOINTS), ("switches", ATTR_SWITCHES_SETPOINTS),
+                                                     ("busbar_sections", ["kept_bus_id"]), ("projection", ATTR_PROJECTION_SETPOINTS))
+                      for attr in attrs}
+# ... of which a delta has these in the status of the ends and in the droop_enabled of the HVDC lines
+IN_A_STATUS = {("projection", "terminals_held_off"), ("projection", "droops_suspended")}
 
 # the mutations a delta can carry (the line-status flags it refuses to apply)
 MUTS = [m for m in MUTATIONS if (m[0], m[1]) not in HEADER_SETTINGS]
@@ -150,7 +164,8 @@ class TestFieldLists(unittest.TestCase):
         """the delta's field list and compare_lsgrid.py's set-point lists cannot drift apart"""
         self.assertEqual(set(FIELD_TO_ATTR), set(GridDelta.all_fields()))
         compared = {(key, attr) for key, attrs in SETPOINT_LISTS.items() for attr in attrs}
-        self.assertEqual(set().union(*(_attrs(field) for field in FIELD_TO_ATTR)), compared - HEADER_SETTINGS)
+        self.assertEqual(set().union(*(_attrs(field) for field in FIELD_TO_ATTR)),
+                         (compared - HEADER_SETTINGS) | (SWITCHES_SETPOINTS - IN_A_STATUS))
 
     def test_switch_names(self):
         names = GridDelta.switch_names()
@@ -158,7 +173,8 @@ class TestFieldLists(unittest.TestCase):
             self.assertIn(name, names)
         self.assertEqual(set(GridDelta.switch_fields("topology")),
                          {nm for nm in GridDelta.all_fields() if nm.endswith(("_bus", "_bus1", "_bus2"))
-                          and "regulated" not in nm} - {"grid_angle_ref_bus"})
+                          and "regulated" not in nm} - {"grid_angle_ref_bus"} |
+                         {nm for kind in ("substation", "switch", "busbar_section") for nm in GridDelta.switch_fields(kind)})
 
 
 class TestAngleReference(unittest.TestCase):
@@ -594,7 +610,11 @@ class TestRefusals(unittest.TestCase):
         self.assertEqual(seen, {"shunt_section_count", "shunt_min_section_count", "svc_regulation_mode",
                                 "trafo_ratio_tap", "trafo_phase_tap", "trafo_phase_regulation_mode",
                                 "trafo_phase_regulated_side", "dcline_converters_mode", "dcline_status_droop",
-                                "load_slack_status", "sgen_slack_status", "gen_slack_status", "storage_slack_status"})
+                                "load_slack_status", "sgen_slack_status", "gen_slack_status", "storage_slack_status",
+                                # off, on, or off until a projection of the switches
+                                "load_status", "gen_status", "sgen_status", "storage_status", "shunt_status", "svc_status",
+                                "line_status1", "line_status2", "trafo_status1", "trafo_status2", "dcline_status1",
+                                "dcline_status2", "dcline_droop_enabled"})
         delta = GridDelta.from_grids(self.g1, self.g2, store_names=True)
         self.assertTrue(delta.has_names)
         delta.apply(self.g1, copy=True, names_robust=True)
@@ -993,7 +1013,8 @@ class TestSwitches(unittest.TestCase):
         """compare_network_input(apply(g1, d.filtered(S)), g2) reports the fields switched
         off, and nothing switched on"""
         base = build_case14_full()
-        names = GridDelta.switch_names()
+        # (the topology of the substations goes whole, see test_grid_delta_switches.py)
+        names = [nm for nm in GridDelta.switch_names() if not nm.startswith(("substation", "switch", "busbar_section"))]
         for seed in range(40):
             with self.subTest(seed=seed):
                 rng = np.random.default_rng(seed)

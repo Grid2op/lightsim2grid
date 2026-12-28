@@ -183,6 +183,16 @@ void SubstationTopology::set_kind(TopologyKind kind)
     kind_ = kind;
 }
 
+void SubstationTopology::keep_bbs_bus(int bbs_id, int local_bus)
+{
+    _checked_bbs_id(bbs_id, "keep_bbs_bus");
+    if(follows_switches()){
+        throw std::runtime_error("SubstationTopology::keep_bbs_bus: the switches of a NODE_BREAKER substation "
+                                 "say on which bus its busbar sections are.");
+    }
+    kept_bbs_bus_(bbs_id) = local_bus;
+}
+
 int SubstationTopology::nb_operable_switches() const
 {
     return static_cast<int>(std::count_if(sw_kind_.begin(), sw_kind_.end(),

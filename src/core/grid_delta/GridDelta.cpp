@@ -69,6 +69,66 @@ struct GridDeltaAccess {
     }
     // no angle reference chosen yet (the next solve applies the rule), which no setter writes
     static void forget_angle_ref_bus(LSGrid & g){ g._choose_angle_ref_bus(-1, false); }
+    // ---- the switches: see GridDelta::apply
+    using MovedTopologies = LSGrid::MovedTopologies;
+    using WishedBuses = LSGrid::WishedBuses;
+    using TerminalKey = LSGrid::TerminalKey;
+    static TerminalKey terminal_key(TerminalKind kind, int id){ return LSGrid::_terminal_key(kind, id); }
+    static bool held_off(const LSGrid & g, TerminalKind kind, int id){ return g.held_off_.count(LSGrid::_terminal_key(kind, id)) != 0; }
+    static bool droop_suspended(const LSGrid & g, int id){ return g.suspended_.count(LSGrid::_terminal_key(TerminalKind::HVDC_SIDE_1, id)) != 0; }
+    static void suspend_droop(LSGrid & g, int id){ g.suspended_.insert(LSGrid::_terminal_key(TerminalKind::HVDC_SIDE_1, id)); }
+    // the substation and the node (-1: none) of one end, and whether its switches say its bus,
+    // with the substations of `moved` (nullptr: none) as they are there
+    static int sub_of(const LSGrid & g, TerminalKind kind, int id){ return g._terminal_state(kind, id).sub_id; }
+    // the status (an EndStatus, see below) and the stored bus of one end
+    static std::pair<int, int> connection(const LSGrid & g, TerminalKind kind, int id){
+        const LSGrid::TerminalState term = g._terminal_state(kind, id);
+        return std::make_pair(term.on ? 1 : (held_off(g, kind, id) ? 2 : 0), term.bus.cast_int());
+    }
+    static bool has_node(const LSGrid & g, TerminalKind kind, int id){ return g._terminal_state(kind, id).node >= 0; }
+    static bool follows_switches(const LSGrid & g, TerminalKind kind, int id, const MovedTopologies * moved){
+        const LSGrid::TerminalState term = g._terminal_state(kind, id);
+        return term.node >= 0 && g._topology_in(term.sub_id, moved).follows_switches();
+    }
+    static void set_topologies(LSGrid & g, MovedTopologies & moved, const WishedBuses & wished){ g._commit_switches(moved, false, &wished); }
+    // what a delta says of an end that does not follow switches and is off, once the bus actions
+    // are reconciled: held off, or not
+    static void set_held_off(LSGrid & g, TerminalKind kind, int id, bool held){
+        const LSGrid::TerminalState term = g._terminal_state(kind, id);
+        if(held && !term.on && !g._follows_switches(term)) g.held_off_.insert(LSGrid::_terminal_key(kind, id));
+        else g.held_off_.erase(LSGrid::_terminal_key(kind, id));
+    }
+    // back on its switches, no element moving: for a substation where the delta itself says that
+    // some elements are not where the switches lead
+    static void follow_switches_again(LSGrid & g, int sub_id){
+        SubstationTopology & topo = g.substations_.topology(sub_id);
+        if(topo.follows_switches()) return;
+        topo.set_kind(TopologyKind::NODE_BREAKER);
+        if(!topo.labels_ready()) g.substations_.label(sub_id);
+        for(const Terminal & term : topo.terminals()) g.held_off_.erase(LSGrid::_terminal_key(term.kind, term.el_id));
+        if(g.regulates_a_section_) g.algo_controler_.tell_regulated_element_moved();
+        g._elements_moved();
+    }
+    // the bus of a busbar section of a substation that does not follow its switches
+    static void keep_bbs_bus(LSGrid & g, int bbs_id, int local_bus){
+        SubstationTopology & topo = g.substations_.topology(g.substations_.bbs_sub(bbs_id));
+        const int local_id = g.substations_.bbs_local(bbs_id);
+        if(topo.bbs_bus(local_id) == local_bus) return;
+        topo.keep_bbs_bus(local_id, local_bus);
+        if(g.regulates_a_section_) g.algo_controler_.tell_regulated_element_moved();
+        g._elements_moved();
+    }
+    static void set_cut_off(LSGrid & g, int sub_id, bool cut_off){
+        std::vector<int> & subs = g.cut_off_subs_;
+        const auto it = std::lower_bound(subs.begin(), subs.end(), sub_id);
+        const bool is_there = it != subs.end() && *it == sub_id;
+        if(cut_off && !is_there) subs.insert(it, sub_id);
+        else if(!cut_off && is_there) subs.erase(it);
+    }
+    static void set_displaced_angle_ref(LSGrid & g, int bus, bool by_user){
+        g.displaced_angle_ref_bus_ = bus;
+        g.displaced_angle_ref_by_user_ = by_user;
+    }
     // the bus the rule chose while that element has none
     static void stand_in_angle_ref_bus(LSGrid & g, int bus){ g._move_angle_ref(bus, false); }
 };
@@ -109,6 +169,14 @@ bool same_cell(VT vtype, const Cell & x, const Cell & y)
         case VT::ELEMENT: return x.a == y.a && x.b == y.b;
         default: return x.a == y.a;
     }
+}
+
+// the status of an end: ST_OFF_FOR_NOW is off as ST_OFF, but put back by a later projection of the
+// switches (LSGrid::get_terminals_held_off), as the droop of an HVDC line can be too
+enum EndStatus : int {ST_OFF = 0, ST_ON = 1, ST_OFF_FOR_NOW = 2};
+Cell end_status(const LSGrid & grid, TerminalKind kind, int id, bool on)
+{
+    return I(on ? ST_ON : (GridDeltaAccess::held_off(grid, kind, id) ? ST_OFF_FOR_NOW : ST_OFF));
 }
 
 enum Phase : int {PH_BUS = 0, PH_STATUS, PH_TAP, PH_SETPOINT, PH_MODE, PH_SLACK, PH_SLACK_WEIGHT,
@@ -178,6 +246,7 @@ template<class Info>
 class KindT final : public KindDef
 {
     public:
+        using InfoType = Info;
         using Reader = std::function<Cell(const Info &, const LSGrid &, int)>;
         std::function<int(const LSGrid &)> nb_fun;
         std::function<Info(const LSGrid &, int)> info_fun;
@@ -285,11 +354,21 @@ std::string in_range(int value, int low, int high, const char * what)
     return std::string(what) + " from " + std::to_string(low) + " to " + std::to_string(high) + ".";
 }
 
-// the one-sided structure: substation and topology position
+// a KindT check of an EndStatus field
+template<class Info>
+std::function<std::string(const Info &, const Row &)> end_status_check(int field)
+{
+    return [field](const Info &, const Row & row){
+        return in_range(row[static_cast<std::size_t>(field)].a, ST_OFF, ST_OFF_FOR_NOW, "off, on and off until a projection go");
+    };
+}
+
+// the one-sided structure: substation, node (-1: none) and topology position
 template<class Info>
 void one_side_structure(const Info & info, std::vector<real_type> & out)
 {
     out.push_back(info.sub_id);
+    out.push_back(info.node_id);
     out.push_back(info.pos_topo_vect);
 }
 
@@ -298,6 +377,8 @@ void two_sides_structure(const Info & info, std::vector<real_type> & out)
 {
     out.push_back(info.sub_1_id);
     out.push_back(info.sub_2_id);
+    out.push_back(info.node_1_id);
+    out.push_back(info.node_2_id);
     out.push_back(info.pos_1_topo_vect);
     out.push_back(info.pos_2_topo_vect);
 }
@@ -367,11 +448,12 @@ std::unique_ptr<KindDef> make_load()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_loads()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_loads().get_subid()(id); };
     k->structure_fun = [](const LoadInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const LoadInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const LoadInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::LOAD, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_load(ids[n]);
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a == ST_ON) g.reactivate_load(ids[n]);
                    else{ g.deactivate_load(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_load(g, ids[n]); } }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const LoadInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_loads().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -403,11 +485,12 @@ std::unique_ptr<KindDef> make_sgen()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_static_generators()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_static_generators().get_subid()(id); };
     k->structure_fun = [](const SGenInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SGenInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const SGenInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::SGEN, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_sgen(ids[n]);
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a == ST_ON) g.reactivate_sgen(ids[n]);
                    else{ g.deactivate_sgen(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_sgen(g, ids[n]); } }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const SGenInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_static_generators().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -461,12 +544,12 @@ std::unique_ptr<KindDef> make_gen()
             out.push_back(0.);
         }
     };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const GenInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const GenInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::GEN, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                // the slack is written on its own, later: a reconnection keeps it as it is
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
-                   if(row[F_STATUS].a){
+                   if(row[F_STATUS].a == ST_ON){
                        g.reactivate_gen_keep_slack(ids[n]);
                    }else{
                        g.deactivate_gen(ids[n]);
@@ -474,6 +557,7 @@ std::unique_ptr<KindDef> make_gen()
                    }
                }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const GenInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_generators().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -554,11 +638,12 @@ std::unique_ptr<KindDef> make_storage()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_storages()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_storages().get_subid()(id); };
     k->structure_fun = [](const StorageInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const StorageInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const StorageInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::STORAGE, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_storage_keep_slack(ids[n]);
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a == ST_ON) g.reactivate_storage_keep_slack(ids[n]);
                    else{ g.deactivate_storage(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_storage(g, ids[n]); } }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const StorageInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_storages().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -631,11 +716,12 @@ std::unique_ptr<KindDef> make_shunt()
         out.insert(out.end(), p.begin(), p.end());
         out.insert(out.end(), q.begin(), q.end());
     };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const ShuntInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const ShuntInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::SHUNT, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a) g.reactivate_shunt(ids[n]);
+               for(std::size_t n = 0; n < ids.size(); ++n){ if((*rows[n])[F_STATUS].a == ST_ON) g.reactivate_shunt(ids[n]);
                    else{ g.deactivate_shunt(ids[n]); if((*rows[n])[F_BUS].a < 0) GridDeltaAccess::forget_bus_shunt(g, ids[n]); } }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const ShuntInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_shunts().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -693,11 +779,11 @@ std::unique_ptr<KindDef> make_svc()
     k->missing_subid_fun = [](const LSGrid & g){ return missing_one_side(g.get_svcs()); };
     k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_svcs().get_subid()(id); };
     k->structure_fun = [](const SvcInfo & info, const LSGrid &, int, std::vector<real_type> & out){ one_side_structure(info, out); };
-    k->add(F_STATUS, "status", VT::BOOL, PH_STATUS, [](const SvcInfo & i, const LSGrid &, int){ return B(i.connected); },
+    k->add(F_STATUS, "status", VT::INT, PH_STATUS, [](const SvcInfo & i, const LSGrid & g, int id){ return end_status(g, TerminalKind::SVC, id, i.connected); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
-                   if(row[F_STATUS].a){
+                   if(row[F_STATUS].a == ST_ON){
                        g.reactivate_svc(ids[n]);
                    }else{
                        g.deactivate_svc(ids[n]);
@@ -705,6 +791,7 @@ std::unique_ptr<KindDef> make_svc()
                    }
                }
            });
+    k->check(F_STATUS, end_status_check<std::remove_reference<decltype(*k)>::type::InfoType>(F_STATUS));
     k->add(F_BUS, "bus", VT::BUSBAR, PH_BUS,
            [](const SvcInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_svcs().get_bus_id()(id).cast_int(), g.get_n_sub())); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -788,7 +875,7 @@ std::unique_ptr<KindDef> make_svc()
 enum BranchField {BF_STATUS, BF_STATUS1, BF_STATUS2, BF_BUS1, BF_BUS2, BF_LIMIT1, BF_LIMIT2, BF_END};
 
 template<class Info, class Container>
-void add_branch_fields(KindT<Info> & k,
+void add_branch_fields(KindT<Info> & k, TerminalKind end_1,
                        std::function<const Container &(const LSGrid &)> cont,
                        Writer status_writer,
                        std::function<void(LSGrid &, int, int)> bus1, std::function<void(LSGrid &, int, int)> bus2,
@@ -809,8 +896,12 @@ void add_branch_fields(KindT<Info> & k,
     k.missing_subid_fun = [cont](const LSGrid & g){ return missing_two_sides(cont(g)); };
     k.subid_fun = [cont](const LSGrid & g, int id, int side){ return side == 1 ? cont(g).get_subid_side_1()(id) : cont(g).get_subid_side_2()(id); };
     k.add(BF_STATUS, "status", VT::BOOL, PH_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_global); }, status_then_forget);
-    k.follow(BF_STATUS1, "status1", VT::BOOL, BF_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_1); });
-    k.follow(BF_STATUS2, "status2", VT::BOOL, BF_STATUS, [](const Info & i, const LSGrid &, int){ return B(i.connected_2); });
+    k.follow(BF_STATUS1, "status1", VT::INT, BF_STATUS,
+             [end_1](const Info & i, const LSGrid & g, int id){ return end_status(g, end_1, id, i.connected_1); });
+    k.follow(BF_STATUS2, "status2", VT::INT, BF_STATUS,
+             [end_1](const Info & i, const LSGrid & g, int id){ return end_status(g, other_branch_end(end_1), id, i.connected_2); });
+    k.check(BF_STATUS1, end_status_check<Info>(BF_STATUS1));
+    k.check(BF_STATUS2, end_status_check<Info>(BF_STATUS2));
     k.add(BF_BUS1, "bus1", VT::BUSBAR, PH_BUS,
           [cont](const Info &, const LSGrid & g, int id){ return I(busbar_of(cont(g).get_bus_id_side_1()(id).cast_int(), g.get_n_sub())); },
           [cont, bus1, forget](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -860,11 +951,11 @@ std::unique_ptr<KindDef> make_line()
     auto k = std::unique_ptr<KindT<LineInfo> >(new KindT<LineInfo>());
     k->name = "line";
     std::function<const LineContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const LineContainer & { return g.get_lines(); };
-    add_branch_fields<LineInfo, LineContainer>(*k, cont,
+    add_branch_fields<LineInfo, LineContainer>(*k, TerminalKind::LINE_SIDE_1, cont,
         [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
             for(std::size_t n = 0; n < ids.size(); ++n){
                 const Row & row = *rows[n];
-                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a != 0, row[BF_STATUS2].a != 0,
+                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a == ST_ON, row[BF_STATUS2].a == ST_ON,
                     [&g](int i){ g.deactivate_powerline(i); }, [&g](int i){ g.reactivate_powerline(i); },
                     [&g](int i){ g.deactivate_powerline_side1(i); }, [&g](int i){ g.deactivate_powerline_side2(i); },
                     [&g](int i){ g.reactivate_powerline_side1(i); }, [&g](int i){ g.reactivate_powerline_side2(i); });
@@ -894,11 +985,11 @@ std::unique_ptr<KindDef> make_trafo()
           F_PHASE_REGULATED_SIDE};
     k->name = "trafo";
     std::function<const TrafoContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const TrafoContainer & { return g.get_trafos(); };
-    add_branch_fields<TrafoInfo, TrafoContainer>(*k, cont,
+    add_branch_fields<TrafoInfo, TrafoContainer>(*k, TerminalKind::TRAFO_SIDE_1, cont,
         [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
             for(std::size_t n = 0; n < ids.size(); ++n){
                 const Row & row = *rows[n];
-                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a != 0, row[BF_STATUS2].a != 0,
+                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a == ST_ON, row[BF_STATUS2].a == ST_ON,
                     [&g](int i){ g.deactivate_trafo(i); }, [&g](int i){ g.reactivate_trafo(i); },
                     [&g](int i){ g.deactivate_trafo_side1(i); }, [&g](int i){ g.deactivate_trafo_side2(i); },
                     [&g](int i){ g.reactivate_trafo_side1(i); }, [&g](int i){ g.reactivate_trafo_side2(i); });
@@ -1012,11 +1103,11 @@ std::unique_ptr<KindDef> make_dcline()
           F_STATUS_DROOP, F_AC_EMULATION_FROZEN};
     k->name = "dcline";
     std::function<const HvdcLineContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const HvdcLineContainer & { return g.get_dclines(); };
-    add_branch_fields<HvdcLineInfo, HvdcLineContainer>(*k, cont,
+    add_branch_fields<HvdcLineInfo, HvdcLineContainer>(*k, TerminalKind::HVDC_SIDE_1, cont,
         [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
             for(std::size_t n = 0; n < ids.size(); ++n){
                 const Row & row = *rows[n];
-                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a != 0, row[BF_STATUS2].a != 0,
+                write_branch_status(ids[n], row[BF_STATUS].a != 0, row[BF_STATUS1].a == ST_ON, row[BF_STATUS2].a == ST_ON,
                     [&g](int i){ g.deactivate_dcline(i); }, [&g](int i){ g.reactivate_dcline(i); },
                     [&g](int i){ g.deactivate_dcline_side1(i); }, [&g](int i){ g.deactivate_dcline_side2(i); },
                     [&g](int i){ g.reactivate_dcline_side1(i); }, [&g](int i){ g.reactivate_dcline_side2(i); });
@@ -1131,8 +1222,17 @@ std::unique_ptr<KindDef> make_dcline()
                for(std::size_t n = 0; n < ids.size(); ++n) g.set_hvdc_droop_pmax(ids[n], (*rows[n])[F_PMAX_1TO2].r, (*rows[n])[F_PMAX_2TO1].r);
            });
     k->follow(F_PMAX_2TO1, "pmax_2to1", VT::REAL, F_PMAX_1TO2, [](const HvdcLineInfo & i, const LSGrid &, int){ return R(i.pmax_2to1_mw); });
-    k->add(F_DROOP_ENABLED, "droop_enabled", VT::BOOL, PH_MODE, [](const HvdcLineInfo & i, const LSGrid &, int){ return B(i.droop_enabled); },
-           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_hvdc_droop_enabled(ids[n], (*rows[n])[F_DROOP_ENABLED].a != 0); });
+    // ST_OFF_FOR_NOW: a projection switched it off with a station, and switches it on again with it
+    k->add(F_DROOP_ENABLED, "droop_enabled", VT::INT, PH_MODE,
+           [](const HvdcLineInfo & i, const LSGrid & g, int id){ return I(i.droop_enabled ? ST_ON : (GridDeltaAccess::droop_suspended(g, id) ? ST_OFF_FOR_NOW : ST_OFF)); },
+           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const int value = (*rows[n])[F_DROOP_ENABLED].a;
+                   g.set_hvdc_droop_enabled(ids[n], value == ST_ON);
+                   if(value == ST_OFF_FOR_NOW) GridDeltaAccess::suspend_droop(g, ids[n]);
+               }
+           });
+    k->check(F_DROOP_ENABLED, end_status_check<HvdcLineInfo>(F_DROOP_ENABLED));
     for(int side = 1; side <= 2; ++side){
         const int field = side == 1 ? F_STATION1_VREG : F_STATION2_VREG;
         k->add(field, side == 1 ? "station1_voltage_regulator_on" : "station2_voltage_regulator_on", VT::BOOL, PH_MODE,
@@ -1205,7 +1305,7 @@ std::unique_ptr<KindDef> make_bus()
 std::unique_ptr<KindDef> make_grid()
 {
     auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
-    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER, F_ANGLE_REF_ELEMENT};
+    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER, F_ANGLE_REF_ELEMENT, F_DISPLACED_BUS, F_DISPLACED_BY_USER};
     k->name = "grid";
     k->nb_fun = [](const LSGrid &){ return 1; };
     k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
@@ -1240,6 +1340,100 @@ std::unique_ptr<KindDef> make_grid()
         return (row[F_ANGLE_REF_BY_USER].a != 0 && row[F_ANGLE_REF_BUS].a < 0)
             ? std::string("an angle reference chosen by the user on no bus.") : std::string();
     });
+    // the reference a projection goes back to (see LSGrid::get_angle_ref_bus_displaced): after the
+    // reference, whose setters forget it
+    k->add(F_DISPLACED_BUS, "angle_ref_bus_displaced", VT::BUS, PH_GRID,
+           [](const BusInfo &, const LSGrid & g, int){ return bus_cell(g.get_angle_ref_bus_displaced().first, g.get_n_sub()); },
+           [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
+               if(ids.empty()) return;
+               GridDeltaAccess::set_displaced_angle_ref(g, bus_of((*rows[0])[F_DISPLACED_BUS], g.get_n_sub()), (*rows[0])[F_DISPLACED_BY_USER].a != 0);
+           });
+    k->follow(F_DISPLACED_BY_USER, "angle_ref_bus_displaced_by_user", VT::BOOL, F_DISPLACED_BUS,
+              [](const BusInfo &, const LSGrid & g, int){ return B(g.get_angle_ref_bus_displaced().second); });
+    return std::unique_ptr<KindDef>(k.release());
+}
+
+// The detailed topology. These kinds have no writer: apply gives the substations of the delta to
+// the grid at once, before anything else is written.
+
+// the topology of one substation: whether its switches say on which bus its elements are
+std::unique_ptr<KindDef> make_substation()
+{
+    auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
+    enum {F_TOPOLOGY_KIND, F_CUT_OFF};
+    k->name = "substation";
+    k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_n_sub()); };
+    k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
+    k->subid_fun = [](const LSGrid &, int id, int){ return id; };
+    k->structure_fun = [](const BusInfo &, const LSGrid & g, int id, std::vector<real_type> & out){
+        if(!g.has_detailed_topology()) return;
+        const SubstationTopology & topo = g.get_substations().topology(id);
+        out.push_back(topo.nb_nodes());
+        out.push_back(topo.nb_switches());
+        out.push_back(topo.nb_busbar_sections());
+    };
+    k->add(F_TOPOLOGY_KIND, "topology_kind", VT::INT, PH_BUS,
+           [](const BusInfo &, const LSGrid & g, int id){
+               return I(static_cast<int>(g.has_detailed_topology() ? g.get_substations().topology(id).kind() : TopologyKind::BUS_BREAKER)); },
+           Writer());
+    k->check(F_TOPOLOGY_KIND, [](const BusInfo &, const Row & row){
+        const int kind = row[F_TOPOLOGY_KIND].a;
+        const bool known = kind == static_cast<int>(TopologyKind::NODE_BREAKER) || kind == static_cast<int>(TopologyKind::BUS_BREAKER);
+        return known ? std::string() : std::string("a substation is NODE_BREAKER or BUS_BREAKER.");
+    });
+    // see LSGrid::get_substations_cut_off
+    k->add(F_CUT_OFF, "cut_off", VT::BOOL, PH_BUS,
+           [](const BusInfo &, const LSGrid & g, int id){
+               const std::vector<int> & subs = g.get_substations_cut_off();
+               return B(std::binary_search(subs.begin(), subs.end(), id)); },
+           Writer());
+    return std::unique_ptr<KindDef>(k.release());
+}
+
+std::unique_ptr<KindDef> make_switch()
+{
+    auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
+    enum {F_OPEN};
+    k->name = "switch";
+    k->nb_fun = [](const LSGrid & g){ return g.get_substations().nb_switches(); };
+    k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
+    k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_substations().switch_sub(id); };
+    k->structure_fun = [](const BusInfo &, const LSGrid & g, int id, std::vector<real_type> & out){
+        const SubstationContainer & subs = g.get_substations();
+        const SubstationTopology & topo = subs.topology(subs.switch_sub(id));
+        const int local_id = subs.switch_local(id);
+        out.push_back(subs.switch_sub(id));
+        out.push_back(topo.sw_node1(local_id));
+        out.push_back(topo.sw_node2(local_id));
+        out.push_back(static_cast<int>(topo.sw_kind(local_id)));
+        out.push_back(topo.is_retained(local_id) ? 1. : 0.);
+    };
+    k->add(F_OPEN, "open", VT::BOOL, PH_BUS,
+           [](const BusInfo &, const LSGrid & g, int id){
+               const SubstationContainer & subs = g.get_substations();
+               return B(subs.topology(subs.switch_sub(id)).is_open(subs.switch_local(id))); },
+           Writer());
+    return std::unique_ptr<KindDef>(k.release());
+}
+
+std::unique_ptr<KindDef> make_busbar_section()
+{
+    auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
+    enum {F_KEPT_BUS};
+    k->name = "busbar_section";
+    k->nb_fun = [](const LSGrid & g){ return g.get_substations().nb_busbar_sections(); };
+    k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
+    k->subid_fun = [](const LSGrid & g, int id, int){ return g.get_substations().bbs_sub(id); };
+    k->structure_fun = [](const BusInfo &, const LSGrid & g, int id, std::vector<real_type> & out){
+        const SubstationContainer & subs = g.get_substations();
+        out.push_back(subs.bbs_sub(id));
+        // without a detailed topology, its bus is for good
+        out.push_back(g.has_detailed_topology() ? subs.topology(subs.bbs_sub(id)).bbs_node(subs.bbs_local(id)) : subs.bbs_bus(id));
+    };
+    // the bus a section keeps where its switches do not say it (see SubstationTopology::bbs_bus)
+    k->add(F_KEPT_BUS, "kept_bus", VT::BUSBAR, PH_BUS,
+           [](const BusInfo &, const LSGrid & g, int id){ return I(busbar_of(g.get_substations().bbs_bus(id), g.get_n_sub())); },
+           Writer());
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -1258,6 +1452,9 @@ const std::vector<std::unique_ptr<KindDef> > & kinds()
         tmp.push_back(make_dcline());   // DCLINE
         tmp.push_back(make_bus());      // BUS
         tmp.push_back(make_grid());     // GRID
+        tmp.push_back(make_substation());      // SUBSTATION
+        tmp.push_back(make_switch());          // SWITCH
+        tmp.push_back(make_busbar_section());  // BUSBAR_SECTION
         return tmp;
     }();
     return res;
@@ -1310,7 +1507,8 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
         std::vector<std::string> topology, status;
         for(const auto & kind : kinds()){
             for(const auto & field : kind->fields){
-                if(field.vtype == VT::BUSBAR) topology.push_back(kind->name + "_" + field.name);
+                const bool of_switches = kind->name == "substation" || kind->name == "switch" || kind->name == "busbar_section";
+                if(field.vtype == VT::BUSBAR || of_switches) topology.push_back(kind->name + "_" + field.name);
                 if(is_status(field)) status.push_back(kind->name + "_" + field.name);
             }
         }
@@ -1323,7 +1521,7 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "storage_can_join_slack", "storage_slack_weight", "storage_slack_status",
             "load_can_join_slack", "load_slack_weight", "load_slack_status",
             "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_angle_ref_bus",
-            "grid_angle_ref_bus_by_user", "grid_angle_ref_element"};
+            "grid_angle_ref_bus_by_user", "grid_angle_ref_element", "grid_angle_ref_bus_displaced", "grid_angle_ref_bus_displaced_by_user"};
         const std::vector<std::string> limits = {
             "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
             "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",
@@ -1405,7 +1603,9 @@ bool GridDelta::Header::operator==(const Header & other) const
 {
     return counts == other.counts && n_sub == other.n_sub && n_busbar_per_sub == other.n_busbar_per_sub &&
            ignore_status_global_1 == other.ignore_status_global_1 && synch_status_both_side_1 == other.synch_status_both_side_1 &&
-           ignore_status_global_2 == other.ignore_status_global_2 && synch_status_both_side_2 == other.synch_status_both_side_2;
+           ignore_status_global_2 == other.ignore_status_global_2 && synch_status_both_side_2 == other.synch_status_both_side_2 &&
+           has_detailed_topology == other.has_detailed_topology &&
+           discards_same_bus_branches == other.discards_same_bus_branches && keeps_main_component == other.keeps_main_component;
 }
 
 bool GridDelta::operator==(const GridDelta & other) const
@@ -1473,6 +1673,9 @@ GridDelta::StateRes GridDelta::get_state() const
     header.push_back(header_.ignore_status_global_2 ? 1 : 0);
     header.push_back(header_.synch_status_both_side_2 ? 1 : 0);
     header.push_back(has_names_ ? 1 : 0);
+    header.push_back(header_.has_detailed_topology ? 1 : 0);
+    header.push_back(header_.discards_same_bus_branches ? 1 : 0);
+    header.push_back(header_.keeps_main_component ? 1 : 0);
     std::vector<std::uint8_t> vtypes, encodings;
     std::vector<int> meta;
     std::vector<std::vector<int> > ids, ints;
@@ -1497,7 +1700,7 @@ void GridDelta::set_state(StateRes & state)
     auto bad = [](const std::string & what){ throw_delta("set_state: " + what); };
     if(std::get<0>(state) != 1) bad("unknown layout " + std::to_string(std::get<0>(state)) + ".");
     const std::vector<int> & h = std::get<1>(state);
-    if(h.size() != static_cast<std::size_t>(NB_KINDS + 7)) bad("the header has the wrong size.");
+    if(h.size() != static_cast<std::size_t>(NB_KINDS + 10)) bad("the header has the wrong size.");
     Header header;
     for(int kind = 0; kind < NB_KINDS; ++kind){
         if(h[static_cast<std::size_t>(kind)] < 0) bad("a negative element count.");
@@ -1505,7 +1708,7 @@ void GridDelta::set_state(StateRes & state)
     }
     header.n_sub = h[NB_KINDS];
     header.n_busbar_per_sub = h[NB_KINDS + 1];
-    if(header.n_sub < 0 || header.n_busbar_per_sub < 0 || header.counts[GRID] != 1 ||
+    if(header.n_sub < 0 || header.n_busbar_per_sub < 0 || header.counts[GRID] != 1 || header.counts[SUBSTATION] != header.n_sub ||
        static_cast<long long>(header.counts[BUS]) != static_cast<long long>(header.n_sub) * header.n_busbar_per_sub){
         bad("the substations, the buses and the grid count are inconsistent.");
     }
@@ -1514,6 +1717,9 @@ void GridDelta::set_state(StateRes & state)
     header.ignore_status_global_2 = h[NB_KINDS + 4] != 0;
     header.synch_status_both_side_2 = h[NB_KINDS + 5] != 0;
     const bool has_names = h[NB_KINDS + 6] != 0;
+    header.has_detailed_topology = h[NB_KINDS + 7] != 0;
+    header.discards_same_bus_branches = h[NB_KINDS + 8] != 0;
+    header.keeps_main_component = h[NB_KINDS + 9] != 0;
 
     const auto & vtypes = std::get<2>(state);
     const auto & encodings = std::get<3>(state);
@@ -1638,6 +1844,15 @@ GridDelta GridDelta::filtered(const std::map<std::string, bool> & switches) cons
             if(sw_level > level[f]){ level[f] = sw_level; on[f] = sw.second; }
             else if(sw_level == level[f]) on[f] = on[f] && sw.second;
         }
+    }
+    // the topology of a substation goes whole, as the switches do
+    const std::size_t f_open = static_cast<std::size_t>(offset[SWITCH]);
+    for(std::size_t f = static_cast<std::size_t>(offset[SUBSTATION]); f < fields.size(); ++f){
+        if(level[f] >= 2 && on[f] != on[f_open]){
+            throw_delta("filtered: '" + fields[f] + "' and '" + fields[f_open] + "' are switched differently, and the topology "
+                        "of a substation is taken or left as a whole: use 'topology' or 'switch'.");
+        }
+        on[f] = on[f_open];
     }
     auto is_on = [&](const Section & s){ return on[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)]; };
 
@@ -1765,6 +1980,140 @@ bool is_two_sided(int kind)
     return kind == GridDelta::LINE || kind == GridDelta::TRAFO || kind == GridDelta::DCLINE;
 }
 
+// the fields of the detailed topology: apply gives them to the grid substation by substation
+bool is_of_switches(int kind)
+{
+    return kind == GridDelta::SUBSTATION || kind == GridDelta::SWITCH || kind == GridDelta::BUSBAR_SECTION;
+}
+
+// the terminal of the end `side` (1 or 2) of an element, NONE for what is no element
+TerminalKind terminal_of(int kind, int side)
+{
+    switch(kind){
+        case GridDelta::LOAD: return TerminalKind::LOAD;
+        case GridDelta::GEN: return TerminalKind::GEN;
+        case GridDelta::SGEN: return TerminalKind::SGEN;
+        case GridDelta::STORAGE: return TerminalKind::STORAGE;
+        case GridDelta::SHUNT: return TerminalKind::SHUNT;
+        case GridDelta::SVC: return TerminalKind::SVC;
+        case GridDelta::LINE: return side == 1 ? TerminalKind::LINE_SIDE_1 : TerminalKind::LINE_SIDE_2;
+        case GridDelta::TRAFO: return side == 1 ? TerminalKind::TRAFO_SIDE_1 : TerminalKind::TRAFO_SIDE_2;
+        case GridDelta::DCLINE: return side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2;
+        default: return TerminalKind::NONE;
+    }
+}
+
+// which ends of an element a field gives the connection (status or busbar) of: bit 0 for the end
+// 1 (the only one of a one-sided element), bit 1 for the end 2, none for the other fields
+int connection_ends(int kind, const FieldMeta & field)
+{
+    if(terminal_of(kind, 1) == TerminalKind::NONE) return 0;
+    if(!is_status(field) && field.vtype != VT::BUSBAR) return 0;
+    if(!is_two_sided(kind)) return 1;
+    const int side = field_side(field.name);
+    return side == 0 ? 3 : side;
+}
+
+using Sections = std::vector<GridDelta::Section>;
+
+// does a substation follow its switches with the delta applied to `grid`
+bool is_node_breaker_after(const Sections & sections, const LSGrid & grid, int sub_id)
+{
+    for(const GridDelta::Section & s : sections){
+        if(s.kind != GridDelta::SUBSTATION || s.field != 0) continue;
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            if(element_of(s, e) == sub_id) return cell_of(s, e).a == static_cast<int>(TopologyKind::NODE_BREAKER);
+        }
+    }
+    return grid.get_substations().topology(sub_id).follows_switches();
+}
+
+// the substations the delta changes the topology of
+std::vector<int> switched_substations(const Sections & sections, const LSGrid & grid)
+{
+    std::set<int> res;
+    for(const GridDelta::Section & s : sections){
+        if(!is_of_switches(s.kind)) continue;
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            res.insert(kinds()[static_cast<std::size_t>(s.kind)]->subid(grid, element_of(s, e), 1));
+        }
+    }
+    return std::vector<int>(res.begin(), res.end());
+}
+
+// the topology of a substation is taken or left as a whole: when part of it is kept, `take` the
+// rest too, or refuse
+void substations_whole(const Sections & sections, std::vector<std::vector<bool> > & kept, const LSGrid * grid, bool take, const std::string & what)
+{
+    bool some = false, all = true;
+    for(std::size_t i = 0; i < sections.size(); ++i){
+        if(!is_of_switches(sections[i].kind)) continue;
+        for(const bool k : kept[i]){ some = some || k; all = all && k; }
+    }
+    if(!some || all) return;
+    if(grid == nullptr){
+        throw_delta(what + ": this delta changes the topology of substations and not all of it is kept, which needs the "
+                    "grid the delta is meant for (it says which substation a switch is in).");
+    }
+    std::map<int, std::pair<bool, bool> > by_sub;  // is something kept, is something left
+    for(int pass = 0; pass < 2; ++pass){
+        for(std::size_t i = 0; i < sections.size(); ++i){
+            const GridDelta::Section & s = sections[i];
+            if(!is_of_switches(s.kind)) continue;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                std::pair<bool, bool> & sub = by_sub[kinds()[static_cast<std::size_t>(s.kind)]->subid(*grid, element_of(s, e), 1)];
+                if(pass == 0) (kept[i][e] ? sub.first : sub.second) = true;
+                else if(sub.first) kept[i][e] = true;
+            }
+        }
+        if(pass != 0 || take) continue;
+        for(const auto & el : by_sub){
+            if(!el.second.first || !el.second.second) continue;
+            throw_delta(what + ": part of the topology of substation " + std::to_string(el.first) + " only, which is taken or "
+                        "left as a whole. Name the substation instead (substations=[" + std::to_string(el.first) + "]).");
+        }
+    }
+}
+
+// refuse the connection of an element (`elements`) that the switches of a substation of the delta
+// say, unless that substation is taken whole (`sub_on`, with the fields of the switches on)
+void check_elements_alone(const Sections & sections, const std::map<std::string, std::vector<int> > & elements,
+                          const std::vector<bool> & field_on, const std::vector<char> & sub_on, bool switches_on,
+                          const LSGrid * grid, const std::string & what)
+{
+    const bool has_switches = std::any_of(sections.begin(), sections.end(), [](const GridDelta::Section & s){ return is_of_switches(s.kind); });
+    if(!has_switches) return;
+    std::vector<int> changed;  // the substations the delta changes the topology of, once a grid is needed
+    std::size_t first_field = 0;
+    for(int kind = 0; kind < GridDelta::NB_KINDS; ++kind){
+        const KindDef & def = *kinds()[static_cast<std::size_t>(kind)];
+        const std::size_t first = first_field;
+        first_field += def.fields.size();
+        const auto named = elements.find(def.name);
+        if(named == elements.end() || named->second.empty()) continue;
+        int ends = 0;
+        for(std::size_t f = 0; f < def.fields.size(); ++f) if(field_on[first + f]) ends |= connection_ends(kind, def.fields[f]);
+        if(ends == 0) continue;
+        if(grid == nullptr){
+            throw_delta(what + ": this delta changes the topology of substations: taking the status or the busbar of an element "
+                        "needs the grid the delta is meant for (its substation may be one of them).");
+        }
+        if(changed.empty()) changed = switched_substations(sections, *grid);
+        for(const int id : named->second){
+            for(int side = 1; side <= (is_two_sided(kind) ? 2 : 1); ++side){
+                if((ends & side) == 0) continue;
+                const int sub = def.subid(*grid, id, side);
+                if(!std::binary_search(changed.begin(), changed.end(), sub)) continue;
+                if(switches_on && sub_on[static_cast<std::size_t>(sub)]) continue;  // taken whole
+                if(!GridDeltaAccess::has_node(*grid, terminal_of(kind, side), id) || !is_node_breaker_after(sections, *grid, sub)) continue;
+                throw_delta(what + ": the switches of substation " + std::to_string(sub) + " say where " + where(kind, id) +
+                            " is, and its topology is taken or left as a whole. Name the substation (substations=[" +
+                            std::to_string(sub) + "]), or fields that are no part of the topology.");
+            }
+        }
+    }
+}
+
 // a branch's status through the grid's own setters: `which` 0 the branch, 1 or 2 one end
 void set_branch_status(LSGrid & g, int kind, int id, int which, bool on)
 {
@@ -1859,6 +2208,7 @@ GridDelta GridDelta::without(const GridDelta & other, const LSGrid * grid, CutBr
             const int f = def.index(name);
             if(f >= 0) unit[static_cast<std::size_t>(f)] = -1;
         }
+        if(is_of_switches(kind)) continue;  // by substation, below
         std::set<std::pair<int, int> > taken;  // (unit, element)
         for(int pass = 0; pass < 2; ++pass){
             for(std::size_t i = 0; i < sections_.size(); ++i){
@@ -1874,6 +2224,9 @@ GridDelta GridDelta::without(const GridDelta & other, const LSGrid * grid, CutBr
             }
         }
     }
+
+    // the topology of a substation, whole too
+    substations_whole(sections_, kept, grid, true, "without");
 
     // the connection of an end (its status and busbar) whole: an end is taken when either is
     // kept, and then both are
@@ -1996,6 +2349,10 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
             field_on[static_cast<std::size_t>(std::find(names.begin(), names.end(), field) - names.begin())] = true;
         }
     }
+    // (naming one field of a substation's topology names it whole)
+    const auto first_of_switches = field_on.begin() + offset[SUBSTATION];
+    const bool switches_on = std::find(first_of_switches, field_on.end(), true) != field_on.end();
+    std::fill(first_of_switches, field_on.end(), switches_on);
 
     // the elements named, per kind and end (a one-sided element, a bus: its end 1)
     const bool every_element = elements.empty() && substations.empty();
@@ -2020,12 +2377,24 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
             end2[static_cast<std::size_t>(kind)][static_cast<std::size_t>(id)] = 1;
         }
     }
+    std::vector<char> sub_on(static_cast<std::size_t>(header_.n_sub), 0);
+    if(elements.count(kind_names()[SUBSTATION]) != 0){
+        if(grid == nullptr){
+            throw_delta(what + ": naming a substation needs the grid the delta is meant for (it says which switches are in it).");
+        }
+        // a substation named: its switches and its busbar sections with it
+        for(const int kind : {static_cast<int>(SWITCH), static_cast<int>(BUSBAR_SECTION)}){
+            for(int id = 0; id < header_.counts[static_cast<std::size_t>(kind)]; ++id){
+                const int sub = all[static_cast<std::size_t>(kind)]->subid(*grid, id, 1);
+                if(end1[SUBSTATION][static_cast<std::size_t>(sub)]) end1[static_cast<std::size_t>(kind)][static_cast<std::size_t>(id)] = 1;
+            }
+        }
+    }
     if(!substations.empty()){
         if(grid == nullptr){
             throw_delta(what + ": selecting by substation needs the grid the delta is meant for (a delta holds no "
                         "substation ids).");
         }
-        std::vector<char> sub_on(static_cast<std::size_t>(header_.n_sub), 0);
         for(int sub : substations){
             if(sub < 0 || sub >= header_.n_sub){
                 throw_delta(what + ": substation " + std::to_string(sub) + " does not exist (the grid has " +
@@ -2053,6 +2422,8 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         }
     }
 
+    if(!elements.empty()) check_elements_alone(sections_, elements, field_on, sub_on, switches_on, grid, what);
+
     auto matches = [&](const Section & s, int el){
         if(!field_on[static_cast<std::size_t>(offset[static_cast<std::size_t>(s.kind)] + s.field)]) return false;
         if(every_element) return true;
@@ -2075,6 +2446,7 @@ GridDelta GridDelta::_masked(const std::vector<std::string> & fields,
         for(std::size_t e = 0; e < s.nb_entries(); ++e) kept[i][e] = matches(s, element_of(s, e)) == keep;
     }
     _followers_go_with_their_flags(kept);
+    substations_whole(sections_, kept, grid, false, what);
 
     // a branch whose two end statuses both change and only one end matches is cut: only when
     // `fields` cover its three statuses (a field naming one end alone asks for a split)
@@ -2182,7 +2554,7 @@ GridDelta GridDelta::_finish(std::vector<std::vector<bool> > & kept,
             for(int b = 0; b < 3; ++b){
                 if(!(bits & (1 << b)) || (b == 0 && (bits & 6))) continue;
                 const auto & dest = entries[static_cast<std::size_t>(offset[static_cast<std::size_t>(kind)] + f_status[b])];
-                set_branch_status(scratch, kind, id, b, dest.at(id).a != 0);
+                set_branch_status(scratch, kind, id, b, dest.at(id).a == ST_ON);
             }
         }
         for(std::size_t n = 0; n < split.size(); ++n){
@@ -2275,6 +2647,100 @@ GridDelta GridDelta::_finish(std::vector<std::vector<bool> > & kept,
 
 // ---- from_grids ----------------------------------------------------------------------------
 
+namespace {
+
+// write these values of a field in the sections (kept in the order of the table)
+void put_cells(Sections & sections, int kind, int field, const std::map<int, Cell> & cells, bool dense)
+{
+    const auto key = std::make_pair(kind, field);
+    auto it = std::lower_bound(sections.begin(), sections.end(), key, [](const GridDelta::Section & s, const std::pair<int, int> & k){
+        return std::make_pair(s.kind, s.field) < k; });
+    std::map<int, Cell> all_cells = cells;
+    const bool is_there = it != sections.end() && it->kind == kind && it->field == field;
+    if(is_there){
+        dense = dense || it->dense;
+        for(std::size_t e = 0; e < it->nb_entries(); ++e) all_cells.emplace(element_of(*it, e), cell_of(*it, e));  // (the new ones win)
+    }
+    GridDelta::Section s;
+    s.kind = kind;
+    s.field = field;
+    s.vtype = kinds()[static_cast<std::size_t>(kind)]->fields[static_cast<std::size_t>(field)].vtype;
+    s.dense = dense;
+    for(const auto & el : all_cells){
+        if(!dense) s.ids.push_back(el.first);
+        push_cell(s, el.second);
+    }
+    if(is_there) *it = std::move(s);
+    else sections.insert(it, std::move(s));
+}
+
+// write in the sections every value of `g2` that `g1` does not have, `but_derived`: leaving out what
+// the switches of g2 say. Returns whether there was any
+bool add_differences(const GridDelta::Header & header, Sections & sections, const LSGrid & g1, const LSGrid & g2, bool but_derived)
+{
+    const auto & all = kinds();
+    const bool has_switches = header.has_detailed_topology;
+    bool added = false;
+    std::set<int> not_as_switched;  // the substations with an element that is not where their switches lead
+    for(std::size_t kind = 0; kind < all.size(); ++kind){
+        const KindDef & def = *all[kind];
+        const int k = static_cast<int>(kind);
+        const int nb = header.counts[kind];
+        if(nb == 0) continue;
+        std::vector<Row> rows1(static_cast<std::size_t>(nb)), rows2(static_cast<std::size_t>(nb));
+        for(int id = 0; id < nb; ++id){
+            def.read(g1, id, rows1[static_cast<std::size_t>(id)]);
+            def.read(g2, id, rows2[static_cast<std::size_t>(id)]);
+        }
+        // the ends of each element (bit 0: end 1, bit 1: end 2) that are where the switches of g2 say
+        std::vector<int> follow(static_cast<std::size_t>(nb), 0);
+        if(has_switches && terminal_of(k, 1) != TerminalKind::NONE){
+            for(int id = 0; id < nb; ++id){
+                for(int side = 1; side <= (is_two_sided(k) ? 2 : 1); ++side){
+                    if(GridDeltaAccess::follows_switches(g2, terminal_of(k, side), id, nullptr)) follow[static_cast<std::size_t>(id)] |= side;
+                }
+            }
+        }
+        const auto derived = [&](const FieldMeta & field, int id){
+            if(!has_switches) return false;
+            if(k == GridDelta::SUBSTATION) return field.name == "cut_off";
+            if(k == GridDelta::BUSBAR_SECTION) return g2.get_substations().topology(def.subid(g2, id, 1)).follows_switches();
+            return (connection_ends(k, field) & follow[static_cast<std::size_t>(id)]) != 0;
+        };
+        for(std::size_t f = 0; f < def.fields.size(); ++f){
+            const VT vtype = def.fields[f].vtype;
+            std::vector<int> ids;
+            for(int id = 0; id < nb; ++id){
+                if(same_cell(vtype, rows1[static_cast<std::size_t>(id)][f], rows2[static_cast<std::size_t>(id)][f])) continue;
+                if(but_derived && derived(def.fields[f], id)) continue;
+                ids.push_back(id);
+                const int ends = connection_ends(k, def.fields[f]) & follow[static_cast<std::size_t>(id)];
+                for(int side = 1; side <= 2; ++side) if(ends & side) not_as_switched.insert(def.subid(g2, id, side));
+            }
+            if(ids.empty()) continue;
+            added = true;
+            const std::size_t vsize = value_size(vtype);
+            // a status or an own busbar is always sparse: filtered() needs to know which
+            // elements change (see the coupling of the two there). So are the switches
+            const bool keep_sparse = vtype == VT::BUSBAR || is_status(def.fields[f]) || is_of_switches(k);
+            const bool dense = !keep_sparse && ids.size() * (sizeof(std::int32_t) + vsize) >= static_cast<std::size_t>(nb) * vsize;
+            std::map<int, Cell> cells;
+            for(int id : ids) cells[id] = rows2[static_cast<std::size_t>(id)][f];
+            if(dense) for(int id = 0; id < nb; ++id) cells[id] = rows2[static_cast<std::size_t>(id)][f];
+            put_cells(sections, k, static_cast<int>(f), cells, dense);
+        }
+    }
+    // such a substation keeps its switches all the same, which apply is told by its tag
+    if(!not_as_switched.empty()){
+        std::map<int, Cell> tags;
+        for(int sub : not_as_switched) tags[sub] = I(static_cast<int>(TopologyKind::NODE_BREAKER));
+        put_cells(sections, GridDelta::SUBSTATION, all[GridDelta::SUBSTATION]->index("topology_kind"), tags, false);
+    }
+    return added;
+}
+
+}  // namespace
+
 GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type tol, bool store_names)
 {
     if(!(tol >= 0.)) throw_delta("from_grids: the tolerance must be >= 0.");
@@ -2282,6 +2748,10 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
     Header & header = res.header_;
 
     // the same grid: substations, busbars, element counts, substation ids, structure
+    if(g1.has_detailed_topology() != g2.has_detailed_topology()){
+        throw_delta("from_grids: one of the two grids has a detailed topology (the switches of its substations) and "
+                    "the other has none. Load both the same way.");
+    }
     if(g1.get_n_sub() != g2.get_n_sub() || g1.get_max_nb_bus_per_sub() != g2.get_max_nb_bus_per_sub()){
         throw_delta("from_grids: the two grids do not have the same substations (" +
                     std::to_string(g1.get_n_sub()) + " x " + std::to_string(g1.get_max_nb_bus_per_sub()) + " vs " +
@@ -2298,6 +2768,25 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
             if(info1.name != info2.name || info1.nb_max_busbars != info2.nb_max_busbars ||
                !same_structure({info1.vn_kv}, {info2.vn_kv}, tol)){
                 throw_delta("from_grids: substation " + std::to_string(sub) + " differs between the two grids.");
+            }
+        }
+        bool same_names = subs1.nb_busbar_sections() == subs2.nb_busbar_sections();  // (else: by the counts, below)
+        for(int bbs = 0; same_names && bbs < subs1.nb_busbar_sections(); ++bbs) same_names = subs1.bbs_name(bbs) == subs2.bbs_name(bbs);
+        if(subs1.nb_busbar_sections() == subs2.nb_busbar_sections() && !same_names){
+            throw_delta("from_grids: the names of the busbar sections differ between the two grids.");
+        }
+        if(g1.has_detailed_topology()){
+            for(int sub = 0; sub < header.n_sub; ++sub){
+                if(subs1.topology(sub).nb_switches() == subs2.topology(sub).nb_switches() &&
+                   subs1.topology(sub).sw_names() != subs2.topology(sub).sw_names()){
+                    throw_delta("from_grids: the names of the switches of substation " + std::to_string(sub) + " differ between the two grids.");
+                }
+            }
+            if(g1.get_projection_discards_same_bus_branches() != g2.get_projection_discards_same_bus_branches() ||
+               g1.get_projection_keeps_main_component() != g2.get_projection_keeps_main_component()){
+                throw_delta("from_grids: the switches of the two grids are not projected the same way "
+                            "(projection_discards_same_bus_branches / projection_keeps_main_component): the same switch "
+                            "positions do not give the same grid.");
             }
         }
     }
@@ -2330,7 +2819,7 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
             if(!same_structure(s1, s2, tol)){
                 throw_delta("from_grids: the structure of " + where(static_cast<int>(kind), id) +
                             " differs between the two grids by more than the tolerance (substation, topology "
-                            "position or physical parameters).");
+                            "position, node, switches or physical parameters).");
             }
         }
     }
@@ -2339,45 +2828,37 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
     header.ignore_status_global_2 = g2.get_ignore_status_global();
     header.synch_status_both_side_2 = g2.get_synch_status_both_side();
 
+    header.has_detailed_topology = g1.has_detailed_topology();
+    if(header.has_detailed_topology){
+        header.discards_same_bus_branches = g1.get_projection_discards_same_bus_branches();
+        header.keeps_main_component = g1.get_projection_keeps_main_component();
+    }
+
     // the set-points, compared exactly
-    for(std::size_t kind = 0; kind < all.size(); ++kind){
-        const KindDef & def = *all[kind];
-        const int nb = header.counts[kind];
-        if(nb == 0) continue;
-        std::vector<Row> rows1(static_cast<std::size_t>(nb)), rows2(static_cast<std::size_t>(nb));
-        for(int id = 0; id < nb; ++id){
-            def.read(g1, id, rows1[static_cast<std::size_t>(id)]);
-            def.read(g2, id, rows2[static_cast<std::size_t>(id)]);
+    add_differences(header, res.sections_, g1, g2, true);
+    if(header.has_detailed_topology){
+        // What the switches say was left out: is it all there? Not always, as a projection also looks
+        // at the main component, and as g2 can hold elements that are not where its switches lead
+        // (an island nothing cleaned up). What the delta does not give is then written in it.
+        for(int pass = 0; ; ++pass){
+            LSGrid scratch(g1);
+            if(!res.sections_.empty()) res.apply(scratch);
+            if(!add_differences(header, res.sections_, scratch, g2, false)) break;
+            if(pass == 3) throw_delta("from_grids: no delta gives the second grid.");
         }
-        std::vector<bool> touched(static_cast<std::size_t>(nb), false);
-        for(std::size_t f = 0; f < def.fields.size(); ++f){
-            const VT vtype = def.fields[f].vtype;
-            std::vector<int> ids;
-            for(int id = 0; id < nb; ++id){
-                if(!same_cell(vtype, rows1[static_cast<std::size_t>(id)][f], rows2[static_cast<std::size_t>(id)][f])) ids.push_back(id);
-            }
-            if(ids.empty()) continue;
-            Section s;
-            s.kind = static_cast<int>(kind);
-            s.field = static_cast<int>(f);
-            s.vtype = vtype;
-            const std::size_t vsize = value_size(vtype);
-            // a status or an own busbar is always sparse: filtered() needs to know which
-            // elements change (see the coupling of the two there)
-            const bool keep_sparse = vtype == VT::BUSBAR || is_status(def.fields[f]);
-            s.dense = !keep_sparse && ids.size() * (sizeof(std::int32_t) + vsize) >= static_cast<std::size_t>(nb) * vsize;
-            if(s.dense){
-                for(int id = 0; id < nb; ++id) push_cell(s, rows2[static_cast<std::size_t>(id)][f]);
-                std::fill(touched.begin(), touched.end(), true);
-            }else{
-                s.ids = ids;
-                for(int id : ids){ push_cell(s, rows2[static_cast<std::size_t>(id)][f]); touched[static_cast<std::size_t>(id)] = true; }
-            }
-            res.sections_.push_back(std::move(s));
-        }
-        if(store_names){
+    }
+
+    if(store_names){
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            const KindDef & def = *all[kind];
             const std::vector<std::string> * names = def.names(g1);
-            if(names == nullptr) continue;  // a kind without names (buses, the grid)
+            if(names == nullptr) continue;  // a kind without names (buses, the grid, the switches)
+            const int nb = header.counts[kind];
+            std::vector<bool> touched(static_cast<std::size_t>(nb), false);
+            for(const Section & s : res.sections_){
+                if(s.kind != static_cast<int>(kind)) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e) touched[static_cast<std::size_t>(element_of(s, e))] = true;
+            }
             for(int id = 0; id < nb; ++id){
                 if(!touched[static_cast<std::size_t>(id)]) continue;
                 if(static_cast<int>(names->size()) != nb || (*names)[static_cast<std::size_t>(id)].empty()){
@@ -2396,6 +2877,15 @@ GridDelta GridDelta::from_grids(const LSGrid & g1, const LSGrid & g2, real_type 
 
 void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
 {
+    if(grid.has_detailed_topology() != header_.has_detailed_topology){
+        throw_delta(std::string("apply: the grid has ") + (header_.has_detailed_topology ? "no" : "a") + " detailed topology (the "
+                    "switches of its substations), the grids the delta was made from had " + (header_.has_detailed_topology ? "one." : "none."));
+    }
+    if(header_.has_detailed_topology && (grid.get_projection_discards_same_bus_branches() != header_.discards_same_bus_branches ||
+                                         grid.get_projection_keeps_main_component() != header_.keeps_main_component)){
+        throw_delta("apply: the switches of the grid are not projected as those of the grids the delta was made from "
+                    "(projection_discards_same_bus_branches / projection_keeps_main_component).");
+    }
     const char * other_grid = " The delta was made for grids with other elements: applied to this one, it "
                               "would not give the grid it was made from.";
     if(grid.get_n_sub() != header_.n_sub || grid.get_max_nb_bus_per_sub() != header_.n_busbar_per_sub){
@@ -2444,6 +2934,9 @@ void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
                 throw_delta("apply: " + where(s.kind, id) + " is put on busbar " + std::to_string(c.a) + ", the grid has " +
                             std::to_string(header_.n_busbar_per_sub) + " per substation." + other_grid);
             }
+            if(c.a == ST_OFF_FOR_NOW && !header_.has_detailed_topology && is_status(def.fields[static_cast<std::size_t>(s.field)])){
+                throw_delta("apply: " + where(s.kind, id) + " is off until its switches are projected, and the grid has none.");
+            }
             if(s.vtype == VT::BUS && !(c.a == -1 && c.b == -1) &&
                (c.a < 0 || c.a >= header_.n_sub || c.b < 1 || c.b > header_.n_busbar_per_sub)){
                 throw_delta("apply: an entry of " + where(s.kind, id) + " names busbar " + std::to_string(c.b) +
@@ -2477,6 +2970,105 @@ void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
     }
 }
 
+namespace {
+
+// what the switches of the delta do to `grid`, worked out before anything is written: the substations
+// that change, as they will be, and where to put the ends that follow no switch once these are in.
+// Throws for what a substation cannot be (an internal connection opened, too many buses)
+void topology_changes(const GridDelta::Header & header, const Sections & sections, const LSGrid & grid,
+                      GridDeltaAccess::MovedTopologies & moved, GridDeltaAccess::WishedBuses & wished)
+{
+    const SubstationContainer & subs = grid.get_substations();
+    const auto & all = kinds();
+
+    std::map<int, TopologyKind> new_kind;
+    std::set<int> changed;
+    for(const int sub : switched_substations(sections, grid)){
+        SubstationTopology & topo = moved.emplace(sub, subs.topology(sub)).first->second;
+        const TopologyKind kind = is_node_breaker_after(sections, grid, sub) ? TopologyKind::NODE_BREAKER : TopologyKind::BUS_BREAKER;
+        new_kind.emplace(sub, kind);
+        if(topo.kind() == kind) continue;
+        changed.insert(sub);
+        // (its sections keep the buses its switches give them, before these move)
+        if(kind == TopologyKind::BUS_BREAKER) topo.set_kind(kind);
+    }
+    for(const GridDelta::Section & s : sections){
+        if(s.kind != GridDelta::SWITCH && s.kind != GridDelta::BUSBAR_SECTION) continue;
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            const int id = element_of(s, e);
+            const int value = cell_of(s, e).a;
+            const int sub = all[static_cast<std::size_t>(s.kind)]->subid(grid, id, 1);
+            SubstationTopology & topo = moved.at(sub);
+            if(s.kind == GridDelta::SWITCH){
+                if(topo.is_open(subs.switch_local(id)) != (value != 0)){
+                    topo.set_open(subs.switch_local(id), value != 0);
+                    changed.insert(sub);
+                }
+            }else if(new_kind.at(sub) == TopologyKind::BUS_BREAKER && topo.bbs_bus(subs.bbs_local(id)) != value){
+                topo.keep_bbs_bus(subs.bbs_local(id), value);
+                changed.insert(sub);
+            }
+        }
+    }
+    for(const auto & el : new_kind){
+        if(changed.count(el.first) == 0){
+            moved.erase(el.first);
+            continue;
+        }
+        if(el.second != TopologyKind::NODE_BREAKER) continue;
+        SubstationTopology & topo = moved.at(el.first);
+        topo.set_kind(el.second);  // refused without nodes
+        if(!topo.labels_ready()) topo.label(header.n_busbar_per_sub, el.first);
+    }
+
+    // the statuses and the busbars the delta gives, end by end (the global status of a branch
+    // follows its ends, or is written after)
+    std::map<GridDeltaAccess::TerminalKey, std::pair<int, int> > given;  // terminal -> status, bus (as they are where the delta does not say)
+    for(const GridDelta::Section & s : sections){
+        const FieldMeta & field = all[static_cast<std::size_t>(s.kind)]->fields[static_cast<std::size_t>(s.field)];
+        const int ends = connection_ends(s.kind, field);
+        if(ends != 1 && ends != 2) continue;
+        const TerminalKind term = terminal_of(s.kind, ends);
+        for(std::size_t e = 0; e < s.nb_entries(); ++e){
+            const int id = element_of(s, e);
+            if(GridDeltaAccess::follows_switches(grid, term, id, &moved)) continue;
+            const auto it = given.emplace(GridDeltaAccess::terminal_key(term, id), GridDeltaAccess::connection(grid, term, id)).first;
+            const int value = cell_of(s, e).a;
+            if(is_status(field)) it->second.first = value;
+            else it->second.second = bus_of(GridDeltaAccess::sub_of(grid, term, id), value, header.n_sub);
+        }
+    }
+    for(const auto & el : given){
+        wished.emplace(el.first, GridModelBusId(el.second.first == ST_OFF ? GenericContainer::_deactivated_bus_id : el.second.second));
+    }
+}
+
+// the statuses of a branch that the delta gives part of (its own when `global_given`), the switches
+// having given the rest: made to agree, as the containers do (see TwoSidesContainer): an end that
+// is off takes the other with it when they are synchronised, and the branch is off with its two ends
+void settle_branch_status(const LSGrid & grid, int kind, int id, bool global_given, Row & row)
+{
+    const bool of_line = kind == GridDelta::LINE, of_trafo = kind == GridDelta::TRAFO;
+    const bool synch = of_line ? grid.get_lines().get_synch_status_both_side()
+                               : (of_trafo ? grid.get_trafos().get_synch_status_both_side() : grid.get_dclines().get_synch_status_both_side());
+    const bool ignore_global = of_line ? grid.get_lines().get_ignore_status_global()
+                                       : (of_trafo ? grid.get_trafos().get_ignore_status_global() : grid.get_dclines().get_ignore_status_global());
+    const auto switch_off = [&](int field, int side){
+        if(row[static_cast<std::size_t>(field)].a != ST_ON) return;
+        // (it comes back with what put it off, as after a projection)
+        row[static_cast<std::size_t>(field)].a = GridDeltaAccess::follows_switches(grid, terminal_of(kind, side), id, nullptr) ? ST_OFF : ST_OFF_FOR_NOW;
+    };
+    const bool branch_off = global_given && !ignore_global && row[BF_STATUS].a == 0;
+    const bool one_off = row[BF_STATUS1].a != ST_ON || row[BF_STATUS2].a != ST_ON;
+    if(branch_off || (synch && one_off)){
+        switch_off(BF_STATUS1, 1);
+        switch_off(BF_STATUS2, 2);
+    }
+    row[BF_STATUS].a = ignore_global || row[BF_STATUS1].a == ST_ON || row[BF_STATUS2].a == ST_ON;
+}
+
+}  // namespace
+
 void GridDelta::apply(LSGrid & grid, bool names_robust) const
 {
     // everything is checked before anything is written
@@ -2503,13 +3095,16 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
         desired[kind].resize(touched[kind].size());
         for(std::size_t t = 0; t < touched[kind].size(); ++t) all[kind]->read(grid, touched[kind][t], desired[kind][t]);
     }
-    for(const Section & s : sections_){
-        const std::size_t kind = static_cast<std::size_t>(s.kind);
-        for(std::size_t e = 0; e < s.nb_entries(); ++e){
-            const int t = slot[kind][static_cast<std::size_t>(element_of(s, e))];
-            desired[kind][static_cast<std::size_t>(t)][static_cast<std::size_t>(s.field)] = cell_of(s, e);
+    const auto put_delta_on_top = [&](){
+        for(const Section & s : sections_){
+            const std::size_t kind = static_cast<std::size_t>(s.kind);
+            for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                const int t = slot[kind][static_cast<std::size_t>(element_of(s, e))];
+                desired[kind][static_cast<std::size_t>(t)][static_cast<std::size_t>(s.field)] = cell_of(s, e);
+            }
         }
-    }
+    };
+    put_delta_on_top();
     // a position, a count or a mode the element cannot take is refused by its setter, by
     // which time the earlier fields are on the grid: refused here, the grid is still as it was
     for(std::size_t kind = 0; kind < all.size(); ++kind){
@@ -2521,8 +3116,57 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
         }
     }
 
+    // the switches: the substations of the delta, and the ends it moves that follow none (what
+    // cannot be done is refused here too)
+    GridDeltaAccess::MovedTopologies moved;
+    GridDeltaAccess::WishedBuses wished;
+    if(header_.has_detailed_topology) topology_changes(header_, sections_, grid, moved, wished);
+
     // exact: every change counts, whatever the grid's tolerance (put back on the way out)
     SetpointTolGuard guard(grid, 0.);
+    if(!moved.empty()){
+        // Projected once, all together. What an element must end with is read again: a projection
+        // moves it, and changes more with that (the droop of an HVDC line without one of its
+        // stations, the bound of a unit it reconnects). Without a substation that changes, the
+        // statuses and buses of the delta are written as any other, below.
+        GridDeltaAccess::set_topologies(grid, moved, wished);
+        Row now;
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            const KindDef & def = *all[kind];
+            for(std::size_t t = 0; t < touched[kind].size(); ++t){
+                def.read(grid, touched[kind][t], now);
+                desired[kind][t] = now;
+            }
+        }
+        put_delta_on_top();
+    }
+    if(header_.has_detailed_topology){
+        // a branch the delta gives part of the statuses of, and the switches the rest
+        for(const int kind : {static_cast<int>(LINE), static_cast<int>(TRAFO), static_cast<int>(DCLINE)}){
+            std::vector<int> given(touched[static_cast<std::size_t>(kind)].size(), 0);  // bit 0: the branch, 1 and 2: its ends
+            for(const Section & s : sections_){
+                if(s.kind != kind || s.field < BF_STATUS || s.field > BF_STATUS2) continue;
+                for(std::size_t e = 0; e < s.nb_entries(); ++e){
+                    given[static_cast<std::size_t>(slot[static_cast<std::size_t>(kind)][static_cast<std::size_t>(element_of(s, e))])] |=
+                        1 << (s.field - BF_STATUS);
+                }
+            }
+            for(std::size_t t = 0; t < given.size(); ++t){
+                if(given[t] != 0 && given[t] != 7){
+                    settle_branch_status(grid, kind, touched[static_cast<std::size_t>(kind)][t], (given[t] & 1) != 0,
+                                         desired[static_cast<std::size_t>(kind)][t]);
+                }
+            }
+        }
+    }
+    if(!desired[DCLINE].empty()){
+        // a droop off until its two stations are there: on if they are
+        const KindDef & def = *all[DCLINE];
+        const std::size_t f_droop = static_cast<std::size_t>(def.index("droop_enabled"));
+        for(Row & row : desired[DCLINE]){
+            if(row[f_droop].a == ST_OFF_FOR_NOW && row[BF_STATUS1].a == ST_ON && row[BF_STATUS2].a == ST_ON) row[f_droop].a = ST_ON;
+        }
+    }
     // a delta gives buses: nothing of it is translated into switches
     LSGrid::BusActionScope bus_actions(grid, false);
     Row current;
@@ -2533,6 +3177,7 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
             for(std::size_t f = 0; f < def.fields.size(); ++f){
                 const FieldMeta & meta = def.fields[f];
                 if(meta.phase != phase || meta.leader != static_cast<int>(f)) continue;
+                if(!def.writers[f]) continue;  // the switches: already there
                 // the elements where this field, or one its writer writes with it, is not yet
                 // what it must be (read now: an earlier writer may have changed it)
                 std::vector<int> ids;
@@ -2555,6 +3200,50 @@ void GridDelta::apply(LSGrid & grid, bool names_robust) const
     }
 
     bus_actions.commit();
+    if(header_.has_detailed_topology){
+        // what the bus actions above, reconciled one by one, cannot tell: the ends that a later
+        // projection puts back, and the substations that keep their switches although an element
+        // is not where these lead (the delta then says both)
+        const std::size_t f_kind = static_cast<std::size_t>(all[SUBSTATION]->index("topology_kind"));
+        const std::size_t f_cut_off = static_cast<std::size_t>(all[SUBSTATION]->index("cut_off"));
+        std::vector<bool> given_kind(touched[SUBSTATION].size(), false);
+        for(const Section & s : sections_){
+            if(s.kind != SUBSTATION || s.field != static_cast<int>(f_kind)) continue;
+            for(std::size_t e = 0; e < s.nb_entries(); ++e) given_kind[static_cast<std::size_t>(slot[SUBSTATION][static_cast<std::size_t>(element_of(s, e))])] = true;
+        }
+        for(std::size_t t = 0; t < touched[SUBSTATION].size(); ++t){
+            const int sub_id = touched[SUBSTATION][t];
+            Row & row = desired[SUBSTATION][t];
+            // (a kind the delta does not give is what the bus actions left)
+            if(!given_kind[t]) row[f_kind].a = static_cast<int>(grid.get_substations().topology(sub_id).kind());
+            else if(row[f_kind].a == static_cast<int>(TopologyKind::NODE_BREAKER)) GridDeltaAccess::follow_switches_again(grid, sub_id);
+            GridDeltaAccess::set_cut_off(grid, sub_id, row[f_cut_off].a != 0);
+        }
+        // the bus a section keeps: nothing where the switches say it, and not given yet where the bus
+        // actions took the substation off its switches
+        for(std::size_t t = 0; t < touched[BUSBAR_SECTION].size(); ++t){
+            const int bbs_id = touched[BUSBAR_SECTION][t];
+            if(grid.get_substations().topology(grid.get_substations().bbs_sub(bbs_id)).follows_switches()){
+                all[BUSBAR_SECTION]->read(grid, bbs_id, desired[BUSBAR_SECTION][t]);
+            }else{
+                GridDeltaAccess::keep_bbs_bus(grid, bbs_id, desired[BUSBAR_SECTION][t][0].a);
+            }
+        }
+        for(std::size_t kind = 0; kind < all.size(); ++kind){
+            const KindDef & def = *all[kind];
+            for(std::size_t f = 0; f < def.fields.size(); ++f){
+                const int ends = connection_ends(static_cast<int>(kind), def.fields[f]);
+                if(!is_status(def.fields[f]) || (ends != 1 && ends != 2)) continue;
+                for(std::size_t t = 0; t < touched[kind].size(); ++t){
+                    const TerminalKind term = terminal_of(static_cast<int>(kind), ends);
+                    Cell & status = desired[kind][t][f];
+                    // (an end on its switches is where they put it: nothing to remember)
+                    if(status.a == ST_OFF_FOR_NOW && GridDeltaAccess::follows_switches(grid, term, touched[kind][t], nullptr)) status.a = ST_OFF;
+                    GridDeltaAccess::set_held_off(grid, term, touched[kind][t], status.a == ST_OFF_FOR_NOW);
+                }
+            }
+        }
+    }
 
     // every touched element now holds what it must: a field a setter could not reach (or one
     // a later setter changed back) is a bug of the table above, not of the caller

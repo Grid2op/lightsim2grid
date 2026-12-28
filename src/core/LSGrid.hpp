@@ -3387,6 +3387,33 @@ class LS2G_API LSGrid final
         }
         [[nodiscard]] bool get_projection_keeps_main_component() const noexcept {return projection_keeps_main_component_;}
         /**
+         * What the next projection starts from besides the switches and the elements: part of the
+         * state of the grid, what tells apart two grids whose elements and switches are the same.
+         *
+         * The terminals that do not follow switches and that a projection put off, with the other
+         * end of their branch or outside the main component: a projection puts them back.
+         */
+        [[nodiscard]] std::vector<std::pair<TerminalKind, int> > get_terminals_held_off() const {
+            std::vector<std::pair<TerminalKind, int> > res;
+            for(const TerminalKey & key : held_off_) res.emplace_back(static_cast<TerminalKind>(key.first), key.second);
+            return res;
+        }
+        /// the HVDC lines whose angle droop a projection switched off with one of their stations, and
+        /// switches on again with it
+        [[nodiscard]] std::vector<int> get_droops_suspended() const {
+            std::vector<int> res;
+            for(const TerminalKey & key : suspended_) res.push_back(key.second);
+            return res;
+        }
+        /// the substations where the main-component clean-up cut something off (see
+        /// set_projection_keeps_main_component), projected again with any other
+        [[nodiscard]] const std::vector<int> & get_substations_cut_off() const noexcept {return cut_off_subs_;}
+        /// the angle reference before its bus left the grid (-1: none) and whether the user had
+        /// chosen it: a projection goes back to it with that bus
+        [[nodiscard]] std::pair<int, bool> get_angle_ref_bus_displaced() const noexcept {
+            return std::make_pair(displaced_angle_ref_bus_, displaced_angle_ref_by_user_);
+        }
+        /**
          * What says on which bus the elements of a substation are, see TopologyKind.
          *
          * NODE_BREAKER: its switches. Every substation declared with nodes starts so. Disconnecting
@@ -4358,6 +4385,9 @@ class LS2G_API LSGrid final
         /// substations with other switch positions than the grid's, labelled: what a switch change
         /// or a preview works on before (or without) touching the grid
         using MovedTopologies = std::map<int, SubstationTopology>;
+        /// the bus wanted for some terminals that do not follow switches, -1 to have them off: the
+        /// rules between the ends of a branch and the main component may still put them off
+        using WishedBuses = std::map<TerminalKey, GridModelBusId>;
         /// where the switches put one element, both ends for a branch (`kind` is then its end 1's);
         /// before the rules between the ends (same bus, synched ends)
         struct ElementTarget {
@@ -4370,8 +4400,12 @@ class LS2G_API LSGrid final
         /// is when this throws (bad id, internal connection, more buses than the capacity).
         /// `only_moved`: leave out the substations where no switch changes position
         [[nodiscard]] MovedTopologies _move_switches(const std::vector<std::pair<int, bool> > & positions, bool only_moved) const;
-        /// give these substations to the grid, and project them (`changed`: see _project_substations)
-        void _commit_switches(MovedTopologies & moved, bool changed = false);
+        /// give these substations to the grid, whatever their tag, and project the ones that follow
+        /// their switches (`changed`: see _project_substations). `wished`: put these terminals, none
+        /// of which follows switches once the substations are in, on these buses in the same projection
+        void _commit_switches(MovedTopologies & moved, bool changed = false, const WishedBuses * wished = nullptr);
+        /// put the elements of these terminals there, their other end where it should be
+        void _apply_wished(const WishedBuses & wished);
         /// the (switch, open) pairs of the arrays update_switches takes, sizes checked
         [[nodiscard]] std::vector<std::pair<int, bool> > _switch_positions(
             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
@@ -4381,9 +4415,12 @@ class LS2G_API LSGrid final
         [[nodiscard]] const SubstationTopology & _topology_in(int sub_id, const MovedTopologies * moved) const;
         /// the bus one terminal should be on: what its switches say when it follows them, else its
         /// current bus, or the one it is held off (held_off_)
-        [[nodiscard]] GridModelBusId _end_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const;
+        /// (`wished`: see _commit_switches)
+        [[nodiscard]] GridModelBusId _end_target(TerminalKind kind, int el_id, const MovedTopologies * moved,
+                                                 const WishedBuses * wished = nullptr) const;
         /// the same for the element of that terminal, both ends for a branch
-        [[nodiscard]] ElementTarget _element_target(TerminalKind kind, int el_id, const MovedTopologies * moved) const;
+        [[nodiscard]] ElementTarget _element_target(TerminalKind kind, int el_id, const MovedTopologies * moved,
+                                                    const WishedBuses * wished = nullptr) const;
         [[nodiscard]] bool _ends_are_synched(TerminalKind kind) const;
         /// the rules between the two ends of a branch: one end off takes the other when they are
         /// synched, both ends on one bus (set_projection_discards_same_bus_branches)
@@ -4395,7 +4432,7 @@ class LS2G_API LSGrid final
         /// _project_substations with projection_keeps_main_component_: the switches, then what is
         /// outside the main component, applied in one go. Projects the substations of
         /// cut_off_subs_ and the terminals of held_off_ too
-        void _project_onto_main_component(const std::vector<char> & dirty, bool changed);
+        void _project_onto_main_component(const std::vector<char> & dirty, bool changed, const WishedBuses * wished);
         /// remember the droops switched off since `droop_before`, to put them back
         /// (_restore_droops) once both stations are connected
         void _suspend_droops(const std::vector<bool> & droop_before);
@@ -4444,7 +4481,7 @@ class LS2G_API LSGrid final
         /// release the held units the projection reconnected, as update_topo does (and as
         /// reactivate_sgen does for the static generators, which only a projection moves).
         /// `changed`: the grid already changed, clean up even if the projection moves nothing
-        void _project_substations(const std::vector<char> & dirty, bool changed = false);
+        void _project_substations(const std::vector<char> & dirty, bool changed = false, const WishedBuses * wished = nullptr);
         /// the grid bus a node of `sub_id` maps to under its labels, or the disconnected marker
         [[nodiscard]] GridModelBusId _node_target(int sub_id, int node, const MovedTopologies * moved) const;
         /**
