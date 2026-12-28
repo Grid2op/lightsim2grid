@@ -254,6 +254,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [FIXED] issue #368: ``init_from_pypowsybl`` ignored the ``regulated_element_id`` of the VSC converter stations, which
   held their own bus at a target meant for another one.
+- [FIXED] ``init_from_pypowsybl(olf_rules=True)`` with pypowsybl 1.17 and later: a battery whose voltage control
+  OpenLoadFlow finds implausible kept regulating.
 - [FIXED] ``modify_gen_v``: a row moving a generator away from the set-point of a storage unit regulating the same bus
   is refused, as with a converter station; it was solved at the generator's.
 - [FIXED] disconnecting, connecting back or moving a unit that does not regulate, on the bus of a remote regulator,

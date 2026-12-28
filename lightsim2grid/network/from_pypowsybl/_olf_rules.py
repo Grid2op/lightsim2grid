@@ -29,6 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ._aux_common import _aux_battery_voltage_regulation_table
 from ._olf_const import (
     _MAX_PLAUSIBLE_ACTIVE_POWER_MW,
     _MAX_PLAUSIBLE_TARGET_V_PU,
@@ -422,10 +423,10 @@ def _units(network, gen):
         "target_p": g["target_p"], "min_p": g["min_p"], "max_p": max_p,
         "forced": g["condenser"].fillna(False).astype(bool), "fictitious": g["fictitious"].fillna(False).astype(bool),
         "range_q": generator_max_reactive_range(network, g.index), "standby": False}, index=g.index))
-    # batteries: regulating through the voltageRegulation extension
+    # batteries
     b = network.get_batteries(all_attributes=True)
     if len(b):
-        ext = _extension(network, "voltageRegulation")
+        ext = _aux_battery_voltage_regulation_table(network)
         on = pd.Series(False, index=b.index)
         tv = pd.Series(np.nan, index=b.index)
         reg_bus = b["bus_id"].fillna("").astype(str)

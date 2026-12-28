@@ -32,6 +32,34 @@ def _aux_has_extension(name):
         return True
 
 
+def _aux_battery_voltage_regulation_table(net):
+    """The voltage regulation of the batteries, as columns ``voltage_regulator_on``,
+    ``target_v`` (kV) and ``regulated_element_id``, ``None`` if pypowsybl has none.
+
+    Up to pypowsybl 1.16 it is the ``voltageRegulation`` extension. pypowsybl 1.17
+    removed it and made it columns of the battery table: ``regulating``,
+    ``regulation_mode`` (only ``VOLTAGE`` regulates a voltage) and ``regulation_value``
+    (the target voltage, in kV)."""
+    if _aux_has_extension("voltageRegulation"):
+        try:
+            ext = net.get_extensions("voltageRegulation")
+        except Exception:  # noqa: BLE001 - extension tables absent on old pypowsybl
+            return None
+        if ext is None or "voltage_regulator_on" not in ext.columns:
+            return None
+        return ext
+    try:
+        bat = net.get_batteries(attributes=["regulating", "regulation_mode", "regulation_value",
+                                            "regulated_element_id"])
+    except Exception:  # noqa: BLE001 - neither the extension nor the columns
+        return None
+    return pd.DataFrame({
+        "voltage_regulator_on": bat["regulating"].fillna(False).astype(bool) & (bat["regulation_mode"] == "VOLTAGE"),
+        "target_v": bat["regulation_value"].astype(float),
+        "regulated_element_id": bat["regulated_element_id"].fillna(""),
+    }, index=bat.index)
+
+
 def _aux_get_bus(vl_df, bus_df, first_bus_per_vl, el_type, df, conn_key="connected", bus_key="bus_id", vl_key="voltage_level_id"):
     if df.shape[0] == 0:
         # no element of this type so no problem

@@ -154,7 +154,7 @@ class TestBatteryVoltageRegulationPypowsybl(unittest.TestCase):
     """An IIDM battery with a ``voltageRegulation`` extension becomes a
     voltage-regulating storage unit, and the solved voltages match OpenLoadFlow."""
 
-    def _network(self, regulating=True):
+    def _network(self, regulating=True, target_pu=VM):
         net = pypo.network.create_ieee14()
         vls = net.get_voltage_levels()
         vl = vls.index[4]
@@ -162,7 +162,7 @@ class TestBatteryVoltageRegulationPypowsybl(unittest.TestCase):
         net.create_batteries(id="BAT1", voltage_level_id=vl, bus_id=bus, min_p=-20., max_p=20.,
                              target_p=3.0, target_q=0.0)
         net.create_minmax_reactive_limits(id="BAT1", min_q=-100., max_q=100.)
-        set_battery_voltage_regulation(net, "BAT1", regulating, VM * vls.at[vl, "nominal_v"])
+        set_battery_voltage_regulation(net, "BAT1", regulating, target_pu * vls.at[vl, "nominal_v"])
         return net
 
     def test_converter_reads_the_extension(self):
@@ -201,6 +201,19 @@ class TestBatteryVoltageRegulationPypowsybl(unittest.TestCase):
             warnings.simplefilter("ignore")
             grid = init_from_pypowsybl(net, sort_index=False, buses_for_sub=False)
         self.assertFalse(grid.get_storages()[0].voltage_regulator_on)
+
+    def test_the_rules_discard_an_implausible_control(self):
+        # with olf_rules, a battery whose target voltage or reactive range OpenLoadFlow finds
+        # implausible does not regulate. With pypowsybl 1.17 the regulation is battery columns,
+        # not the removed extension: the rules saw no regulating battery and discarded none.
+        for what, target_pu, q_max, regulates in (("sound", VM, 100., True), ("target", 0.1, 100., False),
+                                                  ("range", VM, 0.1, False)):
+            with self.subTest(what=what), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                net = self._network(target_pu=target_pu)
+                net.create_minmax_reactive_limits(id="BAT1", min_q=-q_max, max_q=q_max)
+                grid = init_from_pypowsybl(net, sort_index=False, buses_for_sub=False, olf_rules=True)
+                self.assertEqual(grid.get_storages()[0].voltage_regulator_on, regulates)
 
     def test_matches_openloadflow(self):
         net = self._network()

@@ -7,38 +7,9 @@
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 import numpy as np
-import pandas as pd
 
 from . import _olf_rules
-from ._aux_common import _aux_get_bus, _aux_has_extension
-
-
-def _aux_battery_voltage_regulation_table(net):
-    """The voltage regulation of the batteries, as columns ``voltage_regulator_on``,
-    ``target_v`` (kV) and ``regulated_element_id``, ``None`` if pypowsybl has none.
-
-    Up to pypowsybl 1.16 it is the ``voltageRegulation`` extension. pypowsybl 1.17
-    removed it and made it columns of the battery table: ``regulating``,
-    ``regulation_mode`` (only ``VOLTAGE`` regulates a voltage) and ``regulation_value``
-    (the target voltage, in kV)."""
-    if _aux_has_extension("voltageRegulation"):
-        try:
-            ext = net.get_extensions("voltageRegulation")
-        except Exception:  # noqa: BLE001 - extension tables absent on old pypowsybl
-            return None
-        if ext is None or "voltage_regulator_on" not in ext.columns:
-            return None
-        return ext
-    try:
-        bat = net.get_batteries(attributes=["regulating", "regulation_mode", "regulation_value",
-                                            "regulated_element_id"])
-    except Exception:  # noqa: BLE001 - neither the extension nor the columns
-        return None
-    return pd.DataFrame({
-        "voltage_regulator_on": bat["regulating"].fillna(False).astype(bool) & (bat["regulation_mode"] == "VOLTAGE"),
-        "target_v": bat["regulation_value"].astype(float),
-        "regulated_element_id": bat["regulated_element_id"].fillna(""),
-    }, index=bat.index)
+from ._aux_common import _aux_battery_voltage_regulation_table, _aux_get_bus
 
 
 def _set_regulated_element(model, storage_id, kind, el_id):
