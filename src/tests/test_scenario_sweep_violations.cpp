@@ -106,17 +106,14 @@ CplxVect flat_start(const LSGrid & grid)
 
 }  // namespace
 
-TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioSweep, not silently wrong",
+TEST_CASE("a contingency stranding a regulated bus suspends the control through ScenarioSweep",
           "[batch][scenario_sweep][vctrl]")
 {
     // mirrors test_batch_voltage_control.cpp's identically-named ContingencyAnalysis
     // test: line 2 is bus2--bus3, and bus 3 is the REGULATED bus. In the default mode
     // the row is skipped outright (zero voltages, one NOT_SIMULATED sentinel
-    // violation). In "handle disconnected grid" mode it is left out of the batch: masking
-    // would pin Vm(3), which VoltageControl's bordered row asks to be v_set, a system with
-    // no solution (BATCH_UNSUPPORTED, see BaseBatchSweep::
-    // _refuse_rows_stranding_regulated_bus). A one-off solve suspends the control, which
-    // the batch does not do.
+    // violation). In "handle disconnected grid" mode the generator injects its reactive
+    // setpoint there instead of regulating, as in a one-off solve.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -138,11 +135,21 @@ TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioS
         sweep.compute(flat_start(grid), 30, 1e-10);
         REQUIRE(sweep.get_voltages().rows() == 1);
         REQUIRE(sweep.get_violations().size() == 1);
-        REQUIRE(sweep.get_violations()[0].size() == 1);
-        CHECK(sweep.get_violations()[0][0].element_type == ViolationElementType::GRID);
-        CHECK(sweep.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
-                                                                                  : LimitViolationType::NOT_SIMULATED));
-        for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(sweep.get_voltages()(0, b)) == 0.);
+        if (!handle_disconnected) {
+            REQUIRE(sweep.get_violations()[0].size() == 1);
+            CHECK(sweep.get_violations()[0][0].element_type == ViolationElementType::GRID);
+            CHECK(sweep.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+            for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(sweep.get_voltages()(0, b)) == 0.);
+            continue;
+        }
+        LSGrid one_off = make_remote_gen_grid();
+        one_off.change_algorithm(AlgorithmType::NR_SparseLU);
+        one_off.deactivate_powerline(2);
+        one_off.consider_only_main_component();
+        const CplxVect ref = one_off.ac_pf(flat_start(one_off), 30, 1e-10);
+        REQUIRE(ref.size() == NB_BUS);
+        for (int b = 0; b < NB_BUS - 1; ++b) CHECK(std::abs(sweep.get_voltages()(0, b) - ref(b)) < 1e-8);
+        CHECK(std::abs(sweep.get_voltages()(0, NB_BUS - 1)) == 0.);
     }
 }
 

@@ -303,8 +303,8 @@ class TestBusbarSections(_Base):
 
 
 class TestBatches(_Base):
-    """A row that trips or moves what a unit regulates is not solved by the batch yet. It used to be,
-    holding a bus the element had left."""
+    """A row that trips what a unit regulates suspends its control, as a one-off solve does (see
+    test_batch_regulated_element); one that moves it is not solved by the batch yet."""
     def _analysis(self, fallback=False, **contingency):
         ca = ContingencyAnalysisCPP(self.grid, True)
         ca.handle_disconnected_grid = True
@@ -315,20 +315,42 @@ class TestBatches(_Base):
 
     def test_contingency_on_the_element(self):
         ca = self._analysis(load_ids=[self.LOAD])
-        self.assertEqual([v.violation_type for v in ca.get_violations()[0]], [LimitViolationType.BATCH_UNSUPPORTED])
-        self.assertRegex(ca.get_batch_unsupported_reasons()[0], f"LOAD {self.LOAD}.*generator {self.GEN} regulates")
-        ca = self._analysis(fallback=True, load_ids=[self.LOAD])
+        self.assertEqual(ca.get_batch_unsupported_reasons()[0], "")
         self.assertTrue(ca.converged()[0])
         self.grid.deactivate_load(self.LOAD)
         np.testing.assert_allclose(ca.get_voltages()[0][:N_SUB], self.solve()[:N_SUB], atol=1e-8)
+
+    def test_an_algorithm_that_cannot_suspend_it(self):
+        """the row is left out, and says why; the fallback solves it"""
+        own = next(ld.id for ld in self.grid.get_loads() if ld.bus_id == self.gen().bus_id)
+        self.grid.set_gen_regulated_element(self.GEN, TerminalKind.LOAD, own, 1.01)
+        self.grid.change_algorithm(AlgorithmType.FDPF_XB_SparseLU)
+        for fallback in (False, True):
+            ca = ContingencyAnalysisCPP(self.grid, True)
+            ca.change_algorithm(AlgorithmType.FDPF_XB_SparseLU)
+            ca.batch_unsupported_fallback = fallback
+            ca.add_contingency(load_ids=[own])
+            ca.compute(1. * self.V0, 200, 1e-8)
+            self.assertRegex(ca.get_batch_unsupported_reasons()[0], f"LOAD {own}.*generator {self.GEN} regulates")
+            self.assertEqual(bool(ca.converged()[0]), fallback)
+            if not fallback:
+                self.assertEqual([v.violation_type for v in ca.get_violations()[0]], [LimitViolationType.BATCH_UNSUPPORTED])
 
     def test_contingency_on_one_end(self):
         line = self.line()
         side_1 = line.bus1_id == self.LOAD_BUS
         self.grid.set_gen_regulated_element(self.GEN, TerminalKind.LINE_SIDE_1 if side_1 else TerminalKind.LINE_SIDE_2, line.id)
         here, there = ("branch_ids_side1", "branch_ids_side2") if side_1 else ("branch_ids_side2", "branch_ids_side1")
-        self.assertRegex(self._analysis(**{here: [line.id]}).get_batch_unsupported_reasons()[0], "regulates")
-        self.assertRegex(self._analysis(branch_ids=[line.id]).get_batch_unsupported_reasons()[0], "regulates")
+        for contingency, trip in (({here: [line.id]}, self.grid.deactivate_powerline_side1 if side_1 else
+                                   self.grid.deactivate_powerline_side2), ({"branch_ids": [line.id]}, self.grid.deactivate_powerline)):
+            ca = self._analysis(**contingency)
+            self.assertEqual(ca.get_batch_unsupported_reasons()[0], "")
+            trip(line.id)
+            self.assertEqual(self.gen().voltage_regulator_state, SUSPENDED)
+            np.testing.assert_allclose(ca.get_voltages()[0][:N_SUB], self.solve()[:N_SUB], atol=1e-8)
+            self.grid.reactivate_powerline_side1(line.id)
+            self.grid.reactivate_powerline_side2(line.id)
+            self.grid.reactivate_powerline(line.id)
         ca = self._analysis(**{there: [line.id]})  # the regulated end stays
         self.assertEqual(ca.get_batch_unsupported_reasons()[0], "")
         self.assertAlmostEqual(abs(ca.get_voltages()[0][self.LOAD_BUS]), TARGET, places=8)
@@ -380,9 +402,10 @@ class TestBatches(_Base):
                 mask[row, self.LOAD] = True
             sweep.set_contingency_loads(mask)
             sweep.compute(1. * self.V0, 30, 1e-10)
-            reasons = sweep.get_batch_unsupported_reasons()
-            self.assertEqual([reason != "" for reason in reasons], [i == row for i in range(2)])
-            self.assertEqual(list(sweep.converged_mask()), [i != row for i in range(2)])
+            self.assertEqual(list(sweep.get_batch_unsupported_reasons()), ["", ""])
+            self.assertTrue(np.all(sweep.converged_mask()))
+            vm = np.abs(np.asarray(sweep.get_voltages())[:, self.LOAD_BUS])
+            self.assertEqual([abs(v - TARGET) < 1e-8 for v in vm], [i != row for i in range(2)])
 
     def _with_action(self, *set_bus):
         action = TopoAction()

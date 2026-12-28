@@ -390,7 +390,7 @@ the change in the losses it causes is left to the powerflow's distributed slack.
 
     A generator, a storage unit or a converter station that is a controller of a voltage-control group
     (it regulates a remote bus, or a bus such a group holds) is taken out of its group for the row: the others keep regulating,
-    and the regulated bus is free when none is left. A row taking out every controller of a group
+    and the regulated bus is free when none is left. A row leaving no controller to a group
     that regulates a slack bus is reported `BATCH_UNSUPPORTED`, and so is one with an algorithm
     that cannot take a controller out of a row (a plugin without the capability).
 
@@ -482,8 +482,8 @@ masked, and the row solved, in either mode.
 
 A row cannot move or disconnect, by an action, an element whose voltage a generator, an SVC, a tap changer
 or a shunt regulates (:ref:`regulated-element`), nor move a generator that regulates another
-element: ``compute`` raises an error naming the row. A ``set_contingency_*`` mask that trips such an element
-makes the row ``BATCH_UNSUPPORTED``. A regulator that is off, or out of service in the row, does not count, nor
+element: ``compute`` raises an error naming the row. A ``set_contingency_*`` mask can trip such an element: the
+voltage control is suspended for the row, as in a one-off solve. A regulator that is off, or out of service in the row, does not count, nor
 does the DC algorithm, where no voltage is regulated.
 
 .. _ss_contingency_wins:

@@ -212,7 +212,7 @@ and OpenLoadFlow turns it into a bus when it builds its own network. It has two 
 
 ### Proposal: regulate an element, not a bus
 
-**Implemented**, but for the batch rows that move or trip a regulated element, which are refused (step 4 of
+**Implemented**, but for the batch rows that move a regulated element, which are refused (step 4 of
 "Order of the work" below).
 
 **Idea.** A regulator stores *what* it regulates, something physical, and
@@ -349,9 +349,10 @@ belief that OpenLoadFlow does. It does not: it discards the control (checked by 
 regulated element changes the regulated bus for that row only. The batches already have most of what
 it takes, at the value level and in a fixed pattern:
 
-- *tripped*: the control is suspended for the row. Holding a controller at a given reactive power
-  (`set_held_controllers`) and freeing the regulated bus when no controller is left
-  (`set_tripped_controllers`) exist;
+- *tripped* (done, `BaseBatchSweep::_prepare_regulated_elements`): the control is suspended for the row.
+  The solver sees a controller that is tripped (`set_tripped_controllers`), or a PV bus turned PQ, and
+  the reactive set-point of the unit enters the row's injection. The outer loops read which controls
+  are suspended in `OuterRowView::suspended`. An element cut off with an island is the same case;
 - *moved*: the voltage equation of a group has a single entry on its regulated bus,
   `(v_row, vm_col)`. Reserve one per bus the rows may send the element to, as
   `set_switchable_vm_buses` does for the PV / PQ switches, and move the 1. The new bus needs its
@@ -359,6 +360,10 @@ it takes, at the value level and in a fixed pattern:
 - *a unit that becomes remote in a row only* (it regulates another element of its own bus, and the
   row separates them): it is a plain PV unit in the base grid, so its group has to be declared up
   front, for the units whose target some row moves. This is the one new piece.
+
+Two cases are `BATCH_UNSUPPORTED`, whether a unit is suspended or tripped: it stands on the bus of a group
+spread over several buses, whose shares would change (`_check_group_shares`), or it hid the control of a
+tap changer or a shunt that an outer loop would have to start (`_check_hidden_controls`).
 
 The rows left to `BATCH_UNSUPPORTED` at first: the new bus is already held by another control (two
 groups to merge, a PV bus), it is the angle reference, or the algorithm has no such capability (a
@@ -379,7 +384,7 @@ its design rather than a choice:
 - where the model does keep the regulated *element*, its loss counts: a phase shifter stops
   regulating the flow of a line that is tripped (`testWithControlledBranchContingency`).
 
-The difference with its security analysis is to be documented.
+The difference with its security analysis is documented in `docs/security_analysis.rst`.
 
 ### Interface, checks and cache of the regulated element
 
@@ -512,8 +517,8 @@ and two ways to name a section. #369 and a warning for #368 do not depend on any
    setters refused; the loaders and `GridDelta` moved over;
 2. (done) `VoltageRegulatorState`, and the suspended controls;
 3. (done) the shared collection of the voltage-control plan: storage units and stations (#282, #368);
-4. the batches: a row moving or tripping a regulated element. For now such a row is *refused*
-   (`BaseBatchSweep::_check_regulated_elements`), or it would silently regulate the bus of the base grid.
+4. the batches: a row tripping a regulated element (done), or moving one. For now the latter is *refused*
+   (`BaseBatchSweep::_prepare_regulated_elements`), or it would silently regulate the bus of the base grid.
 
 ## 4. No path for switch actions in the batches, `LightEnv` and remedial actions
 
@@ -862,7 +867,7 @@ that touches the saved state, and the fixtures are regenerated at each.
    included: measure it before and after, a grid without switches must not slow down.
 3. **Section 3** (done): the regulated elements, in the order given there (its batches come at step 5).
 4. **Section 2** (done): `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
-5. **The batches**: a row that moves or trips a regulated element (refused until then), or that
+5. **The batches**: a row that trips a regulated element (done), moves one (refused until then), or that
    leaves a feeder alone on a bus without section.
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
    (section 4), the grid2op backend, the propagator (section 5), buses -> switches (section 7).

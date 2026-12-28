@@ -468,23 +468,19 @@ TEST_CASE("an hvdc angle droop survives the batch algorithms", "[batch][hvdc]")
     check_same_voltages(empty_contingency(ca_grid), ref);
 }
 
-TEST_CASE("a contingency stranding a regulated bus is reported, not silently wrong", "[batch][vctrl]")
+TEST_CASE("a contingency stranding a regulated bus suspends the control", "[batch][vctrl]")
 {
     // Line 2 is bus2--bus3, and bus 3 is the REGULATED bus: removing it strands
     // the very bus the generator controls.
     //
     // In the default mode such a contingency is skipped outright (zero voltages).
-    // In "handle disconnected grid" mode the stranded bus would be masked -- its P/Q
-    // rows replaced by identity rows -- but masking is deliberately a value-only
-    // change that must not touch the J pattern, so the VoltageControl extension
-    // would keep its bordered row `Vm(3) - v_set = 0` against a bus whose Vm the
-    // mask pins. That system has no solution: the row is left out of the batch
-    // (BATCH_UNSUPPORTED, see BaseBatchSweep::_refuse_rows_stranding_regulated_bus), where
-    // it used to run every iteration to a DIVERGENCE. A one-off solve suspends the
-    // control, which the batch does not do.
+    // In "handle disconnected grid" mode the stranded bus is masked, and the generator injects
+    // its reactive setpoint instead of regulating: what a one-off solve gives, which suspends a
+    // regulator whose element has no bus.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
+        grid.change_q_gen(1, 12.);
         grid.change_algorithm(AlgorithmType::NR_SparseLU);
         ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
         ca.set_handle_disconnected_grid(handle_disconnected);
@@ -492,13 +488,23 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
         ca.compute(flat_start(grid), 30, 1e-10);
         REQUIRE(ca.get_voltages().rows() == 1);
         REQUIRE(ca.converged().size() == 1);
-        CHECK(ca.converged()[0] == 0);
-        REQUIRE(ca.get_violations().size() == 1);
-        REQUIRE(ca.get_violations()[0].size() == 1);
-        CHECK(ca.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
-                                                                               : LimitViolationType::NOT_SIMULATED));
-        CHECK(ca.nb_solved() == 0);  // never reached the solver
-        for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(0, b)) == 0.);
+        CHECK((ca.converged()[0] == 1) == handle_disconnected);
+        CHECK(ca.nb_solved() == (handle_disconnected ? 1 : 0));
+        if (!handle_disconnected) {
+            REQUIRE(ca.get_violations()[0].size() == 1);
+            CHECK(ca.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+            for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(0, b)) == 0.);
+            continue;
+        }
+        LSGrid one_off = make_remote_gen_grid();
+        one_off.change_q_gen(1, 12.);
+        one_off.change_algorithm(AlgorithmType::NR_SparseLU);
+        one_off.deactivate_powerline(2);
+        one_off.consider_only_main_component();
+        const CplxVect ref = one_off.ac_pf(flat_start(one_off), 30, 1e-10);
+        REQUIRE(ref.size() == NB_BUS);
+        for (int b = 0; b < NB_BUS - 1; ++b) CHECK(std::abs(ca.get_voltages()(0, b) - ref(b)) < 1e-8);
+        CHECK(std::abs(ca.get_voltages()(0, NB_BUS - 1)) == 0.);
     }
 }
 

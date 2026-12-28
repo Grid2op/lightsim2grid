@@ -198,6 +198,7 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
         for(int side = 1; side <= 2; ++side){
             const bool is_ctrl = (side == 1 ? st1_is_ctrl : st2_is_ctrl)[static_cast<std::size_t>(hvdc_id)] != 0;
             if(!is_ctrl && !hvdcs.station_is_local_voltage_controller(hvdc_id, side)) continue;
+            if(view.control_suspended(side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2, hvdc_id)) continue;
             const int b = solver_of(hvdcs.get_station_bus(hvdc_id, side).cast_int());
             if(!in_range(b)) continue;
             stations_of_bus[static_cast<std::size_t>(b)].push_back(std::make_pair(hvdc_id, side));

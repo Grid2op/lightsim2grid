@@ -330,6 +330,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 _row_pv_to_pq_.clear();
                 _row_pv_pinned_.clear();
                 _row_vm_seed_.clear();
+                _row_suspended_.clear();
                 _pv_pinning_active_ = false;
                 _row_slack_gens_off_.clear();
                 _row_slack_storages_off_.clear();
@@ -2742,7 +2743,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _maybe_seed_extra_buses(Vinit_solver);
             _refresh_base_no_unit();
             _publish_uniform_start(Vinit, ac_solver_used);
-            _refuse_rows_stranding_regulated_bus();
             return true;
         }
 
@@ -3153,9 +3153,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
 
         // whether row i leaves a generator out of the voltage-control group it is in: it takes the
-        // unit off, or cuts its bus off from the main component
+        // unit off, suspends its control, or cuts its bus off from the main component
         bool _gen_out_of_group_in_row(size_t i, int gen_id) const {
-            if(_gen_off_in_row(i, gen_id)) return true;
+            if(_gen_off_in_row(i, gen_id) || _suspended_in_row(i, TerminalKind::GEN, gen_id)) return true;
             const std::vector<int> * masked = _row_masked_ids(i);
             const int bus_me = _grid_model.get_generators().get_bus_id()(gen_id).cast_int();
             return masked != nullptr && bus_me >= 0 &&
@@ -3271,7 +3271,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 bool has_ref = con.has_fixed;
                 real_type ref = con.fixed_vm;
                 for(int gen_id : con.gens){
-                    if(_gen_off_in_row(i, gen_id)) continue;
+                    if(_gen_off_in_row(i, gen_id) || _suspended_in_row(i, TerminalKind::GEN, gen_id)) continue;
                     const real_type vm = sbus_policy_.gen_v(row, gen_id);
                     if(!has_ref){
                         ref = vm;
@@ -3295,7 +3295,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 bool some_off = false;
                 int live = -1;
                 for(int gen_id : con.gens){
-                    if(_gen_off_in_row(i, gen_id)) some_off = true;
+                    if(_gen_off_in_row(i, gen_id) || _suspended_in_row(i, TerminalKind::GEN, gen_id)) some_off = true;
                     else if(live < 0) live = gen_id;
                 }
                 if(!some_off) continue;
@@ -3366,6 +3366,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _fill_outer_row_topo(i, v);
             _fill_outer_row_branches(i, v);
             _fill_outer_row_slack_weights(i, v);
+            v.suspended = _row_suspended(i);
             if(i < _row_tripped_controllers_.size() && !_row_tripped_controllers_[i].empty()){
                 v.tripped_controllers = &_row_tripped_controllers_[i];
             }
@@ -4507,8 +4508,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // totals a generator's share is split with, as they are not in the row's weights
             std::vector<bool> load_off, sgen_off;
             _row_slack_loads_sgens_off(i, load_off, sgen_off);
-            // the storage units and stations the row takes out: no part in their bus' reactive power
+            // who takes no part in a bus' reactive power: the units whose control the row suspends, and
+            // the storage units and stations it takes out
             std::vector<std::pair<TerminalKind, int> > no_q_share;
+            if(_row_suspended(i) != nullptr) no_q_share = *_row_suspended(i);
             for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
                 if(_storage_leaves_base_bus(i, storage_id)) no_q_share.push_back(std::make_pair(TerminalKind::STORAGE, storage_id));
             }
@@ -4663,6 +4666,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _gen_pv_release_plan_, V_solver, _physical_tol_vm_pu_, masked,
                     [this, i](int gen_id){ return this->_gen_target_vm_in_row(i, gen_id); },
                     [this, i](int gen_id){ return this->_gen_off_in_row(i, gen_id); },
+                    [this, i](const gen_pv_release_check::GenPvReleaseEntry & entry){ return this->_target_gone_in_row(i, entry); },
                     _physical_violations_[i]);
             }
             if(!_gen_p_plan_.empty()){
@@ -4879,6 +4883,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _gen_pv_release_plan_, _algo.get_V(), _physical_tol_vm_pu_, nullptr,
                     [this](int gen_id){ return this->_grid_model.get_generators().get_target_vm_pu(gen_id); },
                     [](int){ return false; },
+                    [](const gen_pv_release_check::GenPvReleaseEntry &){ return false; },
                     _physical_violations_n_);
             }
             if(!_gen_p_plan_.empty()){
@@ -4941,8 +4946,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 throw std::runtime_error(exc_.str());
             }
             _select_ref_slack_and_masks(true);
-            // (on the layout of the reference: after _maybe_adopt_batch_reference, where it moves)
-            if(_pending_ref_bus_ < 0) _refuse_rows_stranding_regulated_bus();
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _maybe_prepare_masks(){}
@@ -5474,59 +5477,6 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                  typename std::enable_if<!(Y::supports_contingency && S::supports_vary), int>::type = 0>
         void _reset_topo_policy_state(){}
 
-        // "handle disconnected grid" mode, AC: a row that strands the regulated bus of a
-        // voltage-control group while some of its controllers stay in the main component
-        // cannot be solved -- the group's voltage row asks a masked (frozen) magnitude to
-        // be v_set, which none of the live controllers' reactive unknowns can reach -- so
-        // it is left out of the batch (BATCH_UNSUPPORTED) rather than left to diverge. The one
-        // contingency at a time path suspends these controls, which the batch does not do yet:
-        // the fallback, if on, solves the row that way. The other cases need nothing: a group whose controllers are all stranded is pinned to
-        // Q = 0 by the VoltageControl extension (see VoltageControl::set_masked_buses),
-        // and in a group with only some of them stranded the live ones hold the bus and
-        // share among themselves, the stranded ones' reactive power landing on masked
-        // rows. Called after _select_ref_slack_and_masks, which (re)fills _skip_mask: a row
-        // skipped already stays so.
-        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void _refuse_rows_stranding_regulated_bus(){
-            if(!_algo.ac_solver_used()) return;  // no voltage control in DC
-            const VoltageControlSolverData & ctrl = active_layout().voltage_control.controllers();
-            const int ng = ctrl.n_groups();
-            if(ng == 0) return;
-            // every _li_masked entry is sorted (see _prepare_connectivity)
-            auto is_masked = [](const std::vector<int> & masked, int bus){
-                return std::binary_search(masked.begin(), masked.end(), bus);
-            };
-            const size_t nb_rows = std::min(_skip_mask.size(), _li_masked.size());
-            for(size_t row = 0; row < nb_rows; ++row){
-                const std::vector<int> & masked = _li_masked[row];
-                if(_skip_mask[row] || masked.empty()) continue;
-                for(int g = 0; g < ng; ++g){
-                    if(!is_masked(masked, ctrl.reg_bus(g))) continue;
-                    const int first = ctrl.grp_start(g);
-                    // a held controller (LSGrid::set_hold_frozen_regulators) holds no bus
-                    bool some_live = false;
-                    for(int off = 0; off < ctrl.grp_count(g) && !some_live; ++off){
-                        if(ctrl.is_held(first + off)) continue;
-                        if(ctrl.kind(first + off) == VoltageControlSolverData::GEN &&
-                           _gen_off_in_row(row, ctrl.elem_id(first + off))) continue;  // the row trips it
-                        if(ctrl.kind(first + off) == VoltageControlSolverData::STORAGE &&
-                           _storage_leaves_base_bus(row, ctrl.elem_id(first + off))) continue;
-                        if(ctrl.kind(first + off) == VoltageControlSolverData::SVC &&
-                           _is_tripped(InjectionTrip::SVC, row, ctrl.elem_id(first + off))) continue;
-                        if((ctrl.kind(first + off) == VoltageControlSolverData::HVDC_SIDE_1 ||
-                            ctrl.kind(first + off) == VoltageControlSolverData::HVDC_SIDE_2) &&
-                           _is_tripped(InjectionTrip::HVDC, row, ctrl.elem_id(first + off))) continue;
-                        some_live = !is_masked(masked, ctrl.bus(first + off));
-                    }
-                    if(some_live){
-                        _mark_row_batch_unsupported(row, "strands a bus whose voltage a unit of the main component "
-                                                         "regulates: the batch does not suspend that control for now");
-                        break;
-                    }
-                }
-            }
-        }
-
         // ================= rows the batch cannot solve ==============================
         // A row whose contingency trips something the batch does not model yet is left out
         // of it -- reported BATCH_UNSUPPORTED, its voltages at 0 -- rather than failing the whole
@@ -5971,7 +5921,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // fewer there too.
             const bool has_gens_on = _has_gens_on();
             if(!_any_gen_off() && !has_gens_on && !_has_regulating_storage_off() && !_voltage_svc_tripped() &&
-               !_regulating_hvdc_tripped()){
+               !_regulating_hvdc_tripped() && _row_suspended_.empty()){
                 // No mask this time. _algo is a member and outlives the compute() that
                 // reserved slots for it, so it has to be told the set is empty again --
                 // otherwise a bus a PREVIOUS compute() made switchable would keep its Vm
@@ -6092,6 +6042,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         }
                     }
                 }
+                // the ones whose control the row suspends: their reactive power is in its injection
+                // (_prepare_regulated_elements, which left out the rows the algorithm cannot do)
+                if(!_row_is_batch_unsupported(step) && step < _row_suspended_.size()){
+                    for(int c = 0; c < vc_ctrl.n_controllers(); ++c){
+                        if(!vc_ctrl.is_held(c) && _suspended_in_row(step, _terminal_of_controller(vc_ctrl.kind(c)), vc_ctrl.elem_id(c))) tripped.push_back(c);
+                    }
+                }
                 if(!_row_is_batch_unsupported(step) && !tripped.empty()){
                     std::sort(tripped.begin(), tripped.end());
                     // a group left with nobody regulating frees its regulated bus: not a slack bus,
@@ -6105,8 +6062,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         }
                         if(!one_tripped || someone_left) continue;
                         std::ostringstream msg;
-                        msg << "disconnects every controller of the group regulating a slack bus (solver bus "
-                            << vc_ctrl.reg_bus(g) << "): that bus' magnitude cannot be freed by the batch for now";
+                        msg << "leaves no unit to regulate a slack bus (solver bus " << vc_ctrl.reg_bus(g)
+                            << "), which a control group holds: that bus' magnitude cannot be freed by the batch for now";
                         _mark_row_batch_unsupported(step, msg.str());
                         break;
                     }
@@ -6152,7 +6109,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // ... and the converter stations holding their own bus through the PV path (one a
             // group holds is a controller, step 1)
             const auto & hvdc_lines = _grid_model.get_dclines();
-            std::map<int, std::vector<int> > stations_of_bus;  // solver bus -> the lines of its regulating stations
+            std::map<int, std::vector<std::pair<int, int> > > stations_of_bus;  // solver bus -> its regulating stations (line, side)
             std::vector<std::vector<std::pair<int, int> > > pv_stations_of_line(static_cast<size_t>(hvdc_lines.nb()));  // (side, bus)
             for(int hvdc_id = 0; hvdc_id < static_cast<int>(hvdc_lines.nb()); ++hvdc_id){
                 if(!hvdc_lines.get_status_global()[static_cast<size_t>(hvdc_id)]) continue;
@@ -6163,7 +6120,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     if(bus_id_me == BaseConstants::_deactivated_bus_id) continue;
                     const int bus_solver = id_me_to_solver[bus_id_me].cast_int();
                     if(bus_solver == BaseConstants::_deactivated_bus_id) continue;
-                    stations_of_bus[bus_solver].push_back(hvdc_id);
+                    stations_of_bus[bus_solver].push_back(std::make_pair(hvdc_id, side));
                     pv_stations_of_line[static_cast<size_t>(hvdc_id)].push_back(std::make_pair(side, bus_solver));
                 }
             }
@@ -6179,9 +6136,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 for(int gen_id : gens_off[static_cast<size_t>(step)]){
                     if(pinned_bus_of_gen[gen_id] >= 0) candidate_buses.push_back(pinned_bus_of_gen[gen_id]);
                 }
+                // (a unit whose control the row suspends holds its bus no more than one it takes out)
+                const auto gen_gone = [this, step](int gen_id){
+                    return _gen_off_in_row(static_cast<size_t>(step), gen_id) ||
+                           _suspended_in_row(static_cast<size_t>(step), TerminalKind::GEN, gen_id); };
+                const auto storage_gone = [this, step](int storage_id){
+                    return _storage_leaves_base_bus(static_cast<size_t>(step), storage_id) ||
+                           _suspended_in_row(static_cast<size_t>(step), TerminalKind::STORAGE, storage_id); };
+                if(static_cast<size_t>(step) < _row_suspended_.size()){
+                    for(const auto & unit : _row_suspended_[static_cast<size_t>(step)]){
+                        if(unit.first == TerminalKind::GEN && pinned_bus_of_gen[unit.second] >= 0) candidate_buses.push_back(pinned_bus_of_gen[unit.second]);
+                        if(unit.first != TerminalKind::HVDC_SIDE_1 && unit.first != TerminalKind::HVDC_SIDE_2) continue;
+                        for(const auto & side_and_bus : pv_stations_of_line[static_cast<size_t>(unit.second)]){
+                            if((side_and_bus.first == 1) == (unit.first == TerminalKind::HVDC_SIDE_1)) candidate_buses.push_back(side_and_bus.second);
+                        }
+                    }
+                }
                 for(const auto & bus_storages : storages_of_bus){
                     for(int storage_id : bus_storages.second){
-                        if(_storage_leaves_base_bus(static_cast<size_t>(step), storage_id)){
+                        if(storage_gone(storage_id)){
                             candidate_buses.push_back(bus_storages.first);
                             break;
                         }
@@ -6197,7 +6170,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     const auto bus_gens = gens_of_bus.find(bus_solver);
                     if(bus_gens != gens_of_bus.end()){
                         for(int gen_id : bus_gens->second){
-                            if(!_gen_off_in_row(static_cast<size_t>(step), gen_id)){
+                            if(!gen_gone(gen_id)){
                                 all_off = false;
                                 break;
                             }
@@ -6206,7 +6179,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     const auto bus_storages = storages_of_bus.find(bus_solver);
                     if(all_off && bus_storages != storages_of_bus.end()){
                         for(int storage_id : bus_storages->second){
-                            if(!_storage_leaves_base_bus(static_cast<size_t>(step), storage_id)){
+                            if(!storage_gone(storage_id)){
                                 all_off = false;
                                 break;
                             }
@@ -6214,8 +6187,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     }
                     const auto bus_stations = stations_of_bus.find(bus_solver);
                     if(all_off && bus_stations != stations_of_bus.end()){
-                        for(int hvdc_id : bus_stations->second){
-                            if(!_hvdc_off_in_row(static_cast<size_t>(step), hvdc_id)){
+                        for(const auto & hvdc_and_side : bus_stations->second){
+                            if(!_hvdc_off_in_row(static_cast<size_t>(step), hvdc_and_side.first) &&
+                               !_suspended_in_row(static_cast<size_t>(step), hvdc_and_side.second == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2,
+                                                  hvdc_and_side.first)){
                                 all_off = false;
                                 break;
                             }
@@ -6260,7 +6235,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         const int bus_solver = gen_on.bus_solver;
                         if(!generators.would_be_local_voltage_controller(gen_id)){
                             // does not regulate: an injection, the bus keeps its label (one
-                            // regulating another element was refused, _check_regulated_elements)
+                            // regulating another element was refused, _prepare_regulated_elements)
                             continue;
                         }
                         const int bus_me = gen_on.bus_me;
@@ -6298,7 +6273,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             real_type bus_vm = 0.;
                             if(base_gens != gens_of_bus.end()){
                                 for(int other : base_gens->second){
-                                    if(_gen_off_in_row(step, other)) continue;
+                                    if(_gen_off_in_row(step, other) || _suspended_in_row(step, TerminalKind::GEN, other)) continue;
                                     holder = other;
                                     bus_vm = gen_vm_in_row(step, other);
                                     break;
@@ -6306,7 +6281,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                             }
                             if(holder < 0 && base_storages != storages_of_bus.end()){
                                 for(int storage_id : base_storages->second){
-                                    if(_storage_leaves_base_bus(step, storage_id)) continue;
+                                    if(_storage_leaves_base_bus(step, storage_id) ||
+                                       _suspended_in_row(step, TerminalKind::STORAGE, storage_id)) continue;
                                     holder_kind = "storage unit";
                                     holder = storage_id;
                                     bus_vm = storages.get_target_vm_pu(storage_id);
@@ -6586,25 +6562,30 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             bool is_on;          // else suspended: it regulates in the rows that bring its element back
             TerminalKind kind;   // what it regulates
             int el_id;
+            int el_bus;          // the bus of it, grid id (-1: none)
+            real_type target_vm; // pu
+            bool is_monitor;     // an SVC with a standby automaton, which reads that voltage
         };
         // the units that regulate another element, or would: all but the ones off, or whose
         // regulation nobody reads in this batch (the taps and sections without their outer loop)
         std::vector<RemoteRegulation> _remote_regulations() const {
             std::vector<RemoteRegulation> res;
-            const auto add = [&res](TerminalKind unit, int unit_id, int unit_bus, const RegulatedElements & regulation){
+            const auto add = [&res](TerminalKind unit, int unit_id, int unit_bus, const RegulatedElements & regulation,
+                                    real_type target_vm, bool is_monitor = false){
                 res.push_back(RemoteRegulation{unit, unit_id, unit_bus, regulation.is_on(unit_id),
-                                               regulation.kind(unit_id), regulation.id(unit_id)});
+                                               regulation.kind(unit_id), regulation.id(unit_id), regulation.remote_bus(unit_id),
+                                               target_vm, is_monitor});
             };
             const auto & gens = _grid_model.get_generators();
             for(const int gen_id : gens.get_regulation().remote_units()){
                 // (one off in the base grid may be put back by an action, with its regulator)
-                if(gens.is_regulator_asked(gen_id)) add(TerminalKind::GEN, gen_id, gens.get_bus_id()(gen_id).cast_int(), gens.get_regulation());
+                if(gens.is_regulator_asked(gen_id)) add(TerminalKind::GEN, gen_id, gens.get_bus_id()(gen_id).cast_int(), gens.get_regulation(), gens.get_target_vm_pu(gen_id));
             }
             const auto & storages = _grid_model.get_storages();
             for(const int storage_id : storages.get_regulation().remote_units()){
                 // (one off is not put back: a row that places a regulating storage unit is refused)
                 if(storages.get_status(storage_id) && storages.is_regulator_asked(storage_id)){
-                    add(TerminalKind::STORAGE, storage_id, storages.get_bus_id()(storage_id).cast_int(), storages.get_regulation());
+                    add(TerminalKind::STORAGE, storage_id, storages.get_bus_id()(storage_id).cast_int(), storages.get_regulation(), storages.get_target_vm_pu(storage_id));
                 }
             }
             for(const int side : {1, 2}){
@@ -6612,13 +6593,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 for(const int hvdc_id : stations.get_regulation().remote_units()){
                     if(!stations.get_status(hvdc_id) || !stations.is_regulator_asked(hvdc_id)) continue;
                     add(side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2, hvdc_id,
-                        stations.get_bus_id()(hvdc_id).cast_int(), stations.get_regulation());
+                        stations.get_bus_id()(hvdc_id).cast_int(), stations.get_regulation(), stations.get_target_vm_pu(hvdc_id));
                 }
             }
             const auto & svcs = _grid_model.get_svcs();
             for(const int svc_id : svcs.get_regulation().remote_units()){
                 if(svcs.get_status(svc_id) && (svcs.is_regulator_asked(svc_id) || svcs.get_standby(svc_id))){
-                    add(TerminalKind::SVC, svc_id, svcs.get_bus_id()(svc_id).cast_int(), svcs.get_regulation());
+                    add(TerminalKind::SVC, svc_id, svcs.get_bus_id()(svc_id).cast_int(), svcs.get_regulation(), svcs.get_target_vm_pu(svc_id),
+                        svcs.get_standby(svc_id));
                 }
             }
             if(!_algo.supports_outer_loops()) return res;
@@ -6628,25 +6610,23 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const RegulatedElements & sections = shunts.get_section_regulation();
             for(const int shunt_id : sections.remote_units()){
                 if(shunt_loop && shunts.get_status(shunt_id) && sections.is_asked(shunt_id)){
-                    add(TerminalKind::SHUNT, shunt_id, shunts.get_bus_id()(shunt_id).cast_int(), sections);
+                    add(TerminalKind::SHUNT, shunt_id, shunts.get_bus_id()(shunt_id).cast_int(), sections, shunts.get_section_target_vm_pu(shunt_id));
                 }
             }
-            const RegulatedElements & taps = _grid_model.get_trafos().get_tap_changers(false).voltage_regulation();
+            const TapChangers & tap_changers = _grid_model.get_trafos().get_tap_changers(false);
+            const RegulatedElements & taps = tap_changers.voltage_regulation();
             for(const int trafo_id : taps.remote_units()){
-                if(ratio_loop && taps.is_asked(trafo_id)) add(TerminalKind::TRAFO_SIDE_1, trafo_id, BaseConstants::_deactivated_bus_id, taps);
+                if(ratio_loop && taps.is_asked(trafo_id)) add(TerminalKind::TRAFO_SIDE_1, trafo_id, BaseConstants::_deactivated_bus_id, taps, tap_changers.target(trafo_id));
             }
             return res;
         }
-        static const char * _unit_name(TerminalKind unit) {
-            switch(unit){
-                case TerminalKind::GEN: return "generator ";
-                case TerminalKind::STORAGE: return "storage unit ";
-                case TerminalKind::SVC: return "static var compensator ";
-                case TerminalKind::HVDC_SIDE_1: return "the side 1 station of hvdc line ";
-                case TerminalKind::HVDC_SIDE_2: return "the side 2 station of hvdc line ";
-                case TerminalKind::SHUNT: return "shunt ";
-                default: return "the tap changer of transformer ";
-            }
+        // the units whose voltage control row i suspends (null: none), and whether that one is
+        const std::vector<std::pair<TerminalKind, int> > * _row_suspended(size_t i) const {
+            return i < _row_suspended_.size() && !_row_suspended_[i].empty() ? &_row_suspended_[i] : nullptr;
+        }
+        bool _suspended_in_row(size_t i, TerminalKind unit, int el_id) const {
+            const auto * units = _row_suspended(i);
+            return units != nullptr && std::binary_search(units->begin(), units->end(), std::make_pair(unit, el_id));
         }
         static TerminalKind _terminal_of_controller(int kind) {
             switch(kind){
@@ -6657,20 +6637,32 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 default: return TerminalKind::HVDC_SIDE_2;
             }
         }
-        // whether that controller of the voltage-control plan holds nothing in row i: tripped, or
-        // cut off from the main component
+        // whether what a frozen machine would regulate, released, has no bus in row i
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        bool _target_gone_in_row(size_t i, const gen_pv_release_check::GenPvReleaseEntry & entry) const {
+            const RegulatedElements & regulation =
+                entry.el_type == ViolationElementType::GENERATOR ? _grid_model.get_generators().get_regulation() :
+                entry.el_type == ViolationElementType::SVC ? _grid_model.get_svcs().get_regulation() :
+                                                             _grid_model.get_dclines().get_stations(entry.side).get_regulation();
+            return regulation.is_remote(entry.gen_id) &&
+                   _terminal_tripped_in_row(i, regulation.kind(entry.gen_id), regulation.id(entry.gen_id));
+        }
+        template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
+        bool _target_gone_in_row(size_t, const gen_pv_release_check::GenPvReleaseEntry &) const { return false; }
+        // whether that controller of the voltage-control plan holds nothing in row i: tripped, its
+        // control suspended, or cut off from the main component
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         bool _controller_out_in_row(size_t i, const VoltageControlSolverData & ctrl, int c) const {
             if(ctrl.is_held(c)) return true;
             const TerminalKind unit = _terminal_of_controller(ctrl.kind(c));
-            if(_terminal_tripped_in_row(i, unit, ctrl.elem_id(c))) return true;
+            if(_terminal_tripped_in_row(i, unit, ctrl.elem_id(c)) || _suspended_in_row(i, unit, ctrl.elem_id(c))) return true;
             const std::vector<int> * masked = _row_masked_ids(i);
             return masked != nullptr && std::binary_search(masked->begin(), masked->end(), ctrl.bus(c));
         }
         // The controllers of a group share its reactive power by keys taken once from the base grid, and
         // a unit that does not regulate counts in the key of its bus (see VoltageControlPlan). A row
-        // that takes such a unit out changes the key of a bus against those of the other buses of
-        // the group: left out of the batch.
+        // that takes such a unit out, or that makes one by suspending a control, changes the key of a
+        // bus against those of the other buses of the group: left out of the batch.
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _check_group_shares(size_t nb_steps) {
             if(!_algo.ac_solver_used()) return;
@@ -6708,10 +6700,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(size_t row = 0; row < nb_steps; ++row){
                 if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
                 for(const Unit & unit : units){
-                    if(unit.is_ctrl || !_terminal_tripped_in_row(row, unit.kind, unit.el_id)) continue;
+                    const bool suspended = _suspended_in_row(row, unit.kind, unit.el_id);
+                    if(unit.is_ctrl ? !suspended : !_terminal_tripped_in_row(row, unit.kind, unit.el_id)) continue;
                     if(!_shares_with_another_bus(row, ctrl, unit.bus, groups_of_bus.at(unit.bus))) continue;
                     std::ostringstream msg;
-                    msg << "disconnects " << _unit_name(unit.kind) << unit.el_id
+                    msg << (suspended ? "suspends the voltage control of " : "disconnects ") << _unit_name(unit.kind) << unit.el_id
                         << ", which counts in the share its bus takes of the reactive power of a control group: the batch cannot "
                            "change the shares of a group";
                     _mark_row_batch_unsupported(row, msg.str());
@@ -6814,10 +6807,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _check_hidden_controls(size_t) {}
-        // whether a tap changer or a shunt regulates nothing in row i
+        // whether a tap changer or a shunt regulates nothing in row i, disconnected or suspended
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         bool _regulator_out_in_row(size_t i, TerminalKind kind, int el_id) const {
-            return _terminal_tripped_in_row(i, kind, el_id) ||
+            return _suspended_in_row(i, kind, el_id) || _terminal_tripped_in_row(i, kind, el_id) ||
                    (kind == TerminalKind::TRAFO_SIDE_1 && _terminal_tripped_in_row(i, TerminalKind::TRAFO_SIDE_2, el_id));
         }
         // whether the grid's outer loops move the ratio taps, and the shunt sections
@@ -6886,8 +6879,20 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
             return false;
         }
+        static const char * _unit_name(TerminalKind unit) {
+            switch(unit){
+                case TerminalKind::GEN: return "generator ";
+                case TerminalKind::STORAGE: return "storage unit ";
+                case TerminalKind::SVC: return "static var compensator ";
+                case TerminalKind::HVDC_SIDE_1: return "the side 1 station of hvdc line ";
+                case TerminalKind::HVDC_SIDE_2: return "the side 2 station of hvdc line ";
+                case TerminalKind::SHUNT: return "shunt ";
+                default: return "the tap changer of transformer ";
+            }
+        }
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void _check_regulated_elements(size_t nb_steps){
+        void _prepare_regulated_elements(size_t nb_steps){
+            _row_suspended_.clear();
             if(!_algo.ac_solver_used()) return;  // no voltage control in DC
             const std::vector<RemoteRegulation> regulations = _remote_regulations();
             if(regulations.empty()) return;
@@ -6895,50 +6900,100 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             for(size_t row = 0; row < nb_steps; ++row){
                 if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
                 const std::vector<int> * masked = _row_masked_ids(row);
+                const auto in_island = [masked, &id_me_to_solver](int bus_me){
+                    return masked != nullptr && bus_me >= 0 &&
+                           std::binary_search(masked->begin(), masked->end(), id_me_to_solver[bus_me].cast_int());
+                };
+                std::vector<std::pair<TerminalKind, int> > suspended;
                 for(const RemoteRegulation & reg : regulations){
                     int unit_bus = reg.unit_bus;
                     const bool unit_moved = _terminal_moved_in_row(row, reg.unit, reg.unit_id, unit_bus);
                     int row_bus = BaseConstants::_deactivated_bus_id;
                     const bool el_moved = _terminal_moved_in_row(row, reg.kind, reg.el_id, row_bus);
-                    const bool el_tripped = !el_moved && reg.is_on && _terminal_tripped_in_row(row, reg.kind, reg.el_id);
-                    if(!unit_moved && !el_moved && !el_tripped) continue;
+                    // no bus left in this row: tripped, or gone with an island
+                    const bool el_gone = !el_moved && (reg.is_on || reg.is_monitor) &&
+                                         (_terminal_tripped_in_row(row, reg.kind, reg.el_id) || in_island(reg.el_bus));
+                    if(!unit_moved && !el_moved && !el_gone) continue;
                     // a unit the row leaves out regulates nothing there
                     if(!unit_moved && reg.unit == TerminalKind::GEN &&
                        !_grid_model.get_generators().get_status()[static_cast<size_t>(reg.unit_id)]) continue;
                     if(unit_moved && unit_bus < 0) continue;
                     // (a moved one reads as off too: it left its base bus)
                     if(!unit_moved && _terminal_tripped_in_row(row, reg.unit, reg.unit_id)) continue;
-                    if(unit_bus >= 0 && masked != nullptr){
-                        const int bus_solver = id_me_to_solver[unit_bus].cast_int();
-                        if(std::binary_search(masked->begin(), masked->end(), bus_solver)) continue;
-                    }
+                    if(in_island(unit_bus)) continue;
                     // suspended, and still so in this row
-                    if(!reg.is_on && !unit_moved && row_bus < 0) continue;
-                    const char * unit = reg.unit == TerminalKind::GEN ? "generator " :
-                                        reg.unit == TerminalKind::STORAGE ? "storage unit " :
-                                        reg.unit == TerminalKind::SVC ? "static var compensator " :
-                                        reg.unit == TerminalKind::HVDC_SIDE_1 ? "the side 1 station of hvdc line " :
-                                        reg.unit == TerminalKind::HVDC_SIDE_2 ? "the side 2 station of hvdc line " :
-                                        reg.unit == TerminalKind::SHUNT ? "shunt " : "the tap changer of transformer ";
+                    if(!reg.is_on && !reg.is_monitor && !unit_moved && row_bus < 0) continue;
                     std::ostringstream msg;
-                    if(el_tripped){
-                        msg << "disconnects " << terminal_kind_name(reg.kind) << " " << reg.el_id << ", whose voltage " << unit
-                            << reg.unit_id << " regulates: the batch does not suspend that control for now";
-                        _mark_row_batch_unsupported(row, msg.str());
-                    } else {
+                    if(unit_moved || el_moved){
                         msg << algo_name() << "::set_topo_actions: the action of row " << row;
                         if(el_moved) msg << " acts on " << terminal_kind_name(reg.kind) << " " << reg.el_id << ", whose voltage "
-                                         << unit << reg.unit_id << " regulates: not supported yet.";
-                        else msg << " places " << unit << reg.unit_id << ", which regulates the voltage of another element ("
+                                         << _unit_name(reg.unit) << reg.unit_id << " regulates: not supported yet.";
+                        else msg << " places " << _unit_name(reg.unit) << reg.unit_id << ", which regulates the voltage of another element ("
                                  << terminal_kind_name(reg.kind) << " " << reg.el_id << "): not supported yet.";
                         _refuse_row_topo(row, msg.str());
+                        break;
                     }
-                    break;
+                    const char * why = _suspension_refusal(reg, regulations);
+                    if(why != nullptr){
+                        msg << "disconnects " << terminal_kind_name(reg.kind) << " " << reg.el_id << ", whose voltage "
+                            << _unit_name(reg.unit) << reg.unit_id << " regulates: " << why;
+                        _mark_row_batch_unsupported(row, msg.str());
+                        break;
+                    }
+                    suspended.push_back(std::make_pair(reg.unit, reg.unit_id));
                 }
+                if(suspended.empty() || _row_is_batch_unsupported(row)) continue;
+                std::sort(suspended.begin(), suspended.end());
+                if(_row_suspended_.empty()) _row_suspended_.assign(nb_steps, std::vector<std::pair<TerminalKind, int> >());
+                for(const auto & unit : suspended) _add_suspended_q(row, unit.first, unit.second);
+                _row_suspended_[row].swap(suspended);
             }
         }
+        // why the batch cannot suspend that control for a row, null when it can
+        const char * _suspension_refusal(const RemoteRegulation & reg, const std::vector<RemoteRegulation> & regulations) const {
+            if(reg.is_monitor) return "it carries a standby automaton, which the batch cannot stop for a row";
+            const bool sections = reg.unit == TerminalKind::SHUNT, taps = reg.unit == TerminalKind::TRAFO_SIDE_1;
+            if(!sections && !taps){
+                // the bus it held (its own, or a group's) becomes an ordinary PQ one
+                return _algo.supports_pv_pinning() && _algo.supports_tripped_voltage_controllers() ? nullptr :
+                       "the active algorithm cannot suspend a voltage control for a row";
+            }
+            // what an outer loop reserved once for the batch is a bus and the set-point of its first
+            // unit: the ones that stay have to want the same
+            for(const RemoteRegulation & other : regulations){
+                if(other.unit != reg.unit || other.unit_id == reg.unit_id || !other.is_on) continue;
+                if(sections && other.unit_bus == reg.unit_bus && other.el_bus != reg.el_bus){
+                    return "another shunt of its bus regulates another one";
+                }
+                if(other.el_bus == reg.el_bus && std::abs(other.target_vm - reg.target_vm) > BaseConstants::_tol_equal_float){
+                    return "another one regulates that bus at another set-point";
+                }
+            }
+            return nullptr;
+        }
+        // a suspended unit is PQ: its reactive set-point, which the base grid's injection leaves out
+        // as it regulates there, enters the row's (an SVC has none, its fixed part is in Ybus)
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void _add_suspended_q(size_t row, TerminalKind unit, int el_id) {
+            real_type q = 0.;  // MVAr, generator convention
+            GlobalBusId bus;
+            if(unit == TerminalKind::GEN){
+                q = _grid_model.get_generators().get_target_q_mvar(el_id);
+                bus = _grid_model.get_generators().get_bus_id()(el_id);
+            } else if(unit == TerminalKind::STORAGE){
+                q = -_grid_model.get_storages().get_target_q()(el_id);
+                bus = _grid_model.get_storages().get_bus_id()(el_id);
+            } else if(unit == TerminalKind::HVDC_SIDE_1 || unit == TerminalKind::HVDC_SIDE_2){
+                const auto & stations = _grid_model.get_dclines().get_stations(unit == TerminalKind::HVDC_SIDE_1 ? 1 : 2);
+                q = stations.get_target_q()(el_id);
+                bus = stations.get_bus_id()(el_id);
+            }
+            if(q == 0.) return;
+            ybus_policy_.li_sbus_dp[row].push_back(std::make_pair(
+                active_layout().id_me_to_solver[bus.cast_int()].cast_int(), cplx_type(0., q / _grid_model.get_sn_mva())));
+        }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
-        void _check_regulated_elements(size_t) {}
+        void _prepare_regulated_elements(size_t) {}
 
         // A shunt a row trips must not be one the ShuntVoltageControl outer loop moves:
         // its sections are that loop's (NRSystem's ShuntControl patches the diagonal by
@@ -8212,6 +8267,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // per row, the controllers of the voltage-control groups it trips (positions in the plan's
         // controller list, sorted). Empty when no row trips one (_maybe_prepare_gen_contingency).
         std::vector<std::vector<int> > _row_tripped_controllers_;
+        // per row, the units whose voltage control it suspends, what they regulate having no bus in
+        // it, sorted (TRAFO_SIDE_1 for a ratio tap changer, SHUNT for its sections). Empty when no
+        // row suspends one (_prepare_regulated_elements).
+        std::vector<std::vector<std::pair<TerminalKind, int> > > _row_suspended_;
         // per row, the lines in AC emulation it trips (ids). Empty when no row trips one (_check_hvdc_trips).
         std::vector<std::vector<int> > _row_tripped_droop_lines_;
         // per row, why the batch cannot solve it (empty: it can), see get_batch_unsupported_reasons.

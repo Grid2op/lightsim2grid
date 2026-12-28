@@ -6,8 +6,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-"""The rows of a batch that act on the units regulating a voltage: each is what a one-off solve of the
-same grid gives."""
+"""The rows of a batch that act on what a unit regulates: each is what a one-off solve of the same
+grid gives, whose regulator follows its element, and is suspended while that has no bus."""
 
 import unittest
 import warnings
@@ -18,7 +18,7 @@ import pandapower.networks as pn
 
 from lightsim2grid.algorithm import AlgorithmType, ReactiveLimits, ShuntVoltageControl, TransformerVoltageControl
 from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
-from lightsim2grid.elements import TerminalKind
+from lightsim2grid.elements import TerminalKind, VoltageRegulatorState
 from lightsim2grid.lightsim2grid_cpp import ElementType, LimitViolationType, TopoAction
 from lightsim2grid.network import init_from_pandapower, init_from_pypowsybl
 from lightsim2grid.scenarioSweep import ScenarioSweepCPP
@@ -29,6 +29,7 @@ try:
 except ImportError:
     HAS_PYPOWSYBL = False
 
+SUSPENDED = VoltageRegulatorState.SUSPENDED
 N_SUB = 14
 OUTER = "NROuter_SparseLU"
 TOL = 1e-10
@@ -157,8 +158,132 @@ class _Base(unittest.TestCase):
         self.assertIn(LimitViolationType.BATCH_UNSUPPORTED, [v.violation_type for v in ca.get_violations()[0]])
 
 
+class TestTripped(_Base):
+    """what a unit regulates is disconnected: PQ at its reactive set-point, as one whose element has no bus"""
+    def test_alone(self):
+        gen, load = self.gens[0], self.remote_loads[0]
+        self.regulates(gen, load)
+        other = self.remote_loads[1]
+        self.check({"load_ids": [load]}, {"load_ids": [other]}, {"load_ids": [load, other]},
+                   {"load_ids": [load], "gen_ids": [gen]}, {"load_ids": [load], "gen_ids": [self.gens[1]]})
+        grid, V = self.one_off({"load_ids": [load]})
+        self.assertEqual(grid.get_generators()[gen].voltage_regulator_state, SUSPENDED)
+        self.assertGreater(abs(abs(V[self.bus_of_load(load)]) - 1.01), 1e-4)
+
+    def test_regulated_through_a_branch(self):
+        """either end, or the whole branch"""
+        line = next(el for el in self.grid.get_lines() if el.bus1_id not in
+                    {gen.bus_id for gen in self.grid.get_generators()} | {11})
+        self.grid.set_gen_regulated_element(self.gens[0], TerminalKind.LINE_SIDE_1, line.id, 1.01)
+        self.check({"branch_ids": [line.id]}, {"branch_ids": [line.id + 1]})
+
+    def test_on_its_own_bus(self):
+        """an element of the unit's own bus: that bus is held the PV way, and is PQ in the row"""
+        gen = next(g for g in self.gens if any(ld.bus_id == self.grid.get_generators()[g].bus_id
+                                               for ld in self.grid.get_loads()))
+        load = next(ld.id for ld in self.grid.get_loads() if ld.bus_id == self.grid.get_generators()[gen].bus_id)
+        self.regulates(gen, load)
+        self.check({"load_ids": [load]}, {"load_ids": [load], "gen_ids": [gen]}, {"gen_ids": [gen]})
+
+    def test_a_group(self):
+        """two units on two buses regulate the same bus, through the same element or not"""
+        load = self.remote_loads[0]
+        self.regulates(self.gens[0], load)
+        self.regulates(self.gens[1], load)
+        self.check({"load_ids": [load]}, {"load_ids": [load], "gen_ids": [self.gens[0]]},
+                   {"gen_ids": [self.gens[1]]})
+        bus = self.bus_of_load(load)
+        line = next(el for el in self.grid.get_lines() if bus in (el.bus1_id, el.bus2_id))
+        self.grid.set_gen_regulated_element(self.gens[1], TerminalKind.LINE_SIDE_1 if line.bus1_id == bus else
+                                            TerminalKind.LINE_SIDE_2, line.id, 1.01)
+        self.check({"load_ids": [load]}, {"branch_ids": [line.id]}, {"load_ids": [load], "branch_ids": [line.id]},
+                   {"load_ids": [load], "gen_ids": [self.gens[1]]})
+
+    def test_a_local_one_in_the_group(self):
+        """the unit of the regulated bus is in the group, and goes on alone"""
+        load = next(ld.id for ld in self.grid.get_loads() if ld.bus_id == self.grid.get_generators()[self.gens[1]].bus_id)
+        self.grid.change_v_gen(self.gens[1], 1.01)
+        self.regulates(self.gens[0], load)
+        self.check({"load_ids": [load]}, {"load_ids": [load], "gen_ids": [self.gens[1]]})
+
+    def test_a_storage_unit(self):
+        load = self.remote_loads[0]
+        self.grid.set_storage_q_limits(0, -50., 50.)
+        self.grid.set_storage_voltage_regulator_on(0, True)
+        self.grid.set_storage_regulated_element(0, TerminalKind.LOAD, load, 1.0)
+        self.check({"load_ids": [load]}, {"load_ids": [load], "storage_ids": [0]}, {"storage_ids": [0]})
+        # and through an element of its own bus
+        own = next(ld.id for ld in self.grid.get_loads() if ld.bus_id == 11)
+        self.grid.set_storage_regulated_element(0, TerminalKind.LOAD, own, 1.0)
+        self.check({"load_ids": [own]}, {"load_ids": [own], "storage_ids": [0]})
+
+    def test_a_static_var_compensator(self):
+        load = self.remote_loads[0]
+        self.grid.init_svcs([1], np.array([1.0]), np.zeros(1), np.zeros(1), np.array([-10.]), np.array([10.]),
+                            np.array([9], dtype=np.int32))
+        self.grid.set_svc_regulated_element(0, TerminalKind.LOAD, load, 1.01)
+        for contingency in ({"load_ids": [load]}, {"load_ids": [load], "svc_ids": [0]}):
+            ca = self.analysis([contingency])
+            self.check_row(ca, 0, contingency)
+
+    def test_several_units_and_rows(self):
+        """many rows on several workers, the regulators of a row not left to the next one"""
+        for gen_id, load_id in zip(self.gens, self.remote_loads):
+            self.regulates(gen_id, load_id, 1.0)
+        rows = [{"load_ids": [ld]} for ld in self.remote_loads] + [{"gen_ids": [g]} for g in self.gens]
+        rows += [{"load_ids": self.remote_loads[:2]}, {}] + [{"branch_ids": [br]} for br in (0, 1, 2)]
+        for nb_thread in (1, 3):
+            sweep = self.sweep(rows, nb_thread=nb_thread)
+            for row, contingency in enumerate(rows):
+                self.check_row(sweep, row, contingency)
+
+    def test_in_an_island(self):
+        """the regulated element goes with an island: the control is suspended as well"""
+        load = next(ld.id for ld in self.grid.get_loads() if ld.bus_id == 13)
+        ends = [el.id for el in self.grid.get_lines() if 13 in (el.bus1_id, el.bus2_id)]
+        self.regulates(self.gens[2], load, 1.0)
+        self.check({"branch_ids": ends}, {"branch_ids": ends[:1]}, {"branch_ids": ends[:1], "load_ids": [load]}, masked=True)
+
+    def test_reactive_limits(self):
+        """the ReactiveLimits loop: a suspended unit is not one of its buses, the others still are"""
+        self.regulates(self.gens[0], self.remote_loads[0], 1.02)
+        self.regulates(self.gens[1], self.remote_loads[0], 1.02)
+        self.grid.set_gen_regulated_element(self.gens[2], TerminalKind.LOAD, self.remote_loads[1], 1.02)
+        for q_max in (60., 12.):
+            with self.subTest(q_max=q_max):
+                self._limits(q_max)
+                self.grid.clear_outer_loops()
+                self.grid.add_outer_loop(ReactiveLimits())
+                self.grid.change_algorithm(OUTER)
+                self.check({"load_ids": [self.remote_loads[0]]}, {"load_ids": [self.remote_loads[1]]},
+                           {"load_ids": self.remote_loads[:2]}, {"load_ids": [self.remote_loads[0]], "gen_ids": [self.gens[0]]},
+                           algo=OUTER)
+
+    def _limits(self, q_max):
+        for gen in self.grid.get_generators():
+            self.grid.set_gen_q_limits(gen.id, -q_max, q_max)
+
+    def test_dc(self):
+        """no voltage control there"""
+        self.regulates(self.gens[0], self.remote_loads[0])
+        ca = self.analysis([{"load_ids": [self.remote_loads[0]]}], algo=AlgorithmType.DC_SparseLU)
+        self.assertTrue(ca.converged_mask()[0])
+
+    def test_what_stays_out_of_the_batch(self):
+        """such a row says why: the shares of a group would change with it"""
+        loads = self.remote_loads
+        # two generators on one bus, each in a group of its own, one of which spreads on two buses
+        self.grid.change_bus_gen(self.gens[1], self.grid.get_generators()[self.gens[0]].bus_id)
+        self.regulates(self.gens[0], loads[0])
+        self.regulates(self.gens[1], loads[1])
+        self.regulates(self.gens[2], loads[1])
+        self.refused({"load_ids": [loads[0]]}, "cannot change the shares")
+        self.check({"load_ids": [loads[1]]})
+
+
 class TestTappedAndSections(_Base):
-    """the tap changers and the shunt sections an outer loop moves"""
+    """the tap changers and the shunt sections an outer loop moves: one whose element is tripped does
+    not move, as in a one-off solve"""
     def _grid_of(self, net, loop):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
@@ -172,9 +297,36 @@ class TestTappedAndSections(_Base):
         if not HAS_PYPOWSYBL:
             self.skipTest("pypowsybl is not installed")
 
+    def _load_on(self, bus_id):
+        return next(ld.id for ld in self.grid.get_loads() if ld.bus_id == bus_id)
+
+    def test_a_tap_changer(self):
+        from test_transformer_voltage_control import _net
+        self._grid_of(_net("T4-9-1", 12.3, 0.1), TransformerVoltageControl())
+        trafo = next(tr for tr in self.grid.get_trafos() if tr.name == "T4-9-1")
+        load, other = self._load_on(trafo.bus2_id), self._load_on(trafo.bus1_id)
+        self.grid.set_trafo_ratio_tap_regulation(trafo.id, True, trafo.ratio_target, 0.01, TerminalKind.LOAD, load)
+        for contingency in ({"load_ids": [load]}, {"load_ids": [other]}):
+            grid = self.check_row(self.analysis([contingency], algo=OUTER), 0, contingency)
+            moved = grid.get_trafos()[trafo.id].res_ratio_tap_position != trafo.ratio_tap_position
+            self.assertEqual(moved, contingency["load_ids"] == [other])
+
+    def test_shunt_sections(self):
+        from test_shunt_voltage_control import _net
+        self._grid_of(_net("B9", 13.2), ShuntVoltageControl())
+        shunts = [sh for sh in self.grid.get_shunts() if sh.name in ("SH-A", "SH-B")]
+        load = self._load_on(shunts[0].bus_id)
+        for sh in shunts:
+            self.grid.set_shunt_section_regulation(sh.id, True, sh.target_vm_pu, 0., TerminalKind.LOAD, load)
+        other = self._load_on(self.grid.get_generators()[1].bus_id)
+        for contingency in ({"load_ids": [load]}, {"load_ids": [other]}):
+            grid = self.check_row(self.analysis([contingency], algo=OUTER), 0, contingency)
+            moved = [grid.get_shunts()[sh.id].res_section_count != sh.section_count for sh in shunts]
+            self.assertEqual(any(moved), contingency["load_ids"] == [other])
+
     def test_a_control_another_one_hid(self):
         """a tap changer or a shunt does nothing on a bus a generator regulates. A row that trips the
-        generator would have to start it: left out of the batch. It used to be
+        generator (or what it regulates) would have to start it: left out of the batch. It used to be
         solved without."""
         from test_transformer_voltage_control import _net as with_taps
         from test_shunt_voltage_control import _net as with_shunts
@@ -185,6 +337,9 @@ class TestTappedAndSections(_Base):
                 gen = next(g for g in self.grid.get_generators() if g.name == "B6-G")
                 self.refused({"gen_ids": [gen.id]}, "another control held", algo=OUTER)
                 self.check_row(self.analysis([{"load_ids": [0]}], algo=OUTER), 0, {"load_ids": [0]})
+                load = self._load_on(gen.bus_id)
+                self.grid.set_gen_regulated_element(gen.id, TerminalKind.LOAD, load, gen.target_vm_pu)
+                self.refused({"load_ids": [load]}, "another control held", algo=OUTER)
 
 
 class TestTrippedUnits(_Base):
@@ -220,6 +375,28 @@ class TestTrippedUnits(_Base):
             self.assertTrue(sweep.converged_mask()[0])
             self.assertAlmostEqual(abs(np.asarray(sweep.get_voltages())[0, self.bus_of_load(load)]), 1.03, places=8)
 
+    def test_set_point_of_a_suspended_generator(self):
+        """... nor one whose control the row suspends"""
+        load = self.remote_loads[0]
+        line = next(el for el in self.grid.get_lines() if self.bus_of_load(load) == el.bus1_id)
+        self.regulates(self.gens[0], load)
+        self.regulates(self.gens[1], load)
+        self.grid.set_gen_regulated_element(self.gens[1], TerminalKind.LINE_SIDE_1, line.id, 1.01)
+        for suspended, contingency in ((0, {"load_ids": [load]}), (1, {"branch_ids": [line.id]})):
+            sweep = ScenarioSweepCPP(self.grid)
+            gen_v = np.array([[gen.target_vm_pu for gen in self.grid.get_generators()]])
+            gen_v[0, self.gens[suspended]], gen_v[0, self.gens[1 - suspended]] = 0.98, 1.03
+            sweep.modify_gen_v(gen_v)
+            loads = np.zeros((1, len(self.grid.get_loads())), dtype=bool)
+            loads[0, contingency.get("load_ids", [])] = True
+            lines = np.zeros((1, len(self.grid.get_lines())), dtype=bool)
+            lines[0, contingency.get("branch_ids", [])] = True
+            sweep.set_contingency_loads(loads)
+            sweep.set_contingency_lines(lines)
+            sweep.compute(1. * self.V0, 30, TOL)
+            self.assertTrue(sweep.converged_mask()[0])
+            self.assertAlmostEqual(abs(np.asarray(sweep.get_voltages())[0, self.bus_of_load(load)]), 1.03, places=8)
+
     def test_reactive_power_next_to_a_tripped_storage_unit(self):
         """the generator regulating with it takes the whole of their bus' reactive power"""
         gen = self.grid.get_generators()[self.gens[1]]
@@ -240,7 +417,7 @@ class TestTrippedUnits(_Base):
         self.regulates(second, load)
         self.refused({"gen_ids": [third]}, "cannot change the shares")
         # one bus left in the group: nothing is shared any more
-        self.check({"gen_ids": [third, second]}, {"gen_ids": [second]})
+        self.check({"gen_ids": [third, second]}, {"load_ids": [load]}, {"gen_ids": [second]})
         # brought there by an action (from the other busbar of its substation)
         self.setUp()
         own = self.grid.get_generators()[third].bus_id

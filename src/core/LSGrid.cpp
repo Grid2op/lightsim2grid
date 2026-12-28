@@ -5958,7 +5958,8 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
             gen_pv_release_check::check_gen_pv_release_violations(
                 release_plan, algo.get_V(), tol_vm_pu, no_mask,
                 [this](int gen_id){ return generators_.get_target_vm_pu(gen_id); },
-                [](int){ return false; }, out);
+                [](int){ return false; },
+                [](const gen_pv_release_check::GenPvReleaseEntry &){ return false; }, out);
         }
     }
     gen_p_check::GenPPlan gen_plan;

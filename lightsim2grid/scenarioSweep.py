@@ -558,7 +558,7 @@ class ScenarioSweep:
 
         A generator that is a controller of a voltage-control group (it regulates a remote
         bus, or a bus such a group holds) leaves its group for the step, the others keep
-        regulating. A step taking out every controller of a group regulating a slack bus is
+        regulating. A step leaving no controller to a group regulating a slack bus is
         left out of the batch: ``LimitViolationType.BATCH_UNSUPPORTED``, with the reason in
         ``get_batch_unsupported_reasons()``.
         """
@@ -814,9 +814,8 @@ class ScenarioSweep:
         ``True`` means "disconnect this storage unit for this simulation".
 
         It leaves the step's injection and its share of the distributed slack; the last
-        controller of a bus turns that bus PQ for the step. A step tripping one on a bus a
-        control group holds is left out of the batch (``LimitViolationType.BATCH_UNSUPPORTED``),
-        and a step naming a unit in both this mask and its topological action keeps it out: the
+        controller of a bus turns that bus PQ for the step. One in a voltage-control group leaves
+        it, as a generator does (see :func:`set_contingency_gens`). A step naming a unit in both this mask and its topological action keeps it out: the
         contingency wins (see :func:`set_topo_actions`).
         """
         self._set_element_mask("set_contingency_storages", mask, self.grid2op_env.backend._grid.get_storages(),
