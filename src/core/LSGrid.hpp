@@ -1373,6 +1373,11 @@ class LS2G_API LSGrid final
          * generators that state takes out of the distributed slack (disconnected, or
          * saturated by the batch's pre-pass). Their weights are not in a bus' total: the
          * generators there take the whole of that bus' share.
+         *
+         * `no_q_share` (nullable, sorted): the units (GEN, STORAGE, HVDC_SIDE_1 / _2) that take no
+         * share of a bus' reactive residual there: their voltage control is suspended, what they
+         * regulate having no bus (such a generator produces its reactive setpoint), or they are
+         * out (a storage unit, a station; `gen_off` says it of a generator).
          */
         /**
          * Each generator's share of the distributed slack (one per generator, summing to 1
@@ -1404,7 +1409,8 @@ class LS2G_API LSGrid final
                                const SlackWeightOverride * gen_weights = nullptr,
                                const SlackWeightOverride * storage_weights = nullptr,
                                const std::vector<bool> * load_off = nullptr,
-                               const std::vector<bool> * sgen_off = nullptr) const;
+                               const std::vector<bool> * sgen_off = nullptr,
+                               const std::vector<std::pair<TerminalKind, int> > * no_q_share = nullptr) const;
 
         //pickle
         LSGrid::StateRes get_state() const ;
@@ -4582,11 +4588,12 @@ class LS2G_API LSGrid final
 
         /// the machines that take a share of their bus' reactive residual, as a flat list.
         /// `gen_off` (null, or one entry per generator): generators to leave out as if
-        /// disconnected -- what a batch row that disconnected them needs. `outer_target_p`: see
-        /// _gen_q_share
+        /// disconnected -- what a batch row that disconnected them needs. `no_q_share`: see
+        /// generator_results. `outer_target_p`: see _gen_q_share
         std::vector<QShare> _collect_q_residual_shares(const SolvedByAlgo & solved,
                                                        const std::vector<real_type> & outer_target_p,
-                                                       const std::vector<bool> * gen_off = nullptr) const;
+                                                       const std::vector<bool> * gen_off = nullptr,
+                                                       const std::vector<std::pair<TerminalKind, int> > * no_q_share = nullptr) const;
 
         /// each one's share of its bus' reactive residual (MVAr), in the order of `shares`
         /// (OpenLoadFlow's split under set_reactive_dispatch_olf)

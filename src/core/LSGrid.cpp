@@ -3153,6 +3153,16 @@ RealVect LSGrid::get_gen_slack_shares() const
     return res;
 }
 
+namespace {
+
+// whether a sorted list of units (null: none) has that one
+bool in_terminals(const std::vector<std::pair<TerminalKind, int> > * units, TerminalKind kind, int el_id)
+{
+    return units != nullptr && std::binary_search(units->begin(), units->end(), std::make_pair(kind, el_id));
+}
+
+}  // namespace
+
 void LSGrid::generator_results(bool ac,
                                const Eigen::Ref<const RealVect> & target_p_mw,
                                const std::vector<bool> & gen_off,
@@ -3171,7 +3181,8 @@ void LSGrid::generator_results(bool ac,
                                const SlackWeightOverride * gen_weights,
                                const SlackWeightOverride * storage_weights,
                                const std::vector<bool> * load_off,
-                               const std::vector<bool> * sgen_off) const
+                               const std::vector<bool> * sgen_off,
+                               const std::vector<std::pair<TerminalKind, int> > * no_q_share) const
 {
     const int nb_gen = static_cast<int>(generators_.nb());
     const auto check_size = [nb_gen](std::size_t size, const char * what){
@@ -3191,6 +3202,7 @@ void LSGrid::generator_results(bool ac,
         throw std::runtime_error(exc_.str());
     }
     const auto is_off = [&gen_off](int gen_id){ return !gen_off.empty() && gen_off[gen_id]; };
+    const auto is_suspended = [no_q_share](int gen_id){ return in_terminals(no_q_share, TerminalKind::GEN, gen_id); };
     const std::vector<bool> & status = generators_.get_status();
     // the generators placed on a bus of their own: on whatever their base status, and
     // left out of everything below that reads their base bus
@@ -3231,7 +3243,7 @@ void LSGrid::generator_results(bool ac,
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         real_type q;
         if(is_off(gen_id) || placed[gen_id]) continue;  // 0, or below
-        if(status[gen_id] && !generators_.is_regulator_on(gen_id)) q_mvar(gen_id) = target_q(gen_id);
+        if(status[gen_id] && (!generators_.is_regulator_on(gen_id) || is_suspended(gen_id))) q_mvar(gen_id) = target_q(gen_id);
         else if(generators_.q_without_powerflow(gen_id, q)) q_mvar(gen_id) = q;
     }
     const SolvedByAlgo solved = _q_solved_by_algo(ctrl_kind, ctrl_elem);
@@ -3244,7 +3256,7 @@ void LSGrid::generator_results(bool ac,
         }
         const std::vector<bool> * share_off_ptr = !share_off.empty() ? &share_off :
                                                   (gen_off.empty() ? nullptr : &gen_off);
-        std::vector<QShare> shares = _collect_q_residual_shares(solved, outer_gen_target_p, share_off_ptr);
+        std::vector<QShare> shares = _collect_q_residual_shares(solved, outer_gen_target_p, share_off_ptr, no_q_share);
         // ... and, when it pins the bus it is placed on, takes a share of that one. The
         // others publish what needs no powerflow: their setpoint, or 0 for one treated
         // as off (q_without_powerflow, without its base-status test).
@@ -3265,7 +3277,7 @@ void LSGrid::generator_results(bool ac,
     for(int i = 0; i < static_cast<int>(ctrl_q.size()); ++i){
         if(ctrl_kind(i) != VoltageControlSolverData::GEN) continue;
         const int gen_id = ctrl_elem(i);
-        if(gen_id < 0 || gen_id >= nb_gen || is_off(gen_id) || placed[gen_id]) continue;
+        if(gen_id < 0 || gen_id >= nb_gen || is_off(gen_id) || placed[gen_id] || is_suspended(gen_id)) continue;
         q_mvar(gen_id) = ctrl_q(i) * sn_mva_;
     }
 }
@@ -3416,7 +3428,8 @@ LSGrid::QShare LSGrid::_storage_q_share(int storage_id) const
 
 std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const SolvedByAlgo & solved,
                                                                const std::vector<real_type> & outer_target_p,
-                                                               const std::vector<bool> * gen_off) const
+                                                               const std::vector<bool> * gen_off,
+                                                               const std::vector<std::pair<TerminalKind, int> > * no_q_share) const
 {
     // Everything else has already been published: set_q wrote the ones whose value
     // needs no powerflow, and the write-back writes the ones the algorithm solved for.
@@ -3433,6 +3446,7 @@ std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const SolvedByAlg
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         if(gen_off != nullptr && static_cast<std::size_t>(gen_id) < gen_off->size() && (*gen_off)[gen_id]) continue;
         if(!generators_.takes_q_residual_share(gen_id, solved.gens)) continue;
+        if(in_terminals(no_q_share, TerminalKind::GEN, gen_id)) continue;
         shares.push_back(_gen_q_share(gen_id, gen_buses(gen_id).cast_int(), outer_target_p));
     }
     const int nb_hvdc = static_cast<int>(hvdc_lines_.nb());
@@ -3440,12 +3454,14 @@ std::vector<LSGrid::QShare> LSGrid::_collect_q_residual_shares(const SolvedByAlg
         for(int side = 1; side <= 2; ++side){
             const std::vector<bool> & mask = (side == 1) ? solved.stations_1 : solved.stations_2;
             if(!hvdc_lines_.station_takes_q_residual_share(hvdc_id, side, mask)) continue;
+            if(in_terminals(no_q_share, side == 1 ? TerminalKind::HVDC_SIDE_1 : TerminalKind::HVDC_SIDE_2, hvdc_id)) continue;
             shares.push_back(_station_q_share(hvdc_id, side));
         }
     }
     const int nb_storage = static_cast<int>(storages_.nb());
     for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
         if(!storages_.takes_q_residual_share(storage_id, solved.storages)) continue;
+        if(in_terminals(no_q_share, TerminalKind::STORAGE, storage_id)) continue;
         shares.push_back(_storage_q_share(storage_id));
     }
     return shares;

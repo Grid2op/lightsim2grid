@@ -190,6 +190,15 @@ class TestTrippedUnits(_Base):
             self.assertTrue(sweep.converged_mask()[0])
             self.assertAlmostEqual(abs(np.asarray(sweep.get_voltages())[0, self.bus_of_load(load)]), 1.03, places=8)
 
+    def test_reactive_power_next_to_a_tripped_storage_unit(self):
+        """the generator regulating with it takes the whole of their bus' reactive power"""
+        gen = self.grid.get_generators()[self.gens[1]]
+        self.grid.change_bus_storage(0, gen.bus_id)
+        self.grid.set_storage_q_limits(0, -60., 60.)
+        self.grid.change_v_storage(0, gen.target_vm_pu)
+        self.grid.set_storage_voltage_regulator_on(0, True)
+        self.check({"storage_ids": [0]}, {"load_ids": [0]})
+
 
 if __name__ == "__main__":
     unittest.main()

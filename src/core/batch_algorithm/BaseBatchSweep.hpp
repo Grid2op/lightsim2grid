@@ -4507,6 +4507,16 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // totals a generator's share is split with, as they are not in the row's weights
             std::vector<bool> load_off, sgen_off;
             _row_slack_loads_sgens_off(i, load_off, sgen_off);
+            // the storage units and stations the row takes out: no part in their bus' reactive power
+            std::vector<std::pair<TerminalKind, int> > no_q_share;
+            for(int storage_id = 0; storage_id < nb_storage; ++storage_id){
+                if(_storage_leaves_base_bus(i, storage_id)) no_q_share.push_back(std::make_pair(TerminalKind::STORAGE, storage_id));
+            }
+            for(int hvdc_id : _row_tripped(InjectionTrip::HVDC, i)){
+                no_q_share.push_back(std::make_pair(TerminalKind::HVDC_SIDE_1, hvdc_id));
+                no_q_share.push_back(std::make_pair(TerminalKind::HVDC_SIDE_2, hvdc_id));
+            }
+            std::sort(no_q_share.begin(), no_q_share.end());
             RealVect p_mw, q_mvar;
             _grid_model.generator_results(ac, target_p, gen_off, no_share, storage_no_share, me_to_solver,
                                           active_mismatch, reactive_mismatch, ctrl_q, ctrl_kind, ctrl_elem,
@@ -4514,7 +4524,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                           gen_w.row != nullptr ? &gen_w : nullptr,
                                           storage_w.row != nullptr ? &storage_w : nullptr,
                                           load_off.empty() ? nullptr : &load_off,
-                                          sgen_off.empty() ? nullptr : &sgen_off);
+                                          sgen_off.empty() ? nullptr : &sgen_off,
+                                          no_q_share.empty() ? nullptr : &no_q_share);
             for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id) = p_mw(gen_id);
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id + 1) = q_mvar(gen_id);

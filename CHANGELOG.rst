@@ -263,6 +263,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] the ``ReactiveLimits`` loop in a batch: a unit held at its limit regulates again when its voltage calls for
   it; another unit of its control group, tripped by the row, counted as holding the group.
 - [FIXED] ``modify_gen_v``: a generator the row trips no longer sets the voltage of its control group.
+- [FIXED] ``get_gen_results``: a storage unit or a converter station the row trips no longer takes a share of the
+  reactive power of the generators of its bus.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
