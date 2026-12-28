@@ -157,6 +157,36 @@ class _Base(unittest.TestCase):
         self.assertIn(LimitViolationType.BATCH_UNSUPPORTED, [v.violation_type for v in ca.get_violations()[0]])
 
 
+class TestTappedAndSections(_Base):
+    """the tap changers and the shunt sections an outer loop moves"""
+    def _grid_of(self, net, loop):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            self.grid = init_from_pypowsybl(net, gen_slack_id="B1-G", sort_index=False, buses_for_sub=False)
+        self.V0 = np.ones(self.grid.total_bus(), dtype=complex)
+        self.grid.change_algorithm(OUTER)
+        self.grid.clear_outer_loops()
+        self.grid.add_outer_loop(loop)
+
+    def setUp(self):
+        if not HAS_PYPOWSYBL:
+            self.skipTest("pypowsybl is not installed")
+
+    def test_a_control_another_one_hid(self):
+        """a tap changer or a shunt does nothing on a bus a generator regulates. A row that trips the
+        generator would have to start it: left out of the batch. It used to be
+        solved without."""
+        from test_transformer_voltage_control import _net as with_taps
+        from test_shunt_voltage_control import _net as with_shunts
+        for net, loop in ((with_taps("T5-6-1", 12.6, 0.1), TransformerVoltageControl()),
+                          (with_shunts("B6", 12.6), ShuntVoltageControl())):
+            with self.subTest(loop=loop.name()):
+                self._grid_of(net, loop)
+                gen = next(g for g in self.grid.get_generators() if g.name == "B6-G")
+                self.refused({"gen_ids": [gen.id]}, "another control held", algo=OUTER)
+                self.check_row(self.analysis([{"load_ids": [0]}], algo=OUTER), 0, {"load_ids": [0]})
+
+
 class TestTrippedUnits(_Base):
     """a row that trips a regulating unit, or one on the bus of a regulating unit"""
     def test_group_at_its_limits(self):

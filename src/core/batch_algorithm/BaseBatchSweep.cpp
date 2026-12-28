@@ -735,6 +735,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // _finish_preprocessing, whose "n" solve builds the Jacobian sparsity this has to
         // enlarge. See _maybe_prepare_gen_contingency.
         _maybe_prepare_gen_contingency(nb_steps);
+        // a row that lets a bus go, whose voltage a tap changer or a shunt would then regulate
+        _check_hidden_controls(nb_steps);
     }
 
     // the injections, on the other hand, are exactly what a second compute() came to

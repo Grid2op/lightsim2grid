@@ -6623,11 +6623,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
             if(!_algo.supports_outer_loops()) return res;
             bool ratio_loop = false, shunt_loop = false;
-            for(const auto & loop : _grid_model.get_outer_loops()){
-                if(loop == nullptr) continue;
-                ratio_loop = ratio_loop || loop->name() == "TransformerVoltageControl";
-                shunt_loop = shunt_loop || loop->name() == "ShuntVoltageControl";
-            }
+            _tap_and_shunt_loops(ratio_loop, shunt_loop);
             const auto & shunts = _grid_model.get_shunts();
             const RegulatedElements & sections = shunts.get_section_regulation();
             for(const int shunt_id : sections.remote_units()){
@@ -6640,6 +6636,109 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 if(ratio_loop && taps.is_asked(trafo_id)) add(TerminalKind::TRAFO_SIDE_1, trafo_id, BaseConstants::_deactivated_bus_id, taps);
             }
             return res;
+        }
+        static const char * _unit_name(TerminalKind unit) {
+            switch(unit){
+                case TerminalKind::GEN: return "generator ";
+                case TerminalKind::STORAGE: return "storage unit ";
+                case TerminalKind::SVC: return "static var compensator ";
+                case TerminalKind::HVDC_SIDE_1: return "the side 1 station of hvdc line ";
+                case TerminalKind::HVDC_SIDE_2: return "the side 2 station of hvdc line ";
+                case TerminalKind::SHUNT: return "shunt ";
+                default: return "the tap changer of transformer ";
+            }
+        }
+        static TerminalKind _terminal_of_controller(int kind) {
+            switch(kind){
+                case VoltageControlSolverData::GEN: return TerminalKind::GEN;
+                case VoltageControlSolverData::STORAGE: return TerminalKind::STORAGE;
+                case VoltageControlSolverData::SVC: return TerminalKind::SVC;
+                case VoltageControlSolverData::HVDC_SIDE_1: return TerminalKind::HVDC_SIDE_1;
+                default: return TerminalKind::HVDC_SIDE_2;
+            }
+        }
+        // whether that controller of the voltage-control plan holds nothing in row i: tripped, or
+        // cut off from the main component
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        bool _controller_out_in_row(size_t i, const VoltageControlSolverData & ctrl, int c) const {
+            if(ctrl.is_held(c)) return true;
+            const TerminalKind unit = _terminal_of_controller(ctrl.kind(c));
+            if(_terminal_tripped_in_row(i, unit, ctrl.elem_id(c))) return true;
+            const std::vector<int> * masked = _row_masked_ids(i);
+            return masked != nullptr && std::binary_search(masked->begin(), masked->end(), ctrl.bus(c));
+        }
+        // The tap changers and the shunt sections an outer loop moves do nothing on a bus a generator
+        // (an SVC, a storage unit, a station) regulates, and the loops reserve nothing for them: a row
+        // that lets such a bus go would have to start them. Left out of the batch. Called last, once
+        // it is known which buses each row lets go.
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void _check_hidden_controls(size_t nb_steps) {
+            if(!_algo.ac_solver_used() || !_algo.supports_outer_loops()) return;
+            bool ratio_loop = false, shunt_loop = false;
+            _tap_and_shunt_loops(ratio_loop, shunt_loop);
+            if(!ratio_loop && !shunt_loop) return;
+            const SolverBusIdVect & me_to_solver = active_layout().id_me_to_solver;
+            struct Regulator { TerminalKind kind; int el_id; int bus; };
+            std::vector<Regulator> regulators;
+            const auto add = [&](TerminalKind kind, int el_id, int bus_me){
+                if(bus_me >= 0 && me_to_solver[bus_me].cast_int() >= 0) regulators.push_back(Regulator{kind, el_id, me_to_solver[bus_me].cast_int()});
+            };
+            const TrafoContainer & trafos = _grid_model.get_trafos();
+            const TapChangers & taps = trafos.get_tap_changers(false);
+            for(int t = 0; ratio_loop && t < static_cast<int>(taps.nb()); ++t){
+                if(taps.has(t) && taps.is_voltage_regulator_on(t) && trafos.get_status_global()[static_cast<size_t>(t)]) add(TerminalKind::TRAFO_SIDE_1, t, taps.regulated_bus(t));
+            }
+            const auto & shunts = _grid_model.get_shunts();
+            for(int s = 0; shunt_loop && s < static_cast<int>(shunts.nb()); ++s){
+                if(shunts.has_sections(s) && shunts.is_section_regulator_on(s) && shunts.get_status(s)) add(TerminalKind::SHUNT, s, shunts.get_section_regulated_bus(s));
+            }
+            if(regulators.empty()) return;
+            const VoltageControlSolverData & ctrl = active_layout().voltage_control.controllers();
+            for(size_t row = 0; row < nb_steps; ++row){
+                if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
+                std::set<int> let_go;
+                if(row < _row_pv_to_pq_.size()) let_go.insert(_row_pv_to_pq_[row].begin(), _row_pv_to_pq_[row].end());
+                for(int g = 0; g < ctrl.n_groups(); ++g){
+                    bool held = false, was_held = false;
+                    for(int c = ctrl.grp_start(g); c < ctrl.grp_start(g) + ctrl.grp_count(g); ++c){
+                        was_held = was_held || !ctrl.is_held(c);
+                        held = held || !_controller_out_in_row(row, ctrl, c);
+                    }
+                    if(was_held && !held) let_go.insert(ctrl.reg_bus(g));
+                }
+                // (a transformer hides a shunt the same way)
+                std::set<int> let_go_by_taps;
+                for(const Regulator & reg : regulators){
+                    if(reg.kind == TerminalKind::TRAFO_SIDE_1 && _regulator_out_in_row(row, reg.kind, reg.el_id)) let_go_by_taps.insert(reg.bus);
+                }
+                const std::vector<int> * masked = _row_masked_ids(row);
+                for(const Regulator & reg : regulators){
+                    if(let_go.count(reg.bus) == 0 && (reg.kind != TerminalKind::SHUNT || let_go_by_taps.count(reg.bus) == 0)) continue;
+                    if(_regulator_out_in_row(row, reg.kind, reg.el_id)) continue;
+                    if(masked != nullptr && std::binary_search(masked->begin(), masked->end(), reg.bus)) continue;
+                    std::ostringstream msg;
+                    msg << "leaves the voltage " << _unit_name(reg.kind) << reg.el_id << " regulates to it, which another control held: "
+                           "the batch cannot start that control in a row";
+                    _mark_row_batch_unsupported(row, msg.str());
+                    break;
+                }
+            }
+        }
+        template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
+        void _check_hidden_controls(size_t) {}
+        // whether a tap changer or a shunt regulates nothing in row i
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        bool _regulator_out_in_row(size_t i, TerminalKind kind, int el_id) const {
+            return _terminal_tripped_in_row(i, kind, el_id) ||
+                   (kind == TerminalKind::TRAFO_SIDE_1 && _terminal_tripped_in_row(i, TerminalKind::TRAFO_SIDE_2, el_id));
+        }
+        // whether the grid's outer loops move the ratio taps, and the shunt sections
+        void _tap_and_shunt_loops(bool & ratio_loop, bool & shunt_loop) const {
+            for(const auto & loop : _grid_model.get_outer_loops()){
+                if(loop == nullptr) continue;
+                ratio_loop = ratio_loop || loop->name() == "TransformerVoltageControl";
+                shunt_loop = shunt_loop || loop->name() == "ShuntVoltageControl";
+            }
         }
         // whether some unit regulates a terminal of that kind
         bool _some_unit_regulates(TerminalKind kind) const {

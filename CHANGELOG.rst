@@ -265,6 +265,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] ``modify_gen_v``: a generator the row trips no longer sets the voltage of its control group.
 - [FIXED] ``get_gen_results``: a storage unit or a converter station the row trips no longer takes a share of the
   reactive power of the generators of its bus.
+- [FIXED] a batch row that trips the generator regulating the bus of a tap changer or of a shunt an outer loop moves is
+  ``BATCH_UNSUPPORTED``: it was solved as if they stayed idle.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
