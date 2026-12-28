@@ -172,6 +172,24 @@ class TestTrippedUnits(_Base):
         self.grid.change_algorithm(OUTER)
         self.check({"gen_ids": [self.gens[0]]}, algo=OUTER)
 
+    def test_set_point_of_a_tripped_generator(self):
+        """modify_gen_v: a generator of a group the row trips has no say in what the group holds"""
+        load = self.remote_loads[0]
+        for off, on in (self.gens[:2], self.gens[1::-1]):
+            self.setUp()
+            self.regulates(off, load)
+            self.regulates(on, load)
+            sweep = ScenarioSweepCPP(self.grid)
+            gen_v = np.array([[gen.target_vm_pu for gen in self.grid.get_generators()]])
+            gen_v[0, off], gen_v[0, on] = 0.98, 1.03
+            mask = np.zeros(gen_v.shape, dtype=bool)
+            mask[0, off] = True
+            sweep.modify_gen_v(gen_v)
+            sweep.set_contingency_gens(mask)
+            sweep.compute(1. * self.V0, 30, TOL)
+            self.assertTrue(sweep.converged_mask()[0])
+            self.assertAlmostEqual(abs(np.asarray(sweep.get_voltages())[0, self.bus_of_load(load)]), 1.03, places=8)
+
 
 if __name__ == "__main__":
     unittest.main()

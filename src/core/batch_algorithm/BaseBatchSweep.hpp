@@ -3142,12 +3142,24 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const Eigen::Index row = static_cast<Eigen::Index>(i);
             if(row < sbus_policy_.gen_v.rows()){
                 for(const auto & gen_and_group : _gen_v_vc_pairs_){
+                    // (one the row takes out of its group sets nothing)
+                    if(_gen_out_of_group_in_row(i, gen_and_group.first)) continue;
                     const real_type val = sbus_policy_.gen_v(row, gen_and_group.first);
                     // generators of one group agree on a solved row (_row_gen_v_conflicts)
                     if(std::isfinite(val)) v_set(gen_and_group.second) = val;
                 }
             }
             algo.set_voltage_control_v_set(v_set);
+        }
+
+        // whether row i leaves a generator out of the voltage-control group it is in: it takes the
+        // unit off, or cuts its bus off from the main component
+        bool _gen_out_of_group_in_row(size_t i, int gen_id) const {
+            if(_gen_off_in_row(i, gen_id)) return true;
+            const std::vector<int> * masked = _row_masked_ids(i);
+            const int bus_me = _grid_model.get_generators().get_bus_id()(gen_id).cast_int();
+            return masked != nullptr && bus_me >= 0 &&
+                   std::binary_search(masked->begin(), masked->end(), active_layout().id_me_to_solver[bus_me].cast_int());
         }
 
         template<class S = SbusPolicy, typename std::enable_if<S::supports_vary, int>::type = 0>
