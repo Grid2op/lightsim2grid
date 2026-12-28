@@ -3354,6 +3354,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _fill_outer_row_topo(i, v);
             _fill_outer_row_branches(i, v);
             _fill_outer_row_slack_weights(i, v);
+            if(i < _row_tripped_controllers_.size() && !_row_tripped_controllers_[i].empty()){
+                v.tripped_controllers = &_row_tripped_controllers_[i];
+            }
         }
         // the weights row i gives some units (set_gen_slack_weights): what the DistributedSlack
         // loop shares the slack with (OuterGridView::gen_slack_weight). Nothing allocated on a

@@ -59,6 +59,12 @@ bool OuterGridView::is_masked(int bus_solver) const
     return m != nullptr && std::binary_search(m->begin(), m->end(), bus_solver);
 }
 
+bool OuterGridView::controller_out(int ctrl_pos) const
+{
+    return row_ != nullptr && row_->tripped_controllers != nullptr &&
+           std::binary_search(row_->tripped_controllers->begin(), row_->tripped_controllers->end(), ctrl_pos);
+}
+
 bool OuterGridView::_value(const std::vector<real_type> & v, int id, real_type & res)
 {
     if (id < 0 || static_cast<std::size_t>(id) >= v.size()) return false;

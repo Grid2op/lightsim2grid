@@ -1,0 +1,177 @@
+# Copyright (c) 2026, RTE (https://www.rte-france.com)
+# See AUTHORS.txt
+# This Source Code Form is subject to the terms of the Mozilla Public License, version 2.0.
+# If a copy of the Mozilla Public License, version 2.0 was not distributed with this file,
+# you can obtain one at http://mozilla.org/MPL/2.0/.
+# SPDX-License-Identifier: MPL-2.0
+# This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
+
+"""The rows of a batch that act on the units regulating a voltage: each is what a one-off solve of the
+same grid gives."""
+
+import unittest
+import warnings
+
+import numpy as np
+import pandapower as pp
+import pandapower.networks as pn
+
+from lightsim2grid.algorithm import AlgorithmType, ReactiveLimits, ShuntVoltageControl, TransformerVoltageControl
+from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
+from lightsim2grid.elements import TerminalKind
+from lightsim2grid.lightsim2grid_cpp import ElementType, LimitViolationType, TopoAction
+from lightsim2grid.network import init_from_pandapower, init_from_pypowsybl
+from lightsim2grid.scenarioSweep import ScenarioSweepCPP
+
+try:
+    import pypowsybl  # noqa: F401
+    HAS_PYPOWSYBL = True
+except ImportError:
+    HAS_PYPOWSYBL = False
+
+N_SUB = 14
+OUTER = "NROuter_SparseLU"
+TOL = 1e-10
+# the elements of each keyword of add_contingency, and what disconnects one
+TRIPS = {"load_ids": lambda grid, el_id: grid.deactivate_load(el_id),
+         "gen_ids": lambda grid, el_id: grid.deactivate_gen(el_id),
+         "storage_ids": lambda grid, el_id: grid.deactivate_storage(el_id),
+         "svc_ids": lambda grid, el_id: grid.deactivate_svc(el_id),
+         "shunt_ids": lambda grid, el_id: grid.deactivate_shunt(el_id),
+         "branch_ids": lambda grid, el_id: (grid.deactivate_powerline(el_id) if el_id < len(grid.get_lines()) else
+                                            grid.deactivate_trafo(el_id - len(grid.get_lines())))}
+
+
+class _Base(unittest.TestCase):
+    """IEEE 14, two busbars per substation, every generator with a reactive set-point of its own
+    (what a suspended one injects)"""
+    def setUp(self):
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore")
+            net = pn.case14()
+            for _ in range(N_SUB):
+                pp.create_bus(net, vn_kv=net.bus["vn_kv"].iloc[len(net.bus) - N_SUB], in_service=False)
+            # a storage unit on a bus without generator
+            pp.create_storage(net, 11, p_mw=3., max_e_mwh=10., q_mvar=-2.)
+            net.gen["min_q_mvar"] = -60.
+            net.gen["max_q_mvar"] = 60.
+            self.grid = init_from_pandapower(net, n_sub=N_SUB, n_busbar_per_sub=2)
+        self.V0 = np.ones(self.grid.total_bus(), dtype=complex)
+        self.gens = [gen.id for gen in self.grid.get_generators() if not gen.is_slack]
+        for k, gen_id in enumerate(self.gens):
+            self.grid.change_q_gen(gen_id, 4. + 3. * k)
+        gen_buses = {gen.bus_id for gen in self.grid.get_generators()}
+        self.remote_loads = [ld.id for ld in self.grid.get_loads() if ld.bus_id not in gen_buses | {11}]
+
+    def bus_of_load(self, load_id):
+        return self.grid.get_loads()[load_id].bus_id
+
+    def regulates(self, gen_id, load_id, target=1.01):
+        self.grid.set_gen_regulated_element(gen_id, TerminalKind.LOAD, load_id, target)
+
+    def one_off(self, contingency, masked=False):
+        """the grid of a row, solved on its own"""
+        grid = self.grid.copy()
+        for kind, el_ids in contingency.items():
+            for el_id in el_ids:
+                TRIPS[kind](grid, el_id)
+        if masked:
+            grid.consider_only_main_component()
+        V = grid.ac_pf(1. * self.V0, 30, TOL)
+        self.assertGreater(len(V), 0, "the one-off solve diverged")
+        return grid, V
+
+    def analysis(self, contingencies, masked=False, algo=None, nb_thread=1):
+        ca = ContingencyAnalysisCPP(self.grid, True)
+        if algo is not None:
+            ca.change_algorithm(algo)
+        ca.nb_thread = nb_thread
+        ca.handle_disconnected_grid = masked
+        ca.compute_gen_results = True
+        for contingency in contingencies:
+            ca.add_contingency(**contingency)
+        ca.compute(1. * self.V0, 30, TOL)
+        return ca
+
+    def sweep(self, contingencies, algo=None, nb_thread=1):
+        sweep = ScenarioSweepCPP(self.grid)
+        sweep.nb_thread = nb_thread
+        if algo is not None:
+            sweep.change_algorithm(algo)
+        sweep.compute_gen_results = True
+        setters = {"load_ids": (sweep.set_contingency_loads, len(self.grid.get_loads())),
+                   "gen_ids": (sweep.set_contingency_gens, len(self.grid.get_generators())),
+                   "storage_ids": (sweep.set_contingency_storages, len(self.grid.get_storages())),
+                   "shunt_ids": (sweep.set_contingency_shunts, len(self.grid.get_shunts()))}
+        nb_line, nb_trafo = len(self.grid.get_lines()), len(self.grid.get_trafos())
+        lines = np.zeros((len(contingencies), nb_line), dtype=bool)
+        trafos = np.zeros((len(contingencies), nb_trafo), dtype=bool)
+        for row, contingency in enumerate(contingencies):
+            for el_id in contingency.get("branch_ids", []):
+                if el_id < nb_line:
+                    lines[row, el_id] = True
+                else:
+                    trafos[row, el_id - nb_line] = True
+        sweep.set_contingency_lines(lines)
+        sweep.set_contingency_trafos(trafos)
+        for kind, (setter, nb_el) in setters.items():
+            mask = np.zeros((len(contingencies), nb_el), dtype=bool)
+            for row, contingency in enumerate(contingencies):
+                mask[row, contingency.get(kind, [])] = True
+            if mask.any():
+                setter(mask)
+        sweep.compute(1. * self.V0, 30, TOL)
+        return sweep
+
+    def check_row(self, batch, row, contingency, masked=False):
+        self.assertEqual(batch.get_batch_unsupported_reasons()[row], "")
+        self.assertTrue(batch.converged_mask()[row], f"{contingency} diverged")
+        grid, V = self.one_off(contingency, masked)
+        V_row = np.asarray(batch.get_voltages())[row]
+        # (the angle reference of a batch may be another bus)
+        turn = V[0] / V_row[0] / abs(V[0] / V_row[0])
+        live = np.asarray(grid.get_bus_status(), dtype=bool)
+        np.testing.assert_allclose(V_row[live] * turn, V[live], rtol=0., atol=1e-7, err_msg=str(contingency))
+        q = [gen.res_q_mvar for gen in grid.get_generators()]
+        np.testing.assert_allclose(np.asarray(batch.get_gen_results())[row, :, 1], q, rtol=0., atol=1e-4,
+                                   err_msg=str(contingency))
+        return grid
+
+    def check(self, *contingencies, **kwargs):
+        """each contingency, in a ContingencyAnalysis of its own and in one ScenarioSweep"""
+        for contingency in contingencies:
+            ca = self.analysis([contingency], **kwargs)
+            self.check_row(ca, 0, contingency, kwargs.get("masked", False))
+        if kwargs.get("masked", False):
+            return
+        # (an empty row first and last: nothing is left of the others)
+        rows = [{}, *contingencies, {}]
+        sweep = self.sweep(rows, kwargs.get("algo"))
+        for row, contingency in enumerate(rows):
+            self.check_row(sweep, row, contingency)
+
+    def refused(self, contingency, reason, **kwargs):
+        ca = self.analysis([contingency], **kwargs)
+        self.assertIn(reason, ca.get_batch_unsupported_reasons()[0])
+        self.assertFalse(ca.converged_mask()[0])
+        self.assertIn(LimitViolationType.BATCH_UNSUPPORTED, [v.violation_type for v in ca.get_violations()[0]])
+
+
+class TestTrippedUnits(_Base):
+    """a row that trips a regulating unit, or one on the bus of a regulating unit"""
+    def test_group_at_its_limits(self):
+        """ReactiveLimits: a unit held at its limit regulates again once its group needs it. The other
+        unit of the group, tripped by the row, used to count as holding it."""
+        for gen in self.grid.get_generators():
+            self.grid.set_gen_q_limits(gen.id, -15., 15.)
+        load = self.remote_loads[2]
+        self.regulates(self.gens[0], load, 1.02)
+        self.regulates(self.gens[1], load, 1.02)
+        self.grid.clear_outer_loops()
+        self.grid.add_outer_loop(ReactiveLimits())
+        self.grid.change_algorithm(OUTER)
+        self.check({"gen_ids": [self.gens[0]]}, algo=OUTER)
+
+
+if __name__ == "__main__":
+    unittest.main()

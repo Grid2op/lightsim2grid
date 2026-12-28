@@ -142,7 +142,7 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
     for(int c = 0; c < nb_ctrl; ++c){
         // a held controller (LSGrid::set_hold_frozen_regulators) holds no bus: its
         // frozen output is its bus' Sbus, exactly as without the option
-        if(ctrl.is_held(c)) continue;
+        if(ctrl.is_held(c) || view.controller_out(c)) continue;
         const int el_id = ctrl.elem_id(c);
         switch(ctrl.kind(c)){
             case VoltageControlSolverData::GEN:
@@ -232,7 +232,7 @@ inline void build_bus_q_plan(const OuterGridView & view, BusQPlan & out)
         entry.station_ids = stations_of_bus[b];
         entry.svc_ids = svcs_of_bus[b];
         for(int c = 0; c < nb_ctrl; ++c){
-            if(ctrl.bus(c) != bus_solver || ctrl.is_held(c)) continue;
+            if(ctrl.bus(c) != bus_solver || ctrl.is_held(c) || view.controller_out(c)) continue;
             entry.ctrl_pos.push_back(c);
         }
         if(!entry.ctrl_pos.empty()) out.needs_controller_q = true;

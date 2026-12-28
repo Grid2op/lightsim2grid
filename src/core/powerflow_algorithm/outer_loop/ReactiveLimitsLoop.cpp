@@ -283,7 +283,7 @@ void ReactiveLimitsLoop::_restart_frozen_vm(OuterContext & ctx) const
             bool all_held = true;
             const int first = ctrl.grp_start(bus.group);
             for (int c = first; all_held && c < first + ctrl.grp_count(bus.group); ++c) {
-                all_held = ctx.controls->is_held(c);
+                all_held = ctx.controls->is_held(c) || ctx.view().controller_out(c);
             }
             if (all_held) b = bus.reg_bus_solver;
         }
@@ -415,7 +415,10 @@ std::vector<char> ReactiveLimitsLoop::_groups_holding(const OuterContext & ctx) 
     const VoltageControlSolverData & ctrl = ctx.view().layout().voltage_control.controllers();
     std::vector<char> holding(static_cast<std::size_t>(ctrl.n_groups()), 0);
     std::vector<char> sloped(holding.size(), 0);
+    const OuterGridView view = ctx.view();
     for (int c = 0; c < ctrl.n_controllers(); ++c) {
+        // out in this batch row, or cut off from the rest of the grid
+        if (view.controller_out(c) || view.is_masked(ctrl.bus(c))) continue;
         const std::size_t g = static_cast<std::size_t>(ctrl.group(c));
         if (ctrl.slope(c) != 0.) sloped[g] = 1;
         // held at a limit by this loop

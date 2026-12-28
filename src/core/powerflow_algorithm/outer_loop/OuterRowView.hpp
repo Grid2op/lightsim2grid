@@ -161,8 +161,12 @@ struct OuterRowView
     Branches trafos;
     /// 1: this row disconnects that hvdc line (empty: none does)
     std::vector<char> hvdc_off;
+    /// the controllers of the voltage-control plan this row takes out, positions in the plan's
+    /// list, sorted (null: none)
+    const std::vector<int> * tripped_controllers = nullptr;
 
     void clear_overrides() {
+        tripped_controllers = nullptr;
         gens.clear();
         storages.clear();
         loads.clear();
@@ -207,6 +211,8 @@ class LS2G_API OuterGridView
         /// the row's stranded solver buses, sorted; null: none
         const std::vector<int> * masked() const { return row_ != nullptr ? row_->masked : nullptr; }
         bool is_masked(int bus_solver) const;
+        /// whether this row takes that controller of the voltage-control plan out
+        bool controller_out(int ctrl_pos) const;
 
         // ----- generators ----------------------------------------------------------------
         /// connected in this row
