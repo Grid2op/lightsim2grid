@@ -31,11 +31,20 @@ def set_svc_slope(net, svc_id, slope):
         net.update_static_var_compensators(id=svc_id, slope=slope)
 
 
-def set_battery_voltage_regulation(net, battery_id, regulating, target_v):
-    """A battery regulating the voltage of its own bus at ``target_v`` (kV)."""
+def set_battery_voltage_regulation(net, battery_id, regulating, target_v, regulated_element_id=None):
+    """A battery regulating the voltage of its own bus, or that of another element, at
+    ``target_v`` (kV)."""
+    other = {} if regulated_element_id is None else {"regulated_element_id": regulated_element_id}
     if _has_extension("voltageRegulation"):
         net.create_extensions("voltageRegulation", id=battery_id, voltage_regulator_on=bool(regulating),
-                              target_v=target_v)
+                              target_v=target_v, **other)
     else:
         net.update_batteries(id=battery_id, regulation_mode="VOLTAGE", regulation_value=target_v,
-                             regulating=bool(regulating))
+                             regulating=bool(regulating), **other)
+
+
+def set_station_voltage_regulation(net, station_id, target_v, regulated_element_id):
+    """A VSC station regulating the voltage of another element at ``target_v`` (kV). In two
+    calls: pypowsybl 1.17 refuses another element as long as the station has no target."""
+    net.update_vsc_converter_stations(id=station_id, target_v=target_v, voltage_regulator_on=True)
+    net.update_vsc_converter_stations(id=station_id, regulated_element_id=regulated_element_id)

@@ -27,6 +27,7 @@ try:
     import pypowsybl.loadflow as lf
     import pypowsybl.network as pn
     from lightsim2grid.network import init_from_pypowsybl
+    from _pypowsybl_compat import set_battery_voltage_regulation, set_station_voltage_regulation
     HAS_PYPOWSYBL = True
 except ImportError:
     HAS_PYPOWSYBL = False
@@ -41,7 +42,7 @@ def _four_substations():
     n = pn.create_four_substations_node_breaker_network()
     n.update_static_var_compensators(id="SVC", regulating=False)
     n.update_generators(id=["GTH1", "GTH2"], voltage_regulator_on=[False, False])
-    n.update_vsc_converter_stations(id="VSC2", target_v=402., regulated_element_id="LD5", voltage_regulator_on=True)
+    set_station_voltage_regulation(n, "VSC2", 402., "LD5")
     return n
 
 
@@ -67,8 +68,7 @@ def _meshed(group=("BAT", "VSC2"), q_max=300.):
                         min_p=[0., 0.], max_p=[1000., 200.])
     n.update_generators(id="G3", regulated_element_id="LD5")
     n.create_batteries(id="BAT", voltage_level_id="VL2", bus_id="B2", min_p=-200., max_p=200., target_p=30., target_q=7.)
-    n.create_extensions("voltageRegulation", id="BAT", voltage_regulator_on="BAT" in group, target_v=226.,
-                        regulated_element_id="LD5")
+    set_battery_voltage_regulation(n, "BAT", "BAT" in group, 226., "LD5")
     # (a station on a bus of its own: the own bus of a unit regulating elsewhere has to be free)
     n.create_voltage_levels(id="VL6", substation_id="S1", topology_kind="BUS_BREAKER", nominal_v=400.)
     n.create_buses(id="B6", voltage_level_id="VL6")
@@ -101,7 +101,9 @@ class _Base(unittest.TestCase):
 
     def olf_params(self, n, **kwargs):
         slack = n.get_generators(attributes=["bus_id"]).loc[self.SLACK, "bus_id"]
-        return lf.Parameters(distributed_slack=False, **{"use_reactive_limits": False, **kwargs},
+        # (the main synchronous component, as lightsim2grid: pypowsybl 1.17 solves the others too by default)
+        return lf.Parameters(distributed_slack=False, component_mode=lf.ComponentMode.MAIN_SYNCHRONOUS,
+                             **{"use_reactive_limits": False, **kwargs},
                              provider_parameters={"slackBusSelectionMode": "NAME", "slackBusesIds": slack,
                                                   "newtonRaphsonConvEpsPerEq": "1e-9"})
 
