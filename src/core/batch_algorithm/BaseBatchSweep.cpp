@@ -728,6 +728,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         _prepare_storage_trips(nb_steps);
         _check_svc_trips(nb_steps);
         _check_hvdc_trips(nb_steps);
+        // a row that changes how a voltage-control group shares its reactive power
+        _check_group_shares(nb_steps);
 
         // generator contingencies (ScenarioSweep and ContingencyAnalysis; no-op
         // elsewhere). Must run after

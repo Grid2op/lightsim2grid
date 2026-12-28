@@ -229,6 +229,35 @@ class TestTrippedUnits(_Base):
         self.grid.set_storage_voltage_regulator_on(0, True)
         self.check({"storage_ids": [0]}, {"load_ids": [0]})
 
+    def test_unit_without_control_on_the_bus_of_a_group(self):
+        """it counts in the share its bus takes of the group's reactive power, which the batch keeps
+        for every row: one that trips it, or that brings one, was solved with the shares of the others"""
+        first, second, third = self.gens[:3]
+        self.grid.change_bus_gen(third, self.grid.get_generators()[first].bus_id)
+        self.grid.set_gen_voltage_regulator_on(third, False)
+        load = self.remote_loads[0]
+        self.regulates(first, load)
+        self.regulates(second, load)
+        self.refused({"gen_ids": [third]}, "cannot change the shares")
+        # one bus left in the group: nothing is shared any more
+        self.check({"gen_ids": [third, second]}, {"gen_ids": [second]})
+        # brought there by an action (from the other busbar of its substation)
+        self.setUp()
+        own = self.grid.get_generators()[third].bus_id
+        line = next(el for el in self.grid.get_lines() if own in (el.bus1_id, el.bus2_id))
+        (self.grid.change_bus1_powerline if line.bus1_id == own else self.grid.change_bus2_powerline)(line.id, own + N_SUB)
+        self.grid.change_bus_gen(third, own + N_SUB)
+        self.grid.set_gen_voltage_regulator_on(third, False)
+        self.grid.change_bus_gen(first, own)
+        self.regulates(first, load)
+        self.regulates(second, load)
+        action = TopoAction()
+        action.add_element(ElementType.gen, third, 1)
+        sweep = ScenarioSweepCPP(self.grid)
+        sweep.set_topo_actions([action])
+        with self.assertRaisesRegex(RuntimeError, "change the shares of their control group"):
+            sweep.compute(1. * self.V0, 30, TOL)
+
 
 if __name__ == "__main__":
     unittest.main()

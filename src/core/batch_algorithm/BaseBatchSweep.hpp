@@ -6667,6 +6667,94 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const std::vector<int> * masked = _row_masked_ids(i);
             return masked != nullptr && std::binary_search(masked->begin(), masked->end(), ctrl.bus(c));
         }
+        // The controllers of a group share its reactive power by keys taken once from the base grid, and
+        // a unit that does not regulate counts in the key of its bus (see VoltageControlPlan). A row
+        // that takes such a unit out changes the key of a bus against those of the other buses of
+        // the group: left out of the batch.
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void _check_group_shares(size_t nb_steps) {
+            if(!_algo.ac_solver_used()) return;
+            const VoltageControlSolverData & ctrl = active_layout().voltage_control.controllers();
+            // the buses of the groups that stand on several
+            std::map<int, std::vector<int> > groups_of_bus;  // solver bus -> such groups
+            for(int g = 0; g < ctrl.n_groups(); ++g){
+                std::set<int> buses;
+                for(int c = ctrl.grp_start(g); c < ctrl.grp_start(g) + ctrl.grp_count(g); ++c) if(!ctrl.is_held(c)) buses.insert(ctrl.bus(c));
+                if(buses.size() > 1) for(int b : buses) groups_of_bus[b].push_back(g);
+            }
+            if(groups_of_bus.empty()) return;
+            // the units there, and whether they regulate
+            struct Unit { TerminalKind kind; int el_id; int bus; bool is_ctrl; };
+            std::vector<Unit> units;
+            std::set<std::pair<TerminalKind, int> > controllers;
+            for(int c = 0; c < ctrl.n_controllers(); ++c){
+                if(!ctrl.is_held(c)) controllers.insert(std::make_pair(_terminal_of_controller(ctrl.kind(c)), ctrl.elem_id(c)));
+            }
+            const SolverBusIdVect & me_to_solver = active_layout().id_me_to_solver;
+            const auto add_all = [&](TerminalKind kind, const auto & container){
+                for(int el_id = 0; el_id < static_cast<int>(container.nb()); ++el_id){
+                    const int bus_me = container.get_bus_id()(el_id).cast_int();
+                    if(!container.get_status(el_id) || bus_me < 0) continue;
+                    const int bus = me_to_solver[bus_me].cast_int();
+                    if(groups_of_bus.count(bus) == 0) continue;
+                    units.push_back(Unit{kind, el_id, bus, controllers.count(std::make_pair(kind, el_id)) > 0});
+                }
+            };
+            add_all(TerminalKind::GEN, _grid_model.get_generators());
+            add_all(TerminalKind::STORAGE, _grid_model.get_storages());
+            add_all(TerminalKind::SVC, _grid_model.get_svcs());
+            add_all(TerminalKind::HVDC_SIDE_1, _grid_model.get_dclines().get_stations_side_1());
+            add_all(TerminalKind::HVDC_SIDE_2, _grid_model.get_dclines().get_stations_side_2());
+            for(size_t row = 0; row < nb_steps; ++row){
+                if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
+                for(const Unit & unit : units){
+                    if(unit.is_ctrl || !_terminal_tripped_in_row(row, unit.kind, unit.el_id)) continue;
+                    if(!_shares_with_another_bus(row, ctrl, unit.bus, groups_of_bus.at(unit.bus))) continue;
+                    std::ostringstream msg;
+                    msg << "disconnects " << _unit_name(unit.kind) << unit.el_id
+                        << ", which counts in the share its bus takes of the reactive power of a control group: the batch cannot "
+                           "change the shares of a group";
+                    _mark_row_batch_unsupported(row, msg.str());
+                    break;
+                }
+                if(_row_is_batch_unsupported(row)) continue;
+                // ... and one that an action brings there
+                std::vector<std::pair<TerminalKind, std::pair<int, int> > > placed;
+                for(const auto & gen_bus : _row_gens_placed_all(row)) placed.push_back(std::make_pair(TerminalKind::GEN, gen_bus));
+                for(const auto & storage_bus : _row_storages_placed(row)) placed.push_back(std::make_pair(TerminalKind::STORAGE, storage_bus));
+                for(const auto & unit : placed){
+                    const auto groups = groups_of_bus.find(unit.second.second);
+                    if(groups == groups_of_bus.end() || !_shares_with_another_bus(row, ctrl, groups->first, groups->second)) continue;
+                    std::ostringstream msg;
+                    msg << algo_name() << "::set_topo_actions: the action of row " << row << " places " << _unit_name(unit.first)
+                        << unit.second.first << " on the bus of a unit that shares its reactive power with others: it would change "
+                           "the shares of their control group, not supported.";
+                    _refuse_row_topo(row, msg.str());
+                    break;
+                }
+            }
+        }
+        template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
+        void _check_group_shares(size_t) {}
+        // the (storage unit, solver bus) pairs row i's topological action places
+        template<class S = SbusPolicy, typename std::enable_if<S::supports_vary, int>::type = 0>
+        std::vector<std::pair<int, int> > _row_storages_placed(size_t i) const {
+            return i < sbus_policy_.topo_storages_on.size() ? sbus_policy_.topo_storages_on[i] : std::vector<std::pair<int, int> >();
+        }
+        template<class S = SbusPolicy, typename std::enable_if<!S::supports_vary, int>::type = 0>
+        std::vector<std::pair<int, int> > _row_storages_placed(size_t) const { return std::vector<std::pair<int, int> >(); }
+        // whether one of these groups has, in row i, a controller left on that bus and one on another
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        bool _shares_with_another_bus(size_t i, const VoltageControlSolverData & ctrl, int bus, const std::vector<int> & groups) const {
+            for(int g : groups){
+                bool here = false, elsewhere = false;
+                for(int c = ctrl.grp_start(g); c < ctrl.grp_start(g) + ctrl.grp_count(g); ++c){
+                    if(!_controller_out_in_row(i, ctrl, c)) (ctrl.bus(c) == bus ? here : elsewhere) = true;
+                }
+                if(here && elsewhere) return true;
+            }
+            return false;
+        }
         // The tap changers and the shunt sections an outer loop moves do nothing on a bus a generator
         // (an SVC, a storage unit, a station) regulates, and the loops reserve nothing for them: a row
         // that lets such a bus go would have to start them. Left out of the batch. Called last, once
