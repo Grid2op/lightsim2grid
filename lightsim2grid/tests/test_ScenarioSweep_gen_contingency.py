@@ -32,6 +32,7 @@ from grid2op.Parameters import Parameters
 
 from lightsim2grid import LightSimBackend
 from lightsim2grid.scenarioSweep import ScenarioSweep, ScenarioSweepCPP
+from _regulated_element import gen_regulates_bus
 
 
 class TestScenarioSweepGenContingency(unittest.TestCase):
@@ -287,7 +288,7 @@ class TestScenarioSweepGenContingency(unittest.TestCase):
                       if not grid.get_generators()[g].is_slack)
         own_bus = grid.get_generators()[gen_id].bus_id
         other_bus = next(b for b in self.bus_of_gen if b != own_bus)
-        grid.set_gen_regulated_bus(gen_id, int(other_bus))
+        gen_regulates_bus(grid, gen_id, int(other_bus))
         gen_mask = np.zeros((2, self.n_gen), dtype=bool)
         gen_mask[0, gen_id] = True   # row 1 takes nothing out
         sweep = ScenarioSweepCPP(grid)
@@ -414,7 +415,7 @@ class TestGenContingencyWithRemoteControlAcrossTrafo(unittest.TestCase):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore")
             grid = init_from_pandapower(self._net)
-        grid.set_gen_regulated_bus(self.GEN_REMOTE, self.REG_BUS)
+        gen_regulates_bus(grid, self.GEN_REMOTE, self.REG_BUS)
         if trafo_off is not None:
             grid.deactivate_trafo(int(trafo_off))
         for g in gens_off:

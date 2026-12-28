@@ -101,7 +101,7 @@ TEST_CASE("a busbar section with one feeder is a bus", "[SubstationTopology][lab
     SECTION("a line end")
     {
         SubstationTopology topo = make_star(1);
-        topo.add_terminal(TerminalKind::LINE_2, 3, 1);
+        topo.add_terminal(TerminalKind::LINE_SIDE_2, 3, 1);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 1);
         CHECK(topo.bbs_bus(0) == 1);
@@ -123,8 +123,8 @@ TEST_CASE("without a busbar section, a branch end with another feeder is a bus",
     SECTION("line end + line end")
     {
         SubstationTopology topo = make_pair_no_bbs();
-        topo.add_terminal(TerminalKind::LINE_1, 0, 0);
-        topo.add_terminal(TerminalKind::LINE_2, 1, 1);
+        topo.add_terminal(TerminalKind::LINE_SIDE_1, 0, 0);
+        topo.add_terminal(TerminalKind::LINE_SIDE_2, 1, 1);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 1);
         CHECK(topo.node_bus(0) == 1);
@@ -133,7 +133,7 @@ TEST_CASE("without a busbar section, a branch end with another feeder is a bus",
     SECTION("line end + load")
     {
         SubstationTopology topo = make_pair_no_bbs();
-        topo.add_terminal(TerminalKind::LINE_1, 0, 0);
+        topo.add_terminal(TerminalKind::LINE_SIDE_1, 0, 0);
         topo.add_terminal(TerminalKind::LOAD, 0, 1);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 1);
@@ -141,7 +141,7 @@ TEST_CASE("without a busbar section, a branch end with another feeder is a bus",
     SECTION("transformer end + shunt")
     {
         SubstationTopology topo = make_pair_no_bbs();
-        topo.add_terminal(TerminalKind::TRAFO_2, 0, 0);
+        topo.add_terminal(TerminalKind::TRAFO_SIDE_2, 0, 0);
         topo.add_terminal(TerminalKind::SHUNT, 0, 1);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 1);
@@ -149,7 +149,7 @@ TEST_CASE("without a busbar section, a branch end with another feeder is a bus",
     SECTION("an HVDC converter station counts as a branch: station + load")
     {
         SubstationTopology topo = make_pair_no_bbs();
-        topo.add_terminal(TerminalKind::HVDC_1, 0, 0);
+        topo.add_terminal(TerminalKind::HVDC_SIDE_1, 0, 0);
         topo.add_terminal(TerminalKind::LOAD, 0, 1);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 1);
@@ -161,7 +161,7 @@ TEST_CASE("without a busbar section, a lone branch end or injections only are no
     SECTION("a single line end (its breaker open): pypowsybl disconnects it")
     {
         SubstationTopology topo = make_star(1);
-        topo.add_terminal(TerminalKind::LINE_1, 0, 1);
+        topo.add_terminal(TerminalKind::LINE_SIDE_1, 0, 1);
         topo.set_open(0, true);
         topo.label(NO_LIMIT);
         CHECK(topo.nb_buses() == 0);
@@ -230,7 +230,7 @@ TEST_CASE("an open coupler splits two sections into two buses, a closed one merg
               {SwitchKind::BREAKER, SwitchKind::BREAKER, SwitchKind::BREAKER},
               {true, false, false}, {true, true, true});
     topo.add_terminal(TerminalKind::LOAD, 0, 2);
-    topo.add_terminal(TerminalKind::LINE_1, 0, 3);
+    topo.add_terminal(TerminalKind::LINE_SIDE_1, 0, 3);
 
     topo.label(NO_LIMIT);
     CHECK(topo.nb_buses() == 2);
@@ -265,8 +265,8 @@ TEST_CASE("buses are numbered busbar sections first, in section order, then by l
               {false, false, false}, {true, true, true});
     topo.add_terminal(TerminalKind::LOAD, 0, 6);
     topo.add_terminal(TerminalKind::LOAD, 1, 1);
-    topo.add_terminal(TerminalKind::LINE_1, 0, 2);
-    topo.add_terminal(TerminalKind::LINE_2, 1, 3);
+    topo.add_terminal(TerminalKind::LINE_SIDE_1, 0, 2);
+    topo.add_terminal(TerminalKind::LINE_SIDE_2, 1, 3);
     topo.label(NO_LIMIT);
     CHECK(topo.nb_buses() == 3);
     // section 0 (node 5) is bus 1 although its node id is larger

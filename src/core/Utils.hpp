@@ -96,26 +96,63 @@ enum class TopologyKind : int {
     NODE_BREAKER = 1
 };
 
-// Which element, and which end of it, a terminal of the detailed topology is. Serialized
-// verbatim (LSGrid::StateRes, the terminals held off), as SwitchKind.
+// Which element, and which end of it: a terminal of the detailed topology, or what a voltage
+// regulator regulates (with the element's id). Serialized verbatim, as SwitchKind: renumbering or
+// removing a value needs a new BINARY_FORMAT_VERSION (BinaryArchive.hpp) that no longer reads the
+// older files, appending one a new version too. Guarded python side by TestSerializedEnumValues.
 enum class TerminalKind : int {
     LOAD = 0,
-    GEN,
-    SGEN,
-    STORAGE,
-    SHUNT,
-    SVC,
-    LINE_1,
-    LINE_2,
-    TRAFO_1,
-    TRAFO_2,
-    HVDC_1,
-    HVDC_2
+    GEN = 1,
+    SGEN = 2,
+    STORAGE = 3,
+    SHUNT = 4,
+    SVC = 5,
+    LINE_SIDE_1 = 6,
+    LINE_SIDE_2 = 7,
+    TRAFO_SIDE_1 = 8,
+    TRAFO_SIDE_2 = 9,
+    HVDC_SIDE_1 = 10,
+    HVDC_SIDE_2 = 11,
+    // what a regulator may regulate besides the terminal of an element
+    BUSBAR_SECTION = 12,  // (grid-wide busbar section id)
+    ITSELF = 13,          // local regulation
+    NONE = 14             // nothing: a tap changer or a shunt without a target
 };
+/// the terminal of an element (the kinds before BUSBAR_SECTION)
+inline bool is_element_terminal(TerminalKind kind) {
+    return kind >= TerminalKind::LOAD && kind <= TerminalKind::HVDC_SIDE_2;
+}
+/// whether an integer (read from a file) is one of the values above
+inline bool is_terminal_kind(int value) {
+    return value >= static_cast<int>(TerminalKind::LOAD) && value <= static_cast<int>(TerminalKind::NONE);
+}
+/// its name, for the messages
+inline const char * terminal_kind_name(TerminalKind kind) {
+    switch(kind){
+        case TerminalKind::LOAD: return "LOAD";
+        case TerminalKind::GEN: return "GEN";
+        case TerminalKind::SGEN: return "SGEN";
+        case TerminalKind::STORAGE: return "STORAGE";
+        case TerminalKind::SHUNT: return "SHUNT";
+        case TerminalKind::SVC: return "SVC";
+        case TerminalKind::LINE_SIDE_1: return "LINE_SIDE_1";
+        case TerminalKind::LINE_SIDE_2: return "LINE_SIDE_2";
+        case TerminalKind::TRAFO_SIDE_1: return "TRAFO_SIDE_1";
+        case TerminalKind::TRAFO_SIDE_2: return "TRAFO_SIDE_2";
+        case TerminalKind::HVDC_SIDE_1: return "HVDC_SIDE_1";
+        case TerminalKind::HVDC_SIDE_2: return "HVDC_SIDE_2";
+        case TerminalKind::BUSBAR_SECTION: return "BUSBAR_SECTION";
+        case TerminalKind::ITSELF: return "ITSELF";
+        case TerminalKind::NONE: return "NONE";
+    }
+    return "?";
+}
 // a branch has two terminals, numbered one after the other
-inline bool is_branch_end(TerminalKind kind) { return kind >= TerminalKind::LINE_1; }
+inline bool is_branch_end(TerminalKind kind) {
+    return kind >= TerminalKind::LINE_SIDE_1 && kind <= TerminalKind::HVDC_SIDE_2;
+}
 inline bool is_branch_end_1(TerminalKind kind) {
-    return kind == TerminalKind::LINE_1 || kind == TerminalKind::TRAFO_1 || kind == TerminalKind::HVDC_1;
+    return kind == TerminalKind::LINE_SIDE_1 || kind == TerminalKind::TRAFO_SIDE_1 || kind == TerminalKind::HVDC_SIDE_1;
 }
 /// the other end of that branch (branch ends only)
 inline TerminalKind other_branch_end(TerminalKind kind) {
@@ -440,9 +477,22 @@ class DualAlgoControl final
         void tell_ybus_some_coeffs_zero() noexcept {ac_algo_controler_.tell_ybus_some_coeffs_zero(); dc_algo_controler_.tell_ybus_some_coeffs_zero();}
         void tell_one_el_changed_bus() noexcept {ac_algo_controler_.tell_one_el_changed_bus(); dc_algo_controler_.tell_one_el_changed_bus();}
 
+        // the regulated buses LSGrid resolved may be out of date (see
+        // LSGrid::_refresh_regulated_buses, which is what clears these): an element another one
+        // regulates moved, or a bus gained its first element or lost its last one (which only
+        // matters to what regulates a busbar section). Neither is a change of its own for the
+        // solvers, unlike everything above
+        void tell_regulated_element_moved() noexcept {regulated_element_moved_ = true;}
+        void tell_bus_set_changed() noexcept {bus_set_changed_ = true;}
+        bool regulated_element_moved() const noexcept {return regulated_element_moved_;}
+        bool bus_set_changed() const noexcept {return bus_set_changed_;}
+        void tell_regulated_buses_refreshed() noexcept {regulated_element_moved_ = false; bus_set_changed_ = false;}
+
     private:
         AlgoControl ac_algo_controler_;  // change tracking consumed by the AC solver
         AlgoControl dc_algo_controler_;  // change tracking consumed by the DC solver
+        bool regulated_element_moved_ = false;
+        bool bus_set_changed_ = false;
 };
 
 template<int U>

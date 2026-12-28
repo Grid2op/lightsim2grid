@@ -188,7 +188,10 @@ and OpenLoadFlow turns it into a bus when it builds its own network. It has two 
 
 ### Proposal: regulate an element, not a bus
 
-**Idea (nothing implemented).** A regulator stores *what* it regulates, something physical, and
+**Implemented**, but for the shared collection of the voltage-control plan (step 3 of "Order of the
+work" below) and rows that move a regulated element, which are refused.
+
+**Idea.** A regulator stores *what* it regulates, something physical, and
 never a bus. The bus is derived from it, by one rule that does not depend on the kind of
 topology. The regulated object is one of:
 
@@ -300,7 +303,9 @@ In two steps, each with its tests against OpenLoadFlow: the shared helper first 
 capability, the wrong cases of the table above fixed), then the shared collection.
 
 **The angle reference** follows the same rule (decided): an element or a section for the user's
-choice. The rule's own choice is simply made again when its bus is renumbered.
+choice. The rule's own choice is simply made again when its bus is renumbered. As implemented,
+`set_angle_ref_element` is that choice, and `set_angle_ref_bus` stays for the substations that follow
+no switches, as no bus is renumbered there.
 
 OpenLoadFlow's second mode is not a good fit: it needs zero-impedance switch equations in the
 Newton, and the list of the switches that may move before the grid is built.
@@ -384,7 +389,7 @@ gen.voltage_regulator_state            # OFF, ON or SUSPENDED, see below
   better made public and serialized than doubled by one more element enum. It needs explicit
   values, and its "never serialized" comment goes away. As it becomes public, its sides are better
   spelled out, as `VoltageControlSolverData` does: `LINE_SIDE_1`, `TRAFO_SIDE_1`, `HVDC_SIDE_1`
-  (`LINE_1`, `TRAFO_1`, `HVDC_1` today, which read like an element's name). `NONE` is for a tap
+  (they were `LINE_1`, `TRAFO_1`, `HVDC_1`, which read like an element's name). `NONE` is for a tap
   changer or a shunt without a target.
 - *The id* is the position in the container of that type, or the grid-wide busbar section id.
 - *The set-point* is in pu of the nominal voltage of the regulated bus. An element never leaves its
@@ -480,12 +485,12 @@ when a node-breaker network is read with `detailed_topology=False`.
 and the node ids are only there, and writing a first version without them would mean two formats
 and two ways to name a section. #369 and a warning for #368 do not depend on any of this.
 
-1. the `(type, id)` state, its checks and serialization, the resolution and its cache; the old
+1. (done) the `(type, id)` state, its checks and serialization, the resolution and its cache; the old
    setters refused; the loaders and `GridDelta` moved over;
-2. `VoltageRegulatorState`, and the suspended controls;
+2. (done) `VoltageRegulatorState`, and the suspended controls;
 3. the shared collection of the voltage-control plan: storage units and stations (#282, #368);
-4. the batches: a row moving or tripping a regulated element. Until then such a row must be
-   *refused*, or it would silently regulate the bus of the base grid.
+4. the batches: a row moving or tripping a regulated element. For now such a row is *refused*
+   (`BaseBatchSweep::_check_regulated_elements`), or it would silently regulate the bus of the base grid.
 
 ## 4. No path for switch actions in the batches, `LightEnv` and remedial actions
 

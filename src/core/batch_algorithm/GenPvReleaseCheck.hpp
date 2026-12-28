@@ -127,7 +127,7 @@ inline void build_gen_pv_release_plan(const LSGrid & grid_model,
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         if(!status[gen_id]) continue;
         if(static_cast<std::size_t>(gen_id) >= can_be_pv.size() || !can_be_pv[gen_id]) continue;
-        if(generators.get_voltage_regulator_on(gen_id)) continue;  // regulating: BusQCheck's
+        if(generators.is_regulator_on(gen_id)) continue;  // regulating: BusQCheck's
 
         const real_type min_q = generators.get_min_q(gen_id);
         const real_type max_q = generators.get_max_q(gen_id);
@@ -225,7 +225,7 @@ inline void build_gen_pv_release_plan(const LSGrid & grid_model,
             if(static_cast<std::size_t>(hvdc_id) >= st_can_be_pv.size() || !st_can_be_pv[hvdc_id]) continue;
             if(!stations.get_status()[hvdc_id]) continue;
             if(stations.is_lcc(hvdc_id)) continue;  // an LCC station never regulates
-            if(stations.get_voltage_regulator_on(hvdc_id)) continue;  // regulating: BusQCheck's
+            if(stations.is_regulator_on(hvdc_id)) continue;  // regulating: BusQCheck's
             const real_type min_q = stations.get_min_q(hvdc_id);
             const real_type max_q = stations.get_max_q(hvdc_id);
             if(!std::isfinite(min_q) || !std::isfinite(max_q)) continue;

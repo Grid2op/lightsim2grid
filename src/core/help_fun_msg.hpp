@@ -202,6 +202,9 @@ struct LS2G_API DocIterator
     // ConverterStationInfo (VSC only)
     static const std::string voltage_regulator_on;
     static const std::string regulated_bus_id;
+    static const std::string regulated_type;
+    static const std::string regulated_id;
+    static const std::string voltage_regulator_state;
     static const std::string reactive_key;
     static const std::string can_be_pv;
     static const std::string line_model;
@@ -517,6 +520,8 @@ struct LS2G_API DocLSGrid
     static const std::string turnedoff_no_pv;
     static const std::string turnedoff_pv;
     static const std::string set_angle_ref_bus;
+    static const std::string set_angle_ref_element;
+    static const std::string get_angle_ref_element;
     static const std::string adopt_angle_ref_bus;
     static const std::string get_angle_ref_bus;
     static const std::string get_angle_ref_bus_by_user;
@@ -558,7 +563,11 @@ struct LS2G_API DocLSGrid
     static const std::string set_trafo_shift_dependent_rx;
 
     // remote voltage control (generators)
+    static const std::string set_gen_regulated_element;
+    static const std::string set_svc_regulated_element;
+    static const std::string init_busbar_sections;
     static const std::string set_gen_regulated_bus;
+    static const std::string set_svc_regulated_bus;
     static const std::string set_gen_reactive_key;
 
     // hvdc angle-droop regime
@@ -897,7 +906,6 @@ struct LS2G_API DocLSGrid
     static const std::string project_switches;
     static const std::string set_projection_discards_same_bus_branches;
     static const std::string set_projection_keeps_main_component;
-    static const std::string set_projection_suspends_voltage_controls;
     static const std::string set_switch_open;
     static const std::string update_switches;
     static const std::string preview_switches;

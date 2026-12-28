@@ -13,6 +13,7 @@ import pandas as pd
 import pandapower as pp
 from packaging import version
 
+from ...lightsim2grid_cpp import TerminalKind  # type: ignore
 from ._pp_bus_to_ls_bus import pp_bus_to_ls
 from ._my_const import _MIN_PP_VERSION_ADV_GRID_MODEL, ALLOWED_PP_ORIG_FILE
 
@@ -178,7 +179,7 @@ def _aux_add_trafo(
 
     # the tap changers (what the TransformerVoltageControl outer loop moves), then what they regulate
     with_steps = _aux_trafo_tap_changers(model, pp_net, tap1, tap_table, trafo_params, trafo_r, trafo_x, trafo_b)
-    _aux_trafo_tap_regulation(model, pp_net, pp_to_ls, with_steps)
+    _aux_trafo_tap_regulation(model, pp_net, with_steps)
 
     
 def _str_eq(series, value):
@@ -495,7 +496,7 @@ def _controller_trafo(obj):
     return obj.tid, getattr(obj, "trafotype", "2W") == "2W"
 
 
-def _aux_trafo_tap_regulation(model, pp_net, pp_to_ls, with_steps):
+def _aux_trafo_tap_regulation(model, pp_net, with_steps):
     """What the ratio tap changers regulate (``LSGrid.set_trafo_ratio_tap_regulation``), read
     from pandapower's ``DiscreteTapControl`` and ``ContinuousTapControl`` controllers: the
     voltage of the transformer's own ``side`` bus, at
@@ -543,12 +544,12 @@ def _aux_trafo_tap_regulation(model, pp_net, pp_to_ls, with_steps):
                 skipped.append(label)
                 continue
             pp_bus = pp_net.trafo[f"{side[k]}_bus"].iloc[tid]
-            ls_bus = int(pp_bus_to_ls(np.array([pp_bus]), pp_to_ls)[0])
             regulating = bool(np.isfinite(target[k]) and pp_bus not in ext_grid_bus)
             model.set_trafo_ratio_tap_regulation(tid, regulating,
                                                  float(target[k]) if np.isfinite(target[k]) else 0.,
                                                  float(deadband[k]) if np.isfinite(deadband[k]) else 0.,
-                                                 ls_bus)
+                                                 TerminalKind.TRAFO_SIDE_1 if side[k] == "hv" else TerminalKind.TRAFO_SIDE_2,
+                                                 tid)
     if skipped:
         warnings.warn(f"The tap controllers of the transformers {skipped} are ignored: these transformers have "
                       "no tap changer lightsim2grid can model (see `_aux_trafo_tap_changers`).")

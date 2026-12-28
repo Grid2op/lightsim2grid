@@ -41,7 +41,8 @@ class LSGrid;
  * (element kind, field) that differs: either the value of every element of the kind (dense)
  * or (id, value) pairs (sparse), whichever is smaller. The bus of an element's own end is
  * stored as its busbar (a LocalBusId, its substation being structure); a bus that is not the
- * element's own (a regulated bus, the reference slack bus) as (substation, busbar).
+ * element's own (the angle reference) as (substation, busbar), and what a unit regulates as
+ * (TerminalKind, id): the regulated bus follows from it.
  *
  * `apply` is lazy: it checks the header and every entry against the target grid, and trusts
  * the caller for the rest (that the target has the structure the delta was made for). It
@@ -57,8 +58,9 @@ class LS2G_API GridDelta
         static constexpr int NB_KINDS = 11;
 
         // how a section's values are stored. BUSBAR: the busbar of the element's own end
-        // (1-based, -1 none); BUS: a (substation, busbar) pair ((-1, -1) none).
-        enum class ValueType : std::uint8_t {REAL = 0, INT = 1, BOOL = 2, BUSBAR = 3, BUS = 4};
+        // (1-based, -1 none); BUS: a (substation, busbar) pair ((-1, -1) none); ELEMENT: a
+        // (TerminalKind, id) pair, what is regulated (id -1 for ITSELF and NONE).
+        enum class ValueType : std::uint8_t {REAL = 0, INT = 1, BOOL = 2, BUSBAR = 3, BUS = 4, ELEMENT = 5};
         // how a REAL section's values are encoded in a file; only f64 for now, a lossy one
         // (f32, bf16) can come later without changing the layout
         enum class RealEncoding : std::uint8_t {F64 = 0};
@@ -70,7 +72,7 @@ class LS2G_API GridDelta
             bool dense = false;             // every element of the kind, in order, no ids
             std::vector<int> ids;           // sparse: the elements, increasing
             std::vector<real_type> reals;   // REAL
-            std::vector<int> ints;          // INT, BOOL, BUSBAR: one per entry; BUS: two
+            std::vector<int> ints;          // INT, BOOL, BUSBAR: one per entry; BUS, ELEMENT: two
 
             [[nodiscard]] std::size_t nb_entries() const;
             bool operator==(const Section & other) const;

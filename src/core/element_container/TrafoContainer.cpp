@@ -486,26 +486,6 @@ void TrafoContainer::_restore_results_tap_override(const std::vector<int> & move
     results_saved_positions_.clear();
 }
 
-void TrafoContainer::_check_valid(int nb_bus,
-                                  int nb_sub,
-                                  const SubstationContainer & substations,
-                                  std::vector<int> & all_pos_topo_vect) const
-{
-    BranchContainer::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
-    // a ratio tap changer regulates a grid bus id (-1 for none), which the
-    // TransformerVoltageControl loop maps to the solver's
-    const TapChangers & rtc = ratio_taps_;
-    for(int el = 0; el < rtc.nb(); ++el){
-        const int reg = rtc.regulated(el);
-        if(reg < -1 || reg >= nb_bus){
-            std::ostringstream exc_;
-            exc_ << "TrafoContainer::check_valid: the ratio tap changer of transformer " << el
-                 << " regulates bus " << reg << ", there are " << nb_bus << " buses (-1 for none).";
-            throw std::out_of_range(exc_.str());
-        }
-    }
-}
-
 void TrafoContainer::set_tap_changer(bool phase, int el, int low_tap, int position,
                                      const std::vector<real_type> & rho,
                                      const std::vector<real_type> & alpha_deg,
@@ -537,11 +517,18 @@ void TrafoContainer::set_tap_changer(bool phase, int el, int low_tap, int positi
 }
 
 void TrafoContainer::set_tap_regulation(bool phase, int el, RegulationMode mode, bool regulating,
-                                        real_type target, real_type deadband, int regulated)
+                                        real_type target, real_type deadband, int regulated_side)
 {
     TapChangers & taps = phase ? phase_taps_ : ratio_taps_;
-    taps.set_regulation(el, mode, regulating, target, deadband, regulated,
+    taps.set_regulation(el, mode, regulating, target, deadband, regulated_side,
                         phase ? "TrafoContainer::set_tap_regulation (phase)" : "TrafoContainer::set_tap_regulation (ratio)");
+}
+
+void TrafoContainer::set_ratio_tap_voltage_regulation(int el, bool regulating, real_type target, real_type deadband,
+                                                      TerminalKind kind, int id, int bus)
+{
+    ratio_taps_.set_voltage_regulation(el, regulating, target, deadband, kind, id, bus,
+                                       "TrafoContainer::set_ratio_tap_voltage_regulation");
 }
 
 void TrafoContainer::change_tap_position(bool phase, int el, int position, DualAlgoControl & solver_control)

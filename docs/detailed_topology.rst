@@ -140,13 +140,13 @@ both cases the grid is, after any switch change, the one a fresh load of the sam
 for the angle reference: the grid keeps its own as long as it can, where a fresh load may choose
 another bus, and when two components are the largest it keeps the one of that reference.
 
-Who regulates which voltage is decided at load, and that is another difference. With ``olf_rules``, a
-projection switches off the regulation of a generator or an SVC whose regulated bus is cut off, and on
-again when that bus is back
-(:func:`~lightsim2grid.network.LSGrid.set_projection_suspends_voltage_controls`). The other rules are not
-applied again: a unit they discarded at load (a target that disagrees with another unit of its bus, a
-regulated element out of reach at that time) stays so whatever the switches do, until the grid is loaded
-again. The same goes for the bus of the regulated element when a switch moves it to another one.
+A voltage regulator follows what it regulates: an element or a busbar section, never a bus (see
+:ref:`regulated-element`). When a switch moves that element to another bus, the regulation goes with it;
+when a switch cuts it off, the regulation is suspended until it is back.
+
+The rules of ``olf_rules`` that choose *who* regulates are applied at load only, and that is another
+difference with a fresh load: a unit they discarded (a target that disagrees with another unit of its
+bus) stays so whatever the switches do, until the grid is loaded again.
 
 The generators and storage units that are out of service at load, or outside the main component, take
 their share of the active power balancing once a switch connects them (see :doc:`slack`), with the
@@ -156,6 +156,11 @@ weight OpenLoadFlow's rule gives them. This is for the default distributed slack
 What a switch displaces is put back with it. The angle droop of an HVDC line (AC emulation) is off while
 one of its stations is, and the angle reference moves to another bus while its own is out of the grid:
 both are restored when the switch is closed, unless they were set explicitly in the meantime.
+
+A switch may also give the id of a bus to another one. To choose the angle reference in a substation that
+follows its switches, name an element or a busbar section
+(:func:`~lightsim2grid.network.LSGrid.set_angle_ref_element`), which the reference then follows:
+:func:`~lightsim2grid.network.LSGrid.set_angle_ref_bus` is refused there.
 
 .. warning::
     Two-sided elements keep the rule they already have: by default a line or transformer whose

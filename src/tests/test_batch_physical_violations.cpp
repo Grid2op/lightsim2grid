@@ -34,6 +34,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "slack_helpers.hpp"
@@ -140,7 +141,7 @@ LSGrid make_grid(const std::vector<GenSpec> & gens, bool meshed = false,
     if (any_flag) grid.set_gen_can_be_pv(gen_can_be_pv);
     ls2g_test::join_slack_gen(grid, 0, 1.);
     for (int k = 0; k < nb_gen; ++k) {
-        if (gens[k].regulated_bus >= 0) grid.set_gen_regulated_bus(k, gens[k].regulated_bus);
+        if (gens[k].regulated_bus >= 0) ls2g_tests::gen_regulates_bus(grid, k, gens[k].regulated_bus);
     }
     if (std::isfinite(station_q_on_gen_bus)) {
         // a VSC station on bus 1 regulating bus 1 (the ordinary PV path, like a local
@@ -203,7 +204,7 @@ LSGrid make_svc_grid_asym(real_type b_min_pu, real_type b_max_pu)
     Eigen::VectorXi reg_bus(1), svc_bus(1);
     reg_bus << SVC_BUS;
     svc_bus << SVC_BUS;
-    grid.init_svcs(mode, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
+    ls2g_tests::init_svcs_regulating(grid, mode, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
     ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.tell_solver_need_reset();
     return grid;
@@ -2057,7 +2058,7 @@ LSGrid make_standby_svc_grid(real_type low_pu, real_type high_pu, bool flagged =
     Eigen::VectorXi reg_bus(1), svc_bus(1);
     reg_bus << SVC_BUS;
     svc_bus << SVC_BUS;
-    grid.init_svcs(modes, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
+    ls2g_tests::init_svcs_regulating(grid, modes, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
     grid.set_svc_names({"standby"});
     if (flagged) {
         RealVect low(1), high(1);
@@ -2205,7 +2206,7 @@ LSGrid make_frozen_svc_grid(real_type target_vm, bool flagged = true)
     Eigen::VectorXi reg_bus(1), svc_bus(1);
     reg_bus << SVC_BUS;
     svc_bus << SVC_BUS;
-    grid.init_svcs(modes, vm, q_set, slope, bmin, bmax, reg_bus, svc_bus);
+    ls2g_tests::init_svcs_regulating(grid, modes, vm, q_set, slope, bmin, bmax, reg_bus, svc_bus);
     grid.set_svc_names({"frozen"});
     if (flagged) grid.set_svc_can_be_pv(std::vector<bool>{true});
     ls2g_test::join_slack_gen(grid, 0, 1.);

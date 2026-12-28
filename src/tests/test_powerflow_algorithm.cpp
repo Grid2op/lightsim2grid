@@ -35,6 +35,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "powerflow_algorithm/NRSystem.hpp"
@@ -175,7 +176,7 @@ void add_voltage_svc(LSGrid & grid, int svc_bus, int reg_bus,
     reg << reg_bus;
     bus << svc_bus;
     // SvcContainer::RegulationMode: VOLTAGE = 1
-    grid.init_svcs({1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
+    ls2g_tests::init_svcs_regulating(grid, {1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
     grid.tell_solver_need_reset();
 }
 
@@ -951,7 +952,7 @@ TEST_CASE("a PQ distributed-slack participant keeps a free Vm unknown", "[NRSyst
     add_generators(grid, {0, 1}, {1.02, 1.03}, {2000., 2000.});
     ls2g_test::join_slack_gen(grid, 0, 0.5);
     ls2g_test::join_slack_gen(grid, 1, 0.5);
-    grid.set_gen_regulated_bus(1, 2);
+    ls2g_tests::gen_regulates_bus(grid, 1, 2);
     grid.tell_solver_need_reset();
 
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
@@ -984,8 +985,8 @@ TEST_CASE("VoltageControl borders the system squarely, group by group", "[NRSyst
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     grid.tell_solver_need_reset();
 
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
@@ -1307,7 +1308,7 @@ TEST_CASE("a grid exercising every NR extension at once stays consistent", "[NRS
     add_generators(grid, {0, 1, 2}, {1.02, 1.02, 1.03}, {2000., 2000., 800.});
     ls2g_test::join_slack_gen(grid, 0, 0.6);
     ls2g_test::join_slack_gen(grid, 1, 0.4);
-    grid.set_gen_regulated_bus(2, 4);
+    ls2g_tests::gen_regulates_bus(grid, 2, 4);
     add_droop_hvdc(grid, /*bus_1=*/3, /*bus_2=*/4, /*p0=*/5., /*k=*/1.5);
     grid.tell_solver_need_reset();
 
@@ -1374,8 +1375,8 @@ TEST_CASE("the controllers' reactive outputs handed back survive a new setup", "
     LSGrid grid = make_radial_skeleton(4);
     add_generators(grid, {0, 1, 2}, {1.02, 1.04, 1.04}, {2000., 2000., 500.});
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     grid.tell_solver_need_reset();
     const SolverInputs in = solved_inputs(grid, AlgorithmType::NR_SparseLU);
 

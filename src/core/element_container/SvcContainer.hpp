@@ -31,7 +31,11 @@ class LS2G_API SvcInfo : public OneSideContainer_PQ::OneSidePQInfo
         real_type slope_pu;        // VOLTAGE mode (0 = no slope / droop)
         real_type b_min;           // stored, NEVER enforced
         real_type b_max;           // stored, NEVER enforced
-        int regulated_bus_id;      // grid bus id whose voltage is regulated (VOLTAGE mode)
+        bool voltage_regulator_on;  // is it in VOLTAGE mode
+        VoltageRegulatorState voltage_regulator_state;  // SUSPENDED: in VOLTAGE mode, its target without a bus
+        TerminalKind regulated_type;  // what it regulates in VOLTAGE mode (ITSELF: local control)
+        int regulated_id;          // ... and which one (-1 for ITSELF)
+        int regulated_bus_id;      // the bus of what it regulates, -1: none (suspended)
         bool standby;              // carries a standby automaton (SvcContainer::set_standby)
         real_type standby_low_vm_pu;   // its low voltage threshold, pu of the regulated bus (NaN if none)
         real_type standby_high_vm_pu;  // its high voltage threshold, pu of the regulated bus (NaN if none)
@@ -65,9 +69,13 @@ IIDM model of powsybl: three regulation modes
                      generator / a load): stamps Q (and P = 0) into Sbus;
   - OFF            : behaves as if disconnected (nothing anywhere).
 
-The voltage side is VoltageSourceContainer's, with `voltage_regulator_on_`
-derived from the mode (VOLTAGE) -- the mode has no setter, so the two cannot
-drift -- and the one thing an SVC does differently: it never takes the PV path.
+In VOLTAGE mode with what it regulates out of service, its control is suspended
+(see RegulatedElements): it then injects nothing, as when OFF. Its reactive
+set-point is the REACTIVE_POWER mode's alone, for OpenLoadFlow too.
+
+The voltage side is VoltageSourceContainer's, "asked to regulate" being derived
+from the mode (VOLTAGE), and the one thing an SVC does differently: it never
+takes the PV path.
 
 `b_min_` / `b_max_` are stored for introspection but NEVER enforced (no outer
 loop, no limit check), mirroring the generator Qmin/Qmax handling.
@@ -118,7 +126,8 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
            std::vector<real_type>,  // slope_pu_
            std::vector<real_type>,  // b_min_
            std::vector<real_type>,  // b_max_
-           std::vector<int>,        // regulated_bus_id_
+           std::vector<int>,        // what is regulated: its type (a TerminalKind)
+           std::vector<int>,        // ... and its id, see RegulatedElements
            std::vector<bool>,       // standby_ (appended; all false by default)
            std::vector<real_type>,  // standby_low_vm_pu_ (appended; NaN by default)
            std::vector<real_type>,  // standby_high_vm_pu_ (appended; NaN by default)
@@ -134,7 +143,8 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
             SLOPE_PU,
             B_MIN,
             B_MAX,
-            REGULATED_BUS_ID,
+            REGULATED_TYPE,
+            REGULATED_ID,
             STANDBY,
             STANDBY_LOW_VM_PU,
             STANDBY_HIGH_VM_PU,
@@ -150,13 +160,13 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         SvcContainer() noexcept = default;
         ~SvcContainer() noexcept override = default;
 
+        /// every SVC regulates its own bus (VOLTAGE mode), see LSGrid::set_svc_regulated_element
         void init(const std::vector<int> & regulation_mode,
                   const Eigen::Ref<const RealVect> & target_vm_pu,
                   const Eigen::Ref<const RealVect> & q_setpoint_mvar,
                   const Eigen::Ref<const RealVect> & slope_pu,
                   const Eigen::Ref<const RealVect> & b_min,
                   const Eigen::Ref<const RealVect> & b_max,
-                  const Eigen::Ref<const Eigen::VectorXi> & regulated_bus_id,
                   const Eigen::Ref<const Eigen::VectorXi> & bus_id);
 
         // pickle
@@ -178,10 +188,10 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
 
         /**
          * The regulation mode of an SVC (RegulationMode: OFF, VOLTAGE, REACTIVE_POWER),
-         * what `init` takes. `voltage_regulator_on_` follows it. A VOLTAGE-mode SVC is a
+         * what `init` takes. A VOLTAGE-mode SVC is a
          * controller of a voltage-control group, a REACTIVE_POWER one injects its Q
          * setpoint and an OFF one nothing: the switch moves Sbus, the pv/pq split and the
-         * plan. Refuses VOLTAGE for a connected SVC that regulates no bus.
+         * plan.
          */
         void set_regulation_mode(int svc_id, int mode, DualAlgoControl & solver_control);
         /// the voltage / reactive slope (pu, 0: none) of a VOLTAGE-mode SVC
@@ -305,8 +315,8 @@ class LS2G_API SvcContainer final : public VoltageSourceContainer<SvcContainer>,
         void _reset_extra_results() override;
 
     private:
-        // voltage_regulator_on_ (the base's) is `regulation_mode_ == VOLTAGE`
-        void _derive_voltage_regulator_on();
+        // which SVCs are asked to regulate a voltage: the ones in VOLTAGE mode
+        std::vector<bool> _in_voltage_mode() const;
         // the standby status and the reactive range, before a solve fills them
         void _reset_svc_results();
         // the standby status after set_standby changed the flags, until the next solve
@@ -339,6 +349,10 @@ target_vm_pu(0.),
 slope_pu(0.),
 b_min(0.),
 b_max(0.),
+voltage_regulator_on(false),
+voltage_regulator_state(VoltageRegulatorState::OFF),
+regulated_type(TerminalKind::ITSELF),
+regulated_id(-1),
 regulated_bus_id(-1),
 standby(false),
 standby_low_vm_pu(std::numeric_limits<real_type>::quiet_NaN()),
@@ -359,7 +373,11 @@ res_max_q_mvar(std::numeric_limits<real_type>::quiet_NaN())
         slope_pu = r_data_svc.slope_pu_.coeff(my_id);
         b_min = r_data_svc.b_min_.coeff(my_id);
         b_max = r_data_svc.b_max_.coeff(my_id);
-        regulated_bus_id = r_data_svc.regulated_bus_id_(my_id);
+        voltage_regulator_on = r_data_svc.is_regulator_asked(my_id);
+        voltage_regulator_state = r_data_svc.get_voltage_regulator_state(my_id);
+        regulated_type = r_data_svc.get_regulated_type(my_id);
+        regulated_id = r_data_svc.get_regulated_id(my_id);
+        regulated_bus_id = r_data_svc.get_regulated_bus_id(my_id);
         standby = r_data_svc.standby_[my_id];
         standby_low_vm_pu = r_data_svc.standby_low_vm_pu_.coeff(my_id);
         standby_high_vm_pu = r_data_svc.standby_high_vm_pu_.coeff(my_id);

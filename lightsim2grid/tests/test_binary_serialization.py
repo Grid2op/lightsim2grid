@@ -579,6 +579,19 @@ class TestSerializedEnumValues(unittest.TestCase):
                          {"BREAKER": 0, "DISCONNECTOR": 1,
                           "LOAD_BREAK_SWITCH": 2, "INTERNAL_CONNECTION": 3})
 
+    def test_terminal_kind(self):
+        from lightsim2grid.lightsim2grid_cpp import TerminalKind
+        self._check_enum(TerminalKind,
+                         {"LOAD": 0, "GEN": 1, "SGEN": 2, "STORAGE": 3, "SHUNT": 4, "SVC": 5,
+                          "LINE_SIDE_1": 6, "LINE_SIDE_2": 7, "TRAFO_SIDE_1": 8, "TRAFO_SIDE_2": 9,
+                          "HVDC_SIDE_1": 10, "HVDC_SIDE_2": 11,
+                          "BUSBAR_SECTION": 12, "ITSELF": 13, "NONE": 14})
+
+    def test_voltage_regulator_state(self):
+        # not serialized as such (what is, is whether the regulator was asked to regulate)
+        from lightsim2grid.lightsim2grid_cpp import VoltageRegulatorState
+        self._check_enum(VoltageRegulatorState, {"OFF": 0, "ON": 1, "SUSPENDED": 2})
+
 
 # reference file saved with binary format 28 (see BINARY_FORMAT_VERSION in
 # src/core/BinaryArchive.hpp) + a few values it is known to contain, used by

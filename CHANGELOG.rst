@@ -246,7 +246,17 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 [1.4.1] 20xx-xx-xx
 --------------------
 - [BREAKING] ``BINARY_FORMAT_VERSION`` 26 -> 28: the detailed topology, the node of every terminal
-  and the rules a projection of the switches applies are part of the state.
+  the rules a projection of the switches applies and the regulated elements are part of the state.
+- [BREAKING] a voltage regulator regulates an element or a busbar section, not a bus: ``set_gen_regulated_element``
+  and ``set_svc_regulated_element`` replace ``set_gen_regulated_bus`` and ``set_svc_regulated_bus``, which raise.
+  ``set_trafo_ratio_tap_regulation`` and ``set_shunt_section_regulation`` take the element too.
+- [BREAKING] a regulator whose regulated element is disconnected is suspended, as in OpenLoadFlow
+  (``voltage_regulator_state``), and resumes with it; the solve raised, or it regulated its own bus.
+- [BREAKING] (C++) ``VoltageRegulatorState`` replaces the ``voltage_regulator_on`` boolean of the containers, and the
+  setters of a regulated bus are gone.
+- [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep``: a row that trips an element another unit regulates, or strands
+  its bus, is ``BATCH_UNSUPPORTED``, and an action moving one is refused: the bus of the base grid was silently kept.
+- [BREAKING] ``GridDelta`` and ``compare_network_input``: the regulated buses are replaced by the regulated elements.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True, olf_rules=True)`` failed when a branch has both ends
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.
 - [FIXED] a switch change no longer connects again what ``only_main_component`` (the default) left out of a grid
@@ -257,8 +267,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   the main component, and kept an HVDC line on with no station left in it.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True)``: a generator or a storage unit out of service at load takes
   its share of the active power balancing once a switch connects it.
-- [FIXED] with ``detailed_topology=True`` and ``olf_rules``, the powerflow raised when a switch cut off the bus a
-  unit regulates: its regulation is off until that bus is back (``LSGrid.set_projection_suspends_voltage_controls``).
+- [FIXED] a remote voltage regulator follows the element it regulates when a topology change moves it to another bus.
 - [FIXED] the ``update_topo`` docstring said ``0`` disconnects a side: it is ``-1``.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
@@ -268,6 +277,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] bus and switch actions on the same grid: disconnecting an element opens its breakers, any other bus
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.
+- [ADDED] ``LSGrid.set_angle_ref_element``: an angle reference that follows an element or a busbar section.
+- [ADDED] ``LSGrid.init_busbar_sections``: busbar sections a unit can regulate on a grid without switches.
 
 
 [1.4.0] 2026-12-17

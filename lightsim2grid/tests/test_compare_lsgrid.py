@@ -15,6 +15,7 @@ import pandapower.networks as pn
 
 from lightsim2grid.network import init_from_pandapower
 from lightsim2grid.network.compare_lsgrid import compare_network_input
+from _regulated_element import init_svcs_regulating
 
 
 class TestCompareNetworkInput(unittest.TestCase):
@@ -32,7 +33,7 @@ class TestCompareNetworkInput(unittest.TestCase):
             self.grid1 = init_from_pandapower(net)
         # ... nor an SVC: one in voltage mode, regulating its own bus
         svc_bus = np.array([5], dtype=np.int32)
-        self.grid1.init_svcs([1], np.array([1.0]), np.array([0.]), np.array([0.]),
+        init_svcs_regulating(self.grid1, [1], np.array([1.0]), np.array([0.]), np.array([0.]),
                              np.array([-1.]), np.array([1.]), svc_bus, svc_bus)
         self.grid2 = self.grid1.copy()
         self.nb_bus = len(net.bus)

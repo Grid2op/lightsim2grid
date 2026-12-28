@@ -1595,6 +1595,9 @@ const std::string DocIterator::voltage_regulator_on = R"mydelimiter(
     ``target_vm_pu`` / ``min_q_mvar`` / ``max_q_mvar`` are ignored.
 
     .. note::
+        It is what the grid was asked: a regulator whose regulated element is disconnected does
+        not regulate, see :attr:`voltage_regulator_state`.
+
         On a :class:`lightsim2grid.elements.GenInfo`, the regulated bus is not necessarily this
         generator's own bus -- see :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`
         ("remote voltage control").
@@ -1608,24 +1611,43 @@ const std::string DocIterator::voltage_regulator_on = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::regulated_bus_id = R"mydelimiter(
-    The grid bus id whose voltage this element regulates, when :attr:`voltage_regulator_on` is
-    ``True``.
+    The grid bus of what this element regulates the voltage of (:attr:`regulated_type` and
+    :attr:`regulated_id`), when :attr:`voltage_regulator_on` is ``True``. Read only: it follows that
+    element, wherever a change of topology puts it. ``-1`` when that element is disconnected
+    (:attr:`voltage_regulator_state` is then ``SUSPENDED``).
 
-    Defaults to this element's own :attr:`bus_id` ("local" voltage control). When it differs
+    It is this element's own :attr:`bus_id` for "local" voltage control. When it differs
     from ``bus_id``, the element performs "remote voltage control": instead of behaving as an
     ordinary PV bus itself, it acts as a controller contributing (jointly with any other element
     regulating the same bus) to holding that bus's voltage magnitude at ``target_vm_pu``.
 
     .. seealso::
-        :func:`lightsim2grid.network.LSGrid.set_gen_regulated_bus` to change it for a generator.
+        :func:`lightsim2grid.network.LSGrid.set_gen_regulated_element` to change what a generator
+        regulates.
 
-    .. warning::
-        When the grid is read from pypowsybl, the regulated bus is resolved **once**, at import
-        time, and stored by its (fixed) lightsim2grid global bus id. If the regulated element is
-        later moved to another bus *inside lightsim2grid* (e.g. through a ``change_bus_*`` /
-        topology change), the controller keeps regulating the bus resolved at import: the
-        lightsim2grid grid and the original pypowsybl grid then desynchronise. Re-import the grid
-        (or call ``set_gen_regulated_bus`` again) if you need to follow such a topology change.
+)mydelimiter";
+
+const std::string DocIterator::regulated_type = R"mydelimiter(
+    The type of what this element regulates the voltage of, a
+    :class:`~lightsim2grid.elements.TerminalKind`: ``ITSELF`` for its own terminal ("local"
+    regulation), the type of another element, or ``BUSBAR_SECTION``. ``NONE`` for a shunt or a tap
+    changer that regulates nothing.
+
+)mydelimiter";
+
+const std::string DocIterator::regulated_id = R"mydelimiter(
+    Which element of type :attr:`regulated_type` this one regulates: its position in the grid (the
+    grid-wide id of a busbar section), ``-1`` for ``ITSELF`` and ``NONE``.
+
+)mydelimiter";
+
+const std::string DocIterator::voltage_regulator_state = R"mydelimiter(
+    A :class:`~lightsim2grid.elements.VoltageRegulatorState`: ``OFF``, ``ON``, or ``SUSPENDED`` when
+    this element is asked to regulate a voltage but what it regulates has no bus. A suspended
+    regulator does not regulate, and starts again by itself once what it regulates is back. Local
+    regulation is never suspended.
+
+    An input of the powerflow, not one of its results (see ``res_voltage_control_status``).
 
 )mydelimiter";
 
@@ -2601,17 +2623,8 @@ const std::string DocIterator::svc_regulated_bus_id = R"mydelimiter(
     magnitude at :attr:`target_vm_pu`. Same mechanism as
     :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`.
 
-    .. warning::
-        When the grid is read from pypowsybl, the regulated bus is resolved **once**, at import
-        time, and stored by its (fixed) lightsim2grid global bus id. If the regulated element is
-        later moved to another bus *inside lightsim2grid* (e.g. through a ``change_bus_*`` /
-        topology change), the controller keeps regulating the bus resolved at import: the
-        lightsim2grid grid and the original pypowsybl grid then desynchronise. Re-import the grid
-        if you need to follow such a topology change.
-
-    Read-only from python: unlike :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`, there
-    is no ``LSGrid`` method to change an SVC's regulated bus after construction (only set once,
-    via :func:`lightsim2grid.network.LSGrid.init_svcs`).
+    Read only: it follows what the SVC regulates, see
+    :func:`lightsim2grid.network.LSGrid.set_svc_regulated_element`.
 
 )mydelimiter";
 
@@ -3873,8 +3886,8 @@ const std::string DocIterator::storage_max_p_mw = R"mydelimiter(
 )mydelimiter";
 
 const std::string DocIterator::storage_regulated_bus_id = R"mydelimiter(
-    Grid bus id whose voltage this storage unit regulates: always its own bus (remote voltage
-    regulation is not supported for storage units).
+    Grid bus id whose voltage this element regulates: always its own bus (remote voltage
+    regulation is not supported for storage units and converter stations).
 
 )mydelimiter";
 
@@ -4400,6 +4413,26 @@ const std::string DocLSGrid::set_angle_ref_bus = R"mydelimiter(
     rotation: setting it aligns the two. Set it before building the batch object (it works on a
     copy of the grid); ``ContingencyAnalysis.pick_angle_ref_bus`` suggests one.
 
+    With a detailed topology, a bus of a substation that follows its switches is refused: they may
+    give its id to another bus. Use :func:`set_angle_ref_element` there.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_angle_ref_element = R"mydelimiter(
+    Put the angle reference (see :func:`set_angle_ref_bus`) on the bus of an element or of a busbar
+    section, given by its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id. The
+    reference follows it when it moves.
+
+    While it has no bus (disconnected, or a section left alone), the grid's own choice stands in
+    (:func:`choose_angle_ref_bus`) and :func:`get_angle_ref_bus_by_user` is ``False``. It is the
+    reference again once it has one.
+
+)mydelimiter";
+
+const std::string DocLSGrid::get_angle_ref_element = R"mydelimiter(
+    What :func:`set_angle_ref_element` was given, as ``(type, id)``: ``(TerminalKind.NONE, -1)`` if
+    the angle reference was chosen as a bus, or by the grid.
+
 )mydelimiter";
 
 const std::string DocLSGrid::adopt_angle_ref_bus = R"mydelimiter(
@@ -4653,10 +4686,58 @@ const std::string DocLSGrid::set_trafo_shift_dependent_rx = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_gen_regulated_element = R"mydelimiter(
+    What generator ``gen_id`` regulates the voltage of: the element ``(type, el_id)``, never a bus.
+    The bus follows from it (:attr:`~lightsim2grid.elements.GenInfo.regulated_bus_id`), here and
+    after every change of topology.
+
+    ``type`` is a :class:`~lightsim2grid.elements.TerminalKind`:
+
+    - ``ITSELF``: its own terminal ("local" regulation, the default of a grid). ``el_id`` is left out;
+    - a load, a generator, a storage unit, one side of a line, of a transformer or of an HVDC line, ...:
+      ``el_id`` is its position in the grid;
+    - ``BUSBAR_SECTION``: ``el_id`` is its grid-wide id (:func:`get_busbar_sections`).
+
+    While that element is disconnected (or its section on no bus), the regulation is suspended
+    (:attr:`~lightsim2grid.elements.GenInfo.voltage_regulator_state`): the generator is PQ, at its
+    reactive set-point. It regulates again, by itself, once the element is back.
+
+    ``target_vm_pu`` is the new set-point, in pu of the nominal voltage of what is regulated. Left
+    out, the current one is kept: a ``RuntimeError`` is raised if that nominal voltage changes.
+
+    .. code-block:: python
+
+        from lightsim2grid.elements import TerminalKind
+        grid.set_gen_regulated_element(gen_id, TerminalKind.LOAD, load_id, target_vm_pu=1.02)
+        grid.set_gen_regulated_element(gen_id, TerminalKind.ITSELF)
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_svc_regulated_element = R"mydelimiter(
+    What SVC ``svc_id`` regulates the voltage of in ``VOLTAGE`` mode, as
+    :func:`set_gen_regulated_element` for a generator. Suspended, an SVC injects nothing (but its
+    :attr:`~lightsim2grid.elements.SvcInfo.b0_pu`), as in ``OFF`` mode.
+
+)mydelimiter";
+
+const std::string DocLSGrid::init_busbar_sections = R"mydelimiter(
+    Declare the busbar sections of a grid without detailed topology, so that a voltage regulator can
+    name one (:func:`set_gen_regulated_element`): for each, its substation (in increasing order), the
+    grid bus it is on (``-1``: none), which never changes, and its name (an empty list: no names).
+    Called once by the grid loaders. A detailed topology (:func:`init_detailed_topology`) declares its
+    own, which move with the switches.
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_gen_regulated_bus = R"mydelimiter(
-    Set the grid bus whose voltage a generator regulates ("remote voltage control", see
-    :attr:`lightsim2grid.elements.GenInfo.regulated_bus_id`; ``bus == own bus`` for local control,
-    ``-1`` for none, which is what a converter gives a disconnected generator).
+    Refused (``RuntimeError``): a generator regulates an element, not a bus. Use
+    :func:`set_gen_regulated_element`.
+
+)mydelimiter";
+
+const std::string DocLSGrid::set_svc_regulated_bus = R"mydelimiter(
+    Refused (``RuntimeError``): an SVC regulates an element, not a bus. Use
+    :func:`set_svc_regulated_element`.
 
 )mydelimiter";
 
@@ -7639,9 +7720,6 @@ const std::string DocLSGrid::reactivate_gen = R"mydelimiter(
     bound of its active range is released when its setpoint stands strictly within it (see
     :func:`change_p_gen`).
 
-    Raises a ``RuntimeError`` for a generator that regulates the voltage, has a bus of its own
-    and no regulated bus (``-1``): give it one first, with :func:`set_gen_regulated_bus`.
-
 )mydelimiter";
 
 const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
@@ -7653,9 +7731,6 @@ const std::string DocLSGrid::deactivate_svc = R"mydelimiter(
 
 const std::string DocLSGrid::reactivate_svc = R"mydelimiter(
     Reconnect SVC ``svc_id``, the opposite of :func:`deactivate_svc`.
-
-    Raises a ``RuntimeError`` for an SVC in ``VOLTAGE`` mode with a bus of its own and no
-    regulated bus (``-1``): give it one first, with :func:`set_svc_regulated_bus`.
 
 )mydelimiter";
 
@@ -8398,9 +8473,10 @@ const std::string DocLSGrid::init_hvdc_lines = R"mydelimiter(
 
 const std::string DocLSGrid::init_svcs = R"mydelimiter(
     Construct every SVC of the grid at once from these per-element arrays (regulation mode,
-    voltage / reactive setpoints, slope and susceptance limits) -- see
+    voltage / reactive setpoints, slope and susceptance limits, bus) -- see
     :class:`~lightsim2grid.elements.SvcContainer` / :class:`~lightsim2grid.elements.SvcInfo`.
-    Called once by the grid loaders.
+    Called once by the grid loaders. Each regulates its own bus in ``VOLTAGE`` mode, until
+    :func:`set_svc_regulated_element` says otherwise.
 
 )mydelimiter";
 
@@ -9915,20 +9991,6 @@ const std::string DocLSGrid::set_projection_keeps_main_component = R"mydelimiter
     :func:`lightsim2grid.network.init_from_pypowsybl` does with ``only_main_component``. It is part
     of the state of the grid (copy, pickle, binary format). Each call that moves a switch then
     visits the whole grid: prefer one :func:`update_switches` to many :func:`set_switch_open`.
-
-)mydelimiter";
-
-const std::string DocLSGrid::set_projection_suspends_voltage_controls = R"mydelimiter(
-    Whether a projection of the switches (:func:`set_switch_open`, :func:`update_switches`,
-    :func:`project_switches`) switches off the voltage regulation of a connected generator or SVC
-    whose regulated bus left the grid, as OpenLoadFlow discards such a control. ``False`` by default:
-    the control stays, and the powerflow refuses a unit that regulates a disconnected bus.
-
-    The regulation is switched on again by the projection that brings the bus back, unless it was set
-    in the meantime (:func:`set_gen_voltage_regulator_on`, :func:`set_svc_regulation_mode`).
-
-    :func:`lightsim2grid.network.init_from_pypowsybl` sets it with ``olf_rules``. It is part of the
-    state of the grid (copy, pickle, binary format), and takes effect at the next projection.
 
 )mydelimiter";
 

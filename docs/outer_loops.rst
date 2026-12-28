@@ -234,7 +234,7 @@ The positions it settles on are results (``TrafoInfo.res_phase_tap_position``); 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Transformers whose ratio tap changer regulates a voltage (``set_trafo_ratio_tap_regulation``: the
-regulated bus, a target and a deadband), as OpenLoadFlow's ``AFTER_GENERATOR_VOLTAGE_CONTROL``: a group whose bus is
+regulated element, a target and a deadband), as OpenLoadFlow's ``AFTER_GENERATOR_VOLTAGE_CONTROL``: a group whose bus is
 already regulated by a generator's voltage control is hidden by it, and only has its taps rounded. The ratios are solved
 continuously, the generators of the low-voltage buses being frozen as PQ meanwhile, then rounded to the closest tap.
 
@@ -513,7 +513,7 @@ docstrings for the exact conventions):
    * - ``set_trafo_ratio_tap_changer``, ``set_trafo_phase_tap_changer``
      - the steps of the tap changers (ratio, shift, corrections of r, x, g, b in %) and the current position
    * - ``set_trafo_ratio_tap_regulation``, ``set_trafo_phase_tap_regulation``
-     - what a tap changer regulates (bus, target, deadband / mode, side)
+     - what a tap changer regulates (element, target, deadband / mode, side)
    * - ``set_shunt_sections``, ``set_shunt_section_regulation``, ``change_shunt_section_count``
      - the sections of a shunt (cumulative p and q at 1 pu) and what they regulate
    * - ``set_hold_frozen_regulators``, ``set_keep_vinit_at_group_controlled_buses``

@@ -115,9 +115,13 @@ std::vector<double>& ac_algo_real_params(LSGrid::StateRes & st)
 {
     return std::get<1>(std::get<LSGrid::AC_ALGO_CONFIG_ID>(st));
 }
-std::vector<int>& gen_regulated_bus(LSGrid::StateRes & st)
+std::vector<int>& gen_regulated_type(LSGrid::StateRes & st)
 {
-    return std::get<ls2g::GeneratorContainer::StateResIdx::REGULATED_BUS_ID>(std::get<LSGrid::GEN_ID>(st));
+    return std::get<ls2g::GeneratorContainer::StateResIdx::REGULATED_TYPE>(std::get<LSGrid::GEN_ID>(st));
+}
+std::vector<int>& gen_regulated_id(LSGrid::StateRes & st)
+{
+    return std::get<ls2g::GeneratorContainer::StateResIdx::REGULATED_ID>(std::get<LSGrid::GEN_ID>(st));
 }
 // SUBSTATION_ID -> SubstationContainer::StateRes = tuple<[0] n_sub,
 //   [1] nmax_busbar_per_sub, [2] sub_vn_kv, [3] bus_vn_kv, [4] sub_names,
@@ -324,14 +328,45 @@ TEST_CASE("check_grid rejects a negative slack weight, not a zero one", "[check_
     CHECK_THROWS_AS(restored_neg.set_state(st), std::runtime_error);
 }
 
-TEST_CASE("check_grid rejects an out-of-range remote-regulated bus id", "[check_grid]")
+TEST_CASE("check_grid rejects a regulated element that does not exist", "[check_grid]")
 {
     LSGrid grid = make_valid_grid();
-    LSGrid::StateRes st = grid.get_state();
-    gen_regulated_bus(st)[0] = 9999;  // >> nb_bus
-
-    LSGrid restored;
-    CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
+    const LSGrid::StateRes good = grid.get_state();
+    const int load = static_cast<int>(ls2g::TerminalKind::LOAD);
+    {
+        LSGrid::StateRes st = good;
+        gen_regulated_type(st)[0] = load;
+        gen_regulated_id(st)[0] = 0;
+        LSGrid restored;
+        CHECK_NOTHROW(restored.set_state(st));
+    }
+    for(const int bad_id : {-1, 9999}){  // no such load
+        LSGrid::StateRes st = good;
+        gen_regulated_type(st)[0] = load;
+        gen_regulated_id(st)[0] = bad_id;
+        LSGrid restored;
+        CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
+    }
+    for(const int bad_type : {-1, 15, 1000000}){  // no such TerminalKind
+        LSGrid::StateRes st = good;
+        gen_regulated_type(st)[0] = bad_type;
+        LSGrid restored;
+        CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
+    }
+    {
+        // a generator always regulates something, even while its regulator is off
+        LSGrid::StateRes st = good;
+        gen_regulated_type(st)[0] = static_cast<int>(ls2g::TerminalKind::NONE);
+        LSGrid restored;
+        CHECK_THROWS(restored.set_state(st));
+    }
+    {
+        // one vector shorter than the other
+        LSGrid::StateRes st = good;
+        gen_regulated_id(st).pop_back();
+        LSGrid restored;
+        CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
+    }
 }
 
 TEST_CASE("check_grid accepts a valid pos_topo_vect permutation", "[check_grid]")

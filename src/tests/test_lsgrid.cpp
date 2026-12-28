@@ -24,6 +24,7 @@
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "case_exotic_elements.hpp"
 #include "test_helpers.hpp"
@@ -393,7 +394,7 @@ TEST_CASE("static var compensators", "[LSGrid][svc]")
         RealVect target_vm(1), q_set(1);
         target_vm << 1.03;
         q_set << 0.;
-        grid.init_svcs({1}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
+        ls2g_tests::init_svcs_regulating(grid, {1}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
         grid.tell_solver_need_reset();
         REQUIRE(solve_ac(grid).size() == 3);
         CHECK(std::abs(grid.get_V()(2)) == Approx(1.03).epsilon(1e-8));
@@ -405,7 +406,7 @@ TEST_CASE("static var compensators", "[LSGrid][svc]")
         RealVect target_vm(1), q_set(1);
         target_vm << 1.0;
         q_set << 25.;
-        grid.init_svcs({2}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
+        ls2g_tests::init_svcs_regulating(grid, {2}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
         grid.tell_solver_need_reset();
         REQUIRE(solve_ac(grid).size() == 3);
         CHECK(std::get<1>(grid.get_svcs().get_res())(0) == Approx(25.).epsilon(1e-8));
@@ -416,7 +417,7 @@ TEST_CASE("static var compensators", "[LSGrid][svc]")
         RealVect target_vm(1), q_set(1);
         target_vm << 1.03;
         q_set << 25.;
-        grid.init_svcs({0}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
+        ls2g_tests::init_svcs_regulating(grid, {0}, target_vm, q_set, slope, b_min, b_max, reg_bus, svc_bus);
         grid.tell_solver_need_reset();
         REQUIRE(solve_ac(grid).size() == 3);
         CHECK((grid.get_V() - V_without).norm() < 1e-10);
@@ -640,14 +641,14 @@ TEST_CASE("remote voltage control pins the regulated bus", "[LSGrid][vctrl]")
     // its own bus (bordered VoltageControl extension, AC NR only)
     LSGrid grid = make_three_bus_grid_two_gens(1.04);
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 2);
+    ls2g_tests::gen_regulates_bus(grid, 1, 2);
     grid.tell_solver_need_reset();
 
     REQUIRE(solve_ac(grid).size() == 3);
     CHECK(std::abs(grid.get_V()(2)) == Approx(1.04).epsilon(1e-8));
 
-    // out-of-range regulated bus is rejected
-    CHECK_THROWS_AS(grid.set_gen_regulated_bus(1, 12), std::out_of_range);
+    // an element the grid does not have is rejected
+    CHECK_THROWS_AS(grid.set_gen_regulated_element(1, ls2g::TerminalKind::LOAD, 12), std::out_of_range);
 }
 
 TEST_CASE("a local and a remote voltage controller on one bus is unfeasible", "[LSGrid][vctrl]")
@@ -666,7 +667,7 @@ TEST_CASE("a local and a remote voltage controller on one bus is unfeasible", "[
     gen_bus << 0, 1, 1;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(2, 2);
+    ls2g_tests::gen_regulates_bus(grid, 2, 2);
     grid.tell_solver_need_reset();
 
     REQUIRE_THROWS_MATCHES(

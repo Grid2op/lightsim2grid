@@ -32,6 +32,8 @@ ATTR_GRID_SETTINGS = [
     # the user chose it: a bus the rule chose counts as much, every angle is measured from it
     "angle_ref_bus",
     "angle_ref_bus_by_user",
+    # the element it follows, if the user chose one
+    "angle_ref_element",
 ]
 # how to solve rather than what is solved: compared under "all" only
 ATTR_GRID_SOLVER_SETTINGS = [
@@ -90,12 +92,16 @@ ATTR_GENS_SETPOINTS = ATTR_1SIDE_SETPOINTS + ATTR_SLACK_SETPOINTS + [
     # the PQ machines a caller flagged as pinned at a reactive limit (see
     # LSGrid.set_gen_can_be_pv): False unless set
     "can_be_pv",
-    # the bus whose voltage it holds (its own unless remote, see LSGrid.set_gen_regulated_bus)
-    "regulated_bus_id",
+    # the element whose voltage it holds (ITSELF unless remote, see LSGrid.set_gen_regulated_element)
+    "regulated_type",
+    "regulated_id",
     # its reactive sharing key (NaN: none, see LSGrid.set_gen_reactive_key)
     "reactive_key",
 ]
-ATTR_GENS_DERIVED = []
+ATTR_GENS_DERIVED = [
+    # the bus of that element
+    "regulated_bus_id",
+]
 ATTR_GENS_INPUT = ATTR_1SIDE_STRUCTURE + ATTR_GENS_SETPOINTS + ATTR_GENS_DERIVED
 
 
@@ -153,7 +159,8 @@ ATTR_SHUNTS_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
     "regulating",
     "target_vm_pu",
     "target_deadband_pu",
-    "regulated_bus",
+    "regulated_type",
+    "regulated_id",
 ]
 ATTR_SHUNTS_INPUT = ATTR_SHUNTS_STRUCTURE + ATTR_SHUNTS_SETPOINTS
 
@@ -221,7 +228,8 @@ ATTR_TRAFOS_SETPOINTS = ATTR_2SIDES_SETPOINTS + [
     "ratio_regulating",
     "ratio_target",
     "ratio_deadband",
-    "ratio_regulated",
+    "ratio_regulated_type",
+    "ratio_regulated_id",
     "phase_regulation_mode",
     "phase_regulating",
     "phase_target",
@@ -284,7 +292,9 @@ ATTR_SVC_SETPOINTS = ATTR_1SIDE_SETPOINTS + [
     "slope_pu",
     "b_min",
     "b_max",
-    "regulated_bus_id",
+    # the element whose voltage it holds in VOLTAGE mode (see LSGrid.set_svc_regulated_element)
+    "regulated_type",
+    "regulated_id",
     # the idle standby SVCs a caller flagged (see LSGrid.set_svc_standby): False / NaN
     # unless set, and two NaN compare equal here
     "standby",

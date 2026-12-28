@@ -21,6 +21,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "AlgorithmRegistry.hpp"
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
@@ -386,7 +387,7 @@ TEST_CASE("tripping a regulating shunt is left out of the batch with outer loops
     std::vector<real_type> p(4, 0.), q;
     for(int k = 1; k <= 4; ++k) q.push_back(-5. * k);
     grid.set_shunt_sections(1, 2, p, q);
-    grid.set_shunt_section_regulation(1, true, 1.0, 0., 3);
+    ls2g_tests::shunt_regulates_bus(grid, 1, true, 1.0, 0., 3);
     grid.change_algorithm("NROuter_SparseLU");
     grid.clear_outer_loops();
     grid.add_outer_loop(std::make_shared<ls2g::ShuntVoltageControlLoop>());

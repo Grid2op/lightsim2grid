@@ -25,6 +25,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
@@ -82,7 +83,7 @@ LSGrid make_grid(int nb_gen_on_pv_bus = 1, int remote_reg_bus = -1)
     ls2g_test::join_slack_gen(g, 0, 1.);
     // the generators of bus 1 regulating another bus instead: a voltage-control group
     if(remote_reg_bus >= 0){
-        for(int k = 1; k < nb_gen; ++k) g.set_gen_regulated_bus(k, remote_reg_bus);
+        for(int k = 1; k < nb_gen; ++k) ls2g_tests::gen_regulates_bus(g, k, remote_reg_bus);
     }
     return g;
 }

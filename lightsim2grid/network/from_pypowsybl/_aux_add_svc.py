@@ -6,12 +6,10 @@
 # SPDX-License-Identifier: MPL-2.0
 # This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
-import copy
-
 import numpy as np
 import pandas as pd
 
-from ._aux_common import _aux_get_bus, _aux_has_extension, _aux_regulated_bus_view_ids
+from ._aux_common import _aux_get_bus, _aux_has_extension
 
 
 def _aux_svc_can_be_pv_flags(can_be_pv, svc_index):
@@ -53,7 +51,7 @@ def _svc_standby_b0(net, svc_index):
     return np.where(np.isfinite(val), val, 0.)
 
 
-def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used,
+def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_vl, sn_mva_used, regulated,
                  can_be_pv=None, olf_rules=None, olf_vc=None):
     """Add every Static Var Compensator (SVC) of ``net`` to ``model``: VOLTAGE
     (local/remote, optional slope), REACTIVE_POWER (fixed Q) or OFF, all solved
@@ -84,8 +82,7 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
     # SvcContainer.RegulationMode: OFF=0, VOLTAGE=1, REACTIVE_POWER=2
     OFF_MODE, VOLTAGE_MODE, REACTIVE_POWER_MODE = 0, 1, 2
     svc_mode = np.zeros(nb_svc, dtype=int)
-    svc_reg_bus = svc_bus.copy()             # regulated bus (own bus unless remote)
-    svc_reg_vn = np.ones(nb_svc)             # nominal v (kV) of the regulated bus
+    svc_reg_vn = np.ones(nb_svc)             # nominal v (kV) of what it regulates
     svc_slope_pu = np.zeros(nb_svc)
     svc_target_q_inject = np.zeros(nb_svc)
     if nb_svc:
@@ -98,29 +95,12 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
         svc_mode[(mode_str == "VOLTAGE") & regulating] = VOLTAGE_MODE
         svc_mode[(mode_str == "REACTIVE_POWER") & regulating] = REACTIVE_POWER_MODE
 
-        # resolve the regulated bus, mirroring the generator `regulated_element_id`
-        # logic above (busbar section in node/breaker grids, or any bus-connected
-        # element). Local SVCs keep their own bus.
-        svc_vl = copy.deepcopy(df_svc["voltage_level_id"].values)
-        if "regulated_element_id" in df_svc.columns:
-            reg_id = copy.deepcopy(df_svc["regulated_element_id"].values)
-            reg_id = np.where(reg_id == "", df_svc.index, reg_id)
-            mask_svc_remote = reg_id != df_svc.index.values
-            if mask_svc_remote.any():
-                # TODO: resolved once at import; if the regulated element later changes
-                # bus inside lightsim2grid this stays frozen and desynchronises from the
-                # original grid (see `_aux_regulated_bus_view_ids` warning).
-                remote_svc_idx = np.nonzero(mask_svc_remote)[0]
-                svc_reg_bus_view = _aux_regulated_bus_view_ids(net, reg_id[mask_svc_remote])
-                # same disconnected-remote-target situation as for generators above:
-                # fall back to local control rather than crashing on an unresolvable
-                # (disconnected) regulated element.
-                unresolved_svc = svc_reg_bus_view == ""
-                if unresolved_svc.any():
-                    mask_svc_remote[remote_svc_idx[unresolved_svc]] = False
-                    svc_reg_bus_view = svc_reg_bus_view[~unresolved_svc]
-                svc_reg_bus[mask_svc_remote] = bus_df.loc[svc_reg_bus_view, "bus_global_id"].values
-                svc_vl[mask_svc_remote] = bus_df.loc[svc_reg_bus_view, "voltage_level_id"].values
+        # what it regulates, as for the generators: its set-points are relative to the nominal
+        # voltage of that element
+        in_voltage = svc_mode == VOLTAGE_MODE
+        svc_vl = regulated.of_units("set_svc_regulated_element", "SVC", df_svc,
+                                    df_svc["voltage_level_id"].values, in_voltage)
+        svc_mode[(svc_mode == VOLTAGE_MODE) & ~in_voltage] = OFF_MODE
         svc_reg_vn = voltage_levels.loc[svc_vl, "nominal_v"].values
 
         # IIDM gives the SVC reactive setpoint in the receptor (load) convention,
@@ -161,7 +141,9 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
             vc = olf_vc.reindex(df_svc.index)
             olf_monitor = vc["monitor"].fillna(False).to_numpy(bool)
             # discarded or idle until its automaton switches it on: no reactive output
-            svc_mode[vc["discarded"].fillna(False).to_numpy(bool) | olf_monitor] = OFF_MODE
+            # (one whose regulated element is out of service is not turned off: the grid suspends it)
+            discarded = vc["discarded"].fillna(False).to_numpy(bool) & ~vc["suspended"].fillna(False).to_numpy(bool)
+            svc_mode[discarded | olf_monitor] = OFF_MODE
 
     if nb_svc:
         target_v = df_svc["target_v"].values.astype(float)
@@ -215,7 +197,6 @@ def _aux_add_svc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_v
                     svc_slope_pu,
                     b_min,
                     b_max,
-                    svc_reg_bus.astype(np.int32),
                     svc_bus.astype(np.int32))
     for svc_id, disco in enumerate(svc_disco):
         if disco:

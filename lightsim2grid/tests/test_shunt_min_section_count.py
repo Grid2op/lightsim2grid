@@ -17,6 +17,7 @@ import numpy as np
 from lightsim2grid.lightsim2grid_cpp import LSGrid
 from lightsim2grid.algorithm import ShuntVoltageControl
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from _regulated_element import shunt_regulates_bus
 
 N_SECTIONS = 4
 
@@ -40,7 +41,7 @@ def _grid(min_section_count=None, target_vm_pu=0.80):
         grid.set_shunt_sections(0, 2, p, q)
     else:
         grid.set_shunt_sections(0, 2, p, q, min_section_count=min_section_count)
-    grid.set_shunt_section_regulation(0, True, target_vm_pu, 0., 2)
+    shunt_regulates_bus(grid, 0, True, target_vm_pu, 0., 2)
     grid.change_algorithm("NROuter_SparseLU")
     grid.clear_outer_loops()
     grid.add_outer_loop(ShuntVoltageControl())

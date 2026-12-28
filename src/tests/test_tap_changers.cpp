@@ -18,6 +18,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "slack_helpers.hpp"
 
@@ -185,9 +186,9 @@ TEST_CASE("tap changers and sections survive a copy and a state", "[tap_changer]
 {
     LSGrid grid = make_grid(R0, X0, B0, 1.05, 0., 10.);
     add_ratio_taps(grid);
-    grid.set_trafo_ratio_tap_regulation(0, true, 1.01, 0.005, 2);
+    ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1.01, 0.005, 2);
     grid.set_shunt_sections(0, 1, {0., 0., 0.}, {10., 25., 45.});
-    grid.set_shunt_section_regulation(0, true, 1.0, 0.01, 2);
+    ls2g_tests::shunt_regulates_bus(grid, 0, true, 1.0, 0.01, 2);
     grid.change_trafo_ratio_tap(0, 0);
 
     LSGrid copy(grid);
@@ -215,7 +216,9 @@ TEST_CASE("tap changers and sections survive a copy and a state", "[tap_changer]
     // a position outside the table is refused
     std::get<0>(std::get<TrafoContainer::RATIO_TAPS>(state))[0] = 5;
     CHECK_THROWS(trafos.set_state(state));
-    CHECK_THROWS(grid.set_trafo_ratio_tap_regulation(0, true, 1., 0., 3));  // no such bus
+    // no such load, and "itself" does not say which side
+    CHECK_THROWS_AS(grid.set_trafo_ratio_tap_regulation(0, true, 1., 0., ls2g::TerminalKind::LOAD, 1000), std::out_of_range);
+    CHECK_THROWS(grid.set_trafo_ratio_tap_regulation(0, true, 1., 0., ls2g::TerminalKind::ITSELF));
 }
 
 TEST_CASE("a shunt's sections give its reactive power", "[tap_changer][shunt]")
@@ -360,25 +363,47 @@ TEST_CASE("a shunt state whose fewest sections are outside its table is refused"
     }
 }
 
-TEST_CASE("check_grid checks the bus a tap changer or a shunt's sections regulate", "[tap_changer][shunt][check_grid]")
+TEST_CASE("check_grid checks the element a tap changer or a shunt's sections regulate", "[tap_changer][shunt][check_grid]")
 {
     LSGrid grid = make_grid(R0, X0, 0., 1., 0.);
     add_ratio_taps(grid);
-    grid.set_trafo_ratio_tap_regulation(0, true, 1., 0.01, 2);
+    ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1., 0.01, 2);
     grid.set_shunt_sections(0, 1, {0., 0.}, {10., 25.});
-    grid.set_shunt_section_regulation(0, true, 1., 0.01, 2);
+    ls2g_tests::shunt_regulates_bus(grid, 0, true, 1., 0.01, 2);
     LSGrid::StateRes good = grid.get_state();
-    for (int bad : {-2, 3, 1000000}) {
+    for (int bad : {-1, 1000000}) {  // no such element
         LSGrid::StateRes st = good;
         auto & taps = std::get<TrafoContainer::RATIO_TAPS>(std::get<LSGrid::TRAFO_ID>(st));
-        std::get<ls2g::TapChangers::REGULATED>(taps)[0] = bad;
+        std::get<ls2g::TapChangers::REGULATED_ID>(taps)[0] = bad;
         LSGrid restored;
         CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
 
         LSGrid::StateRes st2 = good;
-        std::get<ls2g::ShuntContainer::REGULATED_BUS>(std::get<LSGrid::SHUNT_ID>(st2))[0] = bad;
+        std::get<ls2g::ShuntContainer::REGULATED_TYPE>(std::get<LSGrid::SHUNT_ID>(st2))[0] = static_cast<int>(ls2g::TerminalKind::LOAD);
+        std::get<ls2g::ShuntContainer::REGULATED_ID>(std::get<LSGrid::SHUNT_ID>(st2))[0] = bad;
         LSGrid restored2;
         CHECK_THROWS_AS(restored2.set_state(st2), std::out_of_range);
+    }
+    for (int bad : {-1, 15, 1000000}) {  // no such TerminalKind
+        LSGrid::StateRes st = good;
+        auto & taps = std::get<TrafoContainer::RATIO_TAPS>(std::get<LSGrid::TRAFO_ID>(st));
+        std::get<ls2g::TapChangers::REGULATED_TYPE>(taps)[0] = bad;
+        LSGrid restored;
+        CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
+
+        LSGrid::StateRes st2 = good;
+        std::get<ls2g::ShuntContainer::REGULATED_TYPE>(std::get<LSGrid::SHUNT_ID>(st2))[0] = bad;
+        LSGrid restored2;
+        CHECK_THROWS_AS(restored2.set_state(st2), std::runtime_error);
+    }
+    {
+        // a tap changer names a side: "itself" does not say which
+        LSGrid::StateRes st = good;
+        auto & taps = std::get<TrafoContainer::RATIO_TAPS>(std::get<LSGrid::TRAFO_ID>(st));
+        std::get<ls2g::TapChangers::REGULATED_TYPE>(taps)[0] = static_cast<int>(ls2g::TerminalKind::ITSELF);
+        std::get<ls2g::TapChangers::REGULATED_ID>(taps)[0] = -1;
+        LSGrid restored;
+        CHECK_THROWS(restored.set_state(st));
     }
     LSGrid restored;
     REQUIRE_NOTHROW(restored.set_state(good));

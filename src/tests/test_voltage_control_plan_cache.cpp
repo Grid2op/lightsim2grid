@@ -34,6 +34,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "slack_helpers.hpp"
 
@@ -92,7 +93,7 @@ void add_voltage_svc(LSGrid & grid, int svc_bus, real_type target_vm_pu)
     tv << target_vm_pu; qs << 0.; sl << 0.; bmin << -100.; bmax << 100.;
     Eigen::VectorXi reg(1), bus(1);
     reg << svc_bus; bus << svc_bus;
-    grid.init_svcs({1}, tv, qs, sl, bmin, bmax, reg, bus);   // RegulationMode::VOLTAGE
+    ls2g_tests::init_svcs_regulating(grid, {1}, tv, qs, sl, bmin, bmax, reg, bus);   // RegulationMode::VOLTAGE
 }
 
 CplxVect flat(const LSGrid & g)
@@ -117,8 +118,8 @@ LSGrid make_group_grid()
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     return grid;
 }
 
@@ -133,7 +134,7 @@ LSGrid make_held_frozen_grid()
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 2}, {1.01, V_SET, V_SET});
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     grid.set_gen_voltage_regulator_on(2, false);
     grid.set_gen_can_be_pv({false, false, true});
     grid.set_hold_frozen_regulators(true);
@@ -269,7 +270,7 @@ LSGrid make_two_busbar_grid()
     add_gens(grid, {0, 1, 4}, {1.01, V_SET, V_SET});
     ls2g_test::join_slack_gen(grid, 0, 1.);
     grid.set_gen_voltage_regulator_on(0, false);
-    grid.set_gen_regulated_bus(1, 2);
+    ls2g_tests::gen_regulates_bus(grid, 1, 2);
     return grid;
 }
 
@@ -370,9 +371,9 @@ TEST_CASE("every input of the plan retires it", "[voltage_control][cache_reuse]"
         // group-controlled. Nothing about that is visible in a vector size.
         LSGrid g = make_group_grid();
         REQUIRE(solve(g).size() == NB_BUS);
-        g.set_gen_regulated_bus(2, 1);
+        ls2g_tests::gen_regulates_bus(g, 2, 1);
         CHECK(g.get_ac_algo_controler().need_recompute_voltage_control());
-        same_as_freshly_built([](LSGrid & grid){ grid.set_gen_regulated_bus(2, 1); });
+        same_as_freshly_built([](LSGrid & grid){ ls2g_tests::gen_regulates_bus(grid, 2, 1); });
     }
     SECTION("a group member's voltage setpoint") {
         // both members must move: a group whose controllers disagree is refused
@@ -510,35 +511,35 @@ TEST_CASE("a regulated bus retires the plan only when the control reads it", "[v
     // for no other: reconnecting it, or putting it in VOLTAGE mode, retires the plan by itself.
     const auto nothing = [](LSGrid &){};
     SECTION("an SVC given the bus it already regulates") {
-        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ g.set_svc_regulated_bus(0, 2); }, false);
+        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 2); }, false);
     }
     SECTION("an SVC that regulates no voltage") {
         regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.set_svc_regulation_mode(0, 0); },
-                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, false);
+                             [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 3); }, false);
     }
     SECTION("a disconnected SVC") {
         regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.deactivate_svc(0); },
-                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, false);
+                             [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 3); }, false);
     }
     SECTION("a disconnected generator") {
         regulated_bus_change(make_group_grid, [](LSGrid & g){ g.deactivate_gen(2); },
-                             [](LSGrid & g){ g.set_gen_regulated_bus(2, 1); }, false);
+                             [](LSGrid & g){ ls2g_tests::gen_regulates_bus(g, 2, 1); }, false);
     }
     // ... and it still does whenever the control reads the bus
     SECTION("an SVC given another bus") {
-        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); }, true);
+        regulated_bus_change(make_svc_grid, nothing, [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 3); }, true);
     }
     SECTION("a disconnected SVC given another bus, then reconnected") {
         regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.deactivate_svc(0); },
-                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); g.reactivate_svc(0); }, true);
+                             [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 3); g.reactivate_svc(0); }, true);
     }
     SECTION("an SVC given another bus, then put in VOLTAGE mode") {
         regulated_bus_change(make_svc_grid, [](LSGrid & g){ g.set_svc_regulation_mode(0, 0); },
-                             [](LSGrid & g){ g.set_svc_regulated_bus(0, 3); g.set_svc_regulation_mode(0, 1); }, true);
+                             [](LSGrid & g){ ls2g_tests::svc_regulates_bus(g, 0, 3); g.set_svc_regulation_mode(0, 1); }, true);
     }
     SECTION("a disconnected generator given another bus, then reconnected") {
         regulated_bus_change(make_group_grid, [](LSGrid & g){ g.deactivate_gen(2); },
-                             [](LSGrid & g){ g.set_gen_regulated_bus(2, 1); g.reactivate_gen(2); }, true);
+                             [](LSGrid & g){ ls2g_tests::gen_regulates_bus(g, 2, 1); g.reactivate_gen(2); }, true);
     }
 }
 
@@ -578,7 +579,7 @@ LSGrid make_local_and_remote_grid()
     LSGrid grid = make_skeleton();
     add_gens(grid, {0, 1, 3}, {1.01, V_SET, V_SET});
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
     return grid;
 }
 

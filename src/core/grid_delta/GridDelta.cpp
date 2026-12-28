@@ -63,13 +63,14 @@ struct GridDeltaAccess {
     static void forget_bus_line(LSGrid & g, int id, bool side_1){ g.powerlines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_trafo(LSGrid & g, int id, bool side_1){ g.trafos_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
     static void forget_bus_dcline(LSGrid & g, int id, bool side_1){ g.hvdc_lines_.forget_bus_side(id, side_1, g.algo_controler_, g.substations_); }
-    // no angle reference chosen yet (the next solve applies the rule), which no setter writes
-    static void forget_angle_ref_bus(LSGrid & g){
-        g.angle_ref_by_user_ = false;
-        if(g.angle_ref_bus_ < 0) return;
-        g.angle_ref_bus_ = -1;
-        g.algo_controler_.tell_slack_participate_changed();
+    static void check_regulated_element(const LSGrid & g, const std::string & where, TerminalKind kind, int id,
+                                        bool itself_allowed, bool none_allowed){
+        g._check_regulated_element(where, kind, id, itself_allowed, none_allowed);
     }
+    // no angle reference chosen yet (the next solve applies the rule), which no setter writes
+    static void forget_angle_ref_bus(LSGrid & g){ g._choose_angle_ref_bus(-1, false); }
+    // the bus the rule chose while that element has none
+    static void stand_in_angle_ref_bus(LSGrid & g, int bus){ g._move_angle_ref(bus, false); }
 };
 
 namespace {
@@ -88,6 +89,8 @@ Cell R(real_type v) { Cell c; c.r = v; return c; }
 Cell I(int v) { Cell c; c.a = v; return c; }
 Cell B(bool v) { Cell c; c.a = v ? 1 : 0; return c; }
 Cell BS(int sub, int busbar) { Cell c; c.a = sub; c.b = busbar; return c; }
+Cell EL(TerminalKind kind, int id) { Cell c; c.a = static_cast<int>(kind); c.b = id; return c; }
+TerminalKind kind_of(const Cell & c) { return static_cast<TerminalKind>(c.a); }  // (checked by _check_target)
 
 bool same_real(real_type x, real_type y)
 {
@@ -95,11 +98,15 @@ bool same_real(real_type x, real_type y)
     return x == y;
 }
 
+/// a value made of two integers
+bool is_pair(VT vtype) { return vtype == VT::BUS || vtype == VT::ELEMENT; }
+
 bool same_cell(VT vtype, const Cell & x, const Cell & y)
 {
     switch(vtype){
         case VT::REAL: return same_real(x.r, y.r);
-        case VT::BUS: return x.a == y.a && x.b == y.b;
+        case VT::BUS:
+        case VT::ELEMENT: return x.a == y.a && x.b == y.b;
         default: return x.a == y.a;
     }
 }
@@ -232,7 +239,7 @@ class KindT final : public KindDef
                 if(!checks[f]) continue;
                 // the value the element already has is not written: a field the element has
                 // no use for (the tap of a transformer without a changer) stays as it is
-                if(readers[f](info, grid, id).a == row[f].a) continue;
+                if(same_cell(fields[f].vtype, readers[f](info, grid, id), row[f])) continue;
                 const std::string reason = checks[f](info, row);
                 if(!reason.empty()) return "the " + fields[f].name + " " + std::to_string(row[f].a) + ": " + reason;
             }
@@ -319,6 +326,13 @@ std::string slack_status_refusal(int value)
 {
     if(value >= static_cast<int>(SlackStatus::NO_SHARE) && value <= static_cast<int>(SlackStatus::AT_UPPER_BOUND)) return std::string();
     return "not a SlackStatus (0 to 3)";
+}
+
+// a shunt or a tap changer (`regulating`) that regulates nothing (`element`): refused by their setters
+std::string regulates_nothing(const Cell & regulating, const Cell & element)
+{
+    if(regulating.a == 0 || kind_of(element) != TerminalKind::NONE) return std::string();
+    return "it would regulate a voltage, and nothing says which (NONE).";
 }
 
 // the fields every unit that can take part in balancing the active power carries (see
@@ -428,7 +442,7 @@ std::unique_ptr<KindDef> make_gen()
 {
     auto k = std::unique_ptr<KindT<GenInfo> >(new KindT<GenInfo>());
     enum {F_STATUS, F_BUS, F_P, F_Q, F_V, F_MIN_Q, F_MAX_Q, F_MIN_P, F_MAX_P, F_CAN_BE_PV, F_REACTIVE_KEY,
-          F_REACTIVE_RANGE_MAX, F_RAW_TARGET_Q, F_VOLTAGE_REGULATOR_ON, F_REGULATED_BUS, F_CAN_JOIN_SLACK,
+          F_REACTIVE_RANGE_MAX, F_RAW_TARGET_Q, F_VOLTAGE_REGULATOR_ON, F_REGULATED_ELEMENT, F_CAN_JOIN_SLACK,
           F_SLACK_WEIGHT, F_SLACK_STATUS};
     k->name = "gen";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_generators().nb()); };
@@ -453,13 +467,6 @@ std::unique_ptr<KindDef> make_gen()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
                    if(row[F_STATUS].a){
-                       // a regulator with no regulated bus is not reconnected (reactivate_gen):
-                       // it gets the regulation it ends with first, ahead of its own phase
-                       const auto & gens = g.get_generators();
-                       if(gens.get_voltage_regulator_on(ids[n]) && gens.get_regulated_bus_id(ids[n]) < 0){
-                           g.set_gen_voltage_regulator_on(ids[n], row[F_VOLTAGE_REGULATOR_ON].a != 0);
-                           g.set_gen_regulated_bus(ids[n], bus_of(row[F_REGULATED_BUS], g.get_n_sub()));
-                       }
                        g.reactivate_gen_keep_slack(ids[n]);
                    }else{
                        g.deactivate_gen(ids[n]);
@@ -519,10 +526,14 @@ std::unique_ptr<KindDef> make_gen()
            });
     k->add(F_VOLTAGE_REGULATOR_ON, "voltage_regulator_on", VT::BOOL, PH_MODE, [](const GenInfo & i, const LSGrid &, int){ return B(i.voltage_regulator_on); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){ for(std::size_t n = 0; n < ids.size(); ++n) g.set_gen_voltage_regulator_on(ids[n], (*rows[n])[F_VOLTAGE_REGULATOR_ON].a != 0); });
-    k->add(F_REGULATED_BUS, "regulated_bus", VT::BUS, PH_MODE,
-           [](const GenInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus_id, g.get_n_sub()); },
+    k->add(F_REGULATED_ELEMENT, "regulated_element", VT::ELEMENT, PH_MODE,
+           [](const GenInfo & i, const LSGrid &, int){ return EL(i.regulated_type, i.regulated_id); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
-               for(std::size_t n = 0; n < ids.size(); ++n) g.set_gen_regulated_bus(ids[n], bus_of((*rows[n])[F_REGULATED_BUS], g.get_n_sub()));
+               for(std::size_t n = 0; n < ids.size(); ++n){
+                   const Row & row = *rows[n];
+                   // with its set-point: the nominal voltage it is relative to may change
+                   g.set_gen_regulated_element(ids[n], kind_of(row[F_REGULATED_ELEMENT]), row[F_REGULATED_ELEMENT].b, row[F_V].r);
+               }
            });
     add_slack_fields(*k, F_CAN_JOIN_SLACK, F_SLACK_WEIGHT, F_SLACK_STATUS,
                      [](LSGrid & g, int id, bool v){ g.set_gen_can_join_slack(id, v); },
@@ -596,7 +607,7 @@ std::unique_ptr<KindDef> make_shunt()
 {
     auto k = std::unique_ptr<KindT<ShuntInfo> >(new KindT<ShuntInfo>());
     enum {F_STATUS, F_BUS, F_SECTION_COUNT, F_P, F_Q, F_MIN_SECTION_COUNT, F_REGULATING, F_TARGET_VM, F_TARGET_DEADBAND,
-          F_REGULATED_BUS};
+          F_REGULATED_ELEMENT};
     k->name = "shunt";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_shunts().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_shunts()[id]; };
@@ -649,13 +660,16 @@ std::unique_ptr<KindDef> make_shunt()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
                    g.set_shunt_section_regulation(ids[n], row[F_REGULATING].a != 0, row[F_TARGET_VM].r, row[F_TARGET_DEADBAND].r,
-                                                  bus_of(row[F_REGULATED_BUS], g.get_n_sub()));
+                                                  kind_of(row[F_REGULATED_ELEMENT]), row[F_REGULATED_ELEMENT].b);
                }
            });
     k->follow(F_TARGET_VM, "target_vm", VT::REAL, F_REGULATING, [](const ShuntInfo & i, const LSGrid &, int){ return R(i.target_vm_pu); });
     k->follow(F_TARGET_DEADBAND, "target_deadband", VT::REAL, F_REGULATING, [](const ShuntInfo & i, const LSGrid &, int){ return R(i.target_deadband_pu); });
-    k->follow(F_REGULATED_BUS, "regulated_bus", VT::BUS, F_REGULATING,
-              [](const ShuntInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus, g.get_n_sub()); });
+    k->follow(F_REGULATED_ELEMENT, "regulated_element", VT::ELEMENT, F_REGULATING,
+              [](const ShuntInfo & i, const LSGrid &, int){ return EL(i.regulated_type, i.regulated_id); });
+    for(const int field : {F_REGULATING, F_REGULATED_ELEMENT}){
+        k->check(field, [](const ShuntInfo &, const Row & row){ return regulates_nothing(row[F_REGULATING], row[F_REGULATED_ELEMENT]); });
+    }
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -663,7 +677,7 @@ std::unique_ptr<KindDef> make_svc()
 {
     auto k = std::unique_ptr<KindT<SvcInfo> >(new KindT<SvcInfo>());
     enum {F_STATUS, F_BUS, F_V, F_Q, F_SLOPE, F_B_MIN, F_B_MAX, F_STANDBY, F_STANDBY_LOW_VM, F_STANDBY_HIGH_VM,
-          F_STANDBY_LOW_TARGET_VM, F_STANDBY_HIGH_TARGET_VM, F_B0, F_CAN_BE_PV, F_REGULATION_MODE, F_REGULATED_BUS};
+          F_STANDBY_LOW_TARGET_VM, F_STANDBY_HIGH_TARGET_VM, F_B0, F_CAN_BE_PV, F_REGULATION_MODE, F_REGULATED_ELEMENT};
     k->name = "svc";
     k->nb_fun = [](const LSGrid & g){ return static_cast<int>(g.get_svcs().nb()); };
     k->info_fun = [](const LSGrid & g, int id){ return g.get_svcs()[id]; };
@@ -676,14 +690,6 @@ std::unique_ptr<KindDef> make_svc()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
                    if(row[F_STATUS].a){
-                       // as for a generator: in VOLTAGE mode with no regulated bus, the mode and
-                       // the regulated bus it ends with first (any order, while it is off)
-                       const auto & svcs = g.get_svcs();
-                       if(svcs.get_regulation_mode(ids[n]) == SvcContainer::RegulationMode::VOLTAGE &&
-                          svcs.get_regulated_bus_id(ids[n]) < 0){
-                           g.set_svc_regulated_bus(ids[n], bus_of(row[F_REGULATED_BUS], g.get_n_sub()));
-                           g.set_svc_regulation_mode(ids[n], row[F_REGULATION_MODE].a);
-                       }
                        g.reactivate_svc(ids[n]);
                    }else{
                        g.deactivate_svc(ids[n]);
@@ -753,27 +759,20 @@ std::unique_ptr<KindDef> make_svc()
                for(std::size_t n = 0; n < ids.size(); ++n) flags[static_cast<std::size_t>(ids[n])] = (*rows[n])[F_CAN_BE_PV].a != 0;
                g.set_svc_can_be_pv(flags);
            });
-    // the mode and the regulated bus in one group: a connected SVC in VOLTAGE mode needs a
-    // regulated bus, so a bus is written before the mode, and "no bus" (-1) after it
+    // the mode and what it regulates in one group
     k->add(F_REGULATION_MODE, "regulation_mode", VT::INT, PH_MODE, [](const SvcInfo & i, const LSGrid &, int){ return I(i.regulation_mode); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                for(std::size_t n = 0; n < ids.size(); ++n){
-                   const int mode = (*rows[n])[F_REGULATION_MODE].a;
-                   const int bus = bus_of((*rows[n])[F_REGULATED_BUS], g.get_n_sub());
-                   if(bus != GenericContainer::_deactivated_bus_id){
-                       g.set_svc_regulated_bus(ids[n], bus);
-                       g.set_svc_regulation_mode(ids[n], mode);
-                   }else{
-                       g.set_svc_regulation_mode(ids[n], mode);
-                       g.set_svc_regulated_bus(ids[n], bus);
-                   }
+                   const Row & row = *rows[n];
+                   g.set_svc_regulated_element(ids[n], kind_of(row[F_REGULATED_ELEMENT]), row[F_REGULATED_ELEMENT].b, row[F_V].r);
+                   g.set_svc_regulation_mode(ids[n], row[F_REGULATION_MODE].a);
                }
            });
     k->check(F_REGULATION_MODE, [](const SvcInfo &, const Row & row){
         return in_range(row[F_REGULATION_MODE].a, 0, 2, "the modes (OFF, VOLTAGE, REACTIVE_POWER) go");
     });
-    k->follow(F_REGULATED_BUS, "regulated_bus", VT::BUS, F_REGULATION_MODE,
-              [](const SvcInfo & i, const LSGrid & g, int){ return bus_cell(i.regulated_bus_id, g.get_n_sub()); });
+    k->follow(F_REGULATED_ELEMENT, "regulated_element", VT::ELEMENT, F_REGULATION_MODE,
+              [](const SvcInfo & i, const LSGrid &, int){ return EL(i.regulated_type, i.regulated_id); });
     return std::unique_ptr<KindDef>(k.release());
 }
 
@@ -883,7 +882,7 @@ std::unique_ptr<KindDef> make_trafo()
 {
     auto k = std::unique_ptr<KindT<TrafoInfo> >(new KindT<TrafoInfo>());
     enum {F_RATIO_TAP = BF_END, F_PHASE_TAP, F_RATIO, F_SHIFT, F_RATIO_REGULATING, F_RATIO_TARGET, F_RATIO_DEADBAND,
-          F_RATIO_REGULATED_BUS, F_PHASE_REGULATION_MODE, F_PHASE_REGULATING, F_PHASE_TARGET, F_PHASE_DEADBAND,
+          F_RATIO_REGULATED_ELEMENT, F_PHASE_REGULATION_MODE, F_PHASE_REGULATING, F_PHASE_TARGET, F_PHASE_DEADBAND,
           F_PHASE_REGULATED_SIDE};
     k->name = "trafo";
     std::function<const TrafoContainer &(const LSGrid &)> cont = [](const LSGrid & g) -> const TrafoContainer & { return g.get_trafos(); };
@@ -960,13 +959,16 @@ std::unique_ptr<KindDef> make_trafo()
                for(std::size_t n = 0; n < ids.size(); ++n){
                    const Row & row = *rows[n];
                    g.set_trafo_ratio_tap_regulation(ids[n], row[F_RATIO_REGULATING].a != 0, row[F_RATIO_TARGET].r, row[F_RATIO_DEADBAND].r,
-                                                    bus_of(row[F_RATIO_REGULATED_BUS], g.get_n_sub()));
+                                                    kind_of(row[F_RATIO_REGULATED_ELEMENT]), row[F_RATIO_REGULATED_ELEMENT].b);
                }
            });
     k->follow(F_RATIO_TARGET, "ratio_target", VT::REAL, F_RATIO_REGULATING, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.ratio_target); });
     k->follow(F_RATIO_DEADBAND, "ratio_deadband", VT::REAL, F_RATIO_REGULATING, [](const TrafoInfo & i, const LSGrid &, int){ return R(i.ratio_deadband); });
-    k->follow(F_RATIO_REGULATED_BUS, "ratio_regulated_bus", VT::BUS, F_RATIO_REGULATING,
-              [](const TrafoInfo & i, const LSGrid & g, int){ return bus_cell(i.ratio_regulated, g.get_n_sub()); });
+    k->follow(F_RATIO_REGULATED_ELEMENT, "ratio_regulated_element", VT::ELEMENT, F_RATIO_REGULATING,
+              [](const TrafoInfo & i, const LSGrid &, int){ return EL(i.ratio_regulated_type, i.ratio_regulated_id); });
+    for(const int field : {F_RATIO_REGULATING, F_RATIO_REGULATED_ELEMENT}){
+        k->check(field, [](const TrafoInfo &, const Row & row){ return regulates_nothing(row[F_RATIO_REGULATING], row[F_RATIO_REGULATED_ELEMENT]); });
+    }
     k->add(F_PHASE_REGULATION_MODE, "phase_regulation_mode", VT::INT, PH_MODE,
            [](const TrafoInfo & i, const LSGrid &, int){ return I(static_cast<int>(i.phase_regulation_mode)); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
@@ -1174,19 +1176,24 @@ std::unique_ptr<KindDef> make_bus()
 std::unique_ptr<KindDef> make_grid()
 {
     auto k = std::unique_ptr<KindT<BusInfo> >(new KindT<BusInfo>());
-    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER};
+    enum {F_ANGLE_REF_BUS, F_ANGLE_REF_BY_USER, F_ANGLE_REF_ELEMENT};
     k->name = "grid";
     k->nb_fun = [](const LSGrid &){ return 1; };
     k->info_fun = [](const LSGrid &, int id){ return BusInfo{id}; };
     k->structure_fun = [](const BusInfo &, const LSGrid & g, int, std::vector<real_type> & out){ out.push_back(g.get_sn_mva()); };
-    // the angle reference and whether the user chose it (see LSGrid::set_angle_ref_bus and
-    // LSGrid::adopt_angle_ref_bus)
+    // the angle reference, whether the user chose it and the element it follows (see
+    // LSGrid::set_angle_ref_bus, LSGrid::adopt_angle_ref_bus and LSGrid::set_angle_ref_element)
     k->add(F_ANGLE_REF_BUS, "angle_ref_bus", VT::BUS, PH_GRID,
            [](const BusInfo &, const LSGrid & g, int){ return bus_cell(g.get_angle_ref_bus(), g.get_n_sub()); },
            [](LSGrid & g, const std::vector<int> & ids, const Rows & rows){
                if(ids.empty()) return;
                const Row & row = *rows[0];
                const int bus = bus_of(row[F_ANGLE_REF_BUS], g.get_n_sub());
+               if(kind_of(row[F_ANGLE_REF_ELEMENT]) != TerminalKind::NONE){
+                   g.set_angle_ref_element(kind_of(row[F_ANGLE_REF_ELEMENT]), row[F_ANGLE_REF_ELEMENT].b);
+                   if(!g.get_angle_ref_bus_by_user() && bus >= 0) GridDeltaAccess::stand_in_angle_ref_bus(g, bus);
+                   return;
+               }
                if(bus < 0){
                    GridDeltaAccess::forget_angle_ref_bus(g);
                    return;
@@ -1196,6 +1203,10 @@ std::unique_ptr<KindDef> make_grid()
            });
     k->follow(F_ANGLE_REF_BY_USER, "angle_ref_bus_by_user", VT::BOOL, F_ANGLE_REF_BUS,
               [](const BusInfo &, const LSGrid & g, int){ return B(g.get_angle_ref_bus_by_user()); });
+    k->follow(F_ANGLE_REF_ELEMENT, "angle_ref_element", VT::ELEMENT, F_ANGLE_REF_BUS,
+              [](const BusInfo &, const LSGrid & g, int){
+                  const auto el = g.get_angle_ref_element();
+                  return EL(el.first, el.second); });
     k->check(F_ANGLE_REF_BY_USER, [](const BusInfo &, const Row & row){
         return (row[F_ANGLE_REF_BY_USER].a != 0 && row[F_ANGLE_REF_BUS].a < 0)
             ? std::string("an angle reference chosen by the user on no bus.") : std::string();
@@ -1227,7 +1238,8 @@ std::size_t value_size(VT vtype)
 {
     switch(vtype){
         case VT::REAL: return sizeof(double);
-        case VT::BUS: return 2 * sizeof(std::int32_t);
+        case VT::BUS:
+        case VT::ELEMENT: return 2 * sizeof(std::int32_t);
         default: return sizeof(std::int32_t);
     }
 }
@@ -1236,7 +1248,8 @@ Cell cell_of(const GridDelta::Section & s, std::size_t entry)
 {
     switch(s.vtype){
         case VT::REAL: return R(s.reals[entry]);
-        case VT::BUS: return BS(s.ints[2 * entry], s.ints[2 * entry + 1]);
+        case VT::BUS:
+        case VT::ELEMENT: return BS(s.ints[2 * entry], s.ints[2 * entry + 1]);
         default: return I(s.ints[entry]);
     }
 }
@@ -1245,7 +1258,8 @@ void push_cell(GridDelta::Section & s, const Cell & c)
 {
     switch(s.vtype){
         case VT::REAL: s.reals.push_back(c.r); break;
-        case VT::BUS: s.ints.push_back(c.a); s.ints.push_back(c.b); break;
+        case VT::BUS:
+        case VT::ELEMENT: s.ints.push_back(c.a); s.ints.push_back(c.b); break;
         default: s.ints.push_back(c.a); break;
     }
 }
@@ -1280,7 +1294,7 @@ const std::vector<std::pair<std::string, std::vector<std::string> > > & switch_g
             "storage_can_join_slack", "storage_slack_weight", "storage_slack_status",
             "load_can_join_slack", "load_slack_weight", "load_slack_status",
             "sgen_can_join_slack", "sgen_slack_weight", "sgen_slack_status", "grid_angle_ref_bus",
-            "grid_angle_ref_bus_by_user"};
+            "grid_angle_ref_bus_by_user", "grid_angle_ref_element"};
         const std::vector<std::string> limits = {
             "gen_min_q", "gen_max_q", "gen_min_p", "gen_max_p", "gen_reactive_range_max", "sgen_min_p", "sgen_max_p",
             "sgen_min_q", "sgen_max_q", "storage_min_q", "storage_max_q", "storage_min_p", "storage_max_p",
@@ -1347,7 +1361,7 @@ class SetpointTolGuard
 
 std::size_t GridDelta::Section::nb_entries() const
 {
-    return vtype == ValueType::REAL ? reals.size() : (vtype == ValueType::BUS ? ints.size() / 2 : ints.size());
+    return vtype == ValueType::REAL ? reals.size() : (is_pair(vtype) ? ints.size() / 2 : ints.size());
 }
 
 bool GridDelta::Section::operator==(const Section & other) const
@@ -1499,7 +1513,7 @@ void GridDelta::set_state(StateRes & state)
         s.ids = ids[i];
         s.ints = ints[i];
         s.reals = reals[i];
-        const std::size_t per_entry = s.vtype == VT::BUS ? 2 : 1;
+        const std::size_t per_entry = is_pair(s.vtype) ? 2 : 1;
         const std::size_t n = s.vtype == VT::REAL ? s.reals.size() : s.ints.size() / per_entry;
         if(s.vtype == VT::REAL ? !s.ints.empty() : (!s.reals.empty() || s.ints.size() % per_entry != 0)){
             bad("the values of " + def.name + "_" + field.name + " do not match its value type.");
@@ -2405,6 +2419,13 @@ void GridDelta::_check_target(const LSGrid & grid, bool names_robust) const
                (c.a < 0 || c.a >= header_.n_sub || c.b < 1 || c.b > header_.n_busbar_per_sub)){
                 throw_delta("apply: an entry of " + where(s.kind, id) + " names busbar " + std::to_string(c.b) +
                             " of substation " + std::to_string(c.a) + ", which the grid does not have." + other_grid);
+            }
+            if(s.vtype == VT::ELEMENT){
+                // (no ITSELF for a tap changer nor the angle reference; NONE is for these and a shunt)
+                if(!is_terminal_kind(c.a)) throw_delta("apply: " + where(s.kind, id) + " regulates an element of unknown type " + std::to_string(c.a) + ".");
+                GridDeltaAccess::check_regulated_element(grid, "GridDelta::apply: " + where(s.kind, id), kind_of(c), c.b,
+                                                         s.kind != TRAFO && s.kind != GRID,
+                                                         s.kind == TRAFO || s.kind == SHUNT || s.kind == GRID);
             }
         }
     }

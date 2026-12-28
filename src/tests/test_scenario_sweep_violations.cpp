@@ -19,6 +19,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "batch_algorithm/YbusPolicy.hpp"
@@ -93,7 +94,7 @@ LSGrid make_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -111,12 +112,11 @@ TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioS
     // mirrors test_batch_voltage_control.cpp's identically-named ContingencyAnalysis
     // test: line 2 is bus2--bus3, and bus 3 is the REGULATED bus. In the default mode
     // the row is skipped outright (zero voltages, one NOT_SIMULATED sentinel
-    // violation). In "handle disconnected grid" mode too: masking would pin Vm(3),
-    // which VoltageControl's bordered row asks to be v_set, a system with no solution,
-    // so the row is skipped before the solve (BaseBatchSweep::
-    // _skip_rows_stranding_regulated_bus) -- it used to run every iteration to a
-    // DIVERGENCE. What must never happen is a converged row with the regulation
-    // quietly dropped.
+    // violation). In "handle disconnected grid" mode it is left out of the batch: masking
+    // would pin Vm(3), which VoltageControl's bordered row asks to be v_set, a system with
+    // no solution (BATCH_UNSUPPORTED, see BaseBatchSweep::
+    // _refuse_rows_stranding_regulated_bus). A one-off solve suspends the control, which
+    // the batch does not do.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -140,7 +140,8 @@ TEST_CASE("a contingency stranding a regulated bus is reported through ScenarioS
         REQUIRE(sweep.get_violations().size() == 1);
         REQUIRE(sweep.get_violations()[0].size() == 1);
         CHECK(sweep.get_violations()[0][0].element_type == ViolationElementType::GRID);
-        CHECK(sweep.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+        CHECK(sweep.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
+                                                                                  : LimitViolationType::NOT_SIMULATED));
         for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(sweep.get_voltages()(0, b)) == 0.);
     }
 }

@@ -7,6 +7,7 @@
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 #include "SubstationTopology.hpp"
+#include "BaseConstants.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -156,6 +157,7 @@ void SubstationTopology::init(int nb_nodes,
     sw_open_ = sw_open;
     sw_retained_ = sw_retained;
     sw_names_.clear();
+    kept_bbs_bus_ = IntVect();
     kind_ = nb_nodes_ > 0 ? TopologyKind::NODE_BREAKER : TopologyKind::BUS_BREAKER;
     terminals_.clear();
     own_breakers_ready_ = false;
@@ -169,6 +171,14 @@ void SubstationTopology::set_kind(TopologyKind kind)
     if(kind == TopologyKind::NODE_BREAKER && nb_nodes_ <= 0){
         throw std::runtime_error("SubstationTopology::set_kind: a substation without nodes cannot be "
                                  "NODE_BREAKER, it has no switches to follow.");
+    }
+    if(kind == kind_) return;
+    if(kind == TopologyKind::BUS_BREAKER){
+        IntVect kept(nb_busbar_sections());
+        for(int bbs_id = 0; bbs_id < nb_busbar_sections(); ++bbs_id) kept(bbs_id) = bbs_bus(bbs_id);
+        kept_bbs_bus_ = kept;
+    }else{
+        kept_bbs_bus_ = IntVect();
     }
     kind_ = kind;
 }
@@ -292,12 +302,12 @@ void SubstationTopology::label(int nmax_busbar_per_sub, int sub_id)
         const std::size_t root = static_cast<std::size_t>(_find(term.node));
         ++n_feeder[root];
         switch(term.kind){
-            case TerminalKind::LINE_1:
-            case TerminalKind::LINE_2:
-            case TerminalKind::TRAFO_1:
-            case TerminalKind::TRAFO_2:
-            case TerminalKind::HVDC_1:
-            case TerminalKind::HVDC_2:
+            case TerminalKind::LINE_SIDE_1:
+            case TerminalKind::LINE_SIDE_2:
+            case TerminalKind::TRAFO_SIDE_1:
+            case TerminalKind::TRAFO_SIDE_2:
+            case TerminalKind::HVDC_SIDE_1:
+            case TerminalKind::HVDC_SIDE_2:
                 ++n_branch[root];
                 break;
             case TerminalKind::LOAD:
@@ -306,6 +316,9 @@ void SubstationTopology::label(int nmax_busbar_per_sub, int sub_id)
             case TerminalKind::STORAGE:
             case TerminalKind::SHUNT:
             case TerminalKind::SVC:
+            case TerminalKind::BUSBAR_SECTION:  // (never a terminal, see add_terminal)
+            case TerminalKind::ITSELF:
+            case TerminalKind::NONE:
                 break;
         }
     }
@@ -455,6 +468,11 @@ void SubstationTopology::add_terminal(TerminalKind kind, int el_id, int node)
              << nb_nodes_ << ").";
         throw std::out_of_range(exc_.str());
     }
+    if(!is_element_terminal(kind)){
+        std::ostringstream exc_;
+        exc_ << "SubstationTopology::add_terminal: kind " << static_cast<int>(kind) << " is not the terminal of an element.";
+        throw std::runtime_error(exc_.str());
+    }
     terminals_.push_back(Terminal{kind, el_id, node});
     own_breakers_ready_ = false;
     _invalidate_labels();
@@ -469,7 +487,8 @@ SubstationTopology::StateRes SubstationTopology::get_state() const
     sw_kind.reserve(sw_kind_.size());
     for(const SwitchKind kind : sw_kind_) sw_kind.push_back(static_cast<int>(kind));
     return StateRes(nb_nodes_, bbs_node, bbs_names_, sw_node1, sw_node2, sw_kind,
-                    sw_open_, sw_retained_, sw_names_, static_cast<int>(kind_));
+                    sw_open_, sw_retained_, sw_names_, static_cast<int>(kind_),
+                    std::vector<int>(kept_bbs_bus_.begin(), kept_bbs_bus_.end()));
 }
 
 void SubstationTopology::set_state(StateRes & my_state)
@@ -497,8 +516,11 @@ void SubstationTopology::set_state(StateRes & my_state)
     for(const int kind : sw_kind_v) sw_kind.push_back(static_cast<SwitchKind>(kind));
 
     _check(nb_nodes, bbs_node, bbs_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, sw_names, kind, -1);
+    const std::vector<int> & kept = std::get<KEPT_BBS_BUS>(my_state);
+    _check_kept_bbs_bus(kept, static_cast<int>(bbs_node_v.size()), kind, -1);
 
     nb_nodes_ = nb_nodes;
+    kept_bbs_bus_ = kept.empty() ? IntVect() : IntVect::Map(kept.data(), kept.size());
     bbs_node_ = bbs_node;
     bbs_names_ = bbs_names;
     sw_node1_ = sw_node1;
@@ -515,8 +537,21 @@ void SubstationTopology::set_state(StateRes & my_state)
     _invalidate_labels();
 }
 
-void SubstationTopology::check_valid(int sub_id) const
+void SubstationTopology::_check_kept_bbs_bus(const std::vector<int> & kept, int nb_bbs, int kind, int nmax_busbar_per_sub)
 {
+    const std::size_t expected = kind == static_cast<int>(TopologyKind::BUS_BREAKER) ? static_cast<std::size_t>(nb_bbs) : 0;
+    const bool in_range = std::all_of(kept.begin(), kept.end(), [&](int bus){
+        return bus == BaseConstants::_deactivated_bus_id || (bus >= 1 && (nmax_busbar_per_sub < 0 || bus <= nmax_busbar_per_sub));
+    });
+    if(kept.size() == expected && in_range) return;
+    throw std::runtime_error("SubstationTopology: the buses the busbar sections keep without the switches are "
+                             "inconsistent (one local bus per section in a BUS_BREAKER substation, none otherwise).");
+}
+
+void SubstationTopology::check_valid(int sub_id, int nmax_busbar_per_sub) const
+{
+    _check_kept_bbs_bus(std::vector<int>(kept_bbs_bus_.begin(), kept_bbs_bus_.end()), nb_busbar_sections(),
+                        static_cast<int>(kind_), nmax_busbar_per_sub);
     _check(nb_nodes_, bbs_node_, bbs_names_, sw_node1_, sw_node2_, sw_kind_, sw_open_, sw_retained_, sw_names_,
            static_cast<int>(kind_), sub_id);
     // the terminals are derived, but they are indexed against nb_nodes_ by

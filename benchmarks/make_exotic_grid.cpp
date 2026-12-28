@@ -61,9 +61,25 @@
 #include <map>
 #include <queue>
 #include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 #include "LSGrid.hpp"
 using namespace ls2g;
+
+/// a closed end of a branch on `bus`, for a generator to regulate: the buses here come from the branches
+static std::pair<TerminalKind, int> branch_end_on(const LSGrid & grid, int bus){
+    for(const auto & el : grid.get_trafos()){
+        if(el.connected_1 && el.bus_1_id == bus) return {TerminalKind::TRAFO_SIDE_1, el.id};
+        if(el.connected_2 && el.bus_2_id == bus) return {TerminalKind::TRAFO_SIDE_2, el.id};
+    }
+    for(const auto & el : grid.get_lines()){
+        if(el.connected_1 && el.bus_1_id == bus) return {TerminalKind::LINE_SIDE_1, el.id};
+        if(el.connected_2 && el.bus_2_id == bus) return {TerminalKind::LINE_SIDE_2, el.id};
+    }
+    throw std::runtime_error("no branch is connected to bus " + std::to_string(bus));
+}
 
 int main(int argc, char** argv){
     if(argc < 3){
@@ -196,7 +212,7 @@ int main(int argc, char** argv){
     const int n_svc = 5;
     std::vector<int> svc_mode(n_svc, 1);        // SvcContainer::VOLTAGE
     RealVect svc_v(n_svc), svc_q(n_svc), svc_slope(n_svc), svc_bmin(n_svc), svc_bmax(n_svc);
-    Eigen::VectorXi svc_reg(n_svc), svc_bus(n_svc);
+    Eigen::VectorXi svc_bus(n_svc);
     for(int i = 0; i < n_svc; ++i){
         int host = -1;
         std::set<int> seen_b; std::queue<int> qb;
@@ -211,13 +227,13 @@ int main(int argc, char** argv){
         }
         if(host < 0){ std::printf("no free bus for svc %d\n", i); return 1; }
         taken.insert(host);
-        svc_bus(i) = host; svc_reg(i) = host;
+        svc_bus(i) = host;
         svc_v(i) = v_set(host); svc_q(i) = 0.;
         svc_slope(i) = (i % 2 == 0) ? 0.01 : 0.;
         svc_bmin(i) = -50.; svc_bmax(i) = 50.;
         std::printf("svc %d: bus %d @ %.4f pu, slope %.3f\n", i, host, svc_v(i), svc_slope(i));
     }
-    grid.init_svcs(svc_mode, svc_v, svc_q, svc_slope, svc_bmin, svc_bmax, svc_reg, svc_bus);
+    grid.init_svcs(svc_mode, svc_v, svc_q, svc_slope, svc_bmin, svc_bmax, svc_bus);
 
     // ---- remote voltage control, LAST and verified ------------------------------
     // In a TSO snapshot essentially every generator regulates a bus that is not its
@@ -243,8 +259,8 @@ int main(int argc, char** argv){
         for(size_t j = i; j < hi; ++j){
             const int g = candidates[j];
             undo.emplace_back(g, GenInfo(gens, g).target_vm_pu);
-            grid.set_gen_regulated_bus(g, ctrl_of_gen[g]);
-            grid.change_v_gen(g, v_set(ctrl_of_gen[g]));
+            const auto regulated = branch_end_on(grid, ctrl_of_gen[g]);
+            grid.set_gen_regulated_element(g, regulated.first, regulated.second, v_set(ctrl_of_gen[g]));
         }
         if(grid.ac_pf(v_flat, 30, 1e-8).size() > 0){
             for(size_t j = i; j < hi; ++j)
@@ -252,8 +268,7 @@ int main(int argc, char** argv){
             kept += (int)undo.size();
         } else {
             for(const auto & u : undo){
-                grid.set_gen_regulated_bus(u.first, gen_bus[u.first]);
-                grid.change_v_gen(u.first, u.second);
+                grid.set_gen_regulated_element(u.first, TerminalKind::ITSELF, -1, u.second);
             }
             dropped += (int)undo.size();
         }

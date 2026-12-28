@@ -36,6 +36,7 @@ import pandapower.networks as pn
 from lightsim2grid.gridmodel import init_from_pandapower
 from lightsim2grid.lightsim2grid_cpp import ScenarioSweepCPP, ContingencyAnalysisCPP
 from lightsim2grid.algorithm import AlgorithmType
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 MAX_IT = 30
 TOL = 1e-10
@@ -54,11 +55,11 @@ def build_grid():
         warnings.filterwarnings("ignore")
         grid = init_from_pandapower(pn.case14())
     for gen_id in GROUP_GENS:
-        grid.set_gen_regulated_bus(gen_id, GROUP_BUS)
+        gen_regulates_bus(grid, gen_id, GROUP_BUS)
         grid.change_v_gen(gen_id, V_SET)
     # one SVC per mode, each the only controller of the bus it holds (an SVC cannot
     # share a group): VOLTAGE remote, VOLTAGE local with a slope, REACTIVE_POWER, OFF
-    grid.init_svcs([1, 1, 2, 0],
+    init_svcs_regulating(grid, [1, 1, 2, 0],
                    np.array([1.03, 1.02, 1.0, 1.0]), np.array([0., 0., 5., 0.]),
                    np.array([0., 0.02, 0., 0.]),
                    np.full(4, -0.5), np.full(4, 0.5),

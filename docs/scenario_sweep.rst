@@ -480,6 +480,12 @@ that strands a bus; with it, the bus is masked and the element's injection left 
 the row leaves with no element at all (a merge), or does not use, strands nothing: it is
 masked, and the row solved, in either mode.
 
+A row cannot move or disconnect, by an action, an element whose voltage a generator, an SVC, a tap changer
+or a shunt regulates (:ref:`regulated-element`), nor move a generator that regulates another
+element: ``compute`` raises an error naming the row. A ``set_contingency_*`` mask that trips such an element
+makes the row ``BATCH_UNSUPPORTED``. A regulator that is off, or out of service in the row, does not count, nor
+does the DC algorithm, where no voltage is regulated.
+
 .. _ss_contingency_wins:
 
 .. warning::

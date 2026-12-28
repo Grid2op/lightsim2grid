@@ -13,6 +13,7 @@ import warnings
 import unittest
 import numpy as np
 import pandapower.networks as pn
+from _regulated_element import gen_regulates_bus
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -44,7 +45,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
     def test_remote_setpoint_is_met(self):
         net, model = self._model()
         vset = model.get_generators()[self.gen_id].target_vm_pu
-        model.set_gen_regulated_bus(self.gen_id, self.reg_bus)
+        gen_regulates_bus(model, self.gen_id, self.reg_bus)
         model.tell_solver_need_reset()
         V = self._solve(model, net.bus.shape[0])
         # the regulated (remote) bus magnitude must equal the generator setpoint
@@ -58,7 +59,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
         # once it regulates a remote bus, the controller's own bus is no longer PV:
         # it gets a reactive (Q) unknown column in the augmented Jacobian.
         net, model = self._model()
-        model.set_gen_regulated_bus(self.gen_id, self.reg_bus)
+        gen_regulates_bus(model, self.gen_id, self.reg_bus)
         model.tell_solver_need_reset()
         self._solve(model, net.bus.shape[0])
         q_cols = model.get_solver().get_q_to_J_col()
@@ -67,7 +68,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
 
     def test_kirchhoff_balance(self):
         net, model = self._model()
-        model.set_gen_regulated_bus(self.gen_id, self.reg_bus)
+        gen_regulates_bus(model, self.gen_id, self.reg_bus)
         model.tell_solver_need_reset()
         V = self._solve(model, net.bus.shape[0])
         mismatch = model.check_solution(V, False)
@@ -76,7 +77,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
 
     def test_quadratic_convergence(self):
         net, model = self._model()
-        model.set_gen_regulated_bus(self.gen_id, self.reg_bus)
+        gen_regulates_bus(model, self.gen_id, self.reg_bus)
         model.tell_solver_need_reset()
         self._solve(model, net.bus.shape[0])
         nb_iter = model.get_solver().get_nb_iter()
@@ -85,7 +86,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
     def test_res_q_written_back(self):
         # the converged reactive output of the remote gen must be reported on res_q
         net, model = self._model()
-        model.set_gen_regulated_bus(self.gen_id, self.reg_bus)
+        gen_regulates_bus(model, self.gen_id, self.reg_bus)
         model.tell_solver_need_reset()
         self._solve(model, net.bus.shape[0])
         g = model.get_generators()[self.gen_id]
@@ -101,7 +102,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
         # gens 2 (bus5) and 3 (bus7) both have range 30 MVAr; regulate bus 9 at 1.05
         for gid in (2, 3):
             model.change_v_gen(gid, 1.05)
-            model.set_gen_regulated_bus(gid, self.reg_bus)
+            gen_regulates_bus(model, gid, self.reg_bus)
         model.tell_solver_need_reset()
         V = self._solve(model, net.bus.shape[0])
         self.assertLess(abs(abs(V[self.reg_bus]) - 1.05), self.tol)
@@ -114,7 +115,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
         # must be bit-identical to a model that never touched the new API.
         net, plain = self._model()
         _, same = self._model()
-        same.set_gen_regulated_bus(self.gen_id, self.ctrl_bus)  # regulate own bus == local
+        gen_regulates_bus(same, self.gen_id, self.ctrl_bus)  # regulate own bus == local
         same.tell_solver_need_reset()
         nb = net.bus.shape[0]
         Vp = self._solve(plain, nb)
@@ -126,7 +127,7 @@ class TestRemoteGenVoltageControl(unittest.TestCase):
     def test_regulate_slack_raises(self):
         # the slack bus has no voltage unknown: regulating it is rejected (Phase 0 #3)
         net, model = self._model()
-        model.set_gen_regulated_bus(self.gen_id, 0)  # bus 0 is the slack
+        gen_regulates_bus(model, self.gen_id, 0)  # bus 0 is the slack
         model.tell_solver_need_reset()
         with self.assertRaises(Exception):
             model.ac_pf(np.ones(net.bus.shape[0], dtype=np.complex128), 30, 1e-10)

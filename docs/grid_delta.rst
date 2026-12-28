@@ -39,7 +39,7 @@ A grid is split in two:
 - everything else it is given, its **set-points**: the status and the busbar of every element
   (of each end for a branch, including the busbar a disconnected element keeps), the active,
   reactive and voltage set-points, the limits (reactive, active, current, bus voltage), the
-  control modes and the regulated buses, the tap positions and what they regulate, the slack
+  control modes and the regulated elements, the tap positions and what they regulate, the slack
   and its weights, the angle reference and whether the user chose it. A delta holds the ones
   that differ, compared **exactly**: two NaN are equal, a NaN and a number are not.
 
@@ -112,7 +112,8 @@ The slack fields of a unit are ``gen_is_slack``, ``gen_can_join_slack``, ``gen_s
 ``gen_slack_status``, the same for the storage units, and for the loads and the static generators
 without ``is_slack``; the grid's are ``grid_angle_ref_bus`` and ``grid_angle_ref_bus_by_user``,
 the bus every angle is measured from and whether the user chose it (:meth:`LSGrid.set_angle_ref_bus`)
-or the rule did, written together. A unit's weight follows its membership (``is_slack``, ``can_join_slack``):
+or the rule did, and ``grid_angle_ref_element``, the element the user chose instead of a bus
+(:meth:`LSGrid.set_angle_ref_element`), written together. A unit's weight follows its membership (``is_slack``, ``can_join_slack``):
 where the delta changes whether a unit is a member of the slack, the weight is kept if one of those
 two is, dropped if neither is, whatever its own switch says, so that no unit ends a member without
 its weight. A weight that changes alone, and ``slack_status``, obey their own switch. An SVC's
@@ -227,7 +228,7 @@ What is set together is taken together: when one field differs, the others are k
   by ``d_a`` and on busbar 3 by ``d_b`` is reconnected on busbar 3 by ``d_b.without(d_a)``,
   whatever its state in the grid it is applied to;
 - the fields one setter writes (a generator's reactive limits, a regulation with its target and
-  regulated bus...), and a slack participant's weight with the flag that makes it one.
+  regulated element...), and a slack participant's weight with the flag that makes it one.
 
 The result is a delta from the same reference grid, as ``d_b`` is, and applies to it. Applied to
 another grid, it relies on that grid for what it does not hold: a generator whose slack weight

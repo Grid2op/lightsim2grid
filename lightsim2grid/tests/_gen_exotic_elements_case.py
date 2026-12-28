@@ -43,6 +43,7 @@ import numpy as np
 import pypowsybl
 
 import lightsim2grid
+from lightsim2grid.elements import TerminalKind
 from lightsim2grid.network import LSGrid, init_from_pypowsybl
 
 from ._exotic_elements_fixture import build_exotic_elements_network
@@ -55,7 +56,7 @@ from ._exotic_elements_fixture import build_exotic_elements_network
 ALLOWLIST = {
     "set_sn_mva", "set_init_vm_pu",
     "init_bus",
-    "init_generators_full", "deactivate_gen", "reactivate_gen", "set_gen_regulated_bus",
+    "init_generators_full", "deactivate_gen", "reactivate_gen", "set_gen_regulated_element",
     "init_loads", "deactivate_load", "reactivate_load",
     "init_powerlines_full",
     "deactivate_powerline", "deactivate_powerline_side1", "deactivate_powerline_side2",
@@ -65,7 +66,7 @@ ALLOWLIST = {
     "reactivate_trafo",
     "set_trafo_shift_dependent_rx",
     "init_shunt", "deactivate_shunt", "reactivate_shunt",
-    "init_svcs", "deactivate_svc", "reactivate_svc",
+    "init_svcs", "deactivate_svc", "reactivate_svc", "set_svc_regulated_element",
     "init_hvdc_lines",
     "deactivate_dcline", "deactivate_dcline_side1", "deactivate_dcline_side2",
     "reactivate_dcline",
@@ -156,6 +157,8 @@ def _value_kind(value):
     driving both the Python and the C++ formatter."""
     if isinstance(value, (bool, np.bool_)):
         return "scalar_bool"
+    if isinstance(value, TerminalKind):
+        return "terminal_kind"
     if isinstance(value, (int, np.integer)):
         return "scalar_int"
     if isinstance(value, (float, np.floating)):
@@ -186,6 +189,8 @@ def _py_format_value(value):
     kind = _value_kind(value)
     if kind == "scalar_bool":
         return repr(bool(value))
+    if kind == "terminal_kind":
+        return f"TerminalKind.{value.name}"
     if kind == "scalar_int":
         return repr(int(value))
     if kind == "scalar_real":
@@ -215,6 +220,8 @@ def _cpp_format_arg(varname, value):
     kind = _value_kind(value)
     if kind == "scalar_bool":
         return [], ("true" if value else "false")
+    if kind == "terminal_kind":
+        return [], f"ls2g::TerminalKind::{value.name}"
     if kind == "scalar_int":
         return [], str(int(value))
     if kind == "scalar_real":
@@ -271,7 +278,7 @@ CPP_PARAM_NAMES = {
     "init_shunt": ["shunt_p_mw", "shunt_q_mvar", "shunt_bus_id"],
     "init_svcs": [
         "svc_regulation_mode", "svc_target_vm_pu", "svc_q_setpoint_mvar", "svc_slope_pu",
-        "svc_b_min", "svc_b_max", "svc_regulated_bus_id", "svc_bus_id"],
+        "svc_b_min", "svc_b_max", "svc_bus_id"],
     "init_hvdc_lines": [
         "hvdc_bus1_id", "hvdc_bus2_id", "hvdc_type1", "hvdc_type2",
         "hvdc_loss_factor1", "hvdc_loss_factor2", "hvdc_vreg1_on", "hvdc_vreg2_on",

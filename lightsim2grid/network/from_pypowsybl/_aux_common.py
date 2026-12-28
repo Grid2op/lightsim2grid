@@ -227,21 +227,7 @@ def _aux_regulated_bus_view_ids(net, regulated_ids):
     any bus-connected equipment (load, generator, ...). OpenLoadFlow regulates the
     voltage of that element's terminal bus. This returns, for each id in
     `regulated_ids`, the bus-view bus id of its terminal (which is also the index of
-    the `bus_df` table used elsewhere in this converter), as a numpy object array.
-
-    .. warning::
-        This mapping is resolved **once**, when the grid is imported. lightsim2grid
-        then stores the regulated bus by its (fixed) global id. If, afterwards, the
-        regulated element is moved to another bus *in lightsim2grid* (e.g. through a
-        ``change_bus_*`` / topology change), the controller keeps regulating the bus
-        resolved here: the two grids will desynchronise. Re-import the grid (or update
-        the regulated bus manually with ``set_gen_regulated_bus``) if you need to
-        follow such a topology change.
-
-    .. todo::
-        Track the regulated *element* (not the resolved bus) so that moving it to
-        another bus inside lightsim2grid updates the regulated bus automatically.
-    """
+    the `bus_df` table used elsewhere in this converter), as a numpy object array."""
     lookup = {}
     for getter in ("get_busbar_sections", "get_loads", "get_generators",
                    "get_static_var_compensators", "get_shunt_compensators",

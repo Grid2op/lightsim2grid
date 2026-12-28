@@ -34,7 +34,7 @@ import pathlib
 import numpy as np
 
 import lightsim2grid
-from lightsim2grid.lightsim2grid_cpp import LSGrid, AlgorithmType, InjectionSweepCPP
+from lightsim2grid.lightsim2grid_cpp import LSGrid, AlgorithmType, InjectionSweepCPP, TerminalKind
 
 
 def find_plugin():
@@ -118,7 +118,7 @@ def _remote_vc_grid(algo_name):
     grid.set_gen_can_join_slack(0, True)
     grid.set_gen_slack_weight(0, 1.)
     grid.adopt_angle_ref_bus(0)
-    grid.set_gen_regulated_bus(GEN_ID, REG_BUS)
+    grid.set_gen_regulated_element(GEN_ID, TerminalKind.LOAD, 0)  # the load, on REG_BUS
     grid.change_algorithm(algo_name)
     return grid
 

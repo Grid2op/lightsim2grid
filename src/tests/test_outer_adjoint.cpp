@@ -22,6 +22,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "Solvers.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
@@ -409,7 +410,7 @@ TEST_CASE("the slack's set-point is differentiated on the taps the loops settled
         std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);
         for(int k = 0; k < n_steps; ++k) rho.push_back(0.9 + 0.2 * k / (n_steps - 1));
         grid.set_trafo_ratio_tap_changer(0, 0, (n_steps - 1) / 2, rho, zero, zero, zero, zero);
-        grid.set_trafo_ratio_tap_regulation(0, true, 1.03, 0.002, 1);
+        ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1.03, 0.002, 1);
         grid.change_algorithm("NROuter_SparseLU");
         grid.clear_outer_loops();
         grid.add_outer_loop(std::make_shared<TransformerVoltageControlLoop>());
@@ -436,7 +437,7 @@ TEST_CASE("a remote regulator held at its limit has no gen_v gradient", "[outer]
         LSGrid grid = rl_grid(x, {500., 5., 500.});
         // generator 2 off the voltage problem: gen 1 regulates its bus remotely instead
         grid.deactivate_gen(2);
-        grid.set_gen_regulated_bus(1, 2);
+        ls2g_tests::gen_regulates_bus(grid, 1, 2);
         return grid;
     };
     LSGrid grid = make(in);

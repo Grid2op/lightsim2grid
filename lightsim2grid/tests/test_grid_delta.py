@@ -15,7 +15,7 @@ import unittest
 
 import numpy as np
 
-from lightsim2grid.lightsim2grid_cpp import SlackStatus
+from lightsim2grid.lightsim2grid_cpp import SlackStatus, TerminalKind, VoltageRegulatorState
 from lightsim2grid.network import GridDelta
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from _grid_delta_fixture import MUTATIONS, build_case14_full, build_exotic_full, reported
@@ -59,7 +59,8 @@ for _kind, _fields in {
                                     "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
                                     "max_p": "max_p_mw", "can_be_pv": "can_be_pv", "reactive_key": "reactive_key",
                                     "reactive_range_max": "reactive_range_max", "raw_target_q": "raw_target_q",
-                                    "voltage_regulator_on": "voltage_regulator_on", "regulated_bus": "regulated_bus_id",
+                                    "voltage_regulator_on": "voltage_regulator_on",
+                                    "regulated_element": ("regulated_type", "regulated_id"),
                                     "can_join_slack": "can_join_slack", "slack_weight": "slack_weight", "slack_status": "slack_status"}),
     "storage": _one_side("storages", {"p": "target_p_mw", "q": "target_q_mvar", "v": "target_vm_pu",
                                       "min_q": "min_q_mvar", "max_q": "max_q_mvar", "min_p": "min_p_mw",
@@ -68,19 +69,20 @@ for _kind, _fields in {
     "shunt": _one_side("shunts", {"section_count": "section_count", "p": "target_p_mw", "q": "target_q_mvar",
                                   "min_section_count": "min_section_count", "regulating": "regulating",
                                   "target_vm": "target_vm_pu", "target_deadband": "target_deadband_pu",
-                                  "regulated_bus": "regulated_bus"}),
+                                  "regulated_element": ("regulated_type", "regulated_id")}),
     "svc": _one_side("svcs", {"v": "target_vm_pu", "q": "target_q_mvar", "slope": "slope_pu", "b_min": "b_min",
                               "b_max": "b_max", "standby": "standby", "standby_low_vm": "standby_low_vm_pu",
                               "standby_high_vm": "standby_high_vm_pu", "standby_low_target_vm": "standby_low_target_vm_pu",
                               "standby_high_target_vm": "standby_high_target_vm_pu", "b0": "b0_pu",
                               "can_be_pv": "can_be_pv", "regulation_mode": "regulation_mode",
-                              "regulated_bus": "regulated_bus_id"}),
+                              "regulated_element": ("regulated_type", "regulated_id")}),
     "line": _two_sides("lines", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka"}),
     "trafo": _two_sides("trafos", {"limit1": "limit_a1_ka", "limit2": "limit_a2_ka",
                                    "ratio_tap": "ratio_tap_position", "phase_tap": "phase_tap_position",
                                    "ratio": "ratio", "shift": "shift_rad", "ratio_regulating": "ratio_regulating",
                                    "ratio_target": "ratio_target", "ratio_deadband": "ratio_deadband",
-                                   "ratio_regulated_bus": "ratio_regulated", "phase_regulation_mode": "phase_regulation_mode",
+                                   "ratio_regulated_element": ("ratio_regulated_type", "ratio_regulated_id"),
+                                   "phase_regulation_mode": "phase_regulation_mode",
                                    "phase_regulating": "phase_regulating", "phase_target": "phase_target",
                                    "phase_deadband": "phase_deadband", "phase_regulated_side": "phase_regulated"}),
     "dcline": _two_sides("dclines", {"converters_mode": "converters_mode", "p_setpoint": "p_setpoint_mw",
@@ -90,13 +92,22 @@ for _kind, _fields in {
                                      "status_droop": "status_droop", "ac_emulation_frozen": "ac_emulation_frozen"}),
     "bus": {"vmin": ("buses", "vmin_kv"), "vmax": ("buses", "vmax_kv")},
     "grid": {"angle_ref_bus": ("grid_settings", "angle_ref_bus"),
-             "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user")},
+             "angle_ref_bus_by_user": ("grid_settings", "angle_ref_bus_by_user"),
+             "angle_ref_element": ("grid_settings", "angle_ref_element")},
 }.items():
     for _nm, _where in _fields.items():
         FIELD_TO_ATTR[f"{_kind}_{_nm}"] = _where
 for _side in (1, 2):
     for _nm, _attr in _STATION.items():
         FIELD_TO_ATTR[f"dcline_station{_side}_{_nm}"] = ("stations", _attr)
+
+
+def _attrs(field):
+    """the {(kind, attribute)} a field is compared on (two for what is regulated: its type and its id)"""
+    key, attrs = FIELD_TO_ATTR[field]
+    return {(key, attr) for attr in (attrs if isinstance(attrs, tuple) else (attrs,))}
+
+
 # compared, but in the header of a delta (both grids' values), not in its sections
 HEADER_SETTINGS = {("grid_settings", "ignore_status_global"), ("grid_settings", "synch_status_both_side")}
 
@@ -138,7 +149,7 @@ class TestFieldLists(unittest.TestCase):
         """the delta's field list and compare_lsgrid.py's set-point lists cannot drift apart"""
         self.assertEqual(set(FIELD_TO_ATTR), set(GridDelta.all_fields()))
         compared = {(key, attr) for key, attrs in SETPOINT_LISTS.items() for attr in attrs}
-        self.assertEqual(set(FIELD_TO_ATTR.values()), compared - HEADER_SETTINGS)
+        self.assertEqual(set().union(*(_attrs(field) for field in FIELD_TO_ATTR)), compared - HEADER_SETTINGS)
 
     def test_switch_names(self):
         names = GridDelta.switch_names()
@@ -254,11 +265,9 @@ class TestRoundTrip(unittest.TestCase):
 
 @unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
 class TestNoRegulatedBus(unittest.TestCase):
-    """A regulated bus of -1 (regulates no bus) is what the pypowsybl converter gives a
-    disconnected generator, and a disconnected SVC, which may still be in VOLTAGE mode.
-    apply could not write it: the setters refused -1, and an SVC's mode and regulated bus,
-    written one after the other, could pass through a state set_regulation_mode refuses.
-    Each case below is a change between such a grid and one where the element is back."""
+    """A generator or an SVC disconnected in its source grid has no bus, hence no regulated bus,
+    and may still regulate (an SVC in VOLTAGE mode). Each case below is a change between such a
+    grid and one where the element is back."""
 
     def setUp(self):
         net = pypo_network.create_ieee14()
@@ -375,59 +384,10 @@ class TestNoRegulatedBus(unittest.TestCase):
         other.set_svc_regulation_mode(0, 0)
         self._both_ways(other, self.off)
 
-    def _with_a_bus_and_no_regulated_bus(self):
-        """gen 1 and SVC 0 still disconnected and regulating, each with a bus of its own again
-        and no regulated bus"""
-        grid = self.off.copy()
-        gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
-        grid.change_bus_gen(1, gen_bus)   # a local regulator: its regulated bus follows...
-        grid.change_bus_svc(0, svc_bus)
-        grid.set_gen_regulated_bus(1, -1)  # ... and is taken away again
-        grid.set_svc_regulated_bus(0, -1)
-        gen, svc = grid.get_generators()[1], grid.get_svcs()[0]
-        # (the stored bus: an element's info shows none while it is disconnected)
-        self.assertEqual((gen.connected, gen.voltage_regulator_on, grid.get_generators().get_bus_id()[1],
-                          gen.regulated_bus_id), (False, True, gen_bus, -1))
-        self.assertEqual((svc.connected, int(svc.regulation_mode), grid.get_svcs().get_bus_id()[0],
-                          svc.regulated_bus_id), (False, 1, svc_bus, -1))
-        return grid, gen_bus, svc_bus
-
-    def test_reconnecting_a_regulator_with_no_regulated_bus_is_refused(self):
-        """PR #327: -1 is accepted as the regulated bus of a disconnected generator or SVC, but
-        the element could then be reconnected as it was, regulating the voltage of no bus: the
-        grid was left invalid, and only the next powerflow said so, far from the call.
-
-        Checks that the reconnection is refused, with the setter to call in the message, that the
-        element is left disconnected, and that it reconnects once it has a regulated bus or no
-        longer regulates."""
-        grid, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
-        with self.assertRaisesRegex(RuntimeError, r"set_gen_regulated_bus\(1, gridmodel_bus_id\) before"):
-            grid.reactivate_gen(1)
-        with self.assertRaisesRegex(RuntimeError, r"set_svc_regulated_bus\(0, gridmodel_bus_id\) before"):
-            grid.reactivate_svc(0)
-        self.assertFalse(grid.get_generators()[1].connected)
-        self.assertFalse(grid.get_svcs()[0].connected)
-        # with a regulated bus: reconnected
-        with_bus = grid.copy()
-        with_bus.set_gen_regulated_bus(1, gen_bus)
-        with_bus.set_svc_regulated_bus(0, svc_bus)
-        with_bus.reactivate_gen(1)
-        with_bus.reactivate_svc(0)
-        self.assertTrue(with_bus.get_generators()[1].connected)
-        self.assertTrue(with_bus.get_svcs()[0].connected)
-        # not regulating: reconnected too, it needs no regulated bus
-        not_regulating = grid.copy()
-        not_regulating.set_gen_voltage_regulator_on(1, False)
-        not_regulating.set_svc_regulation_mode(0, 2)
-        not_regulating.reactivate_gen(1)
-        not_regulating.reactivate_svc(0)
-        self.assertTrue(not_regulating.get_generators()[1].connected)
-        self.assertTrue(not_regulating.get_svcs()[0].connected)
-
     def test_reconnecting_then_giving_a_bus_still_works(self):
-        """PR #327: the refusal above is not for an element with no bus of its own either, as
-        the converter gives one disconnected in its source grid. LightSimBackend and TopoAction
-        reconnect such an element, then give it a bus, and its regulated bus follows."""
+        """PR #327: an element with no bus of its own, as the converter gives one disconnected in
+        its source grid. LightSimBackend and TopoAction reconnect it, then give it a bus, and its
+        regulated bus follows."""
         grid = self.off.copy()
         gen_bus, svc_bus = grid.get_generators()[1].sub_id, grid.get_svcs()[0].sub_id
         self.assertEqual((grid.get_generators().get_bus_id()[1], grid.get_svcs().get_bus_id()[0]), (-1, -1))
@@ -439,26 +399,24 @@ class TestNoRegulatedBus(unittest.TestCase):
         self.assertEqual((gen.connected, gen.bus_id, gen.regulated_bus_id), (True, gen_bus, gen_bus))
         self.assertEqual((svc.connected, svc.bus_id, svc.regulated_bus_id), (True, svc_bus, svc_bus))
 
-    def test_apply_reconnects_a_regulator_that_had_no_regulated_bus(self):
-        """PR #327: apply writes a status before a regulation. A generator or an SVC it
-        reconnects, regulating no bus in the grid it starts from, is given the regulation it
-        ends with first: the reconnection would be refused otherwise."""
-        off, gen_bus, svc_bus = self._with_a_bus_and_no_regulated_bus()
-        # back, each regulating its own bus
-        on = off.copy()
-        on.set_gen_regulated_bus(1, gen_bus)
-        on.set_svc_regulated_bus(0, svc_bus)
+    def test_apply_reconnects_a_suspended_regulator(self):
+        """what they regulate is out of service in one grid, and back in the other"""
+        on = self.off.copy()
+        on.change_bus_gen(1, on.get_generators()[1].sub_id)
         on.reactivate_gen(1)
+        on.change_bus_svc(0, on.get_svcs()[0].sub_id)
         on.reactivate_svc(0)
-        self._both_ways(on, off)
-        # back, no longer regulating, still with no regulated bus
-        on = off.copy()
-        on.set_gen_voltage_regulator_on(1, False)
-        on.set_svc_regulation_mode(0, 2)
-        on.reactivate_gen(1)
-        on.reactivate_svc(0)
-        self.assertEqual((on.get_generators()[1].regulated_bus_id, on.get_svcs()[0].regulated_bus_id), (-1, -1))
-        self._both_ways(on, off)
+        on.set_gen_regulated_element(1, TerminalKind.LOAD, 0, 1.01)
+        on.set_svc_regulated_element(0, TerminalKind.LOAD, 1, 1.02)
+        suspended = on.copy()
+        suspended.deactivate_load(0)
+        suspended.deactivate_load(1)
+        for grid, state in ((on, VoltageRegulatorState.ON), (suspended, VoltageRegulatorState.SUSPENDED)):
+            self.assertEqual(grid.get_generators()[1].voltage_regulator_state, state)
+            self.assertEqual(grid.get_svcs()[0].voltage_regulator_state, state)
+        self._both_ways(on, suspended)
+        self._both_ways(on, self.off)
+        self._both_ways(suspended, self.off)
 
 
 class TestSolve(unittest.TestCase):
@@ -1044,7 +1002,7 @@ class TestSwitches(unittest.TestCase):
                 grid = delta.apply(base, copy=True, **off)
                 res = compare_network_input(grid, g2, tol=0., what="setpoints")
                 off_fields = {f for nm in off for f in GridDelta.switch_fields(nm)}
-                allowed = {FIELD_TO_ATTR[f] for f in off_fields}
+                allowed = set().union(*(_attrs(f) for f in off_fields))
                 # a busbar is written with its status (the coupling), and a station's target
                 # follows its line's set-point: reported or not, both are allowed
                 for key, attr in list(allowed):
@@ -1065,12 +1023,11 @@ class TestSwitches(unittest.TestCase):
                             self.assertIn(key_attr, allowed, f"{key_attr} reported but not switched off ({off})")
                 # each field switched off that the delta holds is still to be applied
                 for field in set(delta.fields()) & off_fields:
-                    key, attr = FIELD_TO_ATTR[field]
                     if field.endswith(("_bus", "_bus1", "_bus2")) and "regulated" not in field:
                         continue  # may have been carried by a status
                     if _follows_a_flag(delta, field, off_fields):
                         continue  # carried by the flag it follows (GridDelta.filtered)
-                    self.assertTrue(reported(res, key, attr), f"{field} switched off but applied ({off})")
+                    self.assertTrue(any(reported(res, key, attr) for key, attr in _attrs(field)), f"{field} switched off but applied ({off})")
 
     def test_status_on_busbar_off(self):
         """an element whose status changes keeps its busbar"""

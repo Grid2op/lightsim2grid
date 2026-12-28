@@ -16,7 +16,7 @@ import warnings
 
 import numpy as np
 
-from lightsim2grid.lightsim2grid_cpp import RegulationMode, SlackStatus
+from lightsim2grid.lightsim2grid_cpp import RegulationMode, SlackStatus, TerminalKind
 from lightsim2grid.tests._slack_helpers import forget_user_angle_ref_bus, join_slack_gen
 
 
@@ -97,23 +97,21 @@ def build_case14_full(seed=0):
     # an SVC in voltage mode at substation 9, regulating its own bus
     svc_bus = np.array([9], dtype=np.int32)
     grid.init_svcs([1], np.array([1.02]), np.array([0.]), np.array([0.]),
-                   np.array([-1.]), np.array([1.]), svc_bus, svc_bus)
+                   np.array([-1.]), np.array([1.]), svc_bus)
     grid.set_svc_to_subid(np.array([9]))
 
     # tap changers
     rho = [0.95, 0.975, 1., 1.025, 1.05]
     zeros = [0.] * 5
     grid.set_trafo_ratio_tap_changer(RATIO_TAP_TRAFO, -2, 0, rho, zeros, zeros, zeros, zeros)
-    lv_bus = grid.get_trafos()[RATIO_TAP_TRAFO].bus2_id
-    grid.set_trafo_ratio_tap_regulation(RATIO_TAP_TRAFO, False, 1.0, 0.01, lv_bus)
+    grid.set_trafo_ratio_tap_regulation(RATIO_TAP_TRAFO, False, 1.0, 0.01, TerminalKind.TRAFO_SIDE_2, RATIO_TAP_TRAFO)
     grid.set_trafo_phase_tap_changer(PHASE_TAP_TRAFO, -1, 0, [1., 1., 1.], [-2., 0., 2.],
                                      [0.] * 3, [0.] * 3, [0.] * 3, [0.] * 3)
     grid.set_trafo_phase_tap_regulation(PHASE_TAP_TRAFO, RegulationMode.FIXED, False, 0., 0., 1)
 
     # shunt sections, and what they regulate
-    shunt = grid.get_shunts()[0]
     grid.set_shunt_sections(0, 1, SHUNT_SECTIONS_P, SHUNT_SECTIONS_Q, 0)
-    grid.set_shunt_section_regulation(0, False, 1.0, 0.01, shunt.bus_id)
+    grid.set_shunt_section_regulation(0, False, 1.0, 0.01, TerminalKind.ITSELF)
 
     # a second slack participant
     join_slack_gen(grid, 1, 0.5)
@@ -319,6 +317,23 @@ def _shunt_min_section(grid, rng):
     return True
 
 
+def _other_regulated(field):
+    """What a unit regulates once `field` is changed: a line instead of itself or a load, another load."""
+    def new_value(el, rng):
+        if field == "regulated_type" and el.regulated_type != TerminalKind.LINE_SIDE_1:
+            return TerminalKind.LINE_SIDE_1, 0
+        if field == "regulated_type":
+            return TerminalKind.ITSELF, -1
+        return TerminalKind.LOAD, 2 if el.regulated_id == 1 else 1
+    return new_value
+
+
+def _regulated(kind, setter, field):
+    # (with its set-point: the nominal voltage it is relative to changes)
+    return _setter(kind, "", lambda g, i, v: getattr(g, setter)(i, *v, getattr(g, kind)()[i].target_vm_pu),
+                   _other_regulated(field))
+
+
 def _shunt_regulation(field):
     def fun(grid, rng):
         shunts = grid.get_shunts()
@@ -326,15 +341,17 @@ def _shunt_regulation(field):
             return False
         el = shunts[0]
         args = {"regulating": el.regulating, "target_vm_pu": el.target_vm_pu,
-                "target_deadband_pu": el.target_deadband_pu, "regulated_bus": el.regulated_bus}
+                "target_deadband_pu": el.target_deadband_pu, "regulated": (el.regulated_type, el.regulated_id)}
         if field == "regulating":
             args[field] = not args[field]
-        elif field == "regulated_bus":
-            args[field] = (el.regulated_bus + 1) % grid.get_n_sub()
+            if el.regulated_type == TerminalKind.NONE:  # it has to regulate something
+                args["regulated"] = (TerminalKind.ITSELF, -1)
+        elif field in ("regulated_type", "regulated_id"):
+            args["regulated"] = _other_regulated(field)(el, rng)
         else:
             args[field] = _plus(0.01)(args[field])
         grid.set_shunt_section_regulation(0, args["regulating"], args["target_vm_pu"],
-                                          args["target_deadband_pu"], args["regulated_bus"])
+                                          args["target_deadband_pu"], *args["regulated"])
         return True
     return fun
 
@@ -363,15 +380,18 @@ def _trafo_ratio_regulation(field):
         if not el.has_ratio_tap_changer:
             return False
         args = {"ratio_regulating": el.ratio_regulating, "ratio_target": el.ratio_target,
-                "ratio_deadband": el.ratio_deadband, "ratio_regulated": el.ratio_regulated}
+                "ratio_deadband": el.ratio_deadband, "regulated": (el.ratio_regulated_type, el.ratio_regulated_id)}
         if field == "ratio_regulating":
             args[field] = not args[field]
-        elif field == "ratio_regulated":
-            args[field] = (el.ratio_regulated + 1) % grid.get_n_sub()
+        elif field == "ratio_regulated_type":  # the other side of the transformer, or back
+            side_1 = el.ratio_regulated_type == TerminalKind.TRAFO_SIDE_1
+            args["regulated"] = (TerminalKind.TRAFO_SIDE_2 if side_1 else TerminalKind.TRAFO_SIDE_1, RATIO_TAP_TRAFO)
+        elif field == "ratio_regulated_id":
+            args["regulated"] = (TerminalKind.LOAD, 2 if el.ratio_regulated_id == 1 else 1)
         else:
             args[field] = _plus(0.01)(args[field])
         grid.set_trafo_ratio_tap_regulation(RATIO_TAP_TRAFO, args["ratio_regulating"], args["ratio_target"],
-                                            args["ratio_deadband"], args["ratio_regulated"])
+                                            args["ratio_deadband"], *args["regulated"])
         return True
     return fun
 
@@ -543,6 +563,13 @@ def _angle_ref_bus_by_user(grid, rng):
     return True
 
 
+def _angle_ref_element(grid, rng):
+    """the angle reference follows a load, or another one"""
+    kind, el_id = grid.get_angle_ref_element()
+    grid.set_angle_ref_element(TerminalKind.LOAD, 2 if (kind, el_id) == (TerminalKind.LOAD, 1) else 1)
+    return True
+
+
 def _toggle_flag(name):
     def fun(grid, rng):
         getattr(grid, f"set_{name}")(not getattr(grid, f"get_{name}")())
@@ -635,8 +662,8 @@ MUTATIONS = (
         ("generators", "min_p_mw", _p_limits(GEN, "set_gen_p_limits", "min")),
         ("generators", "max_p_mw", _p_limits(GEN, "set_gen_p_limits", "max")),
         ("generators", "can_be_pv", _vector(GEN, "can_be_pv", lambda g, v: g.set_gen_can_be_pv(v), lambda el, r: not el.can_be_pv)),
-        ("generators", "regulated_bus_id", _setter(GEN, "", lambda g, i, v: g.set_gen_regulated_bus(i, v),
-                                                   lambda el, r: (el.regulated_bus_id + 1) % 14)),
+        ("generators", "regulated_type", _regulated(GEN, "set_gen_regulated_element", "regulated_type")),
+        ("generators", "regulated_id", _regulated(GEN, "set_gen_regulated_element", "regulated_id")),
         ("generators", "reactive_key", _setter(GEN, "", lambda g, i, v: g.set_gen_reactive_key(i, v), lambda el, r: _plus(1.)(el.reactive_key) + 1.)),
         ("generators", "reactive_range_max", _grid_vector(lambda g: g.get_gen_reactive_range_max(),
                                                           lambda g, v: g.set_gen_reactive_range_max(v), lambda g: len(g.get_generators()))),
@@ -663,7 +690,8 @@ MUTATIONS = (
         ("shunts", "regulating", _shunt_regulation("regulating")),
         ("shunts", "target_vm_pu", _shunt_regulation("target_vm_pu")),
         ("shunts", "target_deadband_pu", _shunt_regulation("target_deadband_pu")),
-        ("shunts", "regulated_bus", _shunt_regulation("regulated_bus")),
+        ("shunts", "regulated_type", _shunt_regulation("regulated_type")),
+        ("shunts", "regulated_id", _shunt_regulation("regulated_id")),
     ] +
     _one_side_mutations("svcs", SVC, "deactivate_svc", "reactivate_svc", "change_bus_svc") + [
         ("svcs", "regulation_mode", _setter(SVC, "", lambda g, i, v: g.set_svc_regulation_mode(i, v), lambda el, r: 2 if int(el.regulation_mode) == 1 else 1)),
@@ -672,7 +700,8 @@ MUTATIONS = (
         ("svcs", "slope_pu", _setter(SVC, "", lambda g, i, v: g.set_svc_slope(i, v), lambda el, r: el.slope_pu + 0.01)),
         ("svcs", "b_min", _setter(SVC, "", lambda g, i, v: g.set_svc_b_limits(i, v[0], v[1]), lambda el, r: (el.b_min - 0.1, el.b_max))),
         ("svcs", "b_max", _setter(SVC, "", lambda g, i, v: g.set_svc_b_limits(i, v[0], v[1]), lambda el, r: (el.b_min, el.b_max + 0.1))),
-        ("svcs", "regulated_bus_id", _setter(SVC, "", lambda g, i, v: g.set_svc_regulated_bus(i, v), lambda el, r: (el.regulated_bus_id + 1) % 14)),
+        ("svcs", "regulated_type", _regulated(SVC, "set_svc_regulated_element", "regulated_type")),
+        ("svcs", "regulated_id", _regulated(SVC, "set_svc_regulated_element", "regulated_id")),
     ] + [("svcs", field, _svc_standby(field)) for field in ("standby", "standby_low_vm_pu", "standby_high_vm_pu",
                                                             "standby_low_target_vm_pu", "standby_high_target_vm_pu")] + [
         ("svcs", "b0_pu", _vector(SVC, "b0_pu", lambda g, v: g.set_svc_b0(np.array(v, dtype=float)), lambda el, r: el.b0_pu + 0.01)),
@@ -690,7 +719,7 @@ MUTATIONS = (
         ("trafos", "ratio_tap_position", _tap("ratio_tap_position", "change_trafo_ratio_tap", RATIO_TAP_TRAFO, "has_ratio_tap_changer")),
         ("trafos", "phase_tap_position", _tap("phase_tap_position", "change_trafo_phase_tap", PHASE_TAP_TRAFO, "has_phase_tap_changer")),
     ] + [("trafos", field, _trafo_ratio_regulation(field)) for field in ("ratio_regulating", "ratio_target",
-                                                                         "ratio_deadband", "ratio_regulated")] +
+                                                                         "ratio_deadband", "ratio_regulated_type", "ratio_regulated_id")] +
     [("trafos", field, _trafo_phase_regulation(field)) for field in ("phase_regulation_mode", "phase_regulating",
                                                                      "phase_target", "phase_deadband", "phase_regulated")] +
     _two_sides_mutations("dclines", "get_dclines", "dcline") + [
@@ -717,6 +746,7 @@ MUTATIONS = (
         ("buses", "vmax_kv", _bus_limit("vmax_kv")),
         ("grid_settings", "angle_ref_bus", _angle_ref_bus),
         ("grid_settings", "angle_ref_bus_by_user", _angle_ref_bus_by_user),
+        ("grid_settings", "angle_ref_element", _angle_ref_element),
         ("grid_settings", "ignore_status_global", _toggle_flag("ignore_status_global")),
         ("grid_settings", "synch_status_both_side", _toggle_flag("synch_status_both_side")),
     ]

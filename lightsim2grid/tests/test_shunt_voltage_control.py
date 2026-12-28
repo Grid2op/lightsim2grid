@@ -14,6 +14,7 @@ import unittest
 import warnings
 
 import numpy as np
+from _regulated_element import shunt_regulates_bus
 
 try:
     import pandas as pd
@@ -370,7 +371,7 @@ class TestShuntReconnected(unittest.TestCase):
         shunt_id = self._ids(grid, ["SH-A"])[0]
         shunt = grid.get_shunts()[shunt_id]
         bus = shunt.regulated_bus
-        grid.set_shunt_section_regulation(shunt_id, False, shunt.target_vm_pu, shunt.target_deadband_pu, bus)
+        shunt_regulates_bus(grid, shunt_id, False, shunt.target_vm_pu, shunt.target_deadband_pu, bus)
         self._solve(grid)
         before = self._analyzes(grid)
         grid.change_bus_shunt(shunt_id, next(l.bus2_id for l in grid.get_lines() if l.bus1_id == bus))
@@ -381,7 +382,7 @@ class TestShuntReconnected(unittest.TestCase):
         # switching such a shunt changes no control: the Newton keeps its factorization
         grid = self._grid()
         for shunt_id, shunt in zip(self._ids(grid, SHUNTS), [grid.get_shunts()[k] for k in self._ids(grid, SHUNTS)]):
-            grid.set_shunt_section_regulation(shunt_id, False, shunt.target_vm_pu, shunt.target_deadband_pu,
+            shunt_regulates_bus(grid, shunt_id, False, shunt.target_vm_pu, shunt.target_deadband_pu,
                                               shunt.regulated_bus)
         self._solve(grid)
         before = self._analyzes(grid)

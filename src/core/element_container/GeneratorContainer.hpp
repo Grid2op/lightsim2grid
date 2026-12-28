@@ -36,7 +36,10 @@ class LS2G_API GenInfo : public OneSideContainer_PQ::OneSidePQInfo
         // held and has a positive weight (SlackParticipation::shares)
         bool is_slack;
 
-        bool voltage_regulator_on;
+        bool voltage_regulator_on;  // was it asked to regulate (true for ON and SUSPENDED)
+        VoltageRegulatorState voltage_regulator_state;
+        TerminalKind regulated_type;  // what it regulates (ITSELF: local control)
+        int regulated_id;             // ... and which one (-1 for ITSELF)
         real_type target_vm_pu;
         real_type min_q_mvar;
         real_type max_q_mvar;
@@ -50,7 +53,7 @@ class LS2G_API GenInfo : public OneSideContainer_PQ::OneSidePQInfo
         // reactive limit, so that its PQ -> PV release is worth checking (see
         // LSGrid::set_gen_can_be_pv); false by default, never read by a powerflow
         bool can_be_pv;
-        int regulated_bus_id;   // grid bus id whose voltage is regulated (== bus_id for local control)
+        int regulated_bus_id;   // the bus of what it regulates (== bus_id for local control), -1: suspended
         real_type reactive_key; // reactive sharing key, NaN when there is none
 
         // where the last solve left it (results, see ResultStatus.hpp)
@@ -97,7 +100,8 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
            std::vector<real_type>,  // min_q_
            std::vector<real_type>,  // max_q_
            std::vector<real_type>,  // slack_weight
-           std::vector<int>,        // regulated_bus_id_ (appended; defaults to own bus)
+           std::vector<int>,        // what is regulated: its type (a TerminalKind)
+           std::vector<int>,        // ... and its id, see RegulatedElements
            std::vector<real_type>,  // p_min_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,  // p_max_mw_ (appended, optional: empty if unset)
            std::vector<real_type>,  // reactive_key_ (appended; NaN: no key)
@@ -113,7 +117,8 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
             MIN_Q,
             MAX_Q,
             SLACK_WEIGHT,
-            REGULATED_BUS_ID,
+            REGULATED_TYPE,
+            REGULATED_ID,
             P_MIN_MW,
             P_MAX_MW,
             REACTIVE_KEY,
@@ -339,8 +344,8 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
          */
         bool is_frozen_remote_regulator(int gen_id) const {
             if(static_cast<std::size_t>(gen_id) >= can_be_pv_.size() || !can_be_pv_[gen_id]) return false;
-            if(!status_[gen_id] || voltage_regulator_on_[gen_id]) return false;
-            return regulated_bus_id_(gen_id) >= 0 && regulates_remote(gen_id);
+            if(!status_[gen_id] || regulation_.is_asked(gen_id)) return false;
+            return get_regulated_bus_id(gen_id) >= 0 && regulates_remote(gen_id);
         }
         const std::vector<bool> & get_can_be_pv() const {return can_be_pv_;}
         // reactive sharing key among the generators holding one bus together (see
@@ -360,7 +365,7 @@ class LS2G_API GeneratorContainer final: public VoltageSourceContainer<Generator
         }
         // the reactive setpoint a NON voltage-regulating generator injects (a
         // regulating one's reactive output is solved for, not set -- see fillSbus,
-        // which only stamps this when voltage_regulator_on_ is false)
+        // which only stamps this when it does not regulate)
         real_type get_target_q_mvar(int gen_id) const {return target_q_mvar_(gen_id);}
         // the generator's raw slack weight (see SlackParticipation), kept when it cannot join
         real_type get_gen_slack_weight(int gen_id) const {return slack_.weight(gen_id);}
@@ -452,6 +457,9 @@ slack_weight(0.),
 slack_status(SlackStatus::NO_SHARE),
 is_slack(false),
 voltage_regulator_on(false),
+voltage_regulator_state(VoltageRegulatorState::OFF),
+regulated_type(TerminalKind::ITSELF),
+regulated_id(-1),
 target_vm_pu(0.),
 min_q_mvar(0.),
 max_q_mvar(0.),
@@ -472,14 +480,17 @@ res_max_q_mvar(std::numeric_limits<real_type>::quiet_NaN())
         slack_status = r_data_gen.slack_.status(my_id);
         is_slack = r_data_gen.slack_.shares(my_id);
 
-        voltage_regulator_on = r_data_gen.voltage_regulator_on_[my_id];
+        voltage_regulator_on = r_data_gen.is_regulator_asked(my_id);
+        voltage_regulator_state = r_data_gen.get_voltage_regulator_state(my_id);
+        regulated_type = r_data_gen.get_regulated_type(my_id);
+        regulated_id = r_data_gen.get_regulated_id(my_id);
         target_vm_pu = r_data_gen.target_vm_pu_.coeff(my_id);
         min_q_mvar = r_data_gen.min_q_.coeff(my_id);
         max_q_mvar = r_data_gen.max_q_.coeff(my_id);
         min_p_mw = r_data_gen.get_min_p(my_id);
         max_p_mw = r_data_gen.get_max_p(my_id);
         can_be_pv = r_data_gen.can_be_pv_[my_id];
-        regulated_bus_id = r_data_gen.regulated_bus_id_(my_id);
+        regulated_bus_id = r_data_gen.get_regulated_bus_id(my_id);
         reactive_key = r_data_gen.reactive_key_.coeff(my_id);
         res_voltage_control_status = r_data_gen._res_voltage_control_status_of(my_id);
         if(my_id < r_data_gen.res_slack_status_.size())

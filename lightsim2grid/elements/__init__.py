@@ -32,6 +32,7 @@ __all__ = ["GeneratorContainer",
            "SwitchInfo",
            "SwitchKind",
            "TerminalKind",
+           "VoltageRegulatorState",
            "TerminalTarget",
            "TopologyKind",
            "BusbarSectionContainer",
@@ -71,6 +72,7 @@ from ..lightsim2grid_cpp import SwitchContainer # type: ignore
 from ..lightsim2grid_cpp import SwitchInfo # type: ignore
 from ..lightsim2grid_cpp import SwitchKind # type: ignore
 from ..lightsim2grid_cpp import TerminalKind # type: ignore
+from ..lightsim2grid_cpp import VoltageRegulatorState # type: ignore
 from ..lightsim2grid_cpp import TerminalTarget # type: ignore
 from ..lightsim2grid_cpp import TopologyKind # type: ignore
 from ..lightsim2grid_cpp import BusbarSectionContainer # type: ignore

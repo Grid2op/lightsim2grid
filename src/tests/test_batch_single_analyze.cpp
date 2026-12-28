@@ -46,6 +46,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "light_env/topo_action.hpp"
@@ -111,7 +112,7 @@ LSGrid make_grid(bool remote)
     gen_bus << 0, 2;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    if(remote) grid.set_gen_regulated_bus(1, 3);
+    if(remote) ls2g_tests::gen_regulates_bus(grid, 1, 3);
 
     // what a TopoAction needs: the substation of every element and the busbar count
     Eigen::VectorXi load_sub(2), gen_sub(2);

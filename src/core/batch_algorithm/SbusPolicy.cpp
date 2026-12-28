@@ -71,7 +71,7 @@ void SbusPolicy::Vary::prepare(const LSGrid & grid_model,
     gen_vreg_.assign(static_cast<size_t>(nb_gen), 0);
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         gen_target_q_(gen_id) = generators.get_target_q_mvar(gen_id);
-        gen_vreg_[static_cast<size_t>(gen_id)] = generators.get_voltage_regulator_on(gen_id) ? 1 : 0;
+        gen_vreg_[static_cast<size_t>(gen_id)] = generators.is_regulator_on(gen_id) ? 1 : 0;
     }
 
     constant_pu_ = constant_sbus_pu(grid_model, complete_sbus_pu, nb_buses_solver, id_me_to_solver, algo_name);
@@ -84,7 +84,7 @@ void SbusPolicy::Vary::prepare(const LSGrid & grid_model,
         const Eigen::Ref<const RealVect> st_q = storages.get_target_q();
         for(int s_id = 0; s_id < nb_storage; ++s_id){
             cplx_type tmp = {-st_p(s_id), 0.};
-            if(!storages.get_voltage_regulator_on(s_id)) tmp -= BaseConstants::my_i * st_q(s_id);
+            if(!storages.is_regulator_on(s_id)) tmp -= BaseConstants::my_i * st_q(s_id);
             if(abs(sn_mva - 1.0) > BaseConstants::_tol_equal_float) tmp /= static_cast<cplx_type>(sn_mva);
             storage_pu_(s_id) = tmp;
         }

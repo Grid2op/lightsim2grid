@@ -221,8 +221,8 @@ class TestDetailedTopologyAPI(unittest.TestCase):
         new_open[[1, 3]] = True
         targets = {(t.kind, t.el_id): (t.sub_id, t.local_bus) for t in grid.preview_switches(has_changed, new_open)}
         assert targets == {(TerminalKind.GEN, 0): (0, 2),
-                           (TerminalKind.LINE_1, 0): (0, 2), (TerminalKind.LINE_2, 0): (1, 1),
-                           (TerminalKind.LINE_1, 2): (0, 1), (TerminalKind.LINE_2, 2): (1, 1)}
+                           (TerminalKind.LINE_SIDE_1, 0): (0, 2), (TerminalKind.LINE_SIDE_2, 0): (1, 1),
+                           (TerminalKind.LINE_SIDE_1, 2): (0, 1), (TerminalKind.LINE_SIDE_2, 2): (1, 1)}
         # the grid did not move
         assert grid.get_generators()[0].bus_id == 0
         assert not grid.get_switches()[1].open

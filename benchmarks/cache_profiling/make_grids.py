@@ -40,6 +40,7 @@ import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
 
+from lightsim2grid.elements import TerminalKind
 from lightsim2grid.network import init_from_pandapower
 
 
@@ -99,6 +100,22 @@ def _solved_vm(grid):
     return vm
 
 
+def _element_on(grid, bus):
+    """an element connected to `bus`, for the generators to regulate: (TerminalKind, id)"""
+    for kind, elements in ((TerminalKind.LOAD, grid.get_loads()), (TerminalKind.SHUNT, grid.get_shunts())):
+        for el in elements:
+            if el.connected and el.bus_id == bus:
+                return kind, el.id
+    for kinds, elements in (((TerminalKind.LINE_SIDE_1, TerminalKind.LINE_SIDE_2), grid.get_lines()),
+                            ((TerminalKind.TRAFO_SIDE_1, TerminalKind.TRAFO_SIDE_2), grid.get_trafos())):
+        for el in elements:
+            if el.connected1 and el.bus1_id == bus:
+                return kinds[0], el.id
+            if el.connected2 and el.bus2_id == bus:
+                return kinds[1], el.id
+    raise RuntimeError(f"nothing is connected to bus {bus}")
+
+
 def _build(net, groups, svc_buses, vm_groups, vm_svc):
     """
     One candidate grid: `groups` = [(gen_a, gen_b, regulated_bus)], `svc_buses` a
@@ -108,7 +125,7 @@ def _build(net, groups, svc_buses, vm_groups, vm_svc):
     grid = init_from_pandapower(net)
     for gen_a, gen_b, reg_bus in groups:
         for gen_id in (gen_a, gen_b):
-            grid.set_gen_regulated_bus(gen_id, reg_bus)
+            grid.set_gen_regulated_element(gen_id, *_element_on(grid, reg_bus), float(vm_groups[reg_bus]))
             # both members of a group must agree on the setpoint to the last bit,
             # or fill_voltage_control_solver_data rejects the configuration
             grid.change_v_gen(gen_id, float(vm_groups[reg_bus]))
@@ -120,8 +137,7 @@ def _build(net, groups, svc_buses, vm_groups, vm_svc):
                        np.zeros(nb_svc),                   # q setpoint (unused in voltage mode)
                        np.zeros(nb_svc),                   # slope: none
                        np.full(nb_svc, -50.), np.full(nb_svc, 50.),
-                       buses,                              # regulated bus: its own
-                       buses)
+                       buses)                              # each regulates its own bus
     return grid
 
 

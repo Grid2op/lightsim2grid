@@ -227,7 +227,7 @@ void YbusPolicy::Contingency::_append_gen_trips(const std::vector<int> & gen_ids
         // what SbusPolicy::Vary::fill_row takes back for a generator a row disconnects:
         // its active power, and the reactive setpoint of one that does not regulate
         real_type q = 0.;
-        if(ac_solver_used && !generators.get_voltage_regulator_on(gen_id)) q = generators.get_target_q_mvar(gen_id);
+        if(ac_solver_used && !generators.is_regulator_on(gen_id)) q = generators.get_target_q_mvar(gen_id);
         sbus_dp.push_back({bus, -per_unit(cplx_type(target_p(gen_id), q), sn_mva)});
     }
 }
@@ -267,7 +267,7 @@ void YbusPolicy::Contingency::_append_storage_trips(const std::set<int> & storag
         // load convention, what StorageContainer::_fillSbus takes: given back. A unit that
         // regulates its bus stamps no reactive power
         real_type q = 0.;
-        if(ac_solver_used && !storages.get_voltage_regulator_on(storage_id)) q = target_q(storage_id);
+        if(ac_solver_used && !storages.is_regulator_on(storage_id)) q = target_q(storage_id);
         sbus_dp.push_back({bus, per_unit(cplx_type(target_p(storage_id), q), sn_mva)});
     }
 }
@@ -307,7 +307,7 @@ void YbusPolicy::Contingency::_append_hvdc_trips(const std::set<int> & hvdc_ids,
         if(bus < 0) return;
         // what ConverterStationContainer::fillSbus_station stamps, taken back
         real_type q = 0.;
-        if(ac_solver_used && !stations.get_voltage_regulator_on(hvdc_id)) q = stations.get_target_q()(hvdc_id);
+        if(ac_solver_used && !stations.is_regulator_on(hvdc_id)) q = stations.get_target_q()(hvdc_id);
         const real_type p = ac_solver_used && hvdc_lines.is_droop_active(hvdc_id) ? 0. : stations.get_target_p(hvdc_id);
         sbus_dp.push_back({bus, -per_unit(cplx_type(p, q), sn_mva)});
     };

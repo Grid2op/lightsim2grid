@@ -24,7 +24,7 @@ import pypowsybl.network as pn
 from lightsim2grid.network import GridDelta, init_from_pypowsybl, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.network.from_pypowsybl._aux_add_detailed_topology import _aux_scan_detailed_topology
-from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind, TopologyKind
+from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind, TopologyKind, VoltageRegulatorState
 
 
 def _load(net, **kwargs):
@@ -229,9 +229,9 @@ def _states_by_terminal(grid):
                       (TerminalKind.STORAGE, grid.get_storages())):
         for el in els:
             res[(kind, el.id)] = (el.sub_id, el.bus_id // n_sub + 1 if el.connected else -1)
-    for kind1, kind2, els in ((TerminalKind.LINE_1, TerminalKind.LINE_2, grid.get_lines()),
-                              (TerminalKind.TRAFO_1, TerminalKind.TRAFO_2, grid.get_trafos()),
-                              (TerminalKind.HVDC_1, TerminalKind.HVDC_2, grid.get_dclines())):
+    for kind1, kind2, els in ((TerminalKind.LINE_SIDE_1, TerminalKind.LINE_SIDE_2, grid.get_lines()),
+                              (TerminalKind.TRAFO_SIDE_1, TerminalKind.TRAFO_SIDE_2, grid.get_trafos()),
+                              (TerminalKind.HVDC_SIDE_1, TerminalKind.HVDC_SIDE_2, grid.get_dclines())):
         for el in els:
             res[(kind1, el.id)] = (el.sub1_id, el.bus1_id // n_sub + 1 if el.connected1 else -1)
             res[(kind2, el.id)] = (el.sub2_id, el.bus2_id // n_sub + 1 if el.connected2 else -1)
@@ -273,8 +273,8 @@ class TestBusActions(unittest.TestCase):
         nb_done = 0
         for kind, els, off, on in ((TerminalKind.LOAD, grid.get_loads(), grid.deactivate_load, grid.reactivate_load),
                                    (TerminalKind.GEN, grid.get_generators(), grid.deactivate_gen, grid.reactivate_gen),
-                                   (TerminalKind.LINE_1, grid.get_lines(), grid.deactivate_powerline, grid.reactivate_powerline)):
-            for el_id, connected in [(el.id, el.connected if kind != TerminalKind.LINE_1 else el.connected1) for el in els]:
+                                   (TerminalKind.LINE_SIDE_1, grid.get_lines(), grid.deactivate_powerline, grid.reactivate_powerline)):
+            for el_id, connected in [(el.id, el.connected if kind != TerminalKind.LINE_SIDE_1 else el.connected1) for el in els]:
                 if not connected:
                     continue
                 breakers = grid.get_own_breakers(kind, el_id)
@@ -459,8 +459,8 @@ class TestMixedGrid(unittest.TestCase):
     def test_line_disconnected_as_a_whole(self):
         """No breaker at one end: the substation of the other leaves its switches too."""
         line = self._line("LINE_BB1")
-        assert self.grid.get_own_breakers(TerminalKind.LINE_1, line.id) == [self.sw["LINE_BB1_BREAKER"]]
-        assert self.grid.get_own_breakers(TerminalKind.LINE_2, line.id) == []
+        assert self.grid.get_own_breakers(TerminalKind.LINE_SIDE_1, line.id) == [self.sw["LINE_BB1_BREAKER"]]
+        assert self.grid.get_own_breakers(TerminalKind.LINE_SIDE_2, line.id) == []
         self.grid.deactivate_powerline(line.id)
         assert self.grid.get_substation_topology_kind(line.sub1_id) == TopologyKind.BUS_BREAKER
         self.grid.deactivate_powerline_side1(self._line("LINE_BB2").id)
@@ -484,7 +484,7 @@ def _check_like_a_fresh_load(test, grid, net, what="", same_ref=True, **kwargs):
     reference the fresh load chooses too."""
     fresh = _load(net, detailed_topology=True, **kwargs)
     if not same_ref:
-        fresh.set_angle_ref_bus(grid.get_angle_ref_bus())
+        fresh.adopt_angle_ref_bus(grid.get_angle_ref_bus())
     state, expected = _element_state(grid), _element_state(fresh)
     for kind in expected:
         test.assertEqual(state[kind], expected[kind], f"{what}: the {kind}s differ from a fresh load")
@@ -758,7 +758,10 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
                 with self.subTest(by_user=by_user, only_main_component=only_main):
                     grid = self._load(only_main_component=only_main)
                     bus = [el for el in grid.get_loads() if el.name == "LD6"][0].bus_id
-                    (grid.set_angle_ref_bus if by_user else grid.adopt_angle_ref_bus)(bus)
+                    if by_user:
+                        grid.set_angle_ref_element(TerminalKind.LOAD, [el.id for el in grid.get_loads() if el.name == "LD6"][0])
+                    else:
+                        grid.adopt_angle_ref_bus(bus)
                     V = self._pf(grid)
                     ids = {sw.name: sw.id for sw in grid.get_switches()}
                     # every way out of the substation, so that its bus leaves the grid in both cases
@@ -777,10 +780,13 @@ class TestWhatAProjectionPutsBack(unittest.TestCase):
     def test_angle_reference_chosen_meanwhile(self):
         """A reference the user chooses while the first one is cut off is kept."""
         grid = self._load()
-        grid.set_angle_ref_bus([el for el in grid.get_loads() if el.name == "LD6"][0].bus_id)
+        loads = {el.name: el for el in grid.get_loads()}
+        with self.assertRaisesRegex(RuntimeError, "set_angle_ref_element"):
+            grid.set_angle_ref_bus(loads["LD6"].bus_id)  # its switches may give this id to another bus
+        grid.set_angle_ref_element(TerminalKind.LOAD, loads["LD6"].id)
         _operate(grid, self.net, [self.RADIAL], True)
-        bus = [el for el in grid.get_loads() if el.name == "LD1"][0].bus_id
-        grid.set_angle_ref_bus(bus)
+        bus = loads["LD1"].bus_id
+        grid.set_angle_ref_element(TerminalKind.LOAD, loads["LD1"].id)
         _operate(grid, self.net, [self.RADIAL], False)
         assert grid.get_angle_ref_bus() == bus and grid.get_angle_ref_bus_by_user()
 
@@ -954,7 +960,7 @@ class TestRegulatedBusCutOff(unittest.TestCase):
 
     @staticmethod
     def _regulates(el):
-        return el.voltage_regulator_on if hasattr(el, "voltage_regulator_on") else el.regulation_mode == 1
+        return el.voltage_regulator_state == VoltageRegulatorState.ON
 
     def test_like_a_fresh_load(self):
         for build in (self._generator, self._svc):
@@ -995,16 +1001,16 @@ class TestRegulatedBusCutOff(unittest.TestCase):
             _operate(grid, net, [switch], False)
             assert not self._regulates(unit(grid))
 
-    def test_only_with_olf_rules(self):
-        """Without them a fresh load keeps the control too, and the powerflow says what is wrong."""
-        net, switch, unit = self._generator()
-        grid = _load(net, detailed_topology=True)
-        assert not grid.get_projection_suspends_voltage_controls()
-        _operate(grid, net, [switch], True)
-        for each in (grid, _load(net, detailed_topology=True)):
-            assert self._regulates(unit(each))
-            with self.assertRaisesRegex(RuntimeError, "regulates a disconnected bus"):
-                each.ac_pf(_flat(each), 30, 1e-8)
+    def test_without_olf_rules_too(self):
+        """The control is suspended whatever the loading rules, by the switch as by a fresh load."""
+        for build in (self._generator, self._svc):
+            net, switch, unit = build()
+            grid = _load(net, detailed_topology=True)
+            _operate(grid, net, [switch], True)
+            for each in (grid, _load(net, detailed_topology=True), _load(net)):
+                assert unit(each).voltage_regulator_state == VoltageRegulatorState.SUSPENDED
+                assert unit(each).voltage_regulator_on
+                self.assertGreater(len(each.ac_pf(_flat(each), 30, 1e-8)), 0)
 
 
 class TestSwitchReconnectionReleasesTheSlack(unittest.TestCase):

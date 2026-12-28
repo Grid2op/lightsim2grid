@@ -130,7 +130,7 @@ method expects or returns.
 2. **GridModel bus id** (a.k.a. *global* bus id) — the index of a bus in the whole
    ``LSGrid``, between ``0`` and ``n_sub * n_busbar_per_sub - 1``. **This is the
    convention of essentially every "by id" public ``LSGrid`` method** (``change_bus_*``
-   / ``get_bus_*``, ``deactivate_bus`` / ``reactivate_bus``, ``set_gen_regulated_bus``,
+   / ``get_bus_*``, ``deactivate_bus`` / ``reactivate_bus``, ``set_angle_ref_bus``,
    the ``bus_id`` / ``bus1_id`` / ``bus2_id`` fields of the ``*Info`` objects, …) and
    of the "user facing" matrices/vectors (``get_Ybus``, ``get_Sbus``, ``get_V``,
    ``get_pv``, …).
@@ -187,7 +187,7 @@ Which convention each "by id" method uses:
    * - ``deactivate_bus`` / ``reactivate_bus``
      - set
      - GridModel (global)
-   * - ``set_gen_regulated_bus(gen_id, regulated_bus)``
+   * - ``set_angle_ref_bus(bus_id)``
      - set
      - GridModel (global)
    * - ``get_bus_load`` / ``get_bus_gen`` / ``get_bus_sgen`` /
@@ -334,20 +334,53 @@ Generators (standard)
     :autosummary:
 
 A generator can also perform **remote voltage control**, *ie* regulate the
-voltage of a bus different from the one it is connected to. Use
-:func:`lightsim2grid.network.LSGrid.set_gen_regulated_bus` to set the regulated
-bus (it defaults to the generator's own bus, which corresponds to local control).
-This is read automatically when initializing the grid from pypowsybl. The same
-mechanism is used by the :ref:`svc-section` below.
+voltage elsewhere than at its own terminal: see :ref:`regulated-element`.
 
-.. warning::
-    When the grid is read from pypowsybl, the regulated bus is resolved **once**, at
-    import time, and stored by its (fixed) lightsim2grid global bus id. If the
-    regulated element is later moved to another bus *inside lightsim2grid* (e.g.
-    through a ``change_bus_*`` / topology change), the controller keeps regulating the
-    bus resolved at import: the lightsim2grid grid and the original pypowsybl grid then
-    desynchronise. Re-import the grid (or call ``set_gen_regulated_bus`` again) if you
-    need to follow such a topology change.
+.. _regulated-element:
+
+What a voltage regulator regulates
+++++++++++++++++++++++++++++++++++
+
+A generator, an SVC, a ratio tap changer or the sections of a shunt regulate the voltage of an
+**element**, never of a bus: a load, one side of a line, a busbar section, ... or, for a generator, an
+SVC or a shunt, their own terminal (``ITSELF``, the default of a generator and of an SVC). It is given by
+its type (:class:`~lightsim2grid.elements.TerminalKind`) and its id:
+
+.. code-block:: python
+
+    from lightsim2grid.elements import TerminalKind
+
+    grid.set_gen_regulated_element(gen_id, TerminalKind.LOAD, load_id, target_vm_pu=1.02)
+    grid.set_gen_regulated_element(gen_id, TerminalKind.ITSELF)
+    grid.set_svc_regulated_element(svc_id, TerminalKind.BUSBAR_SECTION, section_id)
+    grid.set_trafo_ratio_tap_regulation(
+        trafo_id, True, target_vm_pu, deadband_pu, TerminalKind.TRAFO_SIDE_2, trafo_id)
+
+    gen = grid.get_generators()[gen_id]
+    gen.regulated_type, gen.regulated_id  # what was set
+    gen.regulated_bus_id                  # the bus it is on now, read only
+    gen.voltage_regulator_state           # OFF, ON or SUSPENDED
+
+The target is in pu of the nominal voltage of what is regulated: it can be left out only when that
+nominal voltage does not change.
+
+The regulated bus follows from it, after every topology change: a regulator follows the element it
+regulates when it moves to another busbar. While that element is disconnected, the regulation is
+``SUSPENDED``, as in OpenLoadFlow: a generator is PQ, at its reactive set-point, and an SVC injects nothing
+but its fixed susceptance. It resumes by itself when the element is back. ``voltage_regulator_on``
+is what was asked: it stays ``True`` meanwhile.
+
+The pypowsybl loader reads what each unit regulates (``regulated_element_id``). The grids without
+switches have no busbar section: the loader declares the ones something regulates
+(:func:`~lightsim2grid.network.LSGrid.init_busbar_sections`), on a bus that does not change.
+
+.. note::
+    ``set_gen_regulated_bus`` and ``set_svc_regulated_bus``, and the regulated bus that
+    ``set_trafo_ratio_tap_regulation`` and ``set_shunt_section_regulation`` took, raise an error since version
+    1.4.1.
+
+.. autoclass:: lightsim2grid.elements.VoltageRegulatorState
+    :members:
 
 Static Generators (more exotic)
 ++++++++++++++++++++++++++++++++
@@ -399,7 +432,7 @@ voltage (or reactive power). Each SVC has a ``regulation_mode``:
   with a non-zero ``slope_pu`` (droop);
 - ``2`` (REACTIVE_POWER): it injects ``target_q_mvar``.
 
-Like generators, an SVC can regulate a remote bus (see ``regulated_bus_id``).
+Like a generator, an SVC can regulate the voltage of another element (see :ref:`regulated-element`).
 The susceptance limits ``b_min`` / ``b_max`` are stored for information but are
 **never enforced** by the powerflow.
 

@@ -8,6 +8,7 @@
 
 import warnings
 import numpy as np
+from ...lightsim2grid_cpp import TerminalKind  # type: ignore
 from ._pp_bus_to_ls_bus import pp_bus_to_ls
 
 
@@ -157,7 +158,10 @@ def _aux_shunt_sections(model, pp_net, step, p_step, q_step, tables):
 
 def _aux_shunt_regulation(model, pp_net, pp_to_ls, with_sections):
     """What the sections regulate, read from pandapower's ``DiscreteShuntController``: the
-    voltage of its ``controlled_bus`` at ``vm_set_pu``, with a deadband of twice its ``tol``."""
+    voltage of its ``controlled_bus`` at ``vm_set_pu``, with a deadband of twice its ``tol``.
+
+    A bus of pandapower is a busbar, which nothing moves: one that is not the shunt's own is declared
+    as a busbar section of the grid (``LSGrid.init_busbar_sections``), and regulated as such."""
     if "controller" not in pp_net or pp_net.controller.shape[0] == 0:
         return
     try:
@@ -165,6 +169,7 @@ def _aux_shunt_regulation(model, pp_net, pp_to_ls, with_sections):
     except ImportError:  # older pandapower: no shunt controller
         return
     skipped = []
+    regulations = []  # (shunt, regulating, target, deadband, pandapower bus or None for its own)
     for obj, in_service in zip(pp_net.controller["object"], pp_net.controller["in_service"]):
         if not in_service or not isinstance(obj, DiscreteShuntController):
             continue
@@ -177,11 +182,22 @@ def _aux_shunt_regulation(model, pp_net, pp_to_ls, with_sections):
             continue
         target = float(obj.vm_set_pu)
         deadband = 2. * float(obj.tol)
-        ls_bus = int(pp_bus_to_ls(np.array([obj.controlled_bus]), pp_to_ls)[0])
-        model.set_shunt_section_regulation(sh_id, bool(np.isfinite(target)),
-                                           target if np.isfinite(target) else 0.,
-                                           deadband if np.isfinite(deadband) else 0.,
-                                           ls_bus)
+        own = obj.controlled_bus == pp_net.shunt["bus"].iloc[sh_id]
+        regulations.append((sh_id, bool(np.isfinite(target)), target if np.isfinite(target) else 0.,
+                            deadband if np.isfinite(deadband) else 0., None if own else int(obj.controlled_bus)))
+    busbars = sorted({reg[4] for reg in regulations if reg[4] is not None})
+    if busbars:
+        ls_bus = np.asarray(pp_bus_to_ls(np.array(busbars), pp_to_ls), dtype=np.int32)
+        sub_id = ls_bus % len(model.get_substations())
+        order = np.argsort(sub_id, kind="stable")
+        busbars = [busbars[k] for k in order]
+        model.init_busbar_sections(sub_id[order].astype(np.int32), ls_bus[order], [str(bus) for bus in busbars])
+    for sh_id, regulating, target, deadband, pp_bus in regulations:
+        if pp_bus is None:
+            model.set_shunt_section_regulation(sh_id, regulating, target, deadband, TerminalKind.ITSELF)
+        else:
+            model.set_shunt_section_regulation(sh_id, regulating, target, deadband,
+                                               TerminalKind.BUSBAR_SECTION, busbars.index(pp_bus))
     if skipped:
         warnings.warn(f"The controllers of the shunts {skipped} are ignored: these shunts have no sections "
                       "lightsim2grid can model (see `_aux_shunt_sections`).")

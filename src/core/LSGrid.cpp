@@ -56,12 +56,13 @@ LSGrid::LSGrid(const LSGrid & other)
     fixed_phasor_slack_ = other.fixed_phasor_slack_;
     projection_discards_same_bus_branches_ = other.projection_discards_same_bus_branches_;
     projection_keeps_main_component_ = other.projection_keeps_main_component_;
-    projection_suspends_voltage_controls_ = other.projection_suspends_voltage_controls_;
     cut_off_subs_ = other.cut_off_subs_;
     held_off_ = other.held_off_;
     suspended_ = other.suspended_;
     displaced_angle_ref_bus_ = other.displaced_angle_ref_bus_;
     displaced_angle_ref_by_user_ = other.displaced_angle_ref_by_user_;
+    angle_ref_kind_ = other.angle_ref_kind_;
+    angle_ref_el_id_ = other.angle_ref_el_id_;
     max_active_power_mismatch_mw_ = other.max_active_power_mismatch_mw_;
     active_power_balancing_mw_ = other.active_power_balancing_mw_;
     active_power_mismatch_mw_ = other.active_power_mismatch_mw_;
@@ -104,6 +105,12 @@ LSGrid::LSGrid(const LSGrid & other)
 
     // static var compensators
     svcs_ = other.svcs_;
+
+    // the regulated buses and the marks came with the containers: up to date if they were
+    regulates_a_section_ = other.regulates_a_section_;
+    regulated_index_ready_ = other.regulated_index_ready_ && !other.algo_controler_.regulated_element_moved() &&
+                             !other.algo_controler_.bus_set_changed();
+    _refresh_regulated_buses_if_stale();
 
     // assign the right solver. By *name*, not by AlgorithmType: an external
     // (plugin) solver has type AlgorithmType::Custom, which the type-based
@@ -286,7 +293,8 @@ LSGrid::StateRes LSGrid::get_state() const
                                       projection_keeps_main_component_ ? 1 : 0,
                                       displaced_angle_ref_bus_,
                                       displaced_angle_ref_by_user_ ? 1 : 0,
-                                      projection_suspends_voltage_controls_ ? 1 : 0};
+                                      static_cast<int>(angle_ref_kind_),
+                                      angle_ref_el_id_};
     const auto to_std = [](const RealVect & vect) {
         std::vector<double> res_(static_cast<std::size_t>(vect.size()));
         for (Eigen::Index i = 0; i < vect.size(); ++i) res_[static_cast<std::size_t>(i)] = static_cast<double>(vect(i));
@@ -540,10 +548,10 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
     // the reference bus against the grid restored above)
     {
         const std::vector<int> & settings = std::get<GRID_SETTINGS_ID>(my_state);
-        if (settings.size() != 12) {
+        if (settings.size() != 13) {
             throw std::runtime_error("LSGrid::set_state: the serialized grid settings are inconsistent "
                                      "(expected 3 flags, the angle reference bus, 5 flags, the displaced angle "
-                                     "reference bus and 2 flags).");
+                                     "reference bus, a flag, and the element the angle reference is on).");
         }
         set_keep_vinit_at_group_controlled_buses(settings[0] != 0);
         set_hold_frozen_regulators(settings[1] != 0);
@@ -554,16 +562,20 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             angle_ref_bus_ = -1;
             angle_ref_by_user_ = false;
         } else {
-            set_angle_ref_bus(settings[3]);
-            angle_ref_by_user_ = settings[5] != 0;
+            _check_angle_ref_bus("LSGrid::set_state", settings[3]);
+            _choose_angle_ref_bus(settings[3], settings[5] != 0);
         }
+        if (!is_terminal_kind(settings[11])) {
+            throw std::runtime_error("LSGrid::set_state: unknown type of element for the angle reference.");
+        }
+        angle_ref_kind_ = static_cast<TerminalKind>(settings[11]);  // (checked with what is regulated)
+        angle_ref_el_id_ = settings[12];
         if (settings[9] < -1 || settings[9] >= static_cast<int>(substations_.nb_bus())) {
             throw std::runtime_error("LSGrid::set_state: the serialized displaced angle reference is not a bus "
                                      "of the grid.");
         }
         displaced_angle_ref_bus_ = settings[9];
         displaced_angle_ref_by_user_ = settings[10] != 0;
-        set_projection_suspends_voltage_controls(settings[11] != 0);
         set_uniform_voltage_start(settings[4] != 0);
         set_fixed_phasor_slack(settings[6] != 0);
         set_projection_discards_same_bus_branches(settings[7] != 0);
@@ -588,7 +600,7 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
             throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent.");
         }
         for (std::size_t i = 0; i < held_off.size(); i += 2) {
-            if (held_off[i] < static_cast<int>(TerminalKind::LOAD) || held_off[i] > static_cast<int>(TerminalKind::HVDC_2)) {
+            if (held_off[i] < static_cast<int>(TerminalKind::LOAD) || held_off[i] > static_cast<int>(TerminalKind::HVDC_SIDE_2)) {
                 throw std::runtime_error("LSGrid::set_state: the serialized terminals held off are inconsistent "
                                          "(unknown terminal kind).");
             }
@@ -612,11 +624,8 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
         }
         for (std::size_t i = 0; i < suspended.size(); i += 2) {
             const int el_id = suspended[i + 1];
-            const bool droop = suspended[i] == static_cast<int>(TerminalKind::HVDC_1);
-            const bool voltage = suspended[i] == static_cast<int>(TerminalKind::GEN) || suspended[i] == static_cast<int>(TerminalKind::SVC);
-            if ((!droop && !voltage) || el_id < 0 || el_id >= _nb_of(static_cast<TerminalKind>(suspended[i])) ||
-                (droop && hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) ||
-                (voltage && _regulated_bus_if_on(static_cast<TerminalKind>(suspended[i]), el_id) >= 0)) {
+            if (suspended[i] != static_cast<int>(TerminalKind::HVDC_SIDE_1) || el_id < 0 || el_id >= hvdc_lines_.nb() ||
+                hvdc_lines_.get_droop_enabled()[static_cast<std::size_t>(el_id)]) {
                 throw std::runtime_error("LSGrid::set_state: the serialized suspended controls are inconsistent "
                                          "(no such control, or it is on).");
             }
@@ -644,6 +653,8 @@ void LSGrid::set_state(LSGrid::StateRes & my_state, bool restore_algorithm)
                                       to_eigen(std::get<GEN_CURVE_MAX_Q_ID>(my_state)));
         }
     }
+
+    regulated_index_ready_ = false;  // the containers are new, their regulated buses are not known
 
     // the grid-level real settings, once the containers they are pushed to are restored
     {
@@ -892,6 +903,11 @@ void LSGrid::check_grid() const
         }
     }
 
+    // What is regulated exists, and its bus is known: the check below, and the solve, read it.
+    // (const, as _ensure_bus_counts is: it computes what the elements already state)
+    _check_regulated_elements();
+    const_cast<LSGrid *>(this)->_refresh_regulated_buses_if_stale();
+
     // ... and that no two elements ask one bus for two voltage magnitudes. The solve
     // refuses this too (see _check_vm_targets_agree, called from both entry points into
     // the pre-processing), but a caller validating a grid explicitly -- or loading one
@@ -1072,6 +1088,7 @@ void LSGrid::init_bus(unsigned int n_sub,
     n_sub_ = n_sub;
     max_nb_bus_per_sub_ = n_busbar_per_sub;
     substations_.init_bus(n_sub_, max_nb_bus_per_sub_,  bus_vn_kv);
+    regulated_index_ready_ = false;
     _orig_to_ls = IntVect();
     _ls_to_orig = IntVect();
     _has_just_been_init = true;
@@ -1131,6 +1148,7 @@ CplxVect LSGrid::ac_pf(const Eigen::Ref<const CplxVect> & Vinit,
     const std::shared_ptr<const OuterResumePoint> resume_point = std::move(outer_resume_point_);
     outer_resume_point_.reset();
     check_grid_if_just_init();
+    _refresh_regulated_buses_if_stale();
     const int nb_bus = static_cast<int>(substations_.nb_bus());
     if(Vinit.size() != nb_bus){
         std::ostringstream exc_;
@@ -1691,7 +1709,7 @@ void LSGrid::_throw_if_voltage_control_needed() const
         exc_ << " (enrolled in a control group);";
     }
     exc_ << " Please `change_algorithm` to a Newton-Raphson one, or take those elements "
-            "out of voltage control (`set_gen_regulated_bus` back to their own bus, or "
+            "out of voltage control (`set_gen_regulated_element` back to ITSELF, or "
             "turn the regulator / the SVC off) -- lightsim2grid will not do it for you, "
             "because either choice changes the answer.";
     throw std::runtime_error(exc_.str());
@@ -1760,7 +1778,7 @@ void LSGrid::check_solution_q_values(Eigen::Ref<CplxVect> res, bool check_q_limi
         // non-regulating (fixed PQ) generator's Q is deterministic and already part of
         // Sbus, so masking it here would hide a real mismatch instead of correctly
         // reporting "this bus's Q is free, don't judge it".
-        if(gen.voltage_regulator_on){
+        if(gen.voltage_regulator_state == VoltageRegulatorState::ON){
             check_solution_q_values_onegen(res, gen.bus_id, gen.min_q_mvar, gen.max_q_mvar, check_q_limits);
         }
 
@@ -1779,7 +1797,7 @@ void LSGrid::check_solution_q_values(Eigen::Ref<CplxVect> res, bool check_q_limi
     for(const auto & sto: storages_)
     {
         if(!sto.connected) continue;
-        if(sto.voltage_regulator_on){
+        if(sto.voltage_regulator_state == VoltageRegulatorState::ON){
             check_solution_q_values_onegen(res, sto.bus_id, sto.min_q_mvar, sto.max_q_mvar, check_q_limits);
         }
         // a storage unit taking part in the distributed slack absorbs active power at
@@ -1805,9 +1823,9 @@ void LSGrid::check_solution_q_values(Eigen::Ref<CplxVect> res, bool check_q_limi
         // Same "only mask a genuinely free Q" reasoning as for generators above: a
         // fixed-Q / power-factor (LCC) station's Q is real Sbus data, not a free
         // variable -- see ConverterStationContainer::fillSbus_station.
-        if(station_1.connected && station_1.voltage_regulator_on)
+        if(station_1.connected && station_1.voltage_regulator_state == VoltageRegulatorState::ON)
             check_solution_q_values_onegen(res, station_1.bus_id, station_1.min_q_mvar, station_1.max_q_mvar, check_q_limits);
-        if(station_2.connected && station_2.voltage_regulator_on)
+        if(station_2.connected && station_2.voltage_regulator_state == VoltageRegulatorState::ON)
             check_solution_q_values_onegen(res, station_2.bus_id, station_2.min_q_mvar, station_2.max_q_mvar, check_q_limits);
     }
 
@@ -1817,7 +1835,7 @@ void LSGrid::check_solution_q_values(Eigen::Ref<CplxVect> res, bool check_q_limi
     for(const auto & svc: svcs_)
     {
         if(!svc.connected) continue;
-        if(svc.regulation_mode != SvcContainer::RegulationMode::VOLTAGE) continue;  // REACTIVE_POWER is in Sbus
+        if(svc.voltage_regulator_state != VoltageRegulatorState::ON) continue;  // REACTIVE_POWER is in Sbus
         check_solution_q_values_onegen(res, svc.bus_id, 0., 0., false);  // never enforce SVC limits
     }
 }
@@ -1825,6 +1843,7 @@ void LSGrid::check_solution_q_values(Eigen::Ref<CplxVect> res, bool check_q_limi
 CplxVect LSGrid::check_solution(const Eigen::Ref<const CplxVect> & V_proposed, bool check_q_limits)
 {
     check_grid_if_just_init();
+    _refresh_regulated_buses_if_stale();
     // pre process the data to define a proper jacobian matrix, the proper voltage vector etc.
     const int nb_bus = static_cast<int>(V_proposed.size());
     bool is_ac = true;
@@ -2860,7 +2879,7 @@ void LSGrid::_compute_results(bool ac, const SolveReadout & readout){
         // a non-regulating unit whose target P the outer loops moved: its target Q followed
         std::vector<real_type> res_q(generators_.nb(), std::numeric_limits<real_type>::quiet_NaN());
         for(int gen_id = 0; gen_id < static_cast<int>(generators_.nb()); ++gen_id){
-            if(generators_.get_status(gen_id) && !generators_.get_voltage_regulator_on(gen_id)){
+            if(generators_.get_status(gen_id) && !generators_.is_regulator_on(gen_id)){
                 res_q[static_cast<std::size_t>(gen_id)] = gen_target_q_at_outer_target(gen_id, results_gen_target_p_);
             }
         }
@@ -3218,7 +3237,7 @@ void LSGrid::generator_results(bool ac,
     for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
         real_type q;
         if(is_off(gen_id) || placed[gen_id]) continue;  // 0, or below
-        if(status[gen_id] && !generators_.get_voltage_regulator_on(gen_id)) q_mvar(gen_id) = target_q(gen_id);
+        if(status[gen_id] && !generators_.is_regulator_on(gen_id)) q_mvar(gen_id) = target_q(gen_id);
         else if(generators_.q_without_powerflow(gen_id, q)) q_mvar(gen_id) = q;
     }
     std::vector<bool> gen_solved(static_cast<std::size_t>(nb_gen), false);
@@ -3244,7 +3263,7 @@ void LSGrid::generator_results(bool ac,
             if(is_off(gen_id)) continue;
             if(generators_.would_be_local_voltage_controller(gen_id)){
                 shares.push_back(_gen_q_share(gen_id, gen_bus.second, outer_gen_target_p));
-            } else if(!generators_.get_voltage_regulator_on(gen_id)){
+            } else if(!generators_.is_regulator_on(gen_id)){
                 q_mvar(gen_id) = target_q(gen_id);
             }
         }
@@ -3831,6 +3850,7 @@ CplxVect LSGrid::dc_pf(const Eigen::Ref<const CplxVect> & Vinit,
     // and the slack contribution factors are met.
     auto timer = CustTimer();
     check_grid_if_just_init();
+    _refresh_regulated_buses_if_stale();
 
     const int nb_bus = static_cast<int>(substations_.nb_bus());
     if(Vinit.size() != nb_bus){
@@ -3964,31 +3984,6 @@ Eigen::SparseMatrix<real_type> LSGrid::get_Bf(){
     return _relabel_matrix(Bf_solver, dc_cache_.id_solver_to_me, false);
 }
 
-void LSGrid::_check_gen_regulates_a_bus(int gen_id, const char * fun_name) const
-{
-    if(gen_id < 0 || gen_id >= static_cast<int>(generators_.nb())) return;
-    if(!generators_.get_voltage_regulator_on(gen_id)) return;
-    if(generators_.get_regulated_bus_id(gen_id) != GenericContainer::_deactivated_bus_id) return;
-    // no bus of its own either: the change_bus that must follow gives it both (see the header)
-    if(generators_.get_bus_id()(gen_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
-    std::ostringstream exc_;
-    exc_ << "LSGrid::" << fun_name << ": generator " << gen_id << " regulates the voltage and has no regulated bus. "
-         << "Call set_gen_regulated_bus(" << gen_id << ", gridmodel_bus_id) before reactivating the generator.";
-    throw std::runtime_error(exc_.str());
-}
-
-void LSGrid::_check_svc_regulates_a_bus(int svc_id, const char * fun_name) const
-{
-    if(svc_id < 0 || svc_id >= static_cast<int>(svcs_.nb())) return;
-    if(svcs_.get_regulation_mode(svc_id) != SvcContainer::RegulationMode::VOLTAGE) return;
-    if(svcs_.get_regulated_bus_id(svc_id) != GenericContainer::_deactivated_bus_id) return;
-    if(svcs_.get_bus_id()(svc_id).cast_int() == GenericContainer::_deactivated_bus_id) return;
-    std::ostringstream exc_;
-    exc_ << "LSGrid::" << fun_name << ": svc " << svc_id << " is in VOLTAGE mode and has no regulated bus. "
-         << "Call set_svc_regulated_bus(" << svc_id << ", gridmodel_bus_id) before reactivating the SVC.";
-    throw std::runtime_error(exc_.str());
-}
-
 namespace {
 // the id of a unit a slack setter is given: a valid one, or a clear error
 void check_slack_unit_id(int el_id, int nb_el, const char * fun_name, const char * family){
@@ -4081,8 +4076,9 @@ void LSGrid::_resolve_angle_ref_bus(){
 
 void LSGrid::_displace_angle_ref(int bus)
 {
-    // only the switches bring a bus back: without them the previous choice is forgotten
-    if(substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
+    // only the switches bring a bus back: without them the previous choice is forgotten. An
+    // element comes back by itself (_refresh_angle_ref_element)
+    if(angle_ref_kind_ == TerminalKind::NONE && substations_.has_detailed_topology() && displaced_angle_ref_bus_ < 0 && angle_ref_bus_ >= 0){
         displaced_angle_ref_bus_ = angle_ref_bus_;
         displaced_angle_ref_by_user_ = angle_ref_by_user_;
     }
@@ -4200,19 +4196,67 @@ int LSGrid::_angle_ref_rule(const std::vector<bool> * bus_in_main) const{
     return res;
 }
 
-void LSGrid::set_angle_ref_bus(int bus_id){
-    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::set_angle_ref_bus: " << bus_id << " is not a bus of this grid "
-             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
-        throw std::runtime_error(exc_.str());
-    }
+void LSGrid::_check_angle_ref_bus(const char * where, int bus_id) const{
+    if(bus_id >= 0 && bus_id < static_cast<int>(substations_.nb_bus())) return;
+    std::ostringstream exc_;
+    exc_ << where << ": " << bus_id << " is not a bus of this grid "
+         << "(expected an id in [0, " << substations_.nb_bus() << ")).";
+    throw std::runtime_error(exc_.str());
+}
+
+void LSGrid::_choose_angle_ref_bus(int bus_id, bool by_user){
     _forget_displaced_angle_ref();
-    angle_ref_by_user_ = true;
+    angle_ref_kind_ = TerminalKind::NONE;
+    angle_ref_el_id_ = -1;
+    _move_angle_ref(bus_id, by_user);
+}
+
+void LSGrid::_move_angle_ref(int bus_id, bool by_user){
+    angle_ref_by_user_ = by_user;
     if(bus_id == angle_ref_bus_) return;
     angle_ref_bus_ = bus_id;
     // which theta column goes: a pattern of both families
     algo_controler_.tell_slack_participate_changed();
+}
+
+void LSGrid::set_angle_ref_bus(int bus_id){
+    _check_angle_ref_bus("LSGrid::set_angle_ref_bus", bus_id);
+    const int sub_id = substations_.sub_id_of_bus(bus_id);
+    if(substations_.has_detailed_topology() && substations_.topology(sub_id).follows_switches()){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::set_angle_ref_bus: bus " << bus_id << " is in substation " << sub_id << ", which follows its "
+             << "switches: they may give this id to another bus. Choose what the reference is on instead, an "
+             << "element or a busbar section: set_angle_ref_element(type, el_id).";
+        throw std::runtime_error(exc_.str());
+    }
+    _choose_angle_ref_bus(bus_id, true);
+}
+
+void LSGrid::set_angle_ref_element(TerminalKind type, int el_id){
+    const std::string where = "LSGrid::set_angle_ref_element";
+    if(type == TerminalKind::ITSELF || type == TerminalKind::NONE){
+        throw std::runtime_error(where + ": give an element or a busbar section, not " + terminal_kind_name(type) +
+                                 ". choose_angle_ref_bus goes back to the grid's own choice.");
+    }
+    _check_regulated_element(where, type, el_id, false, false);
+    _forget_displaced_angle_ref();
+    angle_ref_kind_ = type;
+    angle_ref_el_id_ = el_id;
+    _mark_regulated(type, el_id);
+    _refresh_angle_ref_element();
+}
+
+void LSGrid::_refresh_angle_ref_element(){
+    if(angle_ref_kind_ == TerminalKind::NONE) return;
+    int bus = _regulated_bus_of(angle_ref_kind_, angle_ref_el_id_);
+    const bool by_user = bus >= 0;
+    if(!by_user){
+        _ensure_bus_counts();
+        // the rule's choice stands in, kept while its bus is connected
+        if(!angle_ref_by_user_ && angle_ref_bus_ >= 0 && substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))) return;
+        bus = _angle_ref_rule(nullptr);  // (-1 on an empty grid: the next solve says so)
+    }
+    _move_angle_ref(bus, by_user);
 }
 
 int LSGrid::choose_angle_ref_bus(){
@@ -4220,12 +4264,7 @@ int LSGrid::choose_angle_ref_bus(){
     if(bus < 0){
         throw std::runtime_error("LSGrid::choose_angle_ref_bus: no bus is connected, there is no angle reference to choose.");
     }
-    _forget_displaced_angle_ref();
-    angle_ref_by_user_ = false;
-    if(bus != angle_ref_bus_){
-        angle_ref_bus_ = bus;
-        algo_controler_.tell_slack_participate_changed();
-    }
+    _choose_angle_ref_bus(bus, false);
     return bus;
 }
 
@@ -4240,18 +4279,8 @@ int LSGrid::angle_ref_rule_among(const std::vector<bool> & candidates) const{
 }
 
 void LSGrid::adopt_angle_ref_bus(int bus_id){
-    if(bus_id < 0 || bus_id >= static_cast<int>(substations_.nb_bus())){
-        std::ostringstream exc_;
-        exc_ << "LSGrid::adopt_angle_ref_bus: " << bus_id << " is not a bus of this grid "
-             << "(expected an id in [0, " << substations_.nb_bus() << ")).";
-        throw std::runtime_error(exc_.str());
-    }
-    _forget_displaced_angle_ref();
-    angle_ref_by_user_ = false;
-    if(bus_id == angle_ref_bus_) return;
-    angle_ref_bus_ = bus_id;
-    // which theta column goes: a pattern of both families
-    algo_controler_.tell_slack_participate_changed();
+    _check_angle_ref_bus("LSGrid::adopt_angle_ref_bus", bus_id);
+    _choose_angle_ref_bus(bus_id, false);
 }
 
 RealVect LSGrid::_raw_slack_weights_solver(size_t nb_bus_solver,
@@ -4433,6 +4462,7 @@ void LSGrid::update_topo(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynami
     }
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
     if(has_switches) _record_bus_actions(_topo_vect_actions(has_changed, new_values, on_before));
+    _elements_moved();
 }
 
 void LSGrid::_release_slack_if_reconnected(const std::vector<bool> & gen_status_before,
@@ -4601,12 +4631,12 @@ void LSGrid::_rebuild_terminal_lists()
     add_all(storages_.get_subid(), storages_.get_node_id(), TerminalKind::STORAGE, storages_.nb(), "storage unit");
     add_all(shunts_.get_subid(), shunts_.get_node_id(), TerminalKind::SHUNT, shunts_.nb(), "shunt");
     add_all(svcs_.get_subid(), svcs_.get_node_id(), TerminalKind::SVC, svcs_.nb(), "svc");
-    add_all(powerlines_.get_subid_side_1(), powerlines_.get_node_id_side_1(), TerminalKind::LINE_1, powerlines_.nb(), "line (side 1)");
-    add_all(powerlines_.get_subid_side_2(), powerlines_.get_node_id_side_2(), TerminalKind::LINE_2, powerlines_.nb(), "line (side 2)");
-    add_all(trafos_.get_subid_side_1(), trafos_.get_node_id_side_1(), TerminalKind::TRAFO_1, trafos_.nb(), "trafo (side 1)");
-    add_all(trafos_.get_subid_side_2(), trafos_.get_node_id_side_2(), TerminalKind::TRAFO_2, trafos_.nb(), "trafo (side 2)");
-    add_all(hvdc_lines_.get_subid_side_1(), hvdc_lines_.get_node_id_side_1(), TerminalKind::HVDC_1, hvdc_lines_.nb(), "hvdc line (station 1)");
-    add_all(hvdc_lines_.get_subid_side_2(), hvdc_lines_.get_node_id_side_2(), TerminalKind::HVDC_2, hvdc_lines_.nb(), "hvdc line (station 2)");
+    add_all(powerlines_.get_subid_side_1(), powerlines_.get_node_id_side_1(), TerminalKind::LINE_SIDE_1, powerlines_.nb(), "line (side 1)");
+    add_all(powerlines_.get_subid_side_2(), powerlines_.get_node_id_side_2(), TerminalKind::LINE_SIDE_2, powerlines_.nb(), "line (side 2)");
+    add_all(trafos_.get_subid_side_1(), trafos_.get_node_id_side_1(), TerminalKind::TRAFO_SIDE_1, trafos_.nb(), "trafo (side 1)");
+    add_all(trafos_.get_subid_side_2(), trafos_.get_node_id_side_2(), TerminalKind::TRAFO_SIDE_2, trafos_.nb(), "trafo (side 2)");
+    add_all(hvdc_lines_.get_subid_side_1(), hvdc_lines_.get_node_id_side_1(), TerminalKind::HVDC_SIDE_1, hvdc_lines_.nb(), "hvdc line (station 1)");
+    add_all(hvdc_lines_.get_subid_side_2(), hvdc_lines_.get_node_id_side_2(), TerminalKind::HVDC_SIDE_2, hvdc_lines_.nb(), "hvdc line (station 2)");
 
     // the terminals are what the validity rule counts: fresh terminals, fresh labels
     substations_.label_all();
@@ -4663,12 +4693,16 @@ LSGrid::TerminalState LSGrid::_terminal_state(TerminalKind kind, int el_id) cons
         case TerminalKind::STORAGE: return one(storages_);
         case TerminalKind::SHUNT: return one(shunts_);
         case TerminalKind::SVC: return one(svcs_);
-        case TerminalKind::LINE_1: return side_1(powerlines_);
-        case TerminalKind::LINE_2: return side_2(powerlines_);
-        case TerminalKind::TRAFO_1: return side_1(trafos_);
-        case TerminalKind::TRAFO_2: return side_2(trafos_);
-        case TerminalKind::HVDC_1: return side_1(hvdc_lines_);
-        case TerminalKind::HVDC_2: return side_2(hvdc_lines_);
+        case TerminalKind::LINE_SIDE_1: return side_1(powerlines_);
+        case TerminalKind::LINE_SIDE_2: return side_2(powerlines_);
+        case TerminalKind::TRAFO_SIDE_1: return side_1(trafos_);
+        case TerminalKind::TRAFO_SIDE_2: return side_2(trafos_);
+        case TerminalKind::HVDC_SIDE_1: return side_1(hvdc_lines_);
+        case TerminalKind::HVDC_SIDE_2: return side_2(hvdc_lines_);
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     throw std::runtime_error("LSGrid::_terminal_state: unknown terminal kind.");
 }
@@ -4682,12 +4716,16 @@ int LSGrid::_nb_of(TerminalKind kind) const
         case TerminalKind::STORAGE: return storages_.nb();
         case TerminalKind::SHUNT: return shunts_.nb();
         case TerminalKind::SVC: return svcs_.nb();
-        case TerminalKind::LINE_1:
-        case TerminalKind::LINE_2: return powerlines_.nb();
-        case TerminalKind::TRAFO_1:
-        case TerminalKind::TRAFO_2: return trafos_.nb();
-        case TerminalKind::HVDC_1:
-        case TerminalKind::HVDC_2: return hvdc_lines_.nb();
+        case TerminalKind::LINE_SIDE_1:
+        case TerminalKind::LINE_SIDE_2: return powerlines_.nb();
+        case TerminalKind::TRAFO_SIDE_1:
+        case TerminalKind::TRAFO_SIDE_2: return trafos_.nb();
+        case TerminalKind::HVDC_SIDE_1:
+        case TerminalKind::HVDC_SIDE_2: return hvdc_lines_.nb();
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     return 0;
 }
@@ -4710,9 +4748,9 @@ LSGrid::ElementTarget LSGrid::_element_target(TerminalKind kind, int el_id, cons
 bool LSGrid::_ends_are_synched(TerminalKind kind) const
 {
     switch(branch_end_1(kind)){
-        case TerminalKind::LINE_1: return powerlines_.get_synch_status_both_side();
-        case TerminalKind::TRAFO_1: return trafos_.get_synch_status_both_side();
-        case TerminalKind::HVDC_1: return hvdc_lines_.get_synch_status_both_side();
+        case TerminalKind::LINE_SIDE_1: return powerlines_.get_synch_status_both_side();
+        case TerminalKind::TRAFO_SIDE_1: return trafos_.get_synch_status_both_side();
+        case TerminalKind::HVDC_SIDE_1: return hvdc_lines_.get_synch_status_both_side();
         default: return false;  // one terminal only
     }
 }
@@ -4721,7 +4759,7 @@ void LSGrid::_apply_branch_rules(ElementTarget & target) const
 {
     if(!is_branch_end(target.kind)) return;
     const GridModelBusId none(GenericContainer::_deactivated_bus_id);
-    const bool same_bus = projection_discards_same_bus_branches_ && target.kind != TerminalKind::HVDC_1 && target.bus1 == target.bus2;
+    const bool same_bus = projection_discards_same_bus_branches_ && target.kind != TerminalKind::HVDC_SIDE_1 && target.bus1 == target.bus2;
     const bool one_off = target.bus1 == none || target.bus2 == none;
     if(same_bus || (one_off && _ends_are_synched(target.kind))){
         target.bus1 = none;
@@ -4751,15 +4789,19 @@ bool LSGrid::_put_element(const ElementTarget & target)
         case TerminalKind::STORAGE: return storages_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::SHUNT: return shunts_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
         case TerminalKind::SVC: return svcs_.set_terminal(target.el_id, target.bus1, algo_controler_, substations_);
-        case TerminalKind::LINE_1:
-        case TerminalKind::LINE_2:
+        case TerminalKind::LINE_SIDE_1:
+        case TerminalKind::LINE_SIDE_2:
             return powerlines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-        case TerminalKind::TRAFO_1:
-        case TerminalKind::TRAFO_2:
+        case TerminalKind::TRAFO_SIDE_1:
+        case TerminalKind::TRAFO_SIDE_2:
             return trafos_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
-        case TerminalKind::HVDC_1:
-        case TerminalKind::HVDC_2:
+        case TerminalKind::HVDC_SIDE_1:
+        case TerminalKind::HVDC_SIDE_2:
             return hvdc_lines_.set_terminals(target.el_id, target.bus1, target.bus2, algo_controler_, substations_);
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
     return false;
 }
@@ -4775,7 +4817,7 @@ void LSGrid::_update_held(TerminalKind kind, int el_id, GridModelBusId wanted)
 void LSGrid::_hold_outside_main_component(const std::vector<bool> & bus_in_main_cc)
 {
     if(!substations_.has_detailed_topology()) return;
-    for(int k = static_cast<int>(TerminalKind::LOAD); k <= static_cast<int>(TerminalKind::HVDC_2); ++k){
+    for(int k = static_cast<int>(TerminalKind::LOAD); k <= static_cast<int>(TerminalKind::HVDC_SIDE_2); ++k){
         const TerminalKind kind = static_cast<TerminalKind>(k);
         const int nb_el = _nb_of(kind);
         for(int el_id = 0; el_id < nb_el; ++el_id){
@@ -4819,7 +4861,9 @@ void LSGrid::_project_substations(const std::vector<char> & dirty, bool changed)
     }
     _suspend_droops(droop_before);
     _restore_droops();
-    _update_voltage_controls();
+    // (a busbar section moves with its switches, which no container can tell)
+    if(regulates_a_section_) algo_controler_.tell_regulated_element_moved();
+    _elements_moved();
     _release_slack_if_reconnected(gen_status_before, storage_status_before, load_status_before);
     const std::vector<bool> & sgen_status = sgens_.get_status();
     for(int sgen_id = 0; sgen_id < sgens_.nb(); ++sgen_id){
@@ -4835,7 +4879,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
     const int off = GenericContainer::_deactivated_bus_id;
     const std::array<TerminalKind, 9> kinds = {{  // one per element: its only terminal, or its end 1
         TerminalKind::LOAD, TerminalKind::GEN, TerminalKind::SGEN, TerminalKind::STORAGE, TerminalKind::SHUNT,
-        TerminalKind::SVC, TerminalKind::LINE_1, TerminalKind::TRAFO_1, TerminalKind::HVDC_1}};
+        TerminalKind::SVC, TerminalKind::LINE_SIDE_1, TerminalKind::TRAFO_SIDE_1, TerminalKind::HVDC_SIDE_1}};
     const auto idx = [](TerminalKind kind){ return static_cast<std::size_t>(kind); };
     const auto at = [](int el_id){ return static_cast<std::size_t>(el_id); };
 
@@ -4900,7 +4944,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
     if(std::find(connected.begin(), connected.end(), true) != connected.end()){
         std::vector<Eigen::Triplet<real_type> > edges;
         edges.reserve(at(2 * powerlines_.nb() + 2 * trafos_.nb()));
-        for(const TerminalKind kind : {TerminalKind::LINE_1, TerminalKind::TRAFO_1}){
+        for(const TerminalKind kind : {TerminalKind::LINE_SIDE_1, TerminalKind::TRAFO_SIDE_1}){
             const std::vector<int> & bus_1 = after[idx(kind)];
             const std::vector<int> & bus_2 = after[idx(other_branch_end(kind))];
             for(std::size_t el_id = 0; el_id < bus_1.size(); ++el_id){
@@ -4911,7 +4955,13 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
         }
         // on a tie, the component of the angle reference: the one that was displaced if it is back
         const auto is_back = [&](int bus){ return bus >= 0 && bus < static_cast<int>(connected.size()) && connected[at(bus)]; };
-        const int first = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : (is_back(angle_ref_bus_) ? angle_ref_bus_ : -1);
+        int ref = is_back(displaced_angle_ref_bus_) ? displaced_angle_ref_bus_ : angle_ref_bus_;
+        if(angle_ref_kind_ != TerminalKind::NONE){
+            const int el_bus = angle_ref_kind_ == TerminalKind::BUSBAR_SECTION ? substations_.bbs_bus(angle_ref_el_id_)
+                                                                              : after[idx(angle_ref_kind_)][at(angle_ref_el_id_)];
+            if(is_back(el_bus)) ref = el_bus;
+        }
+        const int first = is_back(ref) ? ref : -1;
         std::vector<int> comp;
         const int main_comp = _components(edges, connected, comp, first);
         const auto outside = [&](int bus){ return bus != off && comp[at(bus)] != main_comp; };
@@ -4931,7 +4981,7 @@ void LSGrid::_project_onto_main_component(const std::vector<char> & dirty, bool 
                 const bool out_2 = is_branch_end(kind) && outside(after[idx(other_branch_end(kind))][el_id]);
                 if(!out_1 && !out_2) continue;
                 want(kind, static_cast<int>(el_id));  // for held_off_, see below
-                const bool whole = kind != TerminalKind::HVDC_1;
+                const bool whole = kind != TerminalKind::HVDC_SIDE_1;
                 if(out_1 || whole) bus_1[el_id] = off;
                 if(is_branch_end(kind) && (out_2 || whole)) after[idx(other_branch_end(kind))][el_id] = off;
             }
@@ -4967,7 +5017,7 @@ void LSGrid::_suspend_droops(const std::vector<bool> & droop_before)
     const std::vector<bool> & droop = hvdc_lines_.get_droop_enabled();
     for(int hvdc_id = 0; hvdc_id < hvdc_lines_.nb(); ++hvdc_id){
         const std::size_t i = static_cast<std::size_t>(hvdc_id);
-        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_1, hvdc_id));
+        if(droop_before[i] && !droop[i]) suspended_.insert(_terminal_key(TerminalKind::HVDC_SIDE_1, hvdc_id));
     }
 }
 
@@ -4975,10 +5025,6 @@ void LSGrid::_restore_droops()
 {
     for(auto it = suspended_.begin(); it != suspended_.end();){
         const int hvdc_id = it->second;
-        if(it->first != static_cast<int>(TerminalKind::HVDC_1)){
-            ++it;
-            continue;
-        }
         if(!hvdc_lines_.get_connected_side_1(hvdc_id) || !hvdc_lines_.get_connected_side_2(hvdc_id)){
             ++it;
             continue;
@@ -4990,41 +5036,233 @@ void LSGrid::_restore_droops()
     }
 }
 
-int LSGrid::_regulated_bus_if_on(TerminalKind kind, int el_id) const
+// ---- what is regulated (see RegulatedElements) ------------------------------
+
+int LSGrid::_regulated_bus_of(TerminalKind kind, int el_id) const
 {
-    if(kind == TerminalKind::GEN) return generators_.get_voltage_regulator_on(el_id) ? generators_.get_regulated_bus_id(el_id) : -1;
-    return svcs_.get_regulation_mode(el_id) == SvcContainer::RegulationMode::VOLTAGE ? svcs_.get_regulated_bus_id(el_id) : -1;
+    const int off = GenericContainer::_deactivated_bus_id;
+    if(kind == TerminalKind::BUSBAR_SECTION){
+        if(el_id < 0 || el_id >= substations_.nb_busbar_sections()) return off;
+        const int bus = substations_.bbs_bus(el_id);
+        if(bus < 0) return off;
+        // its switches may put it on a bus whose elements are all off for another reason
+        _ensure_bus_counts();
+        return substations_.is_bus_connected(GridModelBusId(bus)) ? bus : off;
+    }
+    if(el_id < 0 || el_id >= _nb_of(kind)) return off;
+    const TerminalState term = _terminal_state(kind, el_id);
+    return term.on ? term.bus.cast_int() : off;
 }
 
-void LSGrid::_update_voltage_controls()
+real_type LSGrid::_regulated_vn_kv(TerminalKind kind, int el_id) const
 {
-    const auto is_connected = [&](int bus){ return bus >= 0 && substations_.is_bus_connected(GridModelBusId(bus)); };
-    const auto set_control = [&](TerminalKind kind, int el_id, bool on){
-        if(kind == TerminalKind::GEN) generators_.set_voltage_regulator_on(el_id, on, algo_controler_);
-        else svcs_.set_regulation_mode(el_id, on ? SvcContainer::RegulationMode::VOLTAGE : SvcContainer::RegulationMode::OFF, algo_controler_);
+    int sub_id = -1;
+    if(kind == TerminalKind::BUSBAR_SECTION){
+        sub_id = substations_.bbs_sub(el_id);
+    }else{
+        const TerminalState term = _terminal_state(kind, el_id);
+        // (the nominal voltage is the substation's: any of its buses gives it)
+        if(term.bus.cast_int() >= 0) return get_bus_vn_kv()(term.bus.cast_int());
+        sub_id = term.sub_id;
+    }
+    return sub_id < 0 ? std::numeric_limits<real_type>::quiet_NaN() : get_bus_vn_kv()(sub_id);
+}
+
+void LSGrid::_check_regulated_element(const std::string & where, TerminalKind kind, int el_id,
+                                      bool itself_allowed, bool none_allowed) const
+{
+    std::ostringstream exc_;
+    exc_ << where << ": ";
+    if(kind == TerminalKind::ITSELF || kind == TerminalKind::NONE){
+        if(el_id != -1){
+            exc_ << "ITSELF and NONE go without an element id, " << el_id << " was given.";
+            throw std::runtime_error(exc_.str());
+        }
+        if(kind == TerminalKind::ITSELF && !itself_allowed){
+            exc_ << "a tap changer cannot regulate ITSELF, which does not say on which side: use "
+                 << "TRAFO_SIDE_1 or TRAFO_SIDE_2 with the id of its transformer.";
+            throw std::runtime_error(exc_.str());
+        }
+        if(kind == TerminalKind::NONE && !none_allowed){
+            exc_ << "it has to regulate something (NONE is for a tap changer or a shunt that does not regulate).";
+            throw std::runtime_error(exc_.str());
+        }
+        return;
+    }
+    if(!is_terminal_kind(static_cast<int>(kind))){
+        exc_ << "unknown type of regulated element (" << static_cast<int>(kind) << ").";
+        throw std::runtime_error(exc_.str());
+    }
+    const bool is_section = kind == TerminalKind::BUSBAR_SECTION;
+    const int nb_el = is_section ? substations_.nb_busbar_sections() : _nb_of(kind);
+    if(el_id >= 0 && el_id < nb_el) return;
+    if(is_section && nb_el == 0){
+        exc_ << "this grid has no busbar section to regulate (they come with a detailed topology, or with "
+             << "init_busbar_sections).";
+    }else{
+        exc_ << "there is no regulated element " << el_id << " of type " << terminal_kind_name(kind)
+             << ", this grid has " << nb_el << ".";
+    }
+    throw std::out_of_range(exc_.str());
+}
+
+void LSGrid::_check_regulated_elements() const
+{
+    const auto check = [&](const RegulatedElements & regulation, const char * what, bool itself_allowed, bool none_allowed){
+        for(int el = 0; el < regulation.nb(); ++el){
+            if(regulation.is_itself(el) && itself_allowed && regulation.id(el) == -1) continue;
+            const std::string where = std::string("LSGrid::check_grid: ") + what + " " + std::to_string(el);
+            _check_regulated_element(where, regulation.kind(el), regulation.id(el), itself_allowed,
+                                     none_allowed && !regulation.is_asked(el));
+        }
     };
-    for(auto it = suspended_.begin(); it != suspended_.end();){
-        const TerminalKind kind = static_cast<TerminalKind>(it->first);
-        const int bus = kind == TerminalKind::GEN ? generators_.get_regulated_bus_id(it->second)
-                      : (kind == TerminalKind::SVC ? svcs_.get_regulated_bus_id(it->second) : -1);
-        if(!is_connected(bus)){
-            ++it;
-            continue;
-        }
-        set_control(kind, it->second, true);
-        it = suspended_.erase(it);
+    check(generators_.get_regulation(), "generator", true, false);
+    check(svcs_.get_regulation(), "svc", true, false);
+    check(shunts_.get_section_regulation(), "shunt", true, true);
+    check(trafos_.get_tap_changers(false).voltage_regulation(), "ratio tap changer", false, true);
+    if(angle_ref_kind_ != TerminalKind::NONE){
+        _check_regulated_element("LSGrid::check_grid: the angle reference", angle_ref_kind_, angle_ref_el_id_, false, false);
     }
-    if(!projection_suspends_voltage_controls_) return;
-    for(const TerminalKind kind : {TerminalKind::GEN, TerminalKind::SVC}){
-        const std::vector<bool> & status = kind == TerminalKind::GEN ? generators_.get_status() : svcs_.get_status();
-        for(int el_id = 0; el_id < _nb_of(kind); ++el_id){
-            if(!status[static_cast<std::size_t>(el_id)]) continue;
-            const int bus = _regulated_bus_if_on(kind, el_id);
-            if(bus < 0 || is_connected(bus)) continue;
-            set_control(kind, el_id, false);
-            suspended_.insert(_terminal_key(kind, el_id));
+    // (the storage units are StorageContainer's to check: their own bus only)
+    for(const int side : {1, 2}){
+        const ConverterStationContainer & stations = side == 1 ? hvdc_lines_.get_stations_side_1() : hvdc_lines_.get_stations_side_2();
+        for(int hvdc_id = 0; hvdc_id < stations.nb(); ++hvdc_id){
+            const RegulatedElements & regulation = stations.get_regulation();
+            const bool lcc_on = stations.is_lcc(hvdc_id) && regulation.is_asked(hvdc_id);
+            if(regulation.is_itself(hvdc_id) && regulation.id(hvdc_id) == -1 && !lcc_on) continue;
+            std::ostringstream exc_;
+            exc_ << "LSGrid::check_grid: the converter station of side " << side << " of hvdc line " << hvdc_id
+                 << (lcc_on ? " is an LCC one and cannot regulate a voltage."
+                            : " regulates another element: remote voltage regulation is not supported for converter stations.");
+            throw std::runtime_error(exc_.str());
         }
     }
+}
+
+void LSGrid::_mark_regulated(TerminalKind kind, int el_id)
+{
+    if(kind == TerminalKind::BUSBAR_SECTION){
+        regulates_a_section_ = true;
+        return;
+    }
+    const int nb_el = _nb_of(kind);
+    if(el_id < 0 || el_id >= nb_el) return;  // (see _regulated_bus_of)
+    switch(kind){
+        case TerminalKind::LOAD: loads_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::GEN: generators_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::SGEN: sgens_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::STORAGE: storages_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::SHUNT: shunts_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::SVC: svcs_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::LINE_SIDE_1:
+        case TerminalKind::LINE_SIDE_2: powerlines_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::TRAFO_SIDE_1:
+        case TerminalKind::TRAFO_SIDE_2: trafos_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::HVDC_SIDE_1:
+        case TerminalKind::HVDC_SIDE_2: hvdc_lines_.mark_regulated(el_id, nb_el); break;
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not an element
+    }
+}
+
+void LSGrid::_index_regulated_elements()
+{
+    for(GenericContainer * container : _all_containers()) container->clear_regulated();
+    regulates_a_section_ = false;
+    if(angle_ref_kind_ != TerminalKind::NONE) _mark_regulated(angle_ref_kind_, angle_ref_el_id_);
+    for(const RegulatedElements * regulation : {&generators_.get_regulation(), &svcs_.get_regulation(),
+                                                &shunts_.get_section_regulation(),
+                                                &trafos_.get_tap_changers(false).voltage_regulation()}){
+        for(const int el : regulation->remote_units()) _mark_regulated(regulation->kind(el), regulation->id(el));
+    }
+    regulated_index_ready_ = true;
+}
+
+void LSGrid::_refresh_regulated_buses()
+{
+    if(!regulated_index_ready_) _index_regulated_elements();
+    const auto bus_of = [this](TerminalKind kind, int el_id){ return _regulated_bus_of(kind, el_id); };
+    generators_.refresh_regulated_buses(bus_of, algo_controler_);
+    svcs_.refresh_regulated_buses(bus_of, algo_controler_);
+    const bool shunts_changed = shunts_.refresh_regulated_buses(bus_of);
+    const bool trafos_changed = trafos_.refresh_regulated_buses(bus_of);
+    if(shunts_changed || trafos_changed) _tell_outer_regulation_changed();
+    _refresh_angle_ref_element();
+    algo_controler_.tell_regulated_buses_refreshed();
+}
+
+template<class Container>
+void LSGrid::_set_regulated_element(Container & units, const char * fun_name, TerminalKind own_kind, int unit_id,
+                                    TerminalKind kind, int el_id, real_type target_vm_pu)
+{
+    const std::string where = std::string("LSGrid::") + fun_name;
+    if(unit_id < 0 || unit_id >= units.nb()){
+        std::ostringstream exc_;
+        exc_ << where << ": no element with id " << unit_id << " (this grid has " << units.nb() << ").";
+        throw std::out_of_range(exc_.str());
+    }
+    if(kind == own_kind && el_id == unit_id){  // one way to say it
+        kind = TerminalKind::ITSELF;
+        el_id = -1;
+    }
+    _check_regulated_element(where, kind, el_id, true, false);
+    const RegulatedElements & regulation = units.get_regulation();
+    if(!std::isfinite(target_vm_pu) && std::isfinite(units.get_target_vm_pu(unit_id))){
+        const auto vn_kv = [&](TerminalKind k, int id){
+            return k == TerminalKind::ITSELF ? _regulated_vn_kv(own_kind, unit_id) : _regulated_vn_kv(k, id);
+        };
+        const TerminalKind old_kind = regulation.kind(unit_id);
+        const int old_id = regulation.id(unit_id);
+        const real_type vn_old = vn_kv(old_kind, old_id);
+        const real_type vn_new = vn_kv(kind, el_id);
+        if((kind != old_kind || el_id != old_id) && !(vn_old == vn_new)){  // (an unknown one, NaN, differs)
+            std::ostringstream exc_;
+            exc_ << where << ": the voltage set-point is in pu of the nominal voltage of what is regulated, which "
+                 << "changes (from " << vn_old << " kV to " << vn_new << " kV): give the new one, target_vm_pu.";
+            throw std::runtime_error(exc_.str());
+        }
+    }
+    const int bus = kind == TerminalKind::ITSELF ? GenericContainer::_deactivated_bus_id : _regulated_bus_of(kind, el_id);
+    units.set_regulated_element(unit_id, kind, el_id, bus, algo_controler_);
+    if(std::isfinite(target_vm_pu)) units.change_v_nothrow(unit_id, target_vm_pu, algo_controler_);
+    if(kind != TerminalKind::ITSELF) _mark_regulated(kind, el_id);
+}
+
+void LSGrid::set_gen_regulated_element(int gen_id, TerminalKind type, int el_id, real_type target_vm_pu)
+{
+    _set_regulated_element(generators_, "set_gen_regulated_element", TerminalKind::GEN, gen_id, type, el_id, target_vm_pu);
+}
+
+void LSGrid::set_svc_regulated_element(int svc_id, TerminalKind type, int el_id, real_type target_vm_pu)
+{
+    _set_regulated_element(svcs_, "set_svc_regulated_element", TerminalKind::SVC, svc_id, type, el_id, target_vm_pu);
+}
+
+void LSGrid::set_trafo_ratio_tap_regulation(int trafo_id, bool regulating, real_type target_vm_pu, real_type deadband_pu,
+                                            TerminalKind type, int el_id)
+{
+    _check_regulated_element("LSGrid::set_trafo_ratio_tap_regulation", type, el_id, false, !regulating);
+    const int bus = type == TerminalKind::NONE ? GenericContainer::_deactivated_bus_id : _regulated_bus_of(type, el_id);
+    trafos_.set_ratio_tap_voltage_regulation(trafo_id, regulating, target_vm_pu, deadband_pu, type, el_id, bus);
+    if(type != TerminalKind::NONE) _mark_regulated(type, el_id);
+    _tell_outer_regulation_changed();
+}
+
+void LSGrid::set_shunt_section_regulation(int shunt_id, bool regulating, real_type target_vm_pu, real_type deadband_pu,
+                                          TerminalKind type, int el_id)
+{
+    if(type == TerminalKind::SHUNT && el_id == shunt_id){
+        type = TerminalKind::ITSELF;
+        el_id = -1;
+    }
+    _check_regulated_element("LSGrid::set_shunt_section_regulation", type, el_id, true, !regulating);
+    const bool remote = type != TerminalKind::ITSELF && type != TerminalKind::NONE;
+    shunts_.set_section_regulation(shunt_id, regulating, target_vm_pu, deadband_pu, type, el_id,
+                                   remote ? _regulated_bus_of(type, el_id) : GenericContainer::_deactivated_bus_id);
+    if(remote) _mark_regulated(type, el_id);
+    _tell_outer_regulation_changed();
 }
 
 void LSGrid::project_switches()
@@ -5076,6 +5314,9 @@ LSGrid::MovedTopologies LSGrid::_move_switches(const std::vector<std::pair<int, 
 void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
 {
     if(moved.empty()) return;
+    // the busbar sections on the bus of the angle reference
+    const int ref_sub = angle_ref_bus_ < 0 ? -1 : substations_.sub_id_of_bus(angle_ref_bus_);
+    const std::vector<int> ref_sections = moved.count(ref_sub) == 0 ? std::vector<int>() : _sections_on(angle_ref_bus_);
     std::vector<char> dirty(static_cast<std::size_t>(substations_.nb_sub()), 0);
     for(auto & el : moved){
         // a substation back on its switches: nothing is held there any more
@@ -5086,6 +5327,22 @@ void LSGrid::_commit_switches(MovedTopologies & moved, bool changed)
         dirty[static_cast<std::size_t>(el.first)] = 1;
     }
     _project_substations(dirty, changed);
+    // a bus id the switches gave to another bus (none of its sections is the same): nobody chose
+    // that one. The rule chooses again (an element moves with its reference)
+    if(ref_sections.empty() || angle_ref_kind_ != TerminalKind::NONE || substations_.nb_connected_bus() == 0) return;
+    if(angle_ref_bus_ < 0 || substations_.sub_id_of_bus(angle_ref_bus_) != ref_sub ||
+       !substations_.is_bus_connected(GridModelBusId(angle_ref_bus_))) return;  // (it left the grid: _displace_angle_ref)
+    const std::vector<int> sections = _sections_on(angle_ref_bus_);
+    const bool same = std::any_of(sections.begin(), sections.end(), [&](int bbs){
+        return std::find(ref_sections.begin(), ref_sections.end(), bbs) != ref_sections.end(); });
+    if(!same) choose_angle_ref_bus();
+}
+
+std::vector<int> LSGrid::_sections_on(int bus) const
+{
+    std::vector<int> res;
+    for(int bbs = 0; bbs < substations_.nb_busbar_sections(); ++bbs) if(substations_.bbs_bus(bbs) == bus) res.push_back(bbs);
+    return res;
 }
 
 TopologyKind LSGrid::get_substation_topology_kind(int sub_id) const
@@ -5142,6 +5399,7 @@ void LSGrid::BusActionScope::commit()
     std::vector<BusAction> actions;
     actions.swap(grid_.bus_actions_);
     if(!actions.empty()) grid_._reconcile_bus_actions(actions, use_breakers_);
+    grid_._elements_moved();
 }
 
 LSGrid::BusActionScope::~BusActionScope() noexcept
@@ -5153,6 +5411,7 @@ LSGrid::BusActionScope::~BusActionScope() noexcept
     actions.swap(grid_.bus_actions_);
     try{
         if(!actions.empty()) grid_._reconcile_bus_actions(actions, false);
+        grid_._elements_moved();
     }catch(...){
         // the exception on its way out is the one to report
     }
@@ -5165,12 +5424,17 @@ bool LSGrid::_end_is_on(TerminalKind kind, int el_id) const
 
 void LSGrid::_acted_one_end_alone(BusAsk ask, TerminalKind kind, TerminalKind other_kind, int el_id, bool other_was_on)
 {
-    if(!substations_.has_detailed_topology()) return;
+    if(!substations_.has_detailed_topology()){
+        _elements_moved();
+        return;
+    }
     if(!_ends_are_synched(kind)){
         _acted_one_end(ask, kind, other_kind, el_id, other_was_on);
         return;
     }
+    // (the regulated buses: at the end)
     _record_bus_actions({BusAction{ask, kind, el_id, false, true}, BusAction{BusAsk::KEEP, other_kind, el_id, false, true}});
+    _elements_moved();
 }
 
 std::vector<LSGrid::BusAction> LSGrid::_topo_vect_actions(
@@ -5224,8 +5488,8 @@ std::vector<LSGrid::BusAction> LSGrid::_topo_vect_actions(
     one(TerminalKind::LOAD, loads_.get_pos_topo_vect(), on_before[0]);
     one(TerminalKind::GEN, generators_.get_pos_topo_vect(), on_before[1]);
     one(TerminalKind::STORAGE, storages_.get_pos_topo_vect(), on_before[2]);
-    both(TerminalKind::LINE_1, powerlines_.get_pos_topo_vect_side_1(), powerlines_.get_pos_topo_vect_side_2(), on_before[3], on_before[4]);
-    both(TerminalKind::TRAFO_1, trafos_.get_pos_topo_vect_side_1(), trafos_.get_pos_topo_vect_side_2(), on_before[5], on_before[6]);
+    both(TerminalKind::LINE_SIDE_1, powerlines_.get_pos_topo_vect_side_1(), powerlines_.get_pos_topo_vect_side_2(), on_before[3], on_before[4]);
+    both(TerminalKind::TRAFO_SIDE_1, trafos_.get_pos_topo_vect_side_1(), trafos_.get_pos_topo_vect_side_2(), on_before[5], on_before[6]);
     return res;
 }
 
@@ -5267,12 +5531,16 @@ void LSGrid::_store_bus(TerminalKind kind, int el_id, GridModelBusId bus)
         case TerminalKind::STORAGE: storages_.change_bus(el_id, bus, algo_controler_, substations_); break;
         case TerminalKind::SHUNT: shunts_.change_bus(el_id, bus, algo_controler_, substations_); break;
         case TerminalKind::SVC: svcs_.change_bus(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::LINE_1: powerlines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::LINE_2: powerlines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::TRAFO_1: trafos_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::TRAFO_2: trafos_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::HVDC_1: hvdc_lines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
-        case TerminalKind::HVDC_2: hvdc_lines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_SIDE_1: powerlines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::LINE_SIDE_2: powerlines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_SIDE_1: trafos_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::TRAFO_SIDE_2: trafos_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_SIDE_1: hvdc_lines_.change_bus_side_1(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::HVDC_SIDE_2: hvdc_lines_.change_bus_side_2(el_id, bus, algo_controler_, substations_); break;
+        case TerminalKind::BUSBAR_SECTION:
+        case TerminalKind::ITSELF:
+        case TerminalKind::NONE:
+            break;  // not the terminal of an element
     }
 }
 
@@ -5870,6 +6138,7 @@ slack_redistribution::Report LSGrid::consider_only_main_component(bool prebalanc
     if(projection_keeps_main_component_) _suspend_droops(droop_before);
     // and finally deal with the buses
     init_bus_status();
+    _elements_moved();
     // a reference outside the main component (or none) is chosen there by the rule, the user's
     // choice forgotten (OpenLoadFlow falls back to its most meshed bus, among the highest
     // nominal voltage ones, when the slack bus it was named is not in the main component)

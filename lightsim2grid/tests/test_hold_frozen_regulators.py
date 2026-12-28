@@ -27,6 +27,7 @@ import numpy as np
 
 from lightsim2grid.lightsim2grid_cpp import LSGrid, ContingencyAnalysisCPP
 from lightsim2grid.tests._slack_helpers import join_slack_gen
+from _regulated_element import gen_regulates_bus
 
 LINES = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 4), (2, 5), (2, 6), (2, 7)]
 STEP_UP = {5, 6, 7, 8}
@@ -55,7 +56,7 @@ def _grid(hold=False):
                               np.array([g[0] for g in GENS]))
     for k, g in enumerate(GENS):
         if g[7] != g[0]:
-            grid.set_gen_regulated_bus(k, g[7])
+            gen_regulates_bus(grid, k, g[7])
     grid.set_gen_can_be_pv(np.array(CAN_BE_PV))
     join_slack_gen(grid, 0, 1.)
     grid.set_hold_frozen_regulators(hold)

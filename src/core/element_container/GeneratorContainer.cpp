@@ -67,9 +67,7 @@ void GeneratorContainer::init_full(const Eigen::Ref<const RealVect> & generators
     }
     slack_.reset(static_cast<std::size_t>(generators_p.size()));
     turnedoff_gen_pv_ = true;
-    voltage_regulator_on_ = voltage_regulator_on;
-    // local control by default: the regulated bus is the generator's own bus
-    regulated_bus_id_ = generators_bus_id;
+    regulation_.init(voltage_regulator_on, TerminalKind::ITSELF);  // local control by default
     // no reactive sharing key: the reactive range decides (see has_reactive_key)
     reactive_key_ = RealVect::Constant(size, std::numeric_limits<real_type>::quiet_NaN());
     // the active power limits are optional and belong to the machines this call replaces:
@@ -87,19 +85,19 @@ GeneratorContainer::StateRes GeneratorContainer::get_state() const  // osc : one
      std::vector<real_type> vm_pu(target_vm_pu_.begin(), target_vm_pu_.end());
      std::vector<real_type> min_q(min_q_.begin(), min_q_.end());
      std::vector<real_type> max_q(max_q_.begin(), max_q_.end());
-     std::vector<int> regulated_bus(regulated_bus_id_.begin(), regulated_bus_id_.end());
      // optional, and stays empty when unset -- see set_p_limits
      std::vector<real_type> p_min(p_min_mw_.begin(), p_min_mw_.end());
      std::vector<real_type> p_max(p_max_mw_.begin(), p_max_mw_.end());
      std::vector<real_type> reactive_key(reactive_key_.begin(), reactive_key_.end());
      GeneratorContainer::StateRes res(get_osc_pq_state(),  // osc : one side container
                                       turnedoff_gen_pv_,
-                                      voltage_regulator_on_,
+                                      regulation_.asked(),
                                       vm_pu,
                                       min_q,
                                       max_q,
                                       slack_.weights(),
-                                      regulated_bus,
+                                      regulation_.kinds(),
+                                      regulation_.ids(),
                                       p_min,
                                       p_max,
                                       reactive_key,
@@ -120,7 +118,6 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     std::vector<real_type> & min_q = std::get<StateResIdx::MIN_Q>(my_state);
     std::vector<real_type> & max_q = std::get<StateResIdx::MAX_Q>(my_state);
     std::vector<real_type> & slack_weight = std::get<StateResIdx::SLACK_WEIGHT>(my_state);
-    std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
     std::vector<real_type> & p_min = std::get<StateResIdx::P_MIN_MW>(my_state);
     std::vector<real_type> & p_max = std::get<StateResIdx::P_MAX_MW>(my_state);
     std::vector<real_type> & reactive_key = std::get<StateResIdx::REACTIVE_KEY>(my_state);
@@ -130,12 +127,10 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
 
     // check sizes
     const auto size = nb();
-    check_size(voltage_regulator_on, size, "voltage_regulator_on");
     check_size(vm_pu, size, "vm_pu");
     check_size(min_q, size, "min_q");
     check_size(max_q, size, "max_q");
     check_size(slack_weight, size, "slack_weight");
-    check_size(regulated_bus, size, "regulated_bus");
     // the active power limits are OPTIONAL: a grid that was never given any carries two
     // empty vectors, and so does a file written before they existed. Only a non-empty one
     // has to match the number of generators.
@@ -149,12 +144,12 @@ void GeneratorContainer::set_state(GeneratorContainer::StateRes & my_state)
     check_size(slack_status, size, "slack_status");
 
     // assign data
-    voltage_regulator_on_ = voltage_regulator_on;
+    regulation_.set(std::get<StateResIdx::REGULATED_TYPE>(my_state), std::get<StateResIdx::REGULATED_ID>(my_state),
+                    voltage_regulator_on, size, "GeneratorContainer::set_state");
     target_vm_pu_ = RealVect::Map(vm_pu.data(), vm_pu.size());
     min_q_ = RealVect::Map(min_q.data(), min_q.size());
     max_q_ = RealVect::Map(max_q.data(), max_q.size());
     slack_.set(can_join_slack, slack_weight, slack_status, "GeneratorContainer::set_state");
-    regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
     p_min_mw_ = p_min.empty() ? RealVect() : RealVect::Map(p_min.data(), p_min.size());
     p_max_mw_ = p_max.empty() ? RealVect() : RealVect::Map(p_max.data(), p_max.size());
     reactive_key_ = RealVect::Map(reactive_key.data(), reactive_key.size());
@@ -167,7 +162,7 @@ void GeneratorContainer::_check_valid(int nb_bus,
                                      const SubstationContainer & substations,
                                      std::vector<int> & all_pos_topo_vect) const
 {
-    // one-side index checks (bus / subid / pos_topo_vect) + the regulated bus range
+    // one-side index checks (bus / subid / pos_topo_vect)
     VoltageSourceContainer<GeneratorContainer>::_check_valid(nb_bus, nb_sub, substations, all_pos_topo_vect);
 
     // every slack weight finite and >= 0 (a grid may have no unit able to join: its solves
@@ -185,7 +180,7 @@ void GeneratorContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdV
         if(!status_[gen_id]) continue;
 
         // a pv gen that is "pseudo off" (if the flag is set) is turned off, so disconnected
-        if ((!turnedoff_gen_pv_) && is_pseudo_off(gen_id) && voltage_regulator_on_[gen_id]) continue;
+        if ((!turnedoff_gen_pv_) && is_pseudo_off(gen_id) && regulation_.is_on(gen_id)) continue;
 
         bus_id_me = bus_id_(gen_id);
 #ifndef NDEBUG
@@ -210,7 +205,7 @@ void GeneratorContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdV
         }
 #endif
         tmp = {target_p_mw_(gen_id), 0.};
-        if(!voltage_regulator_on_[gen_id]){
+        if(!regulation_.is_on(gen_id)){
             // gen is pq if voltage regulaton is off
             tmp += my_i * target_q_mvar_(gen_id);
         }

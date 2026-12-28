@@ -33,6 +33,7 @@ import unittest
 import numpy as np
 import pandapower as pp
 import pandapower.networks as pn
+from _regulated_element import gen_regulates_bus
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 with warnings.catch_warnings():
@@ -74,7 +75,7 @@ class TestRemoteOntoLocallyRegulatedBus(unittest.TestCase):
         net, model = _case14()
         vset = model.get_generators()[GEN_AT_BUS2].target_vm_pu
         model.change_v_gen(GEN_AT_BUS1, vset)
-        model.set_gen_regulated_bus(GEN_AT_BUS1, 2)
+        gen_regulates_bus(model, GEN_AT_BUS1, 2)
         model.tell_solver_need_reset()
 
         V = _solve(model, net.bus.shape[0])
@@ -98,7 +99,7 @@ class TestRemoteOntoLocallyRegulatedBus(unittest.TestCase):
         net, model = _case14()
         vset = model.get_generators()[GEN_AT_BUS2].target_vm_pu
         model.change_v_gen(GEN_AT_BUS1, vset + 0.02)
-        model.set_gen_regulated_bus(GEN_AT_BUS1, 2)
+        gen_regulates_bus(model, GEN_AT_BUS1, 2)
         model.tell_solver_need_reset()
         with self.assertRaises(RuntimeError) as ctx:
             _solve(model, net.bus.shape[0])
@@ -112,7 +113,7 @@ class TestRemoteOntoLocallyRegulatedBus(unittest.TestCase):
         slack_gen = [i for i, g in enumerate(model.get_generators()) if g.is_slack][0]
         vset = model.get_generators()[slack_gen].target_vm_pu
         model.change_v_gen(GEN_AT_BUS1, vset)
-        model.set_gen_regulated_bus(GEN_AT_BUS1, SLACK_BUS)
+        gen_regulates_bus(model, GEN_AT_BUS1, SLACK_BUS)
         model.tell_solver_need_reset()
 
         V = _solve(model, net.bus.shape[0])
@@ -128,7 +129,7 @@ class TestStillRefused(unittest.TestCase):
         net, model = _case14(extra_gen_bus=2)
         on_bus2 = [i for i, g in enumerate(model.get_generators()) if g.bus_id == 2]
         self.assertEqual(len(on_bus2), 2, "expected two generators on bus 2")
-        model.set_gen_regulated_bus(on_bus2[-1], 9)
+        gen_regulates_bus(model, on_bus2[-1], 9)
         model.tell_solver_need_reset()
         with self.assertRaises(RuntimeError) as ctx:
             _solve(model, net.bus.shape[0])
@@ -172,7 +173,7 @@ class TestHvdcStationInAGroup(unittest.TestCase):
                                       droop_enabled=False, p_setpoint=0.0)
         if with_remote_gen:
             model.change_v_gen(GEN_AT_BUS1, vset)
-            model.set_gen_regulated_bus(GEN_AT_BUS1, self.REG_BUS)
+            gen_regulates_bus(model, GEN_AT_BUS1, self.REG_BUS)
         model.tell_solver_need_reset()
         return net, model, vset
 

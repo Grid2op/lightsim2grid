@@ -429,9 +429,9 @@ TEST_CASE("a preview gives what update_switches does, and leaves the grid as it 
         const auto targets = grid.preview_switches(changed, open);
         CHECK(targets.size() == 5);  // the generator, both ends of lines 0 and 2
         CHECK(bus_of(targets, TerminalKind::GEN, 0) == 2);
-        CHECK(bus_of(targets, TerminalKind::LINE_1, 0) == 2);
-        CHECK(bus_of(targets, TerminalKind::LINE_2, 0) == 1);
-        CHECK(bus_of(targets, TerminalKind::LINE_1, 2) == 1);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_1, 0) == 2);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_2, 0) == 1);
+        CHECK(bus_of(targets, TerminalKind::LINE_SIDE_1, 2) == 1);
         // nothing moved, nothing flagged
         CHECK(grid.get_ac_algo_controler().nothing_changed());
         CHECK_FALSE(grid.get_switches()[1].open);
@@ -442,11 +442,11 @@ TEST_CASE("a preview gives what update_switches does, and leaves the grid as it 
     {
         changed(7) = true;
         open(7) = true;
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == -1);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_1, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_2, 0) == -1);
         grid.set_synch_status_both_side(false);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_1, 0) == 1);
-        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_2, 0) == -1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_1, 0) == 1);
+        CHECK(bus_of(grid.preview_switches(changed, open), TerminalKind::LINE_SIDE_2, 0) == -1);
     }
 }
 
@@ -561,11 +561,11 @@ TEST_CASE("the breakers of a terminal", "[LSGrid][switches][bus_actions]")
 {
     LSGrid grid = make_switch_grid();
     CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 1) == std::vector<int>{8});
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_2, 1) == std::vector<int>{11});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_1, 1) == std::vector<int>{8});
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_2, 1) == std::vector<int>{11});
     // disconnectors only on the way to the sections
     CHECK(grid.get_own_breakers(TerminalKind::GEN, 0).empty());
-    CHECK(grid.get_own_breakers(TerminalKind::LINE_1, 0).empty());
+    CHECK(grid.get_own_breakers(TerminalKind::LINE_SIDE_1, 0).empty());
     // they do not depend on the positions
     grid.set_switch_open(10, true);
     CHECK(grid.get_own_breakers(TerminalKind::LOAD, 0) == std::vector<int>{10});
@@ -667,7 +667,7 @@ TEST_CASE("without breakers, or when a bus is named, a substation leaves its swi
         CHECK(open_switches(grid) == START_OPEN);
         CHECK(kinds_of(grid) == std::vector<TopologyKind>{BB, NB, NB});
         CHECK(grid.get_node_bus()(0) == -1);
-        CHECK_FALSE(grid.get_busbar_sections()[0].connected);
+        CHECK(grid.get_busbar_sections()[0].bus_id == 0);  // the bus it had on its switches
         CHECK(grid.get_substations()[0].topology_kind == BB);
         grid.reactivate_gen(0);
         CHECK(buses_of(grid) == start);
@@ -791,7 +791,7 @@ TEST_CASE("a line put off by a switch comes back at the end that has none", "[LS
         // a file that contradicts itself is refused
         std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LOAD), 0};
         CHECK_THROWS(restored.set_state(state));
-        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LINE_1), 12};
+        std::get<LSGrid::HELD_OFF_ID>(state) = {static_cast<int>(TerminalKind::LINE_SIDE_1), 12};
         CHECK_THROWS(restored.set_state(state));
         std::get<LSGrid::HELD_OFF_ID>(state) = {55, 0};
         CHECK_THROWS(restored.set_state(state));
@@ -874,5 +874,105 @@ TEST_CASE("random bus and switch actions never disagree with the switches", "[LS
             for(int sub_id = 0; sub_id < 3; ++sub_id) copied.set_substation_topology_kind(sub_id, BB);
             CHECK(buses_of(copied) == buses);
         }
+    }
+}
+
+// Bus ids are handed out to the live buses of a substation in the order of its busbar sections: with
+// the generator and line 0 on section B (bus 3) and line 2 on A (bus 0), opening line 2 leaves A
+// alone, and bus 0 is B from then on.
+static void both_sections_live(LSGrid & grid)
+{
+    set_switches(grid, {1, 2, 3, 4}, {true, false, true, false});
+    REQUIRE(grid.get_generators()[0].bus_id == 3);
+    REQUIRE(grid.get_lines()[2].bus_1_id == 0);
+}
+
+TEST_CASE("a regulated busbar section is followed when its bus is renumbered", "[LSGrid][switches][vctrl]")
+{
+    using ls2g::VoltageRegulatorState;
+    LSGrid grid = make_switch_grid();
+    both_sections_live(grid);
+    grid.set_gen_regulated_element(0, TerminalKind::BUSBAR_SECTION, 1);  // B, the generator's own bus
+    solve_and_settle(grid);
+    CHECK(grid.get_generators()[0].regulated_bus_id == 3);
+
+    set_switches(grid, {6}, {true});
+    REQUIRE(grid.get_generators()[0].bus_id == 0);
+    CHECK(grid.get_generators()[0].regulated_bus_id == 0);
+    CHECK(grid.get_generators()[0].voltage_regulator_state == VoltageRegulatorState::ON);
+    const CplxVect V = grid.ac_pf(flat_start(grid), 30, 1e-10);
+    REQUIRE(V.size() > 0);
+    CHECK(std::abs(std::abs(V(0)) - 1.02) < 1e-9);
+
+    SECTION("section A, alone, has no bus: suspended until line 2 is back"){
+        grid.set_gen_regulated_element(0, TerminalKind::BUSBAR_SECTION, 0);
+        CHECK(grid.get_generators()[0].voltage_regulator_state == VoltageRegulatorState::SUSPENDED);
+        set_switches(grid, {6}, {false});
+        CHECK(grid.get_generators()[0].voltage_regulator_state == VoltageRegulatorState::ON);
+        CHECK(grid.get_generators()[0].regulated_bus_id == 0);
+        CHECK(grid.get_generators()[0].bus_id == 3);
+    }
+    SECTION("switches that move nothing raise nothing"){
+        solve_and_settle(grid);
+        grid.project_switches();
+        CHECK(grid.get_ac_algo_controler().nothing_changed());
+        CHECK(grid.get_dc_algo_controler().nothing_changed());
+    }
+}
+
+TEST_CASE("a regulated element that moves raises the flags of the regulation, another one none", "[LSGrid][vctrl]")
+{
+    LSGrid grid = make_switch_grid();
+    grid.set_gen_regulated_element(0, TerminalKind::LOAD, 0);
+    solve_and_settle(grid);
+    CHECK_FALSE(grid.get_ac_algo_controler().has_pv_changed());
+    grid.change_p_load(0, 51.);
+    CHECK_FALSE(grid.get_ac_algo_controler().has_pv_changed());
+    grid.deactivate_load(0);
+    CHECK(grid.get_ac_algo_controler().has_pv_changed());
+    CHECK(grid.get_ac_algo_controler().need_recompute_sbus());
+
+    // the regulator is off: nothing to tell, wherever the element goes
+    LSGrid off = make_switch_grid();
+    off.set_gen_regulated_element(0, TerminalKind::LOAD, 0);
+    off.set_gen_voltage_regulator_on(0, false);
+    LSGrid local = make_switch_grid();
+    local.set_gen_voltage_regulator_on(0, false);
+    for(LSGrid * g : {&off, &local}){
+        g->unset_changes();
+        g->deactivate_load(0);
+    }
+    require_same_flags(off, local);
+}
+
+TEST_CASE("the angle reference when its bus is renumbered", "[LSGrid][switches]")
+{
+    LSGrid grid = make_switch_grid();
+    both_sections_live(grid);
+    SECTION("the grid's choice is made again"){
+        grid.adopt_angle_ref_bus(0);  // section A
+        set_switches(grid, {6}, {true});  // bus 0 is B
+        LSGrid fresh = grid.copy();
+        CHECK(grid.get_angle_ref_bus() == fresh.choose_angle_ref_bus());
+        CHECK(grid.get_ac_algo_controler().has_slack_participate_changed());
+    }
+    SECTION("and kept while its bus is the same"){
+        grid.adopt_angle_ref_bus(3);  // section B
+        set_switches(grid, {0}, {false});  // A and B on one bus, 0: bus 3 left the grid
+        CHECK(grid.ac_pf(flat_start(grid), 30, 1e-10).size() > 0);
+        CHECK(grid.get_angle_ref_bus() != 3);
+        LSGrid other = make_switch_grid();
+        both_sections_live(other);
+        other.adopt_angle_ref_bus(0);
+        set_switches(other, {0}, {false});  // bus 0 still holds A
+        CHECK(other.get_angle_ref_bus() == 0);
+    }
+    SECTION("the user's follows its section"){
+        CHECK_THROWS_AS(grid.set_angle_ref_bus(3), std::runtime_error);
+        grid.set_angle_ref_element(TerminalKind::BUSBAR_SECTION, 1);
+        CHECK(grid.get_angle_ref_bus() == 3);
+        set_switches(grid, {6}, {true});
+        CHECK(grid.get_angle_ref_bus() == 0);
+        CHECK(grid.get_angle_ref_bus_by_user());
     }
 }

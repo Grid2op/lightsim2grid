@@ -717,6 +717,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // is rebuilt around it, nothing of the above depending on the reference
         _maybe_adopt_batch_reference(Vinit, ac_solver_used, Vinit_solver);
 
+        // a row that trips or moves what a unit regulates: left out, or refused
+        _check_regulated_elements(nb_steps);
         // a regulating shunt a row trips is not supported under the outer loops: that row
         // is left out of the batch (after the two above, which say which rows are skipped anyway)
         _check_shunt_trips(nb_steps);

@@ -23,7 +23,6 @@ void SvcContainer::init(const std::vector<int> & regulation_mode,
                         const Eigen::Ref<const RealVect> & slope_pu,
                         const Eigen::Ref<const RealVect> & b_min,
                         const Eigen::Ref<const RealVect> & b_max,
-                        const Eigen::Ref<const Eigen::VectorXi> & regulated_bus_id,
                         const Eigen::Ref<const Eigen::VectorXi> & bus_id)
 {
     const int size = static_cast<int>(bus_id.size());
@@ -37,15 +36,13 @@ void SvcContainer::init(const std::vector<int> & regulation_mode,
     check_size(b_min, size, "svc_b_min");
     check_size(b_max, size, "svc_b_max");
     check_size(regulation_mode, size, "svc_regulation_mode");
-    if(static_cast<int>(regulated_bus_id.size()) != size)
-        throw std::runtime_error("SvcContainer::init: regulated_bus_id has a wrong size.");
 
     regulation_mode_ = IntVect::Map(regulation_mode.data(), regulation_mode.size());
     target_vm_pu_ = target_vm_pu;
     slope_pu_ = slope_pu;
     b_min_ = b_min;
     b_max_ = b_max;
-    regulated_bus_id_ = regulated_bus_id;
+    regulation_.init(_in_voltage_mode(), TerminalKind::ITSELF);
     // the standby automaton describes the SVCs this call replaces: none by default
     standby_ = std::vector<bool>(size, false);
     standby_low_vm_pu_ = RealVect::Constant(size, std::numeric_limits<real_type>::quiet_NaN());
@@ -55,7 +52,6 @@ void SvcContainer::init(const std::vector<int> & regulation_mode,
     b0_pu_ = RealVect::Zero(size);
     res_q_b0_ = RealVect::Zero(size);
     can_be_pv_ = std::vector<bool>(size, false);
-    _derive_voltage_regulator_on();
     reset_results();
 }
 
@@ -168,13 +164,12 @@ SvcContainer::StateRes SvcContainer::get_state() const
     std::vector<real_type> slope(slope_pu_.begin(), slope_pu_.end());
     std::vector<real_type> bmin(b_min_.begin(), b_min_.end());
     std::vector<real_type> bmax(b_max_.begin(), b_max_.end());
-    std::vector<int> regulated_bus(regulated_bus_id_.begin(), regulated_bus_id_.end());
     std::vector<real_type> standby_low(standby_low_vm_pu_.begin(), standby_low_vm_pu_.end());
     std::vector<real_type> standby_high(standby_high_vm_pu_.begin(), standby_high_vm_pu_.end());
     std::vector<real_type> low_target(standby_low_target_vm_pu_.begin(), standby_low_target_vm_pu_.end());
     std::vector<real_type> high_target(standby_high_target_vm_pu_.begin(), standby_high_target_vm_pu_.end());
     std::vector<real_type> b0(b0_pu_.begin(), b0_pu_.end());
-    SvcContainer::StateRes res(get_osc_pq_state(), mode, vm_pu, slope, bmin, bmax, regulated_bus,
+    SvcContainer::StateRes res(get_osc_pq_state(), mode, vm_pu, slope, bmin, bmax, regulation_.kinds(), regulation_.ids(),
                                standby_, standby_low, standby_high, can_be_pv_,
                                low_target, high_target, b0);
     return res;
@@ -188,7 +183,6 @@ void SvcContainer::set_state(SvcContainer::StateRes & my_state)
     std::vector<real_type> & slope = std::get<StateResIdx::SLOPE_PU>(my_state);
     std::vector<real_type> & bmin = std::get<StateResIdx::B_MIN>(my_state);
     std::vector<real_type> & bmax = std::get<StateResIdx::B_MAX>(my_state);
-    std::vector<int> & regulated_bus = std::get<StateResIdx::REGULATED_BUS_ID>(my_state);
     std::vector<bool> & standby = std::get<StateResIdx::STANDBY>(my_state);
     std::vector<real_type> & standby_low = std::get<StateResIdx::STANDBY_LOW_VM_PU>(my_state);
     std::vector<real_type> & standby_high = std::get<StateResIdx::STANDBY_HIGH_VM_PU>(my_state);
@@ -203,7 +197,6 @@ void SvcContainer::set_state(SvcContainer::StateRes & my_state)
     check_size(slope, size, "slope_pu");
     check_size(bmin, size, "b_min");
     check_size(bmax, size, "b_max");
-    check_size(regulated_bus, size, "regulated_bus");
     check_size(standby, size, "standby");
     check_size(standby_low, size, "standby_low_vm_pu");
     check_size(standby_high, size, "standby_high_vm_pu");
@@ -217,7 +210,8 @@ void SvcContainer::set_state(SvcContainer::StateRes & my_state)
     slope_pu_ = RealVect::Map(slope.data(), slope.size());
     b_min_ = RealVect::Map(bmin.data(), bmin.size());
     b_max_ = RealVect::Map(bmax.data(), bmax.size());
-    regulated_bus_id_ = Eigen::VectorXi::Map(regulated_bus.data(), regulated_bus.size());
+    regulation_.set(std::get<StateResIdx::REGULATED_TYPE>(my_state), std::get<StateResIdx::REGULATED_ID>(my_state),
+                    _in_voltage_mode(), size, "SvcContainer::set_state");
     standby_ = standby;
     standby_low_vm_pu_ = RealVect::Map(standby_low.data(), standby_low.size());
     standby_high_vm_pu_ = RealVect::Map(standby_high.data(), standby_high.size());
@@ -226,7 +220,6 @@ void SvcContainer::set_state(SvcContainer::StateRes & my_state)
     standby_high_target_vm_pu_ = RealVect::Map(high_target.data(), high_target.size());
     b0_pu_ = RealVect::Map(b0.data(), b0.size());
     res_q_b0_ = RealVect::Zero(size);
-    _derive_voltage_regulator_on();
     reset_results();
 }
 
@@ -240,16 +233,8 @@ void SvcContainer::set_regulation_mode(int svc_id, int mode, DualAlgoControl & s
         throw std::runtime_error(exc_.str());
     }
     if(regulation_mode_(svc_id) == mode) return;
-    // a disconnected SVC may be in VOLTAGE mode with no regulated bus: a converter gives
-    // that to one disconnected in the source grid, which kept its mode
-    if((mode == RegulationMode::VOLTAGE) && (regulated_bus_id_(svc_id) == _deactivated_bus_id) && status_[svc_id]){
-        std::ostringstream exc_;
-        exc_ << "SvcContainer::set_regulation_mode: svc " << svc_id
-             << " is connected and regulates no bus, it cannot be put in VOLTAGE mode.";
-        throw std::runtime_error(exc_.str());
-    }
     regulation_mode_(svc_id) = mode;
-    voltage_regulator_on_[svc_id] = (mode == RegulationMode::VOLTAGE);
+    regulation_.ask(svc_id, mode == RegulationMode::VOLTAGE);
     if(!status_[svc_id]) return;  // read by nothing until it is reconnected
     // REACTIVE_POWER stamps its Q in Sbus, VOLTAGE makes it a group controller, OFF (with
     // a standby automaton) a voltage monitor the plan may hold: all three move
@@ -268,7 +253,7 @@ void SvcContainer::set_slope(int svc_id, real_type slope_pu, DualAlgoControl & s
     }
     if(slope_pu_(svc_id) == slope_pu) return;
     slope_pu_(svc_id) = slope_pu;
-    if(!voltage_regulator_on_[svc_id]) return;  // only a VOLTAGE-mode SVC reads it
+    if(!regulation_.is_on(svc_id)) return;  // only an SVC regulating a voltage reads it
     // a value of the plan (the slope entry is declared for every SVC controller, 0 or
     // not, so the pattern holds), and whether set_vm seeds its regulated bus
     solver_control.ac_algo_controler().tell_voltage_control_changed();
@@ -291,13 +276,13 @@ void SvcContainer::set_b_limits(int svc_id, real_type b_min, real_type b_max, Du
     solver_control.ac_algo_controler().tell_voltage_control_changed();
 }
 
-void SvcContainer::_derive_voltage_regulator_on()
+std::vector<bool> SvcContainer::_in_voltage_mode() const
 {
-    const int nb_svc = nb();
-    voltage_regulator_on_ = std::vector<bool>(nb_svc, false);
-    for(int svc_id = 0; svc_id < nb_svc; ++svc_id){
-        voltage_regulator_on_[svc_id] = regulation_mode_(svc_id) == RegulationMode::VOLTAGE;
+    std::vector<bool> res(static_cast<std::size_t>(regulation_mode_.size()));
+    for(std::size_t svc_id = 0; svc_id < res.size(); ++svc_id){
+        res[svc_id] = regulation_mode_(static_cast<Eigen::Index>(svc_id)) == RegulationMode::VOLTAGE;
     }
+    return res;
 }
 
 void SvcContainer::_fillSbus(Eigen::Ref<CplxVect> Sbus, const SolverBusIdVect & id_grid_to_solver, bool /*ac*/) const
@@ -382,7 +367,7 @@ void SvcContainer::_compute_res_pq(
         } else {
             // VOLTAGE mode (and a standby SVC an outer loop holds or switched on): set by
             // the VoltageControl write-back (LSGrid::compute_results), which adds the b0
-            // part; OFF otherwise: b0 alone
+            // part; OFF otherwise (or suspended): b0 alone
             res_q_(svc_id) = res_q_b0_(svc_id);
         }
     }

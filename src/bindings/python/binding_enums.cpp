@@ -7,6 +7,7 @@
 // This file is part of LightSim2grid, LightSim2grid implements a c++ backend targeting the Grid2Op platform.
 
 #include "binding_declarations.hpp"
+#include "element_container/RegulatedElements.hpp"
 #include "BaseConstants.hpp"
 #include "AlgorithmSelector.hpp"
 #include "Utils.hpp"
@@ -40,21 +41,32 @@ void bind_enums(py::module_& m) {
         .value("NODE_BREAKER", TopologyKind::NODE_BREAKER, "its switches");
 
     // (no export_values: LOAD, GEN... are too generic for the module's namespace)
+    py::enum_<VoltageRegulatorState>(m, "VoltageRegulatorState",
+        "Whether a unit regulates a voltage. SUSPENDED: it was asked to, but what it regulates is disconnected "
+        "(or its busbar section on no bus); it regulates again once that is back. Never asked for.")
+        .value("OFF", VoltageRegulatorState::OFF, "it does not regulate")
+        .value("ON", VoltageRegulatorState::ON, "it regulates")
+        .value("SUSPENDED", VoltageRegulatorState::SUSPENDED, "it would regulate if what it regulates had a bus");
+
     py::enum_<TerminalKind>(m, "TerminalKind",
-                            "Which element, and which end of it, a terminal of the detailed topology is "
-                            "(see TerminalTarget).")
+                            "Which element, and which end of it: a terminal of the detailed topology (see "
+                            "TerminalTarget), or what a voltage regulator regulates (see "
+                            "LSGrid.set_gen_regulated_element).")
         .value("LOAD", TerminalKind::LOAD, "a load")
         .value("GEN", TerminalKind::GEN, "a generator")
         .value("SGEN", TerminalKind::SGEN, "a static generator")
         .value("STORAGE", TerminalKind::STORAGE, "a storage unit")
         .value("SHUNT", TerminalKind::SHUNT, "a shunt")
         .value("SVC", TerminalKind::SVC, "a static var compensator")
-        .value("LINE_1", TerminalKind::LINE_1, "the end 1 of a powerline")
-        .value("LINE_2", TerminalKind::LINE_2, "the end 2 of a powerline")
-        .value("TRAFO_1", TerminalKind::TRAFO_1, "the end 1 of a transformer")
-        .value("TRAFO_2", TerminalKind::TRAFO_2, "the end 2 of a transformer")
-        .value("HVDC_1", TerminalKind::HVDC_1, "the converter station 1 of an HVDC line")
-        .value("HVDC_2", TerminalKind::HVDC_2, "the converter station 2 of an HVDC line");
+        .value("LINE_SIDE_1", TerminalKind::LINE_SIDE_1, "the end 1 of a powerline")
+        .value("LINE_SIDE_2", TerminalKind::LINE_SIDE_2, "the end 2 of a powerline")
+        .value("TRAFO_SIDE_1", TerminalKind::TRAFO_SIDE_1, "the end 1 of a transformer")
+        .value("TRAFO_SIDE_2", TerminalKind::TRAFO_SIDE_2, "the end 2 of a transformer")
+        .value("HVDC_SIDE_1", TerminalKind::HVDC_SIDE_1, "the converter station 1 of an HVDC line")
+        .value("HVDC_SIDE_2", TerminalKind::HVDC_SIDE_2, "the converter station 2 of an HVDC line")
+        .value("BUSBAR_SECTION", TerminalKind::BUSBAR_SECTION, "a busbar section (regulated element only)")
+        .value("ITSELF", TerminalKind::ITSELF, "the regulating unit itself: local regulation (regulated element only)")
+        .value("NONE", TerminalKind::NONE, "nothing (regulated element of a tap changer or a shunt only)");
 
     py::enum_<AlgorithmType>(m, "AlgorithmType", "This enum controls the powerflow algorithm you want to use.")
         // ---- GaussSeidel (no linear solver choice) ----

@@ -17,6 +17,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/ShuntVoltageControlLoop.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
@@ -69,7 +70,7 @@ LSGrid make_grid(int n, int on, real_type target, bool regulating = true)
     std::vector<real_type> p(static_cast<std::size_t>(n), 0.), q;
     for (int k = 1; k <= n; ++k) q.push_back(-5. * k);  // MVar at 1 pu, absorbing positive
     grid.set_shunt_sections(0, on, p, q);
-    grid.set_shunt_section_regulation(0, regulating, target, 0., 2);
+    ls2g_tests::shunt_regulates_bus(grid, 0, regulating, target, 0., 2);
     return grid;
 }
 
@@ -178,11 +179,11 @@ LSGrid make_shared_bus_grid()
     std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);
     for (int k = 0; k < n_steps; ++k) rho.push_back(0.9 + 0.2 * k / (n_steps - 1));
     grid.set_trafo_ratio_tap_changer(0, 0, (n_steps - 1) / 2, rho, zero, zero, zero, zero);
-    grid.set_trafo_ratio_tap_regulation(0, true, 1.02, 0., 1);
+    ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1.02, 0., 1);
     std::vector<real_type> p(10, 0.), q;
     for (int k = 1; k <= 10; ++k) q.push_back(-5. * k);
     grid.set_shunt_sections(0, 0, p, q);
-    grid.set_shunt_section_regulation(0, true, 1.05, 0., 1);
+    ls2g_tests::shunt_regulates_bus(grid, 0, true, 1.05, 0., 1);
     return grid;
 }
 
@@ -247,7 +248,7 @@ TEST_CASE("a section regulation set between two solves is the one the next solve
     SECTION("a new target") {
         LSGrid grid = make_grid(40, 0, 0.97);
         solve(grid);
-        grid.set_shunt_section_regulation(0, true, 0.99, 0., 2);
+        ls2g_tests::shunt_regulates_bus(grid, 0, true, 0.99, 0., 2);
         const CplxVect V = grid.ac_pf(flat(grid), 30, 1e-12);
         REQUIRE(V.size() == 3);
         CHECK(grid.get_shunts()[0].res_section_count == count_expected);
@@ -256,7 +257,7 @@ TEST_CASE("a section regulation set between two solves is the one the next solve
     SECTION("a shunt that starts regulating") {
         LSGrid grid = make_grid(40, 0, 0.99, false);
         solve(grid);
-        grid.set_shunt_section_regulation(0, true, 0.99, 0., 2);
+        ls2g_tests::shunt_regulates_bus(grid, 0, true, 0.99, 0., 2);
         const CplxVect V = grid.ac_pf(flat(grid), 30, 1e-12);
         REQUIRE(V.size() == 3);
         CHECK(grid.get_shunts()[0].res_section_count == count_expected);

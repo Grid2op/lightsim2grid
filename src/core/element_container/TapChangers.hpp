@@ -16,6 +16,7 @@
 #include <tuple>
 #include <vector>
 
+#include "RegulatedElements.hpp"
 #include "Utils.hpp"
 
 namespace ls2g {
@@ -27,10 +28,10 @@ namespace ls2g {
  */
 enum class LS2G_API RegulationMode : int {
     FIXED = 0,            ///< nothing: the position only moves when someone moves it
-    VOLTAGE = 1,          ///< the voltage of a bus (`regulated` the grid bus id)
-    REACTIVE_POWER = 2,   ///< the reactive power through one side of the branch (`regulated` the side)
+    VOLTAGE = 1,          ///< the voltage of an element or a busbar section (set_voltage_regulation)
+    REACTIVE_POWER = 2,   ///< the reactive power through one side of the branch (`regulated_side`)
     CURRENT_LIMITER = 3,  ///< the current through one side of the branch, kept below the target
-    ACTIVE_POWER = 4      ///< the active power through one side of the branch (`regulated` the side)
+    ACTIVE_POWER = 4      ///< the active power through one side of the branch (`regulated_side`)
 };
 
 /**
@@ -61,7 +62,9 @@ class LS2G_API TapChangers
                    std::vector<bool>,  // regulating
                    std::vector<real_type>,  // target
                    std::vector<real_type>,  // deadband
-                   std::vector<int>   // regulated: grid bus id (VOLTAGE) or side (otherwise), -1 none
+                   std::vector<int>,  // regulated side (not VOLTAGE), -1 none
+                   std::vector<int>,  // what is regulated (VOLTAGE): its type (a TerminalKind)
+                   std::vector<int>   // ... and its id, see RegulatedElements
                >;
         enum StateResIdx {
             LOW_TAP = 0,
@@ -76,7 +79,9 @@ class LS2G_API TapChangers
             REGULATING,
             TARGET,
             DEADBAND,
-            REGULATED,
+            REGULATED_SIDE,
+            REGULATED_TYPE,
+            REGULATED_ID,
             NB_ELEM
         };
         static_assert(std::tuple_size<StateRes>::value == StateResIdx::NB_ELEM,
@@ -98,7 +103,8 @@ class LS2G_API TapChangers
             regulating_.assign(n, false);
             target_.assign(n, 0.);
             deadband_.assign(n, 0.);
-            regulated_.assign(n, -1);
+            regulated_side_.assign(n, -1);
+            regulation_.init(std::vector<bool>(n, false), TerminalKind::NONE);
         }
         int nb() const { return static_cast<int>(low_tap_.size()); }
         bool has(int el) const { return !rho_[static_cast<std::size_t>(el)].empty(); }
@@ -154,18 +160,31 @@ class LS2G_API TapChangers
             set_position(el, position, where);
         }
 
-        /// what the changer of transformer `el` regulates, see RegulationMode
+        /// the flow or the current the changer of transformer `el` regulates (or nothing: FIXED)
+        /// through one side of it, see RegulationMode. VOLTAGE: set_voltage_regulation
         void set_regulation(int el, RegulationMode mode, bool regulating, real_type target,
-                            real_type deadband, int regulated, const std::string & where)
+                            real_type deadband, int regulated_side, const std::string & where)
         {
-            _check_el(el, where);
-            const std::size_t k = static_cast<std::size_t>(el);
-            mode_[k] = static_cast<int>(mode);
-            regulating_[k] = regulating;
-            target_[k] = target;
-            deadband_[k] = deadband;
-            regulated_[k] = regulated;
+            _set_regulation(el, mode, regulating, target, deadband, where);
+            regulated_side_[static_cast<std::size_t>(el)] = regulated_side;
+            regulation_.set_target(el, TerminalKind::NONE, -1);
+            regulation_.ask(el, false);
         }
+        /// the voltage of the element `(kind, id)` it regulates (VOLTAGE). Target checked by the
+        /// caller (LSGrid), which also gives its `bus`, -1 if it has none
+        void set_voltage_regulation(int el, bool regulating, real_type target, real_type deadband,
+                                    TerminalKind kind, int id, int bus, const std::string & where)
+        {
+            _set_regulation(el, RegulationMode::VOLTAGE, regulating, target, deadband, where);
+            regulated_side_[static_cast<std::size_t>(el)] = -1;
+            regulation_.set_target(el, kind, id);
+            if (regulation_.is_remote(el)) regulation_.refresh(el, bus);
+            regulation_.ask(el, regulating);
+        }
+        /// see VoltageSourceContainer::refresh_regulated_buses; returns whether a changer that
+        /// regulates, or did, was concerned
+        template<class BusOf>
+        bool refresh_regulated_buses(const BusOf & bus_of) { return refresh_regulated_buses_of(regulation_, bus_of); }
 
         int low_tap(int el) const { return low_tap_[static_cast<std::size_t>(el)]; }
         int high_tap(int el) const { return low_tap(el) + (static_cast<int>(rho_[static_cast<std::size_t>(el)].size()) - 1); }
@@ -199,15 +218,23 @@ class LS2G_API TapChangers
         real_type b_factor(int el) const { return b_factor_at(el, position(el)); }
 
         RegulationMode mode(int el) const { return static_cast<RegulationMode>(mode_[static_cast<std::size_t>(el)]); }
+        /// was it asked to regulate
         bool regulating(int el) const { return regulating_[static_cast<std::size_t>(el)]; }
+        /// does it regulate a voltage now: asked to, and what it regulates has a bus
+        bool is_voltage_regulator_on(int el) const { return regulation_.is_on(el); }
+        const RegulatedElements & voltage_regulation() const { return regulation_; }
         real_type target(int el) const { return target_[static_cast<std::size_t>(el)]; }
         real_type deadband(int el) const { return deadband_[static_cast<std::size_t>(el)]; }
-        int regulated(int el) const { return regulated_[static_cast<std::size_t>(el)]; }
+        /// the side of the transformer it regulates through (not VOLTAGE), -1 for none
+        int regulated_side(int el) const { return regulated_side_[static_cast<std::size_t>(el)]; }
+        /// the bus of what it regulates (VOLTAGE), -1 for none
+        int regulated_bus(int el) const { return regulation_.remote_bus(el); }
 
         StateRes get_state() const
         {
             return StateRes(low_tap_, position_, rho_, alpha_, r_pct_, x_pct_, g_pct_, b_pct_,
-                            mode_, regulating_, target_, deadband_, regulated_);
+                            mode_, regulating_, target_, deadband_, regulated_side_,
+                            regulation_.kinds(), regulation_.ids());
         }
 
         /// `nb` the number of transformers the state must describe
@@ -225,7 +252,7 @@ class LS2G_API TapChangers
             if (low.size() != n || pos.size() != n || rho.size() != n || alpha.size() != n || r.size() != n ||
                 x.size() != n || g.size() != n || b.size() != n || std::get<MODE>(state).size() != n ||
                 std::get<REGULATING>(state).size() != n || std::get<TARGET>(state).size() != n ||
-                std::get<DEADBAND>(state).size() != n || std::get<REGULATED>(state).size() != n) {
+                std::get<DEADBAND>(state).size() != n || std::get<REGULATED_SIDE>(state).size() != n) {
                 std::ostringstream exc_;
                 exc_ << where << ": the tap changer state does not describe " << nb << " transformer(s).";
                 throw std::runtime_error(exc_.str());
@@ -246,6 +273,13 @@ class LS2G_API TapChangers
                     throw std::runtime_error(exc_.str());
                 }
             }
+            // the voltage regulators among them: asked to regulate, and in that mode
+            std::vector<bool> asked(n);
+            for (std::size_t k = 0; k < n; ++k) {
+                asked[k] = std::get<REGULATING>(state)[k] &&
+                           std::get<MODE>(state)[k] == static_cast<int>(RegulationMode::VOLTAGE);
+            }
+            regulation_.set(std::get<REGULATED_TYPE>(state), std::get<REGULATED_ID>(state), asked, nb, where);
             low_tap_ = low;
             position_ = pos;
             rho_ = rho;
@@ -258,10 +292,20 @@ class LS2G_API TapChangers
             regulating_ = std::get<REGULATING>(state);
             target_ = std::get<TARGET>(state);
             deadband_ = std::get<DEADBAND>(state);
-            regulated_ = std::get<REGULATED>(state);
+            regulated_side_ = std::get<REGULATED_SIDE>(state);
         }
 
     private:
+        void _set_regulation(int el, RegulationMode mode, bool regulating, real_type target,
+                             real_type deadband, const std::string & where)
+        {
+            _check_el(el, where);
+            const std::size_t k = static_cast<std::size_t>(el);
+            mode_[k] = static_cast<int>(mode);
+            regulating_[k] = regulating;
+            target_[k] = target;
+            deadband_[k] = deadband;
+        }
         void _check_el(int el, const std::string & where) const
         {
             if (el < 0 || el >= nb()) {
@@ -306,7 +350,8 @@ class LS2G_API TapChangers
         std::vector<bool> regulating_;
         std::vector<real_type> target_;
         std::vector<real_type> deadband_;
-        std::vector<int> regulated_;
+        std::vector<int> regulated_side_;
+        RegulatedElements regulation_;  // VOLTAGE only (NONE, and off, for the others)
 };
 
 }  // namespace ls2g

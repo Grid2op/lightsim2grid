@@ -17,6 +17,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "powerflow_algorithm/outer_loop/TransformerVoltageControlLoop.hpp"
 #include "slack_helpers.hpp"
@@ -75,7 +76,7 @@ LSGrid make_grid(int n_steps, real_type target_vm, real_type deadband_pu, bool r
     std::vector<real_type> rho, zero(static_cast<std::size_t>(n_steps), 0.);
     for (int k = 0; k < n_steps; ++k) rho.push_back(0.9 + 0.2 * k / (n_steps - 1));
     grid.set_trafo_ratio_tap_changer(0, 0, (n_steps - 1) / 2, rho, zero, zero, zero, zero);
-    grid.set_trafo_ratio_tap_regulation(0, regulating, target_vm, deadband_pu, 1);
+    ls2g_tests::ratio_tap_regulates_bus(grid, 0, regulating, target_vm, deadband_pu, 1);
     return grid;
 }
 
@@ -210,7 +211,7 @@ TEST_CASE("a regulation set between two solves is the one the next solve holds",
     SECTION("a new target") {
         LSGrid grid = make_grid(2001, 1.0, 0.002);
         solve(grid);
-        grid.set_trafo_ratio_tap_regulation(0, true, 1.03, 0.002, 1);
+        ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1.03, 0.002, 1);
         const CplxVect V = grid.ac_pf(flat(grid), 30, 1e-12);
         REQUIRE(V.size() == 3);
         CHECK(grid.get_trafos()[0].res_ratio_tap_position == pos_expected);
@@ -219,7 +220,7 @@ TEST_CASE("a regulation set between two solves is the one the next solve holds",
     SECTION("a transformer that starts regulating") {
         LSGrid grid = make_grid(2001, 1.03, 0.002, false);
         solve(grid);
-        grid.set_trafo_ratio_tap_regulation(0, true, 1.03, 0.002, 1);
+        ls2g_tests::ratio_tap_regulates_bus(grid, 0, true, 1.03, 0.002, 1);
         const CplxVect V = grid.ac_pf(flat(grid), 30, 1e-12);
         REQUIRE(V.size() == 3);
         CHECK(grid.get_trafos()[0].res_ratio_tap_position == pos_expected);

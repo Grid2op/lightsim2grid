@@ -28,6 +28,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "case_exotic_elements.hpp"
 
@@ -63,10 +64,14 @@ std::vector<std::vector<real_type> >& trafo_rx_corr_pct(LSGrid::StateRes & st)
     return std::get<9>(std::get<LSGrid::TRAFO_ID>(st));
 }
 // SVC_ID -> SvcContainer::StateRes = tuple<OSC_PQ::StateRes, regulation_mode,
-//   target_vm_pu, slope_pu, b_min, b_max, [6] regulated_bus_id>
-std::vector<int>& svc_regulated_bus(LSGrid::StateRes & st)
+//   target_vm_pu, slope_pu, b_min, b_max, regulated_type, regulated_id, ...>
+std::vector<int>& svc_regulated_type(LSGrid::StateRes & st)
 {
-    return std::get<6>(std::get<LSGrid::SVC_ID>(st));
+    return std::get<ls2g::SvcContainer::REGULATED_TYPE>(std::get<LSGrid::SVC_ID>(st));
+}
+std::vector<int>& svc_regulated_id(LSGrid::StateRes & st)
+{
+    return std::get<ls2g::SvcContainer::REGULATED_ID>(std::get<LSGrid::SVC_ID>(st));
 }
 // LINE_ID / TRAFO_ID -> [0] BranchContainer::StateRes
 //   -> [0] TwoSidesContainer::StateRes = tuple<ignore_status_global,
@@ -166,65 +171,46 @@ TEST_CASE("set_state accepts a grid with no correction table and the feature off
 }
 
 // ---------------------------------------------------------------------------
-// SvcContainer: the regulated bus id
+// SvcContainer: what it regulates
 // ---------------------------------------------------------------------------
-// `regulated_bus_id_` is a gridmodel bus id used directly as an index in
-// SvcContainer::set_vm (`id_grid_to_solver[...]`, then a write into V) and in
-// LSGrid::fill_voltage_control_solver_data. Nothing bounded it: SvcContainer::init
-// only checks the vector's length, and set_state copies it verbatim. It is the
-// exact counterpart of GeneratorContainer's field of the same name, which
-// check_grid() has always validated.
+// (type, id): the type is cast to an enum, and the id indexes the elements of that type to
+// give the regulated bus.
 
-TEST_CASE("check_grid rejects an out-of-range svc regulated bus id (set_state)", "[check_grid][state_poisoning]")
+TEST_CASE("check_grid rejects an svc that regulates an element the grid does not have", "[check_grid][state_poisoning]")
 {
-    LSGrid grid = exotic();
-    LSGrid::StateRes st = grid.get_state();
-    REQUIRE(svc_regulated_bus(st).size() == 1u);
-    svc_regulated_bus(st)[0] = 10000000;
-
+    const LSGrid grid = exotic();
+    const LSGrid::StateRes good = grid.get_state();
+    for(const int bad_id : {-5, -1, 10000000}){
+        LSGrid::StateRes st = good;
+        REQUIRE(svc_regulated_id(st).size() == 1u);
+        svc_regulated_type(st)[0] = static_cast<int>(ls2g::TerminalKind::LOAD);
+        svc_regulated_id(st)[0] = bad_id;
+        LSGrid restored;
+        CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
+    }
+    // no busbar section is declared: none can be regulated
+    LSGrid::StateRes st = good;
+    svc_regulated_type(st)[0] = static_cast<int>(ls2g::TerminalKind::BUSBAR_SECTION);
+    svc_regulated_id(st)[0] = 0;
     LSGrid restored;
     CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
 }
 
-TEST_CASE("check_grid rejects a negative (non-sentinel) svc regulated bus id", "[check_grid][state_poisoning]")
+TEST_CASE("check_grid rejects an svc that regulates an unknown type, or nothing", "[check_grid][state_poisoning]")
 {
-    LSGrid grid = exotic();
-    LSGrid::StateRes st = grid.get_state();
-    svc_regulated_bus(st)[0] = -5;
-
+    const LSGrid grid = exotic();
+    const LSGrid::StateRes good = grid.get_state();
+    for(const int bad_type : {-1, static_cast<int>(ls2g::TerminalKind::NONE), 15, 10000000}){
+        LSGrid::StateRes st = good;
+        svc_regulated_type(st)[0] = bad_type;
+        svc_regulated_id(st)[0] = -1;
+        LSGrid restored;
+        CHECK_THROWS(restored.set_state(st));
+    }
+    LSGrid::StateRes st = good;
+    svc_regulated_type(st).clear();
     LSGrid restored;
-    CHECK_THROWS_AS(restored.set_state(st), std::out_of_range);
-}
-
-TEST_CASE("check_grid rejects an out-of-range svc regulated bus set through init_svcs", "[check_grid][state_poisoning]")
-{
-    // same hole, reached without any serialization: a grid loader (init_from_pypowsybl
-    // builds the SVCs) passing a bus id its source file got wrong.
-    LSGrid grid = exotic();
-    const std::vector<int> mode{1};                    // VOLTAGE
-    RealVect target_vm_pu(1), q_setpoint(1), slope(1), b_min(1), b_max(1);
-    target_vm_pu << 1.0;
-    q_setpoint << 0.;
-    slope << 0.;
-    b_min << -0.03;
-    b_max << 0.03;
-    Eigen::VectorXi regulated_bus(1), svc_bus(1);
-    regulated_bus << 10000000;                         // out of range
-    svc_bus << 5;
-    grid.init_svcs(mode, target_vm_pu, q_setpoint, slope, b_min, b_max, regulated_bus, svc_bus);
-
-    CHECK_THROWS_AS(grid.check_grid(), std::out_of_range);
-}
-
-TEST_CASE("check_grid accepts the -1 sentinel as an svc regulated bus", "[check_grid][state_poisoning]")
-{
-    LSGrid grid = exotic();
-    LSGrid::StateRes st = grid.get_state();
-    svc_regulated_bus(st)[0] = -1;                     // regulates no bus
-
-    LSGrid restored;
-    REQUIRE_NOTHROW(restored.set_state(st));
-    CHECK_NOTHROW(restored.check_grid());
+    CHECK_THROWS_AS(restored.set_state(st), std::runtime_error);
 }
 
 // ---------------------------------------------------------------------------

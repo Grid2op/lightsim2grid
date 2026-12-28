@@ -35,6 +35,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "regulated_element_helpers.hpp"
 #include "LSGrid.hpp"
 #include "batch_algorithm/BaseBatchSweep.hpp"
 #include "slack_helpers.hpp"
@@ -104,7 +105,7 @@ LSGrid make_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -157,7 +158,7 @@ LSGrid make_leaf_remote_gen_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, LEAF_BUS_D);
+    ls2g_tests::gen_regulates_bus(grid, 1, LEAF_BUS_D);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -181,8 +182,8 @@ LSGrid make_shared_reg_bus_grid()
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
 
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 3);
-    grid.set_gen_regulated_bus(2, 3);
+    ls2g_tests::gen_regulates_bus(grid, 1, 3);
+    ls2g_tests::gen_regulates_bus(grid, 2, 3);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -211,7 +212,7 @@ LSGrid make_remote_svc_grid(real_type slope_pu)
     reg << 3;
     bus << 2;
     // SvcContainer::RegulationMode: VOLTAGE = 1
-    grid.init_svcs({1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
+    ls2g_tests::init_svcs_regulating(grid, {1}, target_vm, q_set, slope, b_min, b_max, reg, bus);
     grid.tell_solver_need_reset();
     return grid;
 }
@@ -477,10 +478,10 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
     // rows replaced by identity rows -- but masking is deliberately a value-only
     // change that must not touch the J pattern, so the VoltageControl extension
     // would keep its bordered row `Vm(3) - v_set = 0` against a bus whose Vm the
-    // mask pins. That system has no solution: the row is skipped before the solve
-    // (NOT_SIMULATED, see BaseBatchSweep::_skip_rows_stranding_regulated_bus), where
-    // it used to run every iteration to a DIVERGENCE. What must never happen is a
-    // converged row computed with the regulation quietly dropped.
+    // mask pins. That system has no solution: the row is left out of the batch
+    // (BATCH_UNSUPPORTED, see BaseBatchSweep::_refuse_rows_stranding_regulated_bus), where
+    // it used to run every iteration to a DIVERGENCE. A one-off solve suspends the
+    // control, which the batch does not do.
     for (bool handle_disconnected : {false, true}) {
         INFO("handle_disconnected_grid = " << handle_disconnected);
         LSGrid grid = make_remote_gen_grid();
@@ -494,7 +495,8 @@ TEST_CASE("a contingency stranding a regulated bus is reported, not silently wro
         CHECK(ca.converged()[0] == 0);
         REQUIRE(ca.get_violations().size() == 1);
         REQUIRE(ca.get_violations()[0].size() == 1);
-        CHECK(ca.get_violations()[0][0].violation_type == LimitViolationType::NOT_SIMULATED);
+        CHECK(ca.get_violations()[0][0].violation_type == (handle_disconnected ? LimitViolationType::BATCH_UNSUPPORTED
+                                                                               : LimitViolationType::NOT_SIMULATED));
         CHECK(ca.nb_solved() == 0);  // never reached the solver
         for (int b = 0; b < NB_BUS; ++b) CHECK(std::abs(ca.get_voltages()(0, b)) == 0.);
     }
@@ -530,6 +532,8 @@ TEST_CASE("tripping a remote-regulating generator solves in the batch as a one-o
         for (int nb_thread : {1, 2}) {
             INFO("handle_disconnected_grid = " << handle_disconnected << ", nb_thread = " << nb_thread);
             LSGrid grid = make_remote_gen_grid();
+            // the end of the line at bus 3: the load there is tripped below
+            grid.set_gen_regulated_element(1, ls2g::TerminalKind::LINE_SIDE_2, 2);
             ContingencyAnalysis ca(grid, /*compute_limit_violations=*/true);
             ca.set_handle_disconnected_grid(handle_disconnected);
             ca.set_nb_thread(nb_thread);
@@ -577,7 +581,7 @@ TEST_CASE("batch_unsupported_fallback solves the unsupported row as a one-off ac
         none << std::numeric_limits<real_type>::quiet_NaN();
         Eigen::VectorXi bus(1);
         bus << NB_BUS - 2;
-        grid.init_svcs(std::vector<int>{2}, target_vm, q, slope, b_min, b_max, bus, bus);
+        ls2g_tests::init_svcs_regulating(grid, std::vector<int>{2}, target_vm, q, slope, b_min, b_max, bus, bus);
         grid.set_svc_standby(std::vector<bool>{true}, low, high, none, none);
         grid.tell_solver_need_reset();
         return grid;
@@ -770,8 +774,8 @@ TEST_CASE("a stranded member of a SHARED control group is unaffected by the cnt=
     gen_bus << 0, 2, 3;
     grid.init_generators(gen_p, gen_v, gen_min_q, gen_max_q, gen_bus);
     ls2g_test::join_slack_gen(grid, 0, 1.);
-    grid.set_gen_regulated_bus(1, 1);  // gen on bus 2 regulates bus 1
-    grid.set_gen_regulated_bus(2, 1);  // gen on bus 3 regulates bus 1 too
+    ls2g_tests::gen_regulates_bus(grid, 1, 1);  // gen on bus 2 regulates bus 1
+    ls2g_tests::gen_regulates_bus(grid, 2, 1);  // gen on bus 3 regulates bus 1 too
     grid.tell_solver_need_reset();
 
     LSGrid ref_grid = grid;  // (LSGrid's copy ctor resets solver-side state only, not the model)
@@ -850,7 +854,7 @@ TEST_CASE("stale solver state on the source grid cannot leak into a batch", "[ba
         gb << 0, 1;
         grid.init_generators(gp, gv, gqn, gqx, gb);
         ls2g_test::join_slack_gen(grid, 0, 1.);
-        grid.set_gen_regulated_bus(1, 3);   // remote control: needs id_ac_solver_to_me_
+        ls2g_tests::gen_regulates_bus(grid, 1, 3);   // remote control: needs id_ac_solver_to_me_
         grid.tell_solver_need_reset();
     };
     // takes bus 4 out of the solver: open its only line and its only load

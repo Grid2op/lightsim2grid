@@ -16,6 +16,7 @@
 
 #include "Utils.hpp"
 #include "OneSideContainer_PQ.hpp"
+#include "RegulatedElements.hpp"
 
 namespace ls2g {
 
@@ -29,10 +30,13 @@ class LS2G_API ShuntInfo : public OneSideContainer_PQ::OneSidePQInfo
         int max_section_count;
         int min_section_count;
         // what they regulate, data only (see ShuntContainer::set_section_regulation)
-        bool regulating;
+        bool regulating;  // was it asked to regulate (true for ON and SUSPENDED)
+        VoltageRegulatorState voltage_regulator_state;
         real_type target_vm_pu;
         real_type target_deadband_pu;
-        int regulated_bus;
+        TerminalKind regulated_type;  // what they regulate (NONE: nothing)
+        int regulated_id;             // ... and which one (-1 for ITSELF and NONE)
+        int regulated_bus;            // the bus of what they regulate, -1 for none
         // the section count in the last results (the input one unless an outer loop moved it)
         int res_section_count;
 
@@ -61,10 +65,11 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
                    std::vector<std::vector<real_type> >,  // section_p_mw_
                    std::vector<std::vector<real_type> >,  // section_q_mvar_
                    std::vector<int>,  // section_count_
-                   std::vector<bool>,  // regulating_
+                   std::vector<bool>,  // asked to regulate
                    std::vector<real_type>,  // target_vm_pu_
                    std::vector<real_type>,  // target_deadband_pu_
-                   std::vector<int>,  // regulated_bus_
+                   std::vector<int>,  // what is regulated: its type (a TerminalKind)
+                   std::vector<int>,  // ... and its id, see RegulatedElements
                    std::vector<int>   // min_section_count_
                >;
         enum StateResIdx {
@@ -75,7 +80,8 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
             REGULATING,
             TARGET_VM,
             TARGET_DEADBAND,
-            REGULATED_BUS,
+            REGULATED_TYPE,
+            REGULATED_ID,
             MIN_SECTION_COUNT,
             NB_ELEM
         };
@@ -99,10 +105,9 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
             section_p_mw_.assign(n, std::vector<real_type>());
             section_q_mvar_.assign(n, std::vector<real_type>());
             section_count_.assign(n, 0);
-            regulating_.assign(n, false);
+            regulation_.init(std::vector<bool>(n, false), TerminalKind::NONE);
             target_vm_pu_.assign(n, 0.);
             target_deadband_pu_.assign(n, 0.);
-            regulated_bus_.assign(n, -1);
             min_section_count_.assign(n, 0);
             reset_results();
         }
@@ -121,10 +126,17 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
                           const std::vector<real_type> & q_mvar,
                           DualAlgoControl & solver_control,
                           int min_section_count = 0);
-        /// the voltage the sections regulate (data only): `target_vm_pu` and the deadband in
-        /// pu of `regulated_bus`' nominal voltage, `regulated_bus` a grid bus id
+        /// the voltage the sections regulate, that of the element `(kind, id)`: `target_vm_pu` and
+        /// the deadband in pu of its nominal voltage. Target checked by the caller (LSGrid), which
+        /// also gives its `bus` (-1: it has none; not read for ITSELF)
         void set_section_regulation(int el, bool regulating, real_type target_vm_pu,
-                                    real_type target_deadband_pu, int regulated_bus);
+                                    real_type target_deadband_pu, TerminalKind kind, int id, int bus);
+        /// see VoltageSourceContainer::refresh_regulated_buses; returns whether a shunt that
+        /// regulates, or did, was concerned
+        template<class BusOf>
+        bool refresh_regulated_buses(const BusOf & bus_of){
+            return refresh_regulated_buses_of(regulation_, bus_of);
+        }
         /// switch `section_count` sections of shunt `el` on: its p and q follow
         void change_section_count(int el, int section_count, DualAlgoControl & solver_control);
         bool has_sections(int el) const { return !section_q_mvar_[static_cast<std::size_t>(el)].empty(); }
@@ -140,10 +152,15 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
             min_section_count_[static_cast<std::size_t>(el)] = std::max(0, std::min(min_section_count, get_max_section_count(el)));
         }
         int get_min_section_count(int el) const { return min_section_count_[static_cast<std::size_t>(el)]; }
-        bool get_section_regulating(int el) const { return regulating_[static_cast<std::size_t>(el)]; }
+        /// do its sections regulate now (whatever its own status)
+        bool is_section_regulator_on(int el) const { return regulation_.is_on(el); }
+        const RegulatedElements & get_section_regulation() const { return regulation_; }
         real_type get_section_target_vm_pu(int el) const { return target_vm_pu_[static_cast<std::size_t>(el)]; }
         real_type get_section_deadband_pu(int el) const { return target_deadband_pu_[static_cast<std::size_t>(el)]; }
-        int get_section_regulated_bus(int el) const { return regulated_bus_[static_cast<std::size_t>(el)]; }
+        /// the bus of what its sections regulate, -1 for none
+        int get_section_regulated_bus(int el) const {
+            return regulation_.is_itself(el) ? bus_id_(el).cast_int() : regulation_.remote_bus(el);
+        }
         /// p / q (MW, MVar at 1 pu) of shunt `el` with `count` sections on
         real_type section_p(int el, int count) const { return _section_p(el, count); }
         real_type section_q(int el, int count) const { return _section_q(el, count); }
@@ -218,7 +235,7 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         // rebuild: without this, the controls stay the ones of the last rebuild. Only for a
         // shunt that regulates: the others keep the factorization.
         void _tell_regulating_shunt_changed(int el_id, DualAlgoControl & solver_control) const {
-            if(has_sections(el_id) && get_section_regulating(el_id)) solver_control.ac_algo_controler().tell_pv_changed();
+            if(has_sections(el_id) && is_section_regulator_on(el_id)) solver_control.ac_algo_controler().tell_pv_changed();
         }
 
         void _compute_res_pq(
@@ -240,21 +257,14 @@ class LS2G_API ShuntContainer final: public OneSideContainer_PQ, public Iterator
         }
         void _check_section_count(int el, int section_count, const char * where) const;
 
-        // the one-side checks plus the bus the sections regulate
-        void _check_valid(int nb_bus,
-                          int nb_sub,
-                          const SubstationContainer & substations,
-                          std::vector<int> & all_pos_topo_vect) const override;
-
         // the sections, see set_sections (empty: none)
         std::vector<std::vector<real_type> > section_p_mw_;
         std::vector<std::vector<real_type> > section_q_mvar_;
         std::vector<int> section_count_;
         // what they regulate, see set_section_regulation
-        std::vector<bool> regulating_;
+        RegulatedElements regulation_;
         std::vector<real_type> target_vm_pu_;
         std::vector<real_type> target_deadband_pu_;
-        std::vector<int> regulated_bus_;
         std::vector<int> min_section_count_;
         // see set_results_section_override (not serialized: results)
         std::vector<int> results_section_override_;
@@ -268,8 +278,11 @@ section_count(0),
 max_section_count(0),
 min_section_count(0),
 regulating(false),
+voltage_regulator_state(VoltageRegulatorState::OFF),
 target_vm_pu(0.),
 target_deadband_pu(0.),
+regulated_type(TerminalKind::NONE),
+regulated_id(-1),
 regulated_bus(-1),
 res_section_count(0)
 {
@@ -280,10 +293,13 @@ res_section_count(0)
     section_count = r_data_shunt.section_count_[k];
     max_section_count = r_data_shunt.get_max_section_count(my_id);
     min_section_count = r_data_shunt.get_min_section_count(my_id);
-    regulating = r_data_shunt.regulating_[k];
+    regulating = r_data_shunt.regulation_.is_asked(my_id);
+    voltage_regulator_state = r_data_shunt.regulation_.state(my_id);
     target_vm_pu = r_data_shunt.target_vm_pu_[k];
     target_deadband_pu = r_data_shunt.target_deadband_pu_[k];
-    regulated_bus = r_data_shunt.regulated_bus_[k];
+    regulated_type = r_data_shunt.regulation_.kind(my_id);
+    regulated_id = r_data_shunt.regulation_.id(my_id);
+    regulated_bus = r_data_shunt.get_section_regulated_bus(my_id);
     res_section_count = k < r_data_shunt.res_section_count_.size() ? r_data_shunt.res_section_count_[k] : section_count;
 }
 

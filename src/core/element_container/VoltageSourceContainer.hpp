@@ -16,6 +16,7 @@
 
 #include "Utils.hpp"
 #include "OneSideContainer_PQ.hpp"
+#include "RegulatedElements.hpp"
 #include "ResultStatus.hpp"
 
 namespace ls2g {
@@ -27,10 +28,9 @@ namespace ls2g {
  * converter station, an SVC -- and, later, a STATCOM.
  *
  * On top of the setpoints of OneSideContainer_PQ it owns the three facts that
- * make an element a voltage source: whether it regulates at all
- * (`voltage_regulator_on_`), what magnitude it holds (`target_vm_pu_`) and at
- * which bus (`regulated_bus_id_`; its own bus for local control, which is what
- * a bus change follows). Everything the solver asks a voltage source is written
+ * make an element a voltage source: whether it regulates at all and what (an
+ * element, itself by default, from which the regulated bus follows: `regulation_`,
+ * see RegulatedElements), and what magnitude it holds (`target_vm_pu_`). Everything the solver asks a voltage source is written
  * once here and read by every leaf: the voltage initialisation (`set_vm`), the
  * classical PV path (`_fillpv`), the reactive output that needs no solve
  * (`set_q`, `_compute_res_pq`), the controller predicates the voltage-control
@@ -77,17 +77,32 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         ~VoltageSourceContainer() noexcept override = default;
 
         // ---- what regulates what -----------------------------------------------
-        bool get_voltage_regulator_on(int el_id) const {return voltage_regulator_on_[el_id];}
+        /// OFF, ON or SUSPENDED: "regulates now" is == ON
+        VoltageRegulatorState get_voltage_regulator_state(int el_id) const {return regulation_.state(el_id);}
+        /// does it regulate now (whatever its own status)
+        bool is_regulator_on(int el_id) const {return regulation_.is_on(el_id);}
+        /// was it asked to regulate: ON, or SUSPENDED as what it regulates has no bus
+        bool is_regulator_asked(int el_id) const {return regulation_.is_asked(el_id);}
+        /// what it regulates (ITSELF by default) and which one (-1 for ITSELF)
+        TerminalKind get_regulated_type(int el_id) const {return regulation_.kind(el_id);}
+        int get_regulated_id(int el_id) const {return regulation_.id(el_id);}
+        const RegulatedElements & get_regulation() const {return regulation_;}
         real_type get_target_vm_pu(int el_id) const {return target_vm_pu_(el_id);}
-        /// grid bus id whose voltage this element regulates (== its own bus for local control)
-        int get_regulated_bus_id(int el_id) const {return regulated_bus_id_(el_id);}
+        /// grid bus id whose voltage this element regulates: the bus of what it regulates (its
+        /// own for local control), -1 when that has none
+        int get_regulated_bus_id(int el_id) const {
+            return regulation_.is_itself(el_id) ? bus_id_(el_id).cast_int() : regulation_.remote_bus(el_id);
+        }
+        /// is the regulated BUS another one than its own. An element regulating another element
+        /// of its own bus holds that bus as a local one does: this is about the buses, not about
+        /// what is regulated
         bool regulates_remote(int el_id) const {
-            return regulated_bus_id_(el_id) != bus_id_(el_id).cast_int();
+            return !regulation_.is_itself(el_id) && regulation_.remote_bus(el_id) != bus_id_(el_id).cast_int();
         }
         /// an ACTIVE voltage regulator: connected, regulating, and not treated as off
         bool is_voltage_controller(int el_id) const {
             if(!status_[el_id]) return false;
-            if(!voltage_regulator_on_[el_id]) return false;
+            if(!regulation_.is_on(el_id)) return false;
             if(leaf()._treated_as_off(el_id)) return false;
             return true;
         }
@@ -106,7 +121,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         // reconnect: the same test, status left out (a batch sweep that reactivates a
         // generator for one row asks this of the base grid, where it is off)
         bool would_be_local_voltage_controller(int el_id) const {
-            if(!voltage_regulator_on_[el_id]) return false;
+            if(!regulation_.is_on(el_id)) return false;
             if(leaf()._treated_as_off(el_id)) return false;
             return !regulates_remote(el_id);
         }
@@ -171,24 +186,29 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         }
 
         // ---- setpoints ------------------------------------------------------------
-        void set_regulated_bus(int el_id, int bus_id, DualAlgoControl & solver_control){
-            // el_id indexes regulated_bus_id_ with an unchecked Eigen operator() below
-            // (OOB write for an out-of-range / negative id). bus_id itself is validated
-            // by the caller (LSGrid::set_gen_regulated_bus) against the grid bus count.
-            _check_in_range(el_id, regulated_bus_id_, "set_regulated_bus");
-            if(regulated_bus_id_(el_id) != bus_id){
-                regulated_bus_id_(el_id) = bus_id;
-                // Only a connected element that actually regulates reads this field: it
-                // decides whether it pins its own bus (PV) or joins a control group at
-                // another one, which is the pv/pq split and, through it, the whole
-                // voltage-control plan. For any other element the value is stored and
-                // nothing else changes: reconnecting it, or making it regulate, raises
-                // the flag by itself (_on_reactivate, set_voltage_regulator_on).
-                //
-                // No tell_recompute_sbus(): fillSbus never reads regulated_bus_id_, and
-                // what it does read of a regulating element -- target_p only, the
-                // reactive being free -- is the same either way.
-                if(voltage_regulator_on_[el_id] && status_[el_id]) solver_control.tell_pv_changed();
+        /**
+         * Regulate `(kind, id)`, checked by the caller (LSGrid), which also gives its `bus` (-1:
+         * it has none; not read for ITSELF).
+         */
+        void set_regulated_element(int el_id, TerminalKind kind, int id, int bus, DualAlgoControl & solver_control){
+            _check_in_range(el_id, status_, "set_regulated_element");
+            const int bus_before = get_regulated_bus_id(el_id);
+            const bool was_on = regulation_.is_on(el_id);
+            regulation_.set_target(el_id, kind, id);
+            if(regulation_.is_remote(el_id)) regulation_.refresh(el_id, bus);
+            _on_regulated_bus(el_id, was_on, bus_before, solver_control);
+        }
+        /**
+         * Read again the bus of every element another one regulates, `bus_of(kind, id)` giving it
+         * (-1: none), once the elements have moved. See LSGrid::_refresh_regulated_buses.
+         */
+        template<class BusOf>
+        void refresh_regulated_buses(const BusOf & bus_of, DualAlgoControl & solver_control){
+            for(const int el_id : regulation_.remote_units()){
+                const int bus_before = regulation_.remote_bus(el_id);
+                const bool was_on = regulation_.is_on(el_id);
+                regulation_.refresh(el_id, bus_of(regulation_.kind(el_id), regulation_.id(el_id)));
+                _on_regulated_bus(el_id, was_on, bus_before, solver_control);
             }
         }
 
@@ -215,7 +235,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
                 // not read: moving it changes no bus' class at all (the regulated bus of a
                 // group stays PQ), so nothing else would notice. Only for an element that
                 // regulates -- target_vm_pu_ of one that does not is never read.
-                if(voltage_regulator_on_[el_id]) solver_control.ac_algo_controler().tell_voltage_control_changed();
+                if(regulation_.is_on(el_id)) solver_control.ac_algo_controler().tell_voltage_control_changed();
                 target_vm_pu_(el_id) = new_v_pu;
             }
         }
@@ -353,7 +373,7 @@ class VoltageSourceContainer : public OneSideContainer_PQ
                 q_mvar = 0.;  // disconnected
                 return true;
             }
-            if(!voltage_regulator_on_[el_id]){
+            if(!regulation_.is_on(el_id)){
                 // purposedly not pv, so output MVAr = input MVAr (just like a load)
                 q_mvar = target_q_mvar_(el_id);
                 return true;
@@ -394,12 +414,28 @@ class VoltageSourceContainer : public OneSideContainer_PQ
          */
         void _set_voltage_regulator_on(int el_id, bool on, DualAlgoControl & solver_control){
             _check_in_range(el_id, status_, "set_voltage_regulator_on");
-            if(voltage_regulator_on_[el_id] == on) return;
-            voltage_regulator_on_[el_id] = on;
-            if(!status_[el_id]) return;
+            const bool was_on = regulation_.is_on(el_id);
+            regulation_.ask(el_id, on);
+            _on_regulator_switched(el_id, was_on, solver_control);
+        }
+        /// the flags of a regulator that starts, or stops, regulating (nothing if it does neither:
+        /// a suspended one that is switched off injects its reactive set-point either way)
+        void _on_regulator_switched(int el_id, bool was_on, DualAlgoControl & solver_control) const {
+            if(regulation_.is_on(el_id) == was_on || !status_[el_id]) return;
             solver_control.tell_recompute_sbus();
             solver_control.tell_pv_changed();
             solver_control.tell_v_changed();
+        }
+        /**
+         * The same once what `el_id` regulates, or the bus of it, may have changed. Only a
+         * connected element that regulates reads its regulated bus: it decides whether it pins
+         * its own bus (PV) or joins a control group at another one, hence the pv/pq split and,
+         * through it, the voltage-control plan. Nothing in Sbus depends on it.
+         */
+        void _on_regulated_bus(int el_id, bool was_on, int bus_before, DualAlgoControl & solver_control) const {
+            _on_regulator_switched(el_id, was_on, solver_control);
+            if(was_on && regulation_.is_on(el_id) && status_[el_id] &&
+               get_regulated_bus_id(el_id) != bus_before) solver_control.tell_pv_changed();
         }
 
         /**
@@ -448,12 +484,12 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             for(int el_id = 0; el_id < nb_el; ++el_id){
                 //  i don't do anything if the element is disconnected
                 if(!status_[el_id]) continue;
-                if (!voltage_regulator_on_[el_id]) continue;  // purposedly not pv
+                if (!regulation_.is_on(el_id)) continue;  // purposedly not pv
                 if (leaf()._treated_as_off(el_id)) continue;  // in this case turned off elements are not pv
                 if (leaf()._set_vm_skips(el_id)) continue;
 
                 // a remote-regulating element sets the magnitude of the REGULATED bus
-                const int target_grid_bus = regulated_bus_id_(el_id);
+                const int target_grid_bus = get_regulated_bus_id(el_id);
                 // where _set_vm_impl would throw, this reports nothing: it is asked what
                 // a set-point reaches, not whether the grid is consistent
                 if(target_grid_bus == _deactivated_bus_id) continue;
@@ -476,12 +512,12 @@ class VoltageSourceContainer : public OneSideContainer_PQ
             for(int el_id = 0; el_id < nb_el; ++el_id){
                 //  i don't do anything if the element is disconnected
                 if(!status_[el_id]) continue;
-                if (!voltage_regulator_on_[el_id]) continue;  // purposedly not pv
+                if (!regulation_.is_on(el_id)) continue;  // purposedly not pv
                 if (leaf()._treated_as_off(el_id)) continue;  // in this case turned off elements are not pv
                 if (leaf()._set_vm_skips(el_id)) continue;
 
                 // a remote-regulating element sets the magnitude of the REGULATED bus (init quality)
-                const int target_grid_bus = regulated_bus_id_(el_id);
+                const int target_grid_bus = get_regulated_bus_id(el_id);
                 if(target_grid_bus == _deactivated_bus_id){
                     if(!Leaf::set_vm_throws_on_unresolved) continue;
                     std::ostringstream exc_;
@@ -563,34 +599,19 @@ class VoltageSourceContainer : public OneSideContainer_PQ
                     res_q_[el_id] = 0.;  // turned off: no q
                     continue;
                 }
-                if(voltage_regulator_on_[el_id]) continue;  // filled later by set_q
+                if(regulation_.is_on(el_id)) continue;  // filled later by set_q
                 res_q_(el_id) = target_q_mvar_(el_id);
             }
         }
 
-        // the one-side index checks, plus the range of `regulated_bus_id_`: a grid bus
-        // id the powerflow uses *as an index* without re-checking it
+        // the one-side index checks. (what is regulated is checked by LSGrid::check_grid, which
+        // knows the other containers)
         void _check_valid(int nb_bus,
                           int nb_sub,
                           const SubstationContainer & substations,
                           std::vector<int> & all_pos_topo_vect) const override
         {
             check_valid_osc(nb_bus, nb_sub, substations, all_pos_topo_vect, Leaf::_element_name());
-            const int nb_el = nb();
-            if(regulated_bus_id_.size() == 0) return;
-            for(int el_id = 0; el_id < nb_el; ++el_id)
-            {
-                // -1 is legal: this element regulates no bus (disconnected / no remote target)
-                const int reg = regulated_bus_id_(el_id);
-                if(reg == _deactivated_bus_id) continue;
-                if((reg < 0) || (reg >= nb_bus))
-                {
-                    std::ostringstream exc_;
-                    exc_ << "LSGrid::check_grid: " << Leaf::_element_name() << " id " << el_id << " regulates bus id "
-                         << reg << " which is out of range [0, " << nb_bus << ").";
-                    throw std::out_of_range(exc_.str());
-                }
-            }
         }
 
         // an element in Sbus whose regulation, when on, pins a bus: its status moves
@@ -598,35 +619,24 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         // built on it) when it regulates
         void _on_deactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
         }
         void _on_reactivate(int el_id, DualAlgoControl & solver_control) override {
             solver_control.tell_recompute_sbus();
-            if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
         }
-        void _on_change_bus(int el_id, GridModelBusId new_bus_id, DualAlgoControl & solver_control) override {
-            // keep a LOCAL regulator local across a bus change: its regulated bus follows
-            // its own bus (bus_id_ is still the OLD bus here, reassigned by the caller after).
-            // A REMOTE regulator keeps its independent target bus.
-            // TODO: a REMOTE regulator's target bus is whatever was resolved at import time
-            // (e.g. by `init_from_pypowsybl`). If the *regulated element* itself changes bus
-            // here, we have no way to know it (we only store the resolved bus id), so the
-            // regulated bus stays frozen and desynchronises from the source grid. Tracking the
-            // regulated element id (not just the bus) would let us follow such a move.
-            if(regulated_bus_id_(el_id) == bus_id_(el_id).cast_int()){
-                regulated_bus_id_(el_id) = new_bus_id.cast_int();
-            }
+        void _on_change_bus(int el_id, GridModelBusId /*new_bus_id*/, DualAlgoControl & solver_control) override {
+            // (the regulated bus: its own is read off bus_id_, that of another element does not
+            // move with this one)
             solver_control.tell_recompute_sbus();
             solver_control.tell_one_el_changed_bus();
-            if(voltage_regulator_on_[el_id]) solver_control.tell_pv_changed();
+            if(regulation_.is_on(el_id)) solver_control.tell_pv_changed();
         }
 
     protected:
         // input data
-        std::vector<bool> voltage_regulator_on_;
-        RealVect target_vm_pu_;
-        // grid bus id whose voltage is regulated (defaults to own bus = local control)
-        Eigen::VectorXi regulated_bus_id_;
+        RegulatedElements regulation_;  // what is regulated, and whether it is
+        RealVect target_vm_pu_;  // pu of the regulated bus
 
         // results (not serialized, as res_p_ is not): see compute_res_voltage_control_status
         IntVect res_voltage_control_status_;

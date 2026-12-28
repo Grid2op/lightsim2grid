@@ -342,7 +342,8 @@ def generator_voltage_control(network, gen=None, params=OlfLoadingParameters(), 
 
     Returns a ``pandas.DataFrame`` indexed like ``gen`` (by default every generator) with one
     boolean column per reason a regulating unit is discarded, in the order OpenLoadFlow
-    checks them, and ``discarded`` (any of them). A unit not regulating in the first place
+    checks them, ``discarded`` (any of them), and ``suspended`` (discarded only because what it
+    regulates is out of service, which lightsim2grid handles by itself). A unit not regulating in the first place
     reads False everywhere. ``bus_nominal_v`` maps a bus-view id to its nominal voltage (kV),
     read from the network when not given. The generators' rows of
     :func:`voltage_controllers`, so a generator sharing its bus with another kind of
@@ -524,6 +525,10 @@ def voltage_controllers(network, params=OlfLoadingParameters(), gen=None, bus_no
     res["inconsistent_controls"] = generator_inconsistent_controls(
         units, pd.Series(kept, index=units.index), reg_bus, target_v_pu, params).to_numpy(bool)
     res["discarded"] = res[list(DISCARD_REASONS)].any(axis=1)
+    # what it regulates is out of service, and nothing else is wrong: the grid suspends such a control
+    # by itself, and it regulates again when its element is back
+    others = [reason for reason in DISCARD_REASONS if reason != "regulated_bus_unresolved"]
+    res["suspended"] = reg & (reg_bus == "").to_numpy(bool) & ~res[others].any(axis=1).to_numpy(bool)
     res["monitor"] = monitor & ~res["inconsistent_controls"].to_numpy(bool)
     return res
 

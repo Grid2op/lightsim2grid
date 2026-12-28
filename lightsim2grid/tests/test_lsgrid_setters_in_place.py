@@ -29,6 +29,7 @@ import numpy as np
 
 from lightsim2grid.network import LSGrid
 from lightsim2grid.tests import _exotic_elements_case_ls as case
+from _regulated_element import gen_regulates_bus
 
 MAX_IT = 30
 TOL = 1e-11
@@ -91,7 +92,7 @@ def _group_with(gen_id, bus_id):
     weights) are never read: two controllers on one bus make them matter."""
     def setup(grid):
         grid.change_v_gen(gen_id, abs(_solve(grid.copy())[bus_id]))
-        grid.set_gen_regulated_bus(gen_id, bus_id)
+        gen_regulates_bus(grid, gen_id, bus_id)
     return setup
 
 

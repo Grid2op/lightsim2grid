@@ -13,6 +13,7 @@ import warnings
 import unittest
 import numpy as np
 import pandapower.networks as pn
+from _regulated_element import gen_regulates_bus, init_svcs_regulating
 
 with warnings.catch_warnings():
     warnings.filterwarnings("ignore")
@@ -34,7 +35,7 @@ def _add_svc(model, *, mode, bus, reg_bus=None, target_vm=1.03, target_q=0.0,
              slope_pu=0.0, b_min=-100.0, b_max=100.0):
     if reg_bus is None:
         reg_bus = bus
-    model.init_svcs([int(mode)], np.array([target_vm]), np.array([target_q]),
+    init_svcs_regulating(model, [int(mode)], np.array([target_vm]), np.array([target_q]),
                     np.array([slope_pu]), np.array([b_min]), np.array([b_max]),
                     np.array([reg_bus], dtype=np.int32), np.array([bus], dtype=np.int32))
     model.tell_solver_need_reset()
@@ -102,7 +103,7 @@ class TestSvcVoltageControl(unittest.TestCase):
         # declaring an empty SVC container must be bit-identical to never touching it
         net, plain = _model()
         _, empty = _model()
-        empty.init_svcs([], np.array([]), np.array([]), np.array([]),
+        init_svcs_regulating(empty, [], np.array([]), np.array([]), np.array([]),
                         np.array([]), np.array([]),
                         np.array([], dtype=np.int32), np.array([], dtype=np.int32))
         empty.tell_solver_need_reset()
@@ -125,7 +126,7 @@ class TestSvcVoltageControl(unittest.TestCase):
         # v1: an SVC may only be the sole controller of its regulated bus
         net, model = _model()
         # gen 3 (bus 7) regulates bus 9; an SVC at bus 9 also regulates bus 9
-        model.set_gen_regulated_bus(3, self.local_bus)
+        gen_regulates_bus(model, 3, self.local_bus)
         _add_svc(model, mode=VOLTAGE, bus=self.local_bus, target_vm=1.03)
         with self.assertRaises(Exception):
             model.ac_pf(np.ones(net.bus.shape[0], dtype=np.complex128), 30, 1e-10)

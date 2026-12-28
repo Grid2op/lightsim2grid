@@ -170,12 +170,17 @@ namespace ls2g {
 //     -- hence every container that embeds a terminal changes layout too.
 //     Format 26 is no longer read.
 // v28: LSGrid::StateRes's grid-level flags carry what a projection of the switches applies on top
-//     of them (see LSGrid::set_projection_discards_same_bus_branches,
-//     set_projection_keeps_main_component and set_projection_suspends_voltage_controls), and LSGrid::StateRes the substations cut
+//     of them (see LSGrid::set_projection_discards_same_bus_branches and
+//     set_projection_keeps_main_component), and LSGrid::StateRes the substations cut
 //     off from the main component and the terminals held off (LSGrid::held_off_), then what a
-//     projection displaced and will put back: the controls it suspended (angle droops,
-//     voltage regulations) and the angle reference. Appended.
-//     SubstationTopology::StateRes says whether the substation follows its switches (TopologyKind).
+//     projection displaced and will put back: the angle droops it suspended and the angle
+//     reference. Appended.
+//     SubstationTopology::StateRes says whether the substation follows its switches (TopologyKind),
+//     and else the bus each busbar section keeps. SubstationContainer::StateRes carries the
+//     OPTIONAL busbar sections of a grid without detailed topology.
+//     What a unit regulates is an element, (TerminalKind, id), in place of a bus: in the StateRes
+//     of the generators, the SVCs, the storage units, the shunts, the converter stations and the
+//     tap changers. The angle reference may be one too, at the end of the grid-level flags.
 //     Format 27 is no longer read.
 constexpr std::uint32_t BINARY_FORMAT_VERSION = 28;
 
