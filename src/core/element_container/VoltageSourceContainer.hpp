@@ -65,12 +65,13 @@ namespace ls2g {
  *       A/B harness of benchmarks/cache_profiling compares answers to the ulp.
  *   static const char * _element_name();
  *       the noun of the error messages ("generator", ...).
- *   real_type get_min_q(int el_id) const;  and get_max_q
- *       its reactive range. An SVC, which has a susceptance range instead, hides
- *       `get_reactive_range`.
+ *   real_type get_reactive_range(int el_id) const;
+ *       what the controllers of a group share its reactive power by, without a key:
+ *       max_q - min_q, or an SVC's susceptance range. No default here: an exported leaf
+ *       has MSVC compile every member of its base, which an SVC has no min_q / max_q for.
  *
  * and may hide what the voltage-control plan reads, where the default is not its own:
- * `always_in_a_group`, `get_reactive_range`, `get_reactive_key`, `get_slope_pu`.
+ * `always_in_a_group`, `get_reactive_key`, `get_slope_pu`.
  *
  * and, being a leaf, its own `init` / state, `_fillSbus` (the injection differs
  * per element), and whatever it adds to the `_on_xxx` flags (a generator's
@@ -137,8 +138,6 @@ class VoltageSourceContainer : public OneSideContainer_PQ
         /// a controller of a VoltageControl group even when it regulates its own bus, instead of
         /// pinning it the PV way (an SVC)
         static constexpr bool always_in_a_group = false;
-        /// what the controllers of a group share its reactive power by, without a key
-        real_type get_reactive_range(int el_id) const {return leaf().get_max_q(el_id) - leaf().get_min_q(el_id);}
         /// explicit sharing key (NaN: none). Only a generator can have one, as in OpenLoadFlow
         real_type get_reactive_key(int /*el_id*/) const {return std::numeric_limits<real_type>::quiet_NaN();}
         /// voltage / reactive slope, pu (an SVC's)

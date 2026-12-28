@@ -161,6 +161,7 @@ class LS2G_API StorageContainer final: public VoltageSourceContainer<StorageCont
 
         real_type get_min_q(int storage_id) const {return min_q_.coeff(storage_id);}
         real_type get_max_q(int storage_id) const {return max_q_.coeff(storage_id);}
+        real_type get_reactive_range(int storage_id) const {return get_max_q(storage_id) - get_min_q(storage_id);}
 
         /// voltage regulation on / off, see VoltageSourceContainer::_set_voltage_regulator_on.
         /// Switching it on needs a finite reactive range and target: `init` fills them with

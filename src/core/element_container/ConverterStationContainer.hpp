@@ -142,6 +142,7 @@ class LS2G_API ConverterStationContainer final : public VoltageSourceContainer<C
         real_type get_loss_factor(int station_id) const {return loss_factor_(station_id);}
         real_type get_min_q(int station_id) const {return min_q_.coeff(station_id);}
         real_type get_max_q(int station_id) const {return max_q_.coeff(station_id);}
+        real_type get_reactive_range(int station_id) const {return get_max_q(station_id) - get_min_q(station_id);}
         real_type get_target_p(int station_id) const {return target_p_mw_(station_id);}
         real_type get_power_factor(int station_id) const {return power_factor_(station_id);}
 
