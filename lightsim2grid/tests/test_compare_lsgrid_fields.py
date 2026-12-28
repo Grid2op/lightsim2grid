@@ -27,7 +27,7 @@ SETPOINT_LISTS = {
     "shunts": cmp.ATTR_SHUNTS_SETPOINTS,
     "svcs": cmp.ATTR_SVC_SETPOINTS,
     "lines": cmp.ATTR_LINES_SETPOINTS,
-    "trafos": cmp.ATTR_TRAFOS_SETPOINTS,
+    "trafos": cmp.ATTR_TRAFOS_SETPOINTS + cmp.ATTR_TRAFOS_NEUTRAL,
     "dclines": cmp.ATTR_DCLINE_SETPOINTS,
     "stations": cmp.ATTR_STATION_SETPOINTS + ["reactive_range_max"],
     "buses": [nm for _, _, nm in cmp.GRID_VECTORS_BUSES],
@@ -138,20 +138,6 @@ class TestStructureReported(unittest.TestCase):
             self.assertEqual(setpoints, {})
         return res[key]
 
-    def test_line_parameters(self):
-        def mutate(grid):
-            el = grid.get_lines()[0]
-            grid.update_one_powerline_parameters(0, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
-        res = self._check(mutate, "lines")
-        self.assertIn("r_pu", res["0"])
-
-    def test_trafo_parameters(self):
-        def mutate(grid):
-            el = grid.get_trafos()[2]
-            grid.update_one_trafo_parameters_full(2, el.r_pu, el.x_pu * 1.1, el.h1_pu, el.h2_pu)
-        # compared on its neutral value (x_pu, at the taps, is derived: reported under "all")
-        self.assertIn("neutral_x_pu", self._check(mutate, "trafos")["2"])
-
     def test_names(self):
         def mutate(grid):
             grid.set_load_names([f"other_{i}" for i in range(len(grid.get_loads()))])
@@ -221,6 +207,39 @@ class TestTapDependentImpedance(unittest.TestCase):
         self._table(grid, [-4., 0., 4.])
         res = compare_network_input(self.base, grid, tol=0., what="structure")
         self.assertIn("phase_tap_table", res["trafos"][f"{self.trafo}"])
+
+
+class TestBranchParameters(unittest.TestCase):
+    """A branch's impedance and shunt admittances (a transformer's neutral ones, which its taps
+    apply to) are set-points, which a GridDelta changes; its admittances follow them (derived)"""
+
+    def _check(self, mutate, key, num, field, derived):
+        base = build_case14_full()
+        grid = base.copy()
+        mutate(grid)
+        self.assertEqual(compare_network_input(base, grid, tol=0., what="structure"), {})
+        setpoints = compare_network_input(base, grid, tol=0., what="setpoints")[key][num]
+        self.assertIn(field, setpoints)
+        self.assertNotIn(derived, setpoints)
+        self.assertIn(derived, compare_network_input(base, grid, tol=0.)[key][num])
+
+    def test_line(self):
+        def mutate(grid):
+            el = grid.get_lines()[0]
+            grid.update_one_powerline_parameters(0, el.r_pu * 1.1, el.x_pu, el.h1_pu, el.h2_pu)
+        self._check(mutate, "lines", "0", "r_pu", "yac_11")
+
+    def test_trafo(self):
+        def mutate(grid):
+            el = grid.get_trafos()[2]
+            grid.update_one_trafo_parameters_full(2, el.r_pu, el.x_pu * 1.1, el.h1_pu, el.h2_pu)
+        # compared on its neutral value: x_pu, at the taps, is derived
+        self._check(mutate, "trafos", "2", "neutral_x_pu", "x_pu")
+
+    def test_trafo_neutral_ratio(self):
+        def mutate(grid):
+            grid.change_trafo_neutral_ratio(2, grid.get_trafos().get_neutral_ratio()[2] * 1.01)
+        self._check(mutate, "trafos", "2", "neutral_ratio", "yac_11")
 
 
 class TestDerived(unittest.TestCase):

@@ -137,6 +137,8 @@ class TestSettersRejectBadInput(unittest.TestCase):
                 self.grid.change_trafo_ratio_tap(bad, 0)
             with self.assertRaises(IndexError):
                 self.grid.closest_trafo_ratio_tap(bad, 1.)
+            with self.assertRaises(IndexError):
+                self.grid.change_trafo_neutral_ratio(bad, 1.)
         with self.assertRaises(RuntimeError):  # no step at all
             self.grid.set_trafo_ratio_tap_changer(0, 0, 0, [], [], [], [], [])
         with self.assertRaises(RuntimeError):  # columns of different lengths
@@ -145,6 +147,16 @@ class TestSettersRejectBadInput(unittest.TestCase):
             self.grid.set_trafo_ratio_tap_changer(0, 0, 1, one, z, z, z, z)
         with self.assertRaises(RuntimeError):  # alpha of another length (phase)
             self.grid.set_trafo_phase_tap_changer(0, 0, 0, one, [0., 1.], z, z, z, z)
+
+    def test_neutral_ratio_given_exactly(self):
+        # at its taps 0.95 * 0.95: dividing by the step rho gives the neutral off in its last bit
+        self.grid.change_ratio_trafo(0, 0.95 * 0.95)
+        self.grid.set_trafo_ratio_tap_changer(0, 0, 1, [1.1, 0.95], [0.] * 2, [0.] * 2, [0.] * 2, [0.] * 2)
+        self.assertNotEqual(self.grid.get_trafos().get_neutral_ratio()[0], 0.95)
+        self.grid.change_trafo_neutral_ratio(0, 0.95)
+        self.assertEqual(self.grid.get_trafos().get_neutral_ratio()[0], 0.95)
+        self.grid.change_trafo_ratio_tap(0, 0)
+        self.assertEqual(self.grid.get_trafos()[0].ratio, 0.95 * 1.1)
 
     def test_tap_table_past_the_largest_position(self):
         # positions INT_MAX and INT_MAX + 1: the last one is not an int

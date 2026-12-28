@@ -149,9 +149,22 @@ std::vector<NamedMutation> all_mutations()
         {"change_bus1_trafo",      [](LSGrid & g){ g.change_bus1_trafo_python(0, 3); }},
         // --- branch characteristics -----------------------------------------
         {"change_ratio_trafo",     [](LSGrid & g){ g.change_ratio_trafo(0, 1.05); }},
+        {"change_trafo_neutral_ratio", [](LSGrid & g){ g.change_trafo_neutral_ratio(0, 1.05); }},
         {"change_shift_trafo_deg", [](LSGrid & g){ g.change_shift_trafo_deg(2, 4.); }},
         {"update_powerlines_parameters", [](LSGrid & g){ update_all_powerlines(g); }},
         {"update_trafos_parameters",     [](LSGrid & g){ update_all_trafos(g); }},
+        {"update_one_powerline_parameters", [](LSGrid & g){
+            g.update_one_powerline_parameters(3, 0.02, 0.08, cplx_type(1e-4, 2e-3), cplx_type(0., 1e-3)); }},
+        {"update_one_trafo_parameters_full", [](LSGrid & g){
+            g.update_one_trafo_parameters_full(1, 0.004, 0.3, cplx_type(1e-4, 2e-3), cplx_type(0., 0.)); }},
+        {"update_one_trafo_parameters_full, with tap changers", [](LSGrid & g){
+            const std::vector<real_type> pct = {-5., 0., 5.};
+            g.set_trafo_ratio_tap_changer(0, -1, 1, {0.98, 1., 1.02}, pct, pct, pct, pct);
+            g.update_one_trafo_parameters_full(0, 0.004, 0.3, cplx_type(1e-4, 2e-3), cplx_type(0., 1e-3)); }},
+        {"change_trafo_neutral_ratio, with tap changers", [](LSGrid & g){
+            const std::vector<real_type> pct = {-5., 0., 5.};
+            g.set_trafo_ratio_tap_changer(0, -1, 1, {0.98, 1., 1.02}, pct, pct, pct, pct);
+            g.change_trafo_neutral_ratio(0, 1.03); }},
         // --- slack ----------------------------------------------------------
         {"set_gen_can_join_slack",     [](LSGrid & g){ g.set_gen_can_join_slack(1, true); g.set_gen_slack_weight(1, 1.); }},
         {"a gen joining then leaving the slack",
@@ -273,6 +286,37 @@ TEST_CASE("an SVC's b0 leaves and follows Ybus with the SVC itself", "[LSGrid][c
 
         REQUIRE(v_cached.size() == v_rebuilt.size());
         CHECK((v_cached - v_rebuilt).norm() < 1e-9);
+    }
+}
+
+TEST_CASE("a phase shifter's ratio moves its DC injections too", "[LSGrid][cache_reuse]")
+{
+    // shift / (x * ratio) is stamped into the DC Sbus: the sweep above cannot see it, its
+    // transformers have no shift
+    const auto with_shift = [](){
+        LSGrid g = make_grid();
+        g.change_shift_trafo_deg(2, 10.);
+        return g;
+    };
+    const std::vector<NamedMutation> mutations = {
+        {"change_ratio_trafo", [](LSGrid & g){ g.change_ratio_trafo(2, 1.2); }},
+        {"change_trafo_neutral_ratio", [](LSGrid & g){ g.change_trafo_neutral_ratio(2, 1.2); }},
+    };
+    for(const auto & mutation : mutations){
+        SECTION(mutation.name){
+            LSGrid cached = with_shift();
+            REQUIRE(solve_dc(cached).size() == 14);
+            mutation.apply(cached);
+            const CplxVect v_cached = solve_dc(cached);
+
+            LSGrid rebuilt = with_shift();
+            rebuilt.allow_cache_reuse(false);
+            mutation.apply(rebuilt);
+            const CplxVect v_rebuilt = solve_dc(rebuilt);
+
+            REQUIRE(v_cached.size() == v_rebuilt.size());
+            CHECK((v_cached - v_rebuilt).norm() < 1e-9);
+        }
     }
 }
 
