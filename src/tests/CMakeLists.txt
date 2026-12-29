@@ -103,6 +103,7 @@ add_executable(lightsim2grid_unit_tests
     test_dc_slack_weights.cpp
     test_bus_element_count.cpp
     test_substation_topology.cpp
+    test_switch_search.cpp
     test_topology_labelling.cpp
     test_terminal_mutators.cpp
     test_switch_projection.cpp

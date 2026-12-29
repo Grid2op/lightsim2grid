@@ -12,6 +12,7 @@
 #include <cstdint>    // for std::uint64_t
 
 #include "LSGrid.hpp"
+#include "SwitchSearch.hpp"
 #include "batch_algorithm/BatchAdjoint.hpp"
 #include "batch_algorithm/PowerFlowAdjoint.hpp"
 
@@ -5765,6 +5766,89 @@ std::vector<TerminalTarget> LSGrid::preview_switches(
         };
         add(target.kind, target.bus1);
         if(is_branch_end(target.kind)) add(other_branch_end(target.kind), target.bus2);
+    }
+    return res;
+}
+
+std::pair<LSGrid::SwitchArray, LSGrid::SwitchArray> LSGrid::switches_from_buses(
+    const std::vector<TerminalTarget> & targets, const std::vector<int> & sub_ids, const std::vector<bool> & operable) const
+{
+    _require_detailed_topology("switches_from_buses");
+    const int nb_sw = substations_.nb_switches();
+    if(!operable.empty() && operable.size() != static_cast<std::size_t>(nb_sw)){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::switches_from_buses: 'operable' has " << operable.size() << " entries, it needs one per switch ("
+             << nb_sw << "), or none.";
+        throw std::runtime_error(exc_.str());
+    }
+    std::set<int> subs;
+    for(const int sub_id : sub_ids){
+        if(sub_id < 0 || sub_id >= substations_.nb_sub()){
+            std::ostringstream exc_;
+            exc_ << "LSGrid::switches_from_buses: substation " << sub_id << " does not exist.";
+            throw std::out_of_range(exc_.str());
+        }
+        subs.insert(sub_id);
+    }
+    std::map<TerminalKey, int> asked;
+    for(const TerminalTarget & target : targets){
+        std::ostringstream exc_;
+        exc_ << "LSGrid::switches_from_buses: " << terminal_kind_name(target.kind) << " " << target.el_id;
+        if(!is_element_terminal(target.kind)){
+            exc_ << ": only the elements are put on a bus.";
+            throw std::runtime_error(exc_.str());
+        }
+        if(target.el_id < 0 || target.el_id >= _nb_of(target.kind)){
+            exc_ << " does not exist.";
+            throw std::out_of_range(exc_.str());
+        }
+        const TerminalState term = _terminal_state(target.kind, target.el_id);
+        if(term.node < 0){
+            exc_ << " stands on no node: no switch can move it.";
+            throw std::runtime_error(exc_.str());
+        }
+        if(target.local_bus != -1 && (target.local_bus < 1 || target.local_bus > substations_.nmax_busbar_per_sub())){
+            exc_ << " cannot be on bus " << target.local_bus << ": it is -1 (disconnected), or from 1 to "
+                 << substations_.nmax_busbar_per_sub() << ".";
+            throw std::runtime_error(exc_.str());
+        }
+        if(asked.emplace(_terminal_key(target.kind, target.el_id), target.local_bus).first->second != target.local_bus){
+            exc_ << " is asked on two buses.";
+            throw std::runtime_error(exc_.str());
+        }
+        subs.insert(term.sub_id);
+    }
+
+    std::pair<SwitchArray, SwitchArray> res(SwitchArray::Constant(nb_sw, false), SwitchArray::Constant(nb_sw, false));
+    for(int sub_id = 0; sub_id < substations_.nb_sub(); ++sub_id){
+        const std::vector<bool> & now = substations_.topology(sub_id).sw_open();
+        std::copy(now.begin(), now.end(), res.second.data() + substations_.first_switch(sub_id));
+    }
+    for(const int sub_id : subs){
+        const SubstationTopology & topo = substations_.topology(sub_id);
+        if(topo.nb_nodes() == 0){
+            std::ostringstream exc_;
+            exc_ << "LSGrid::switches_from_buses: substation " << sub_id << " has no switches.";
+            throw std::runtime_error(exc_.str());
+        }
+        std::vector<int> wanted;
+        wanted.reserve(topo.terminals().size());
+        for(const Terminal & term : topo.terminals()){
+            const auto it = asked.find(_terminal_key(term.kind, term.el_id));
+            wanted.push_back(it != asked.end() ? it->second :
+                             substations_.gridmodel_to_local(_end_target(term.kind, term.el_id, nullptr)).cast_int());
+        }
+        // the switches of a substation are numbered one after the other
+        const int first = substations_.first_switch(sub_id);
+        std::vector<bool> can_move;
+        if(!operable.empty()) can_move.assign(operable.begin() + first, operable.begin() + first + topo.nb_switches());
+        const std::vector<bool> open = find_switch_positions(topo, wanted, can_move, sub_id);
+        for(int local_id = 0; local_id < topo.nb_switches(); ++local_id){
+            if(topo.sw_kind(local_id) == SwitchKind::INTERNAL_CONNECTION) continue;
+            const bool to_open = open[static_cast<std::size_t>(local_id)];
+            res.first(first + local_id) = !topo.follows_switches() || to_open != topo.is_open(local_id);
+            res.second(first + local_id) = to_open;
+        }
     }
     return res;
 }

@@ -916,6 +916,7 @@ struct LS2G_API DocLSGrid
     static const std::string set_switch_open;
     static const std::string update_switches;
     static const std::string preview_switches;
+    static const std::string switches_from_buses;
     static const std::string get_substation_topology_kind;
     static const std::string set_substation_topology_kind;
     static const std::string get_own_breakers;
