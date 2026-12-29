@@ -540,6 +540,22 @@ class TestScenarioSweepGenReactivation(TestScenarioSweepTopology):
                     sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
                 self.assertIn(name, str(cm.exception))
 
+    def test_keep_jacobian_turned_on_between_two_computes(self):
+        """what `keep_jacobian` does not support is refused too when it is turned on after a
+        first compute(): the actions were not checked again"""
+        sweep = ScenarioSweepCPP(self.grid)
+        sweep.modify_load_p(self.load_p[:1])
+        sweep.set_topo_actions(self._topo([self._reco()]))
+        sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
+        sweep.keep_jacobian = True
+        with self.assertRaises(RuntimeError) as cm:
+            sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
+        self.assertIn("keep_jacobian", str(cm.exception))
+        # off again, the row is solved
+        sweep.keep_jacobian = False
+        sweep.compute(1.0 * self.Vinit, self.max_it, self.tol)
+        self.assertEqual(sweep.get_status(), 1)
+
 
 class TestScenarioSweepTopologyMoves(_TopoSweepBase):
     """stage 3: elements moved between busbars (a bus created or merged), branches

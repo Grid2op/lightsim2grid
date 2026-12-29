@@ -1771,8 +1771,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             if(val == _keep_jacobian_) return;
             _keep_jacobian_ = val;
             // L3: the kept Jacobians are an output, and nothing else this flag touches
-            // outlives a compute().
-            clear_batch_outputs();
+            // outlives a compute() -- but for the topological actions, some of which it does
+            // not support: they are checked, and their buses prepared, with the grid
+            if(topo_actions_.empty()) clear_batch_outputs();
+            else clear_grid_results();
         }
         bool get_keep_jacobian() const { return _keep_jacobian_; }
 
