@@ -3261,13 +3261,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // those same buses. A converter station, a voltage-mode SVC and a storage unit carry
             // their own target and the batch has no per-row setter for it, so a row that
             // moves a generator sharing their bus contradicts a value it cannot change.
-            std::map<int, real_type> fixed_of_bus;
-            _grid_model.get_svcs().vm_targets_by_bus(me_to_solver, fixed_of_bus);
-            _grid_model.get_dclines().vm_targets_by_bus(me_to_solver, fixed_of_bus);
-            _grid_model.get_storages().vm_targets_by_bus(me_to_solver, fixed_of_bus);
+            // (unit by unit: one the row takes out asks for nothing)
+            std::map<int, std::vector<FixedVm> > fixed_of_bus;
+            const auto add_fixed = [&me_to_solver, &fixed_of_bus](TerminalKind kind, const auto & units){
+                std::map<int, std::vector<int> > units_of_bus;
+                units.vm_writers_by_bus(me_to_solver, units_of_bus);
+                for(const auto & bus_and_units : units_of_bus){
+                    for(int el_id : bus_and_units.second){
+                        fixed_of_bus[bus_and_units.first].push_back(FixedVm{kind, el_id, units.get_bus_id()(el_id).cast_int(),
+                                                                            units.get_target_vm_pu(el_id)});
+                    }
+                }
+            };
+            add_fixed(TerminalKind::SVC, _grid_model.get_svcs());
+            add_fixed(TerminalKind::HVDC_SIDE_1, _grid_model.get_dclines().get_stations(1));
+            add_fixed(TerminalKind::HVDC_SIDE_2, _grid_model.get_dclines().get_stations(2));
+            add_fixed(TerminalKind::STORAGE, _grid_model.get_storages());
 
             for(const auto & bus_and_gens : gens_of_bus){
-                const std::map<int, real_type>::const_iterator fixed = fixed_of_bus.find(bus_and_gens.first);
+                const auto fixed = fixed_of_bus.find(bus_and_gens.first);
                 const bool has_fixed = (fixed != fixed_of_bus.end());
                 // a bus one generator writes, with nothing else on it, can be given
                 // whatever this row likes: there is nothing to contradict
@@ -3275,8 +3287,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 GenVConstraint c;
                 c.bus_solver = bus_and_gens.first;
                 c.gens = bus_and_gens.second;
-                c.has_fixed = has_fixed;
-                c.fixed_vm = has_fixed ? fixed->second : 0.;
+                if(has_fixed) c.fixed = fixed->second;
                 c.in_group = active_layout().voltage_control.group_controlled_buses().count(
                     active_layout().id_solver_to_me[static_cast<size_t>(c.bus_solver)].cast_int()) > 0;
                 _gen_v_constraints_.push_back(c);
@@ -3284,6 +3295,22 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         }
         template<class S = SbusPolicy, typename std::enable_if<!S::supports_vary, int>::type = 0>
         void _prepare_gen_v_constraints() {}
+
+        // a unit whose set-point no row moves, on a bus a generator holds too
+        struct FixedVm { TerminalKind kind; int el_id; int bus_me; real_type vm; };
+        // the first unit whose set-point no row moves that row i leaves on the bus (null: none)
+        const FixedVm * _fixed_vm_in_row(size_t i, const std::vector<FixedVm> & fixed) const {
+            const std::vector<int> * masked = _row_masked_ids(i);
+            for(const FixedVm & unit : fixed){
+                const bool off = unit.kind == TerminalKind::STORAGE ? _storage_leaves_base_bus(i, unit.el_id) :
+                                 _is_tripped(unit.kind == TerminalKind::SVC ? InjectionTrip::SVC : InjectionTrip::HVDC, i, unit.el_id);
+                if(off || _suspended_in_row(i, unit.kind, unit.el_id)) continue;
+                if(masked != nullptr && unit.bus_me >= 0 &&
+                   std::binary_search(masked->begin(), masked->end(), active_layout().id_me_to_solver[unit.bus_me].cast_int())) continue;
+                return &unit;
+            }
+            return nullptr;
+        }
 
         // The groups are those of the base placement: a generator the row takes off the
         // bus (disconnected, or moved elsewhere -- see _maybe_resolve_topology) no longer
@@ -3301,10 +3328,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 if(moved != nullptr && con.in_group) continue;  // (_set_moved_v_set looked at the row's own)
                 // whatever else is on the bus pins the value; otherwise the generators
                 // left there only have to agree among themselves
-                bool has_ref = con.has_fixed;
-                real_type ref = con.fixed_vm;
+                const FixedVm * fixed = _fixed_vm_in_row(i, con.fixed);
+                bool has_ref = fixed != nullptr;
+                real_type ref = has_ref ? fixed->vm : 0.;
                 for(int gen_id : con.gens){
-                    if(_gen_off_in_row(i, gen_id) || _suspended_in_row(i, TerminalKind::GEN, gen_id)) continue;
+                    if(_gen_out_of_group_in_row(i, gen_id)) continue;
                     const real_type vm = sbus_policy_.gen_v(row, gen_id);
                     if(!has_ref){
                         ref = vm;
@@ -3332,8 +3360,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     else if(live < 0) live = gen_id;
                 }
                 if(!some_off) continue;
-                const real_type target = con.has_fixed ? con.fixed_vm
-                                                       : (live >= 0 ? target_vm_pu_row(live) : std::numeric_limits<real_type>::quiet_NaN());
+                const FixedVm * fixed = _fixed_vm_in_row(i, con.fixed);
+                const real_type target = fixed != nullptr ? fixed->vm
+                                                          : (live >= 0 ? target_vm_pu_row(live) : std::numeric_limits<real_type>::quiet_NaN());
                 const int b = con.bus_solver;
                 if(!std::isfinite(target) || b < 0 || b >= V.size()) continue;
                 const real_type vm = std::abs(V(b));
@@ -9091,9 +9120,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         bool _thread_algos_were_reused_ = false;
 
         // What a row's gen_v has to agree with, at the buses where it is not free:
-        // `gens` are the generators writing one bus, and `fixed_vm` the value something
-        // ELSE on that bus asks for -- an SVC or an hvdc converter station, whose
-        // set-point modify_gen_v cannot move. Rebuilt by _prepare_gen_v_constraints at
+        // `gens` are the generators writing one bus, and `fixed` what else does -- an SVC, an
+        // hvdc converter station or a storage unit, whose set-point modify_gen_v cannot move. Rebuilt by _prepare_gen_v_constraints at
         // each compute(), and empty unless modify_gen_v was used (the grid's own
         // target_vm_pu_ is LSGrid's to validate, not this class's). One entry only for a
         // bus that can actually be contradicted. See _row_gen_v_conflicts.
@@ -9101,8 +9129,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         {
             int bus_solver;   // the bus they all write
             std::vector<int> gens;
-            bool has_fixed;
-            real_type fixed_vm;
+            std::vector<FixedVm> fixed;
             bool in_group;    // a voltage-control group holds it
         };
         std::vector<GenVConstraint> _gen_v_constraints_;

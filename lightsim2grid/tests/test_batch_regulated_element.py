@@ -397,6 +397,41 @@ class TestTrippedUnits(_Base):
             self.assertTrue(sweep.converged_mask()[0])
             self.assertAlmostEqual(abs(np.asarray(sweep.get_voltages())[0, self.bus_of_load(load)]), 1.03, places=8)
 
+    def test_set_point_next_to_a_tripped_unit(self):
+        """modify_gen_v on a generator that holds a bus with a storage unit, whose set-point no
+        row moves: a row that trips that unit has nothing to agree with. It was not solved, as
+        if the two set-points contradicted each other."""
+        load = self.remote_loads[0]
+        for remote in (True, False):
+            with self.subTest(remote=remote):
+                self.setUp()
+                gen = self.gens[0]
+                own_bus = self.grid.get_generators()[gen].bus_id
+                bus = self.bus_of_load(load) if remote else own_bus
+                self.grid.set_storage_q_limits(0, -50., 50.)
+                self.grid.set_storage_voltage_regulator_on(0, True)
+                if remote:
+                    self.regulates(gen, load)
+                    self.grid.set_storage_regulated_element(0, TerminalKind.LOAD, load, 1.01)
+                else:
+                    self.grid.change_bus_storage(0, own_bus)
+                    self.grid.set_storage_regulated_element(0, TerminalKind.STORAGE, 0, 1.01)
+                self.grid.change_v_gen(gen, 1.01)
+                gen_v = np.tile([el.target_vm_pu for el in self.grid.get_generators()], (2, 1))
+                gen_v[:, gen] = 1.03
+                sweep = ScenarioSweepCPP(self.grid)
+                sweep.modify_gen_v(gen_v)
+                sweep.set_contingency_storages(np.array([[True], [False]]))
+                sweep.compute(1. * self.V0, 30, TOL)
+                # the unit still there, the two set-points do contradict each other
+                self.assertEqual([bool(ok) for ok in sweep.converged_mask()], [True, False])
+                grid = self.grid.copy()
+                grid.change_v_gen(gen, 1.03)
+                grid.deactivate_storage(0)
+                V = grid.ac_pf(1. * self.V0, 30, TOL)
+                self.assertAlmostEqual(abs(V[bus]), 1.03, places=8)
+                np.testing.assert_allclose(np.asarray(sweep.get_voltages())[0, :N_SUB], V[:N_SUB], rtol=0., atol=1e-8)
+
     def test_reactive_power_next_to_a_tripped_storage_unit(self):
         """the generator regulating with it takes the whole of their bus' reactive power"""
         gen = self.grid.get_generators()[self.gens[1]]

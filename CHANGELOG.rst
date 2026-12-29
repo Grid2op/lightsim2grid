@@ -267,6 +267,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] the ``ReactiveLimits`` loop in a batch: a unit held at its limit regulates again when its voltage calls for
   it; another unit of its control group, tripped by the row, counted as holding the group.
 - [FIXED] ``modify_gen_v``: a generator the row trips no longer sets the voltage of its control group.
+- [FIXED] ``modify_gen_v``: a row that trips a storage unit regulating the bus of a generator was not solved, as if
+  their set-points still contradicted each other.
 - [FIXED] ``get_gen_results``: a storage unit or a converter station the row trips no longer takes a share of the
   reactive power of the generators of its bus.
 - [FIXED] a batch row that trips the generator regulating the bus of a tap changer or of a shunt an outer loop moves is
