@@ -125,6 +125,15 @@ off, suspends that voltage control, as in a one-off solve: the unit is PQ at its
 OpenLoadFlow security analysis keeps regulating the bus where the element was when an injection (a
 load...) is tripped: its powerflow and lightsim2grid do not.
 
+.. _sa_switches:
+
+On a grid loaded with its switches (:ref:`detailed-topology`), a contingency opens the breakers of what it
+trips, as ``deactivate_*`` does. What this leaves on no bus is disconnected in that row too: a feeder left alone
+on a bus without busbar section, the loads of such a bus once its last line is gone. The branches among them carry no flow,
+as the ones the contingency names; ``my_contingencies()`` lists what was registered only. A row is reported ``BATCH_UNSUPPORTED`` when these breakers
+split a bus in two (an element between two breakers, on a ring or a bay and a half), and when they leave one
+station of an HVDC line on no bus.
+
 Handling contingencies that split the grid
 -------------------------------------------
 

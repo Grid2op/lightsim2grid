@@ -69,6 +69,25 @@ struct LS2G_API ContingencyElements {
         return branches.empty() && shunts.empty() && loads.empty() && gens.empty() &&
                branches_side1.empty() && branches_side2.empty() && sgens.empty() && storages.empty() && svcs.empty() && hvdcs.empty();
     }
+    /** trips these too. A branch opened at both ends, by either or by the two together, is
+        no longer in the sets of one end **/
+    void merge(const ContingencyElements & other) {
+        branches.insert(other.branches.begin(), other.branches.end());
+        shunts.insert(other.shunts.begin(), other.shunts.end());
+        loads.insert(other.loads.begin(), other.loads.end());
+        gens.insert(other.gens.begin(), other.gens.end());
+        branches_side1.insert(other.branches_side1.begin(), other.branches_side1.end());
+        branches_side2.insert(other.branches_side2.begin(), other.branches_side2.end());
+        sgens.insert(other.sgens.begin(), other.sgens.end());
+        storages.insert(other.storages.begin(), other.storages.end());
+        svcs.insert(other.svcs.begin(), other.svcs.end());
+        hvdcs.insert(other.hvdcs.begin(), other.hvdcs.end());
+        for(int branch_id : branches_side1) if(branches_side2.count(branch_id)) branches.insert(branch_id);
+        for(int branch_id : branches){
+            branches_side1.erase(branch_id);
+            branches_side2.erase(branch_id);
+        }
+    }
     /** every branch the contingency opens, at both ends or at one (sorted): what carries
         no flow worth reporting, and what the outer loops see as open **/
     std::vector<int> branches_out() const {
@@ -151,8 +170,12 @@ struct LS2G_API YbusPolicy
         // policy deliberately does not know about).
         std::set<ContingencyElements> li_defaults;
         // li_defaults in row order (ContingencyAnalysis), refreshed with the
-        // coefficients by init_li_coeffs: what row i trips, without walking the set
+        // coefficients by init_li_coeffs: what row i trips, without walking the set, with
+        // what its switches disconnect besides (li_projected)
         std::vector<ContingencyElements> li_rows;
+        // per row of li_defaults, what the switches disconnect once it is tripped (see
+        // BaseBatchSweep::_prepare_projected_trips). Empty: nothing, in any row
+        std::vector<ContingencyElements> li_projected;
         // for each entry of li_defaults (ContingencyAnalysis) -- or each row of
         // line_mask/trafo_mask (ScenarioSweep) -- the Ybus coefficients to remove/
         // re-add to emulate it, in the same order. Moved verbatim (as a container)
@@ -338,6 +361,7 @@ struct LS2G_API YbusPolicy
         // whether any contingency trips a generator (ContingencyAnalysis)
         bool has_gen_off() const {
             for(const ContingencyElements & el : li_defaults) if(!el.gens.empty()) return true;
+            for(const ContingencyElements & el : li_projected) if(!el.gens.empty()) return true;
             return false;
         }
 

@@ -698,9 +698,13 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
 
         // the topological actions, resolved into what every hook below reads (a
         // no-op where none is registered -- ScenarioSweep only)
+        _undo_projected_trips();
         _maybe_resolve_topology(nb_steps);
+        // what the switches disconnect besides what the rows trip, as in a one-off solve
+        _prepare_projected_trips(nb_steps);
         // the per-row Ybus edit lists (a no-op where Ybus does not vary)
         _prepare_ybus_varying(ac_solver_used, static_cast<Eigen::Index>(nb_steps));
+        _refresh_defaults_vect_cache();
         // the rows the checks below find the batch does not support: none yet
         _reset_batch_unsupported_rows(nb_steps);
         // ... and settle, once, which contingencies split the grid and what they strand

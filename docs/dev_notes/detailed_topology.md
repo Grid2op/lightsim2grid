@@ -636,7 +636,11 @@ so there is no reason to give up on them:
 - Batch rows do not change the grid, so no tag moves. But a row that trips a feeder may now differ
   from the one-off solve: on a bus without busbar section, held by two feeders, the projection
   disconnects the one that is left, the row keeps it. Such buses exist on real grid snapshots, and
-  are few. The row has to do the same (decided).
+  are few. The row does the same (decided, and done): `BaseBatchSweep::_prepare_projected_trips` plays, on a
+  copy of the grid, the rows that trip an element standing on such a bus or between several breakers, and
+  trips what the switches disconnect with the rest. It does not cascade: the switches at the other end of a
+  branch that goes off do not move. A row whose breakers split a bus is `BATCH_UNSUPPORTED`: the elements of
+  the new bus would have to be placed as a topological action places them, on a bus reserved up front.
 
 **What it fixes, and what it touches.**
 
@@ -867,8 +871,8 @@ that touches the saved state, and the fixtures are regenerated at each.
    included: measure it before and after, a grid without switches must not slow down.
 3. **Section 3** (done): the regulated elements, in the order given there (its batches come at step 5).
 4. **Section 2** (done): `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
-5. **The batches**: a row that trips a regulated element (done), moves one (refused until then), or that
-   leaves a feeder alone on a bus without section.
+5. **The batches**: a row that trips a regulated element (done), that leaves a feeder alone on a bus
+   without section (done), or moves a regulated element (refused until then).
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
    (section 4), the grid2op backend, the propagator (section 5), buses -> switches (section 7).
 

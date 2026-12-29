@@ -218,7 +218,8 @@ A ``BUS_BREAKER`` substation goes back to ``NODE_BREAKER``:
     Disconnecting an element by its breakers can change more than this element: the buses of the
     substation may be numbered again (a busbar section losing its last feeder is not a bus any more),
     and what is left alone with it on a bus without busbar section is disconnected too. Look elements
-    up by id rather than remembering their bus.
+    up by id rather than remembering their bus. A row of a :ref:`batch <sa_switches>` disconnects the
+    same elements, on the bus numbers of the base grid.
 
 Reading the result
 --------------------

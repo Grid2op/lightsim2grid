@@ -3439,6 +3439,17 @@ class LS2G_API LSGrid final
         void set_substation_topology_kind(int sub_id, TopologyKind kind);
         /// take every substation off its switches, for a caller that works on buses only on a copy of its own
         void detach_switches();
+        /// where a terminal is: its substation and its node there (-1: not told), its bus (-1: it
+        /// is disconnected)
+        struct TerminalPlace {
+            int sub_id;
+            int node;
+            int bus;
+        };
+        [[nodiscard]] TerminalPlace get_terminal_place(TerminalKind kind, int el_id) const {
+            const TerminalState term = _terminal_state(kind, el_id);
+            return TerminalPlace{term.sub_id, term.node, term.on ? term.bus.cast_int() : GenericContainer::_deactivated_bus_id};
+        }
         /// the breakers (grid-wide ids) disconnecting this terminal opens, see SubstationTopology::own_breakers
         [[nodiscard]] std::vector<int> get_own_breakers(TerminalKind kind, int el_id);
         /**

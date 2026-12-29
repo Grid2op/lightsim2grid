@@ -486,6 +486,11 @@ element: ``compute`` raises an error naming the row. A ``set_contingency_*`` mas
 voltage control is suspended for the row, as in a one-off solve. A regulator that is off, or out of service in the row, does not count, nor
 does the DC algorithm, where no voltage is regulated.
 
+On a grid loaded with its switches (:ref:`detailed-topology`), a row opens the breakers of what it disconnects,
+those of its masks then those of its action, and what this leaves on no bus is disconnected too (see
+:ref:`Security analysis <sa_switches>`, with what is not supported; so is an action whose breakers, once closed,
+connect more than it says). ``get_row_disconnected_branches`` lists these branches with the others.
+
 .. _ss_contingency_wins:
 
 .. warning::

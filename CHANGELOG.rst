@@ -239,6 +239,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   setters of a regulated bus are gone.
 - [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep``: a row that trips an element another unit regulates, or strands
   its bus, suspends that voltage control, and an action moving one is refused: the base grid's was silently kept.
+- [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep`` on a grid with a detailed topology: a row disconnects what the
+  breakers it opens leave on no bus (a feeder alone on a bus without busbar section), as a one-off solve does.
 - [BREAKING] ``GridDelta`` and ``compare_network_input``: the regulated buses are replaced by the regulated elements.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True, olf_rules=True)`` failed when a branch has both ends
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.

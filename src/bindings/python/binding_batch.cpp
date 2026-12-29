@@ -1311,8 +1311,9 @@ void bind_batch(py::module_& m) {
              "The (checked) actions registered with set_topo_actions.")
         .def("get_row_disconnected_branches", &ScenarioSweep::get_row_disconnected_branches<>, py::arg("row"),
              "The branches (gridmodel numbering, powerlines then transformers, sorted) row "
-             "`row` disconnects, by its masks and by its topological action together. Needs "
-             "a compute() when topological actions are registered.")
+             "`row` disconnects, by its masks and by its topological action together, with what its "
+             "switches then leave on no bus on a grid with a detailed topology. Needs a compute() for "
+             "the last two.")
         .def("set_contingency_gens", &ScenarioSweep::set_contingency_gens<>, py::arg("mask"),
              "Per-step generator contingency mask, shape (n_simul, n_gen), dtype bool. "
              "True means 'disconnect this generator for this simulation'.\n\n"
