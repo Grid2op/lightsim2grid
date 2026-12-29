@@ -420,9 +420,9 @@ class TestBatches(_Base):
         line = self.line()  # goes with the load, which would be cut off
         end = ElementType.line_or if line.bus1_id == self.LOAD_BUS else ElementType.line_ex
         self._with_action((end, line.id, -1))  # nothing to do with the load
+        # moved, or disconnected: compared with one-off solves in test_batch_moved_regulated.py
         for actions in ([(ElementType.load, self.LOAD, 2), (end, line.id, 2)], [(ElementType.load, self.LOAD, -1)]):
-            with self.assertRaisesRegex(RuntimeError, f"LOAD {self.LOAD}, whose voltage generator {self.GEN} regulates"):
-                self._with_action(*actions)
+            self._with_action(*actions)
         self.grid.deactivate_load(self.LOAD)  # suspended: put back, it would regulate
         with self.assertRaisesRegex(RuntimeError, f"LOAD {self.LOAD}, whose voltage generator {self.GEN} regulates"):
             self._with_action((ElementType.load, self.LOAD, 1))
@@ -434,8 +434,7 @@ class TestBatches(_Base):
         line = next(el for el in self.grid.get_lines() if own in (el.bus1_id, el.bus2_id))
         end = ElementType.line_or if line.bus1_id == own else ElementType.line_ex
         self.grid.set_gen_regulated_element(self.GEN, TerminalKind.LOAD, neighbour, 1.01)
-        with self.assertRaisesRegex(RuntimeError, f"places generator {self.GEN}, which regulates"):
-            self._with_action((ElementType.gen, self.GEN, 2), (end, line.id, 2))
+        self._with_action((ElementType.gen, self.GEN, 2), (end, line.id, 2))
 
     def test_dc(self):
         """no voltage control there"""

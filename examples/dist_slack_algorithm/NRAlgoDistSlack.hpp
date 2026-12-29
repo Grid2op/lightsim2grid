@@ -114,6 +114,11 @@ public:
     void set_tripped_voltage_controllers(const std::vector<int>& controllers) override {
         inner_.set_tripped_voltage_controllers(controllers);
     }
+    bool supports_moved_voltage_controllers() const override { return inner_.supports_moved_voltage_controllers(); }
+    void set_voltage_control_reach(const VoltageControlReach& reach) override { inner_.set_voltage_control_reach(reach); }
+    void set_row_voltage_control(const VoltageControlRow& row) override { inner_.set_row_voltage_control(row); }
+    // such a row can put a zero where the base factorization had a pivot: fresh pivots then
+    void set_refactor_fallback(bool val) override { inner_.set_refactor_fallback(val); }
     void set_masked_buses(const std::vector<int>& solver_bus_ids) override {
         inner_.set_masked_buses(solver_bus_ids);
     }

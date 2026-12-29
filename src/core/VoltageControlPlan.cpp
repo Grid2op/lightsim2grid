@@ -71,6 +71,7 @@ std::string unit_name(int kind, int el_id)
 void VoltageControlPlan::clear() noexcept
 {
     group_reg_buses_.clear();
+    only_asked_buses_.clear();
     pq_slack_buses_.clear();
     controllers_.clear();
 }
@@ -80,9 +81,11 @@ void VoltageControlPlan::clear() noexcept
 // ---------------------------------------------------------------------------
 void VoltageControlPlan::build_groups(const VoltageRegulators & units,
                                       bool supports_voltage_control,
-                                      bool hold_frozen)
+                                      bool hold_frozen,
+                                      const std::set<int> * also)
 {
     group_reg_buses_.clear();
+    only_asked_buses_.clear();
     // An algorithm with no bordered block cannot honour a group, and taking a bus
     // out of PV for one it will not build leaves that bus' magnitude pinned by
     // nothing at all. Leaving the set empty is what gives layer 2 the classical
@@ -111,6 +114,8 @@ void VoltageControlPlan::build_groups(const VoltageRegulators & units,
             group_reg_buses_.insert(generators.get_regulated_bus_id(gen_id));
         }
     }
+    if(also == nullptr) return;
+    for(int bus : *also) if(group_reg_buses_.insert(bus).second) only_asked_buses_.insert(bus);
 }
 
 template<class Container>
@@ -243,7 +248,7 @@ std::vector<int> VoltageControlPlan::group_controlled_solver_buses(const SolverB
     res.reserve(group_reg_buses_.size());
     const int nb_bus_me = static_cast<int>(id_me_to_solver.size());
     for(const int bus_me : group_reg_buses_){
-        if(bus_me < 0 || bus_me >= nb_bus_me) continue;
+        if(bus_me < 0 || bus_me >= nb_bus_me || only_asked_buses_.count(bus_me)) continue;
         const int bus_solver = id_me_to_solver[bus_me].cast_int();
         if(bus_solver < 0) continue;  // not solved in this labelling (deactivated, other component)
         res.push_back(bus_solver);
@@ -260,7 +265,8 @@ void VoltageControlPlan::build_controllers(const VoltageRegulators & units,
                                            const SolverBusIdVect & bus_pq,
                                            real_type sn_mva,
                                            bool hold_frozen,
-                                           bool hold_monitors)
+                                           bool hold_monitors,
+                                           bool check_set_points)
 {
     controllers_.clear();
     const int nb_bus_solver = static_cast<int>(id_solver_to_me.size());
@@ -315,7 +321,7 @@ void VoltageControlPlan::build_controllers(const VoltageRegulators & units,
     }
     if(raws.empty()) return;
 
-    _group_and_emit(raws, _collect_passive_units(units, id_me_to_solver, raws, sn_mva));
+    _group_and_emit(raws, _collect_passive_units(units, id_me_to_solver, raws, sn_mva), check_set_points);
 }
 
 template<class Container>
@@ -400,7 +406,8 @@ std::map<int, VoltageControlPlan::PassiveBus> VoltageControlPlan::_collect_passi
 }
 
 void VoltageControlPlan::_group_and_emit(const std::vector<Raw> & raws,
-                                         const std::map<int, PassiveBus> & passive)
+                                         const std::map<int, PassiveBus> & passive,
+                                         bool check_set_points)
 {
     // 2. group by regulated solver bus (merge gens that share a regulated bus),
     //    checking the v_set agree within tolerance.
@@ -427,7 +434,7 @@ void VoltageControlPlan::_group_and_emit(const std::vector<Raw> & raws,
         } else if(raws[i].held && raws[i].kind == VoltageControlSolverData::SVC){
             // a held SVC (a voltage monitor) only ever has a group of its own
             continue;
-        } else if(std::abs(grp_vset[g] - raws[i].v_set) > BaseConstants::_tol_equal_float){
+        } else if(check_set_points && std::abs(grp_vset[g] - raws[i].v_set) > BaseConstants::_tol_equal_float){
             if(raws[i].held) continue;
             std::ostringstream exc_;
             exc_ << "LSGrid::fill_voltage_control_solver_data: several controllers regulate the"

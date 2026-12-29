@@ -280,6 +280,9 @@ public:
     void set_tripped_voltage_controllers(const std::vector<int> & controllers) override {
         _system.set_tripped_voltage_controllers(controllers);
     }
+    bool supports_moved_voltage_controllers() const override { return true; }
+    void set_voltage_control_reach(const VoltageControlReach & reach) override { _system.set_voltage_control_reach(reach); }
+    void set_row_voltage_control(const VoltageControlRow & row) override { _system.set_row_voltage_control(row); }
     void set_voltage_control_v_set(const Eigen::Ref<const RealVect> & v_set) override {
         _system.set_voltage_control_v_set(v_set);
     }

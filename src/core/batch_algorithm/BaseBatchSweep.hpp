@@ -332,6 +332,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 _row_pv_pinned_.clear();
                 _row_vm_seed_.clear();
                 _row_suspended_.clear();
+                _moved_controls_.clear();
                 _pv_pinning_active_ = false;
                 _row_slack_gens_off_.clear();
                 _row_slack_storages_off_.clear();
@@ -3167,6 +3168,18 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             algo.set_voltage_control_v_set(v_set);
         }
 
+        // the set-points of a row with a voltage control of its own, in the voltage it starts from
+        void _apply_step_moved_seed(size_t i, Eigen::Ref<CplxVect> V) const {
+            const MovedControls * moved = _moved_controls(i);
+            if(moved == nullptr || this->get_keep_vinit_at_group_controlled_buses()) return;
+            for(Eigen::Index c = 0; c < moved->row.bus.size(); ++c){
+                const int b = moved->row.reg_bus(c);
+                if(b < 0) continue;
+                const real_type vm = std::abs(V(b));
+                V(b) = vm > 0. ? V(b) * (moved->row.v_set(c) / vm) : cplx_type(moved->row.v_set(c), 0.);
+            }
+        }
+
         // whether row i leaves a generator out of the voltage-control group it is in: it takes the
         // unit off, suspends its control, or cuts its bus off from the main component
         bool _gen_out_of_group_in_row(size_t i, int gen_id) const {
@@ -3264,6 +3277,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 c.gens = bus_and_gens.second;
                 c.has_fixed = has_fixed;
                 c.fixed_vm = has_fixed ? fixed->second : 0.;
+                c.in_group = active_layout().voltage_control.group_controlled_buses().count(
+                    active_layout().id_solver_to_me[static_cast<size_t>(c.bus_solver)].cast_int()) > 0;
                 _gen_v_constraints_.push_back(c);
             }
         }
@@ -3276,11 +3291,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // against what stands there once, at compute() (_maybe_prepare_gen_contingency).
         template<class S = SbusPolicy, typename std::enable_if<S::supports_vary, int>::type = 0>
         bool _row_gen_v_conflicts(size_t i) const {
+            const MovedControls * moved = _moved_controls(i);
+            if(moved != nullptr && moved->conflict) return true;
             if(_gen_v_constraints_.empty()) return false;
             const Eigen::Index row = static_cast<Eigen::Index>(i);
             if(row >= sbus_policy_.gen_v.rows()) return false;
             for(size_t c = 0; c < _gen_v_constraints_.size(); ++c){
                 const GenVConstraint & con = _gen_v_constraints_[c];
+                if(moved != nullptr && con.in_group) continue;  // (_set_moved_v_set looked at the row's own)
                 // whatever else is on the bus pins the value; otherwise the generators
                 // left there only have to agree among themselves
                 bool has_ref = con.has_fixed;
@@ -4544,6 +4562,11 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                           load_off.empty() ? nullptr : &load_off,
                                           sgen_off.empty() ? nullptr : &sgen_off,
                                           no_q_share.empty() ? nullptr : &no_q_share);
+            // the ones a row with a voltage control of its own moves: an unknown of its solve
+            const MovedControls * moved = _moved_controls(i);
+            for(int c = 0; moved != nullptr && c < static_cast<int>(ctrl_q.size()); ++c){
+                if(ctrl_kind(c) == VoltageControlSolverData::GEN && moved->row.reg_bus(c) >= 0) q_mvar(ctrl_elem(c)) = ctrl_q(c) * sn_mva;
+            }
             for(int gen_id = 0; gen_id < nb_gen; ++gen_id){
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id) = p_mw(gen_id);
                 _gen_results_(static_cast<Eigen::Index>(i), 2 * gen_id + 1) = q_mvar(gen_id);
@@ -4674,6 +4697,14 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             // and the transformers it gives parameters of its own
             std::vector<std::pair<int, std::array<cplx_type, 4> > > row_trafo_blocks;
             row.moved_trafo_blocks = _row_detect_trafo_blocks(i, row_trafo_blocks);
+            // a row with a voltage control of its own is checked with it
+            const MovedControls * moved = _moved_controls(i);
+            SolverBusLayout row_layout;
+            if(moved != nullptr){
+                row_layout = active_layout();
+                row_layout.voltage_control = moved->plan;
+                row.layout = &row_layout;
+            }
             _record_outer_detect(algo, V_solver, row, _physical_violations_[i]);
             if(_gen_pv_release_check_on_ && !_gen_pv_release_plan_.empty()){
                 // the row's converged voltage, against the target this row gives the machine
@@ -4681,7 +4712,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _gen_pv_release_plan_, V_solver, _physical_tol_vm_pu_, masked,
                     [this, i](int gen_id){ return this->_gen_target_vm_in_row(i, gen_id); },
                     [this, i](int gen_id){ return this->_gen_off_in_row(i, gen_id); },
-                    [this, i](const gen_pv_release_check::GenPvReleaseEntry & entry){ return this->_target_gone_in_row(i, entry); },
+                    [this, i](const gen_pv_release_check::GenPvReleaseEntry & entry){ return this->_regulated_bus_in_row(i, entry); },
                     _physical_violations_[i]);
             }
             if(!_gen_p_plan_.empty()){
@@ -4844,6 +4875,16 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                    end_state.load_target_p, end_state.sgen_target_p);
         }
 
+        // the outputs of the algorithm's controllers, in the order of another plan
+        static RealVect _in_plan_order(const AlgorithmSelector & algo, const RealVect & ctrl_q, const VoltageControlSolverData & plan){
+            const IntVect kind = algo.get_controller_kind(), elem = algo.get_controller_elem_id();
+            std::map<std::pair<int, int>, real_type> q_of;
+            for(Eigen::Index c = 0; c < ctrl_q.size(); ++c) q_of[std::make_pair(kind(c), elem(c))] = ctrl_q(c);
+            RealVect res = RealVect::Zero(plan.n_controllers());
+            for(int c = 0; c < plan.n_controllers(); ++c) res(c) = q_of[std::make_pair(plan.kind(c), plan.elem_id(c))];
+            return res;
+        }
+
         // The grid's outer loops' own triggers (detection mode, see outer_detect), on the row
         // `row` describes, as LSGrid::get_physical_violations reads them on a grid (a bus out
         // of its reactive range, a remote controller at an unrealistic voltage, the hvdc droop
@@ -4859,7 +4900,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             const CplxVect V(V_solver);
             const RealVect Va = algo.get_Va();
             const CplxVect mismatch = ac ? CplxVect(algo.get_bus_mismatch()) : CplxVect();
-            const RealVect ctrl_q = ac ? algo.get_controller_q() : RealVect();
+            RealVect ctrl_q = ac ? algo.get_controller_q() : RealVect();
+            if(row.layout != nullptr && row.layout != &layout) ctrl_q = _in_plan_order(algo, ctrl_q, row.layout->voltage_control.controllers());
             OuterContext ctx;
             ctx.grid = &_grid_model;
             ctx.V = &V;
@@ -4898,7 +4940,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     _gen_pv_release_plan_, _algo.get_V(), _physical_tol_vm_pu_, nullptr,
                     [this](int gen_id){ return this->_grid_model.get_generators().get_target_vm_pu(gen_id); },
                     [](int){ return false; },
-                    [](const gen_pv_release_check::GenPvReleaseEntry &){ return false; },
+                    [](const gen_pv_release_check::GenPvReleaseEntry & entry){ return entry.reg_bus_solver; },
                     _physical_violations_n_);
             }
             if(!_gen_p_plan_.empty()){
@@ -5200,6 +5242,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _row_topo_l1_.clear();
             _row_topo_.clear();
             this->_slack_slots_me_.clear();
+            _grid_model.set_group_held_buses(std::set<int>());
             if(topo_actions_.empty()) return;
             std::set<int> used;
             std::set<std::pair<int, int> > edges;
@@ -5239,6 +5282,197 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             _topo_used_buses_me_.assign(used.begin(), used.end());
             _union_edges_me_.assign(edges.begin(), edges.end());
             this->_slack_slots_me_.assign(slots.begin(), slots.end());
+            _hold_moved_controls_in_groups();
+        }
+
+        // ----- the rows whose action moves a unit that regulates, or what it regulates --------
+        // A one-off solve of such a row puts the unit in another voltage-control group (see
+        // VoltageControlPlan), or turns a unit alone on its bus into a remote one. The batch cannot:
+        // who is in a group settles the pv / pq split. So
+        //  - the buses where some row brings, or takes away, such a unit are held by a group in every
+        //    row, the base case included (_hold_moved_controls_in_groups, with the grid);
+        //  - each such row has its own plan, read off a grid that played it, over the controllers of
+        //    the base grid (_plan_moved_controls);
+        //  - the algorithm is told what the rows may ask (VoltageControlReach), then what each does
+        //    (VoltageControlRow): values in a pattern reserved once.
+        struct MovedControls {
+            VoltageControlRow row;     // over the controllers of the base plan
+            VoltageControlPlan plan;   // the row's own, in the batch's labelling (the physical checks)
+            bool conflict = false;     // the row's set-points contradict each other (_set_moved_v_set)
+        };
+        // null for the other rows
+        const MovedControls * _moved_controls(size_t i) const {
+            const auto it = _moved_controls_.find(i);
+            return it == _moved_controls_.end() ? nullptr : &it->second;
+        }
+        // why the batch cannot play such a row, null when it can
+        const char * _moved_controls_refusal() const {
+            if(!_algo.supports_moved_voltage_controllers()) return "the active algorithm cannot move a voltage control for a row";
+            if(_keep_jacobian_) return "not supported with `keep_jacobian`";
+            if(_grid_model.get_hold_frozen_regulators()) return "not supported with `set_hold_frozen_regulators`";
+            return nullptr;
+        }
+        void _hold_moved_controls_in_groups(){
+            if(!_algo.ac_solver_used() || _moved_controls_refusal() != nullptr) return;
+            // where a unit stands and what it regulates, in the base grid and in a row
+            struct Move { int bus, reg_bus, row_bus, row_reg_bus; };
+            std::vector<Move> moves;
+            const auto & gens = _grid_model.get_generators();
+            const std::vector<RemoteRegulation> regulations = _remote_regulations();
+            for(const RowTopoPlan & plan : _row_topo_l1_){
+                if(plan.empty()) continue;
+                for(const RemoteRegulation & reg : regulations){
+                    if(!reg.is_on || (reg.unit == TerminalKind::GEN && !gens.get_status(reg.unit_id))) continue;
+                    Move move{reg.unit_bus, reg.el_bus, reg.unit_bus, reg.el_bus};
+                    const bool unit_moved = _terminal_moved_by_plan(plan, reg.unit, reg.unit_id, move.row_bus);
+                    const bool el_moved = _terminal_moved_by_plan(plan, reg.kind, reg.el_id, move.row_reg_bus);
+                    if((unit_moved || el_moved) && move.bus >= 0 && move.row_bus >= 0 && move.row_reg_bus >= 0) moves.push_back(move);
+                }
+                for(const TopoElPlacement & g : plan.gens){
+                    if(!gens.get_regulation().is_itself(g.el_id) || !gens.is_regulator_on(g.el_id)) continue;
+                    if(g.base_bus_me >= 0 && g.row_bus_me >= 0) moves.push_back(Move{g.base_bus_me, g.base_bus_me, g.row_bus_me, g.row_bus_me});
+                }
+            }
+            if(moves.empty()) return;
+            // a unit that regulates its own bus all along needs no group, unless one holds a bus it
+            // is on: a bus a group takes may bring another unit in
+            std::set<int> held;
+            std::set<int> groups = _grid_model.get_group_controlled_buses();
+            for(bool again = true; again; ){
+                again = false;
+                for(const Move & move : moves){
+                    if(move.bus == move.reg_bus && move.row_bus == move.row_reg_bus &&
+                       groups.count(move.reg_bus) == 0 && groups.count(move.row_reg_bus) == 0) continue;
+                    for(int bus : {move.reg_bus, move.row_reg_bus}){
+                        if(!groups.insert(bus).second) continue;
+                        held.insert(bus);
+                        again = true;
+                    }
+                }
+            }
+            _grid_model.set_group_held_buses(held);
+        }
+        real_type _target_vm_of_controller(int kind, int el_id) const {
+            switch(kind){
+                case VoltageControlSolverData::GEN: return _grid_model.get_generators().get_target_vm_pu(el_id);
+                case VoltageControlSolverData::STORAGE: return _grid_model.get_storages().get_target_vm_pu(el_id);
+                case VoltageControlSolverData::SVC: return _grid_model.get_svcs().get_target_vm_pu(el_id);
+                default: return _grid_model.get_dclines().get_stations(kind == VoltageControlSolverData::HVDC_SIDE_1 ? 1 : 2).get_target_vm_pu(el_id);
+            }
+        }
+        // the plan of row `row`, whose masks and action are settled: into _moved_controls_, or
+        // refused as its action is
+        template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
+        void _plan_moved_controls(size_t row){
+            const SolverBusLayout & layout = active_layout();
+            const VoltageControlSolverData & base = layout.voltage_control.controllers();
+            const std::vector<int> * masked = _row_masked_ids(row);
+            MovedControls moved;
+            std::string why_not;
+            try{
+                LSGrid grid(_grid_model);
+                const ContingencyElements cont = _registered_trips(row);
+                _trip_on_grid(cont, grid);
+                topo_actions_[row].apply_to_gridmodel(grid);
+                _trip_on_grid(cont, grid);  // the contingency wins
+                std::vector<bool> alive(static_cast<size_t>(_grid_model.total_bus()), true);
+                if(masked != nullptr) for(int b : *masked) alive[static_cast<size_t>(layout.id_solver_to_me[static_cast<size_t>(b)].cast_int())] = false;
+                // (every bus a group holds in the batch, for the unit left alone there)
+                grid.plan_voltage_control(layout, alive, layout.voltage_control.group_controlled_buses(), moved.plan);
+            }catch(const std::exception & exc_){
+                why_not = std::string("has a voltage control a powerflow refuses: ") + exc_.what();
+            }
+            const int nc = base.n_controllers();
+            std::map<std::pair<int, int>, int> seats;  // (kind, element) -> its position in the base plan
+            for(int c = 0; c < nc; ++c) seats[std::make_pair(base.kind(c), base.elem_id(c))] = c;
+            moved.row.bus = base.bus;
+            moved.row.reg_bus = Eigen::VectorXi::Constant(nc, BaseConstants::_deactivated_bus_id);
+            moved.row.v_set = RealVect::Zero(nc);
+            moved.row.weight = base.weight;
+            const VoltageControlSolverData & own = moved.plan.controllers();
+            for(int k = 0; k < own.n_controllers() && why_not.empty(); ++k){
+                const auto seat = seats.find(std::make_pair(own.kind(k), own.elem_id(k)));
+                if(seat == seats.end()){
+                    why_not = std::string("lets ") + _unit_name(_terminal_of_controller(own.kind(k))) + std::to_string(own.elem_id(k)) +
+                              " regulate in a control group, which it does not in the base grid: not supported yet";
+                    break;
+                }
+                moved.row.bus(seat->second) = own.bus(k);
+                moved.row.reg_bus(seat->second) = own.reg_bus(own.group(k));
+                moved.row.weight(seat->second) = own.weight(k);
+            }
+            const std::set<int> & pq_slack = layout.voltage_control.pq_slack_buses();
+            for(int g = 0; g < base.n_groups() && why_not.empty(); ++g){
+                const int bus = base.reg_bus(g);
+                if(pq_slack.count(bus) == 0 || (moved.row.reg_bus.array() == bus).any()) continue;
+                why_not = "leaves no unit to regulate a slack bus (solver bus " + std::to_string(bus) + "), which a control group "
+                          "holds: that bus' magnitude cannot be freed by the batch for now";
+            }
+            if(!why_not.empty()){
+                std::ostringstream msg;
+                msg << algo_name() << "::set_topo_actions: the action of row " << row << " " << why_not << ".";
+                _refuse_row_topo(row, msg.str());
+                return;
+            }
+            _moved_controls_[row] = std::move(moved);
+        }
+        // what the rows of _moved_controls_ ask of the algorithm, all together
+        void _push_voltage_reach(){
+            if(_moved_controls_.empty()) return;
+            const VoltageControlSolverData & base = active_layout().voltage_control.controllers();
+            const int nc = base.n_controllers();
+            std::vector<std::set<int> > buses(static_cast<size_t>(nc)), reg_buses(static_cast<size_t>(nc));
+            for(const auto & row_and_moved : _moved_controls_){
+                const VoltageControlRow & row = row_and_moved.second.row;
+                for(int c = 0; c < nc; ++c){
+                    if(row.reg_bus(c) < 0) continue;
+                    if(row.bus(c) != base.bus(c)) buses[static_cast<size_t>(c)].insert(row.bus(c));
+                    if(row.reg_bus(c) != base.reg_bus(base.group(c))) reg_buses[static_cast<size_t>(c)].insert(row.reg_bus(c));
+                }
+            }
+            for(int c = 0; c < nc; ++c){
+                _voltage_reach_.buses.emplace_back(buses[static_cast<size_t>(c)].begin(), buses[static_cast<size_t>(c)].end());
+                _voltage_reach_.reg_buses.emplace_back(reg_buses[static_cast<size_t>(c)].begin(), reg_buses[static_cast<size_t>(c)].end());
+            }
+            _algo.set_voltage_control_reach(_voltage_reach_);
+            _algo.set_refactor_fallback(true);
+        }
+        void _clear_moved_controls(){
+            _moved_controls_.clear();
+            _voltage_reach_ = VoltageControlReach();
+            if(!_algo.supports_moved_voltage_controllers()) return;
+            _algo.set_voltage_control_reach(_voltage_reach_);
+            _algo.set_row_voltage_control(VoltageControlRow());
+        }
+        // the set-points of these rows (at each compute(): modify_gen_v changes them)
+        void _set_moved_v_set(){
+            const VoltageControlSolverData & base = active_layout().voltage_control.controllers();
+            for(auto & row_and_moved : _moved_controls_){
+                const size_t i = row_and_moved.first;
+                VoltageControlRow & row = row_and_moved.second.row;
+                std::map<int, real_type> v_set_of_bus;
+                bool & conflict = row_and_moved.second.conflict;
+                conflict = false;
+                bool own_v = false;
+                for(int c = 0; c < base.n_controllers(); ++c){
+                    row.v_set(c) = _target_vm_of_controller(base.kind(c), base.elem_id(c));
+                    if(base.kind(c) == VoltageControlSolverData::GEN){
+                        const real_type own = _gen_target_vm_in_row(i, base.elem_id(c));
+                        if(std::isfinite(own) && own != row.v_set(c)){
+                            row.v_set(c) = own;
+                            own_v = true;
+                        }
+                    }
+                    if(row.reg_bus(c) < 0) continue;
+                    const real_type first = v_set_of_bus.insert(std::make_pair(row.reg_bus(c), row.v_set(c))).first->second;
+                    if(std::abs(first - row.v_set(c)) > BaseConstants::_tol_equal_float) conflict = true;
+                }
+                if(!conflict || own_v) continue;
+                std::ostringstream msg;
+                msg << algo_name() << "::set_topo_actions: the action of row " << i << " makes several units regulate the same bus "
+                       "with different set-points. A bus has one magnitude.";
+                _refuse_row_topo(i, msg.str());
+            }
         }
 
         // What a row cannot put a branch on yet. A branch with one end open in the base
@@ -6454,6 +6688,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             }
             const bool can_trip = _algo.supports_tripped_voltage_controllers();
             for(size_t step = 0; step < nb_steps; ++step){
+                // (its plan says who is gone)
+                if(_moved_controls(step) != nullptr && !_row_is_batch_unsupported(step)) continue;
                 std::vector<int> tripped;
                 for(int gen_id : gens_off[step]){
                     const auto it = controller_of_gen.find(gen_id);
@@ -6696,11 +6932,12 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                     for(const auto & gen_on : topo_gens_on[step]){
                         const int gen_id = gen_on.gen_id;
                         const int bus_solver = gen_on.bus_solver;
-                        if(!generators.would_be_local_voltage_controller(gen_id)){
-                            // does not regulate: an injection, the bus keeps its label (one
-                            // regulating another element was refused, _prepare_regulated_elements)
+                        if(!generators.would_be_local_voltage_controller(gen_id) || _suspended_in_row(step, TerminalKind::GEN, gen_id)){
+                            // does not regulate, an injection: the bus keeps its label
                             continue;
                         }
+                        // held by a group in this row, wherever it regulates
+                        if(_moved_controls(step) != nullptr && controller_of_gen.count(gen_id) > 0) continue;
                         const int bus_me = gen_on.bus_me;
                         if(group_buses.find(bus_me) != group_buses.end()){
                             std::ostringstream exc_;
@@ -7014,10 +7251,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
 
         // ----- what the units regulate: an element, which a row may trip or move -------------
         // A one-off solve follows it: the regulated bus is the one the element is on, and the
-        // control is suspended while it has none (see RegulatedElements). The batch holds the
-        // regulated bus of the base grid in every row, so it refuses a row where that changes: a
-        // contingency leaves the row out (_mark_row_batch_unsupported), a topological action is
-        // refused as the others (_refuse_row_topo).
+        // control is suspended while it has none (see RegulatedElements). A row suspends it too
+        // (_row_suspended_), and a row whose action moves the element, or the unit, has a voltage
+        // control of its own (_moved_controls_).
         struct RemoteRegulation {
             TerminalKind unit;   // GEN, STORAGE, SVC, HVDC_SIDE_1 / _2, SHUNT, or TRAFO_SIDE_1 for a ratio tap changer
             int unit_id;
@@ -7100,18 +7336,23 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                 default: return TerminalKind::HVDC_SIDE_2;
             }
         }
-        // whether what a frozen machine would regulate, released, has no bus in row i
+        // the solver bus a frozen machine would regulate, released, in row i (-1: none)
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        bool _target_gone_in_row(size_t i, const gen_pv_release_check::GenPvReleaseEntry & entry) const {
+        int _regulated_bus_in_row(size_t i, const gen_pv_release_check::GenPvReleaseEntry & entry) const {
             const RegulatedElements & regulation =
                 entry.el_type == ViolationElementType::GENERATOR ? _grid_model.get_generators().get_regulation() :
                 entry.el_type == ViolationElementType::SVC ? _grid_model.get_svcs().get_regulation() :
                                                              _grid_model.get_dclines().get_stations(entry.side).get_regulation();
-            return regulation.is_remote(entry.gen_id) &&
-                   _terminal_tripped_in_row(i, regulation.kind(entry.gen_id), regulation.id(entry.gen_id));
+            if(!regulation.is_remote(entry.gen_id)) return entry.reg_bus_solver;
+            int row_bus = BaseConstants::_deactivated_bus_id;
+            if(_terminal_moved_in_row(i, regulation.kind(entry.gen_id), regulation.id(entry.gen_id), row_bus)){
+                return row_bus < 0 ? row_bus : active_layout().id_me_to_solver[row_bus].cast_int();
+            }
+            return _terminal_tripped_in_row(i, regulation.kind(entry.gen_id), regulation.id(entry.gen_id)) ?
+                   BaseConstants::_deactivated_bus_id : entry.reg_bus_solver;
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
-        bool _target_gone_in_row(size_t, const gen_pv_release_check::GenPvReleaseEntry &) const { return false; }
+        int _regulated_bus_in_row(size_t, const gen_pv_release_check::GenPvReleaseEntry & entry) const { return entry.reg_bus_solver; }
         // whether that controller of the voltage-control plan holds nothing in row i: tripped, its
         // control suspended, or cut off from the main component
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
@@ -7161,7 +7402,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             add_all(TerminalKind::HVDC_SIDE_1, _grid_model.get_dclines().get_stations_side_1());
             add_all(TerminalKind::HVDC_SIDE_2, _grid_model.get_dclines().get_stations_side_2());
             for(size_t row = 0; row < nb_steps; ++row){
-                if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
+                // (a row with a plan of its own has its own shares)
+                if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row) || _moved_controls(row) != nullptr) continue;
                 for(const Unit & unit : units){
                     const bool suspended = _suspended_in_row(row, unit.kind, unit.el_id);
                     if(unit.is_ctrl ? !suspended : !_terminal_tripped_in_row(row, unit.kind, unit.el_id)) continue;
@@ -7315,8 +7557,9 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // whether the topological action of row `row` puts that terminal elsewhere: moved,
         // disconnected or put back. `row_bus` is then where (-1: nowhere)
         bool _terminal_moved_in_row(size_t row, TerminalKind kind, int el_id, int & row_bus) const {
-            if(row >= _row_topo_.size() || _row_topo_[row].empty()) return false;
-            const RowTopoPlan & plan = _row_topo_[row];
+            return row < _row_topo_.size() && !_row_topo_[row].empty() && _terminal_moved_by_plan(_row_topo_[row], kind, el_id, row_bus);
+        }
+        bool _terminal_moved_by_plan(const RowTopoPlan & plan, TerminalKind kind, int el_id, int & row_bus) const {
             const std::vector<TopoElPlacement> * placements = nullptr;
             if(kind == TerminalKind::LOAD) placements = &plan.loads;
             else if(kind == TerminalKind::GEN) placements = &plan.gens;
@@ -7356,9 +7599,13 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
         void _prepare_regulated_elements(size_t nb_steps){
             _row_suspended_.clear();
+            _clear_moved_controls();
             if(!_algo.ac_solver_used()) return;  // no voltage control in DC
             const std::vector<RemoteRegulation> regulations = _remote_regulations();
-            if(regulations.empty()) return;
+            const char * no_move = _moved_controls_refusal();
+            const std::set<int> & groups = active_layout().voltage_control.group_controlled_buses();
+            if(regulations.empty() && (groups.empty() || no_move != nullptr || !_topology_active_)) return;
+            const auto & gens = _grid_model.get_generators();
             const SolverBusIdVect & id_me_to_solver = active_layout().id_me_to_solver;
             for(size_t row = 0; row < nb_steps; ++row){
                 if(_row_is_batch_unsupported(row) || _row_skipped_by_precheck(row)) continue;
@@ -7368,6 +7615,8 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                            std::binary_search(masked->begin(), masked->end(), id_me_to_solver[bus_me].cast_int());
                 };
                 std::vector<std::pair<TerminalKind, int> > suspended;
+                std::vector<int> suspended_buses;  // where each of them stands
+                bool moved = false;
                 for(const RemoteRegulation & reg : regulations){
                     int unit_bus = reg.unit_bus;
                     const bool unit_moved = _terminal_moved_in_row(row, reg.unit, reg.unit_id, unit_bus);
@@ -7378,21 +7627,31 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                                          (_terminal_tripped_in_row(row, reg.kind, reg.el_id) || in_island(reg.el_bus));
                     if(!unit_moved && !el_moved && !el_gone) continue;
                     // a unit the row leaves out regulates nothing there
-                    if(!unit_moved && reg.unit == TerminalKind::GEN &&
-                       !_grid_model.get_generators().get_status()[static_cast<size_t>(reg.unit_id)]) continue;
+                    const bool unit_was_off = reg.unit == TerminalKind::GEN && !gens.get_status(reg.unit_id);
+                    if(!unit_moved && unit_was_off) continue;
                     if(unit_moved && unit_bus < 0) continue;
                     // (a moved one reads as off too: it left its base bus)
                     if(!unit_moved && _terminal_tripped_in_row(row, reg.unit, reg.unit_id)) continue;
                     if(in_island(unit_bus)) continue;
+                    if(!el_moved) row_bus = reg.el_bus;
+                    if(el_gone || in_island(row_bus)) row_bus = BaseConstants::_deactivated_bus_id;
                     // suspended, and still so in this row
-                    if(!reg.is_on && !reg.is_monitor && !unit_moved && row_bus < 0) continue;
+                    if(!reg.is_on && !reg.is_monitor && row_bus < 0) continue;
                     std::ostringstream msg;
-                    if(unit_moved || el_moved){
+                    if(row_bus >= 0){
+                        const char * why = no_move;
+                        if(!reg.is_on) why = reg.is_monitor ? "it carries a standby automaton, which the batch cannot start in a row" :
+                                                              "it regulates nothing in the base grid, the batch cannot let it regulate again";
+                        else if(unit_was_off) why = "it is disconnected in the base grid, the batch cannot make it regulate in a row";
+                        if(why == nullptr){
+                            moved = true;
+                            continue;
+                        }
                         msg << algo_name() << "::set_topo_actions: the action of row " << row;
                         if(el_moved) msg << " acts on " << terminal_kind_name(reg.kind) << " " << reg.el_id << ", whose voltage "
-                                         << _unit_name(reg.unit) << reg.unit_id << " regulates: not supported yet.";
+                                         << _unit_name(reg.unit) << reg.unit_id << " regulates: " << why << ".";
                         else msg << " places " << _unit_name(reg.unit) << reg.unit_id << ", which regulates the voltage of another element ("
-                                 << terminal_kind_name(reg.kind) << " " << reg.el_id << "): not supported yet.";
+                                 << terminal_kind_name(reg.kind) << " " << reg.el_id << "): " << why << ".";
                         _refuse_row_topo(row, msg.str());
                         break;
                     }
@@ -7404,13 +7663,25 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
                         break;
                     }
                     suspended.push_back(std::make_pair(reg.unit, reg.unit_id));
+                    suspended_buses.push_back(unit_bus);
                 }
-                if(suspended.empty() || _row_is_batch_unsupported(row)) continue;
-                std::sort(suspended.begin(), suspended.end());
-                if(_row_suspended_.empty()) _row_suspended_.assign(nb_steps, std::vector<std::pair<TerminalKind, int> >());
-                for(const auto & unit : suspended) _add_suspended_q(row, unit.first, unit.second);
-                _row_suspended_[row].swap(suspended);
+                if(_row_is_batch_unsupported(row)) continue;
+                if(no_move == nullptr && row < _row_topo_.size()){
+                    // a generator that regulates its own bus, and leaves or joins a group
+                    for(const TopoElPlacement & g : _row_topo_[row].gens){
+                        moved = moved || (g.base_bus_me >= 0 && g.row_bus_me >= 0 && gens.is_voltage_controller(g.el_id) &&
+                                          gens.get_regulation().is_itself(g.el_id) && (groups.count(g.base_bus_me) || groups.count(g.row_bus_me)));
+                    }
+                }
+                if(!suspended.empty()){
+                    for(size_t k = 0; k < suspended.size(); ++k) _add_suspended_q(row, suspended[k].first, suspended[k].second, suspended_buses[k]);
+                    std::sort(suspended.begin(), suspended.end());
+                    if(_row_suspended_.empty()) _row_suspended_.assign(nb_steps, std::vector<std::pair<TerminalKind, int> >());
+                    _row_suspended_[row].swap(suspended);
+                }
+                if(moved) _plan_moved_controls(row);
             }
+            _push_voltage_reach();
         }
         // why the batch cannot suspend that control for a row, null when it can
         const char * _suspension_refusal(const RemoteRegulation & reg, const std::vector<RemoteRegulation> & regulations) const {
@@ -7437,23 +7708,16 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // a suspended unit is PQ: its reactive set-point, which the base grid's injection leaves out
         // as it regulates there, enters the row's (an SVC has none, its fixed part is in Ybus)
         template<class Y = YbusPolicy, typename std::enable_if<Y::supports_contingency, int>::type = 0>
-        void _add_suspended_q(size_t row, TerminalKind unit, int el_id) {
+        void _add_suspended_q(size_t row, TerminalKind unit, int el_id, int bus_me) {
             real_type q = 0.;  // MVAr, generator convention
-            GlobalBusId bus;
-            if(unit == TerminalKind::GEN){
-                q = _grid_model.get_generators().get_target_q_mvar(el_id);
-                bus = _grid_model.get_generators().get_bus_id()(el_id);
-            } else if(unit == TerminalKind::STORAGE){
-                q = -_grid_model.get_storages().get_target_q()(el_id);
-                bus = _grid_model.get_storages().get_bus_id()(el_id);
-            } else if(unit == TerminalKind::HVDC_SIDE_1 || unit == TerminalKind::HVDC_SIDE_2){
-                const auto & stations = _grid_model.get_dclines().get_stations(unit == TerminalKind::HVDC_SIDE_1 ? 1 : 2);
-                q = stations.get_target_q()(el_id);
-                bus = stations.get_bus_id()(el_id);
+            if(unit == TerminalKind::GEN) q = _grid_model.get_generators().get_target_q_mvar(el_id);
+            else if(unit == TerminalKind::STORAGE) q = -_grid_model.get_storages().get_target_q()(el_id);
+            else if(unit == TerminalKind::HVDC_SIDE_1 || unit == TerminalKind::HVDC_SIDE_2){
+                q = _grid_model.get_dclines().get_stations(unit == TerminalKind::HVDC_SIDE_1 ? 1 : 2).get_target_q()(el_id);
             }
-            if(q == 0.) return;
+            if(q == 0. || bus_me < 0) return;
             ybus_policy_.li_sbus_dp[row].push_back(std::make_pair(
-                active_layout().id_me_to_solver[bus.cast_int()].cast_int(), cplx_type(0., q / _grid_model.get_sn_mva())));
+                active_layout().id_me_to_solver[bus_me].cast_int(), cplx_type(0., q / _grid_model.get_sn_mva())));
         }
         template<class Y = YbusPolicy, typename std::enable_if<!Y::supports_contingency, int>::type = 0>
         void _prepare_regulated_elements(size_t) {}
@@ -7716,6 +7980,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // generator's set-point before the solve (a pinned bus keeps its starting
         // magnitude). A no-op on every other row.
         void _apply_step_topo_seed(size_t i, Eigen::Ref<CplxVect> V) const {
+            _apply_step_moved_seed(i, V);
             if(i >= _row_vm_seed_.size()) return;
             for(const auto & seed : _row_vm_seed_[i]){
                 const int b = seed.first;
@@ -8267,6 +8532,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
 
         // the controllers of the voltage-control groups row i trips, for its solves
         void _apply_row_tripped_controllers(size_t i, AlgorithmSelector & algo) const {
+            if(!_voltage_reach_.empty()){
+                const MovedControls * moved = _moved_controls(i);
+                algo.set_row_voltage_control(moved != nullptr ? moved->row : VoltageControlRow());
+            }
             if(!_row_tripped_droop_lines_.empty()) algo.set_tripped_hvdc_lines(_row_tripped_droop_lines_[i]);
             if(_row_tripped_controllers_.empty()) return;
             algo.set_tripped_voltage_controllers(_row_tripped_controllers_[i]);
@@ -8748,6 +9017,10 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
         // it, sorted (TRAFO_SIDE_1 for a ratio tap changer, SHUNT for its sections). Empty when no
         // row suspends one (_prepare_regulated_elements).
         std::vector<std::vector<std::pair<TerminalKind, int> > > _row_suspended_;
+        // the rows whose action moves a voltage control, and what they ask of the algorithm all
+        // together (empty: none; _prepare_regulated_elements)
+        std::map<size_t, MovedControls> _moved_controls_;
+        VoltageControlReach _voltage_reach_;
         // per row, the lines in AC emulation it trips (ids). Empty when no row trips one (_check_hvdc_trips).
         std::vector<std::vector<int> > _row_tripped_droop_lines_;
         // per row, why the batch cannot solve it (empty: it can), see get_batch_unsupported_reasons.
@@ -8830,6 +9103,7 @@ class LS2G_API BaseBatchSweep: public BaseBatchSolverSynch
             std::vector<int> gens;
             bool has_fixed;
             real_type fixed_vm;
+            bool in_group;    // a voltage-control group holds it
         };
         std::vector<GenVConstraint> _gen_v_constraints_;
         // (generator, voltage-control group) whose v_set its gen_v is -- see

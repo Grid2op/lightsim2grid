@@ -940,6 +940,28 @@ class LS2G_API LSGrid final
             algo_controler_.ac_algo_controler().tell_voltage_control_changed();
         }
         [[nodiscard]] bool get_hold_frozen_regulators() const noexcept {return hold_frozen_regulators_;}
+        /**
+         * Buses (grid ids) whose voltage is held by a control group whoever regulates them, a unit
+         * of the bus alone included (VoltageControlPlan::build_groups). The solution is the same;
+         * a batch asks it of its own grid, for the buses where a unit joins or leaves in some row.
+         * Not copied with the grid, nor saved.
+         */
+        void set_group_held_buses(const std::set<int> & buses) {
+            if(buses == group_held_buses_) return;
+            group_held_buses_ = buses;
+            algo_controler_.tell_pv_changed();
+            algo_controler_.ac_algo_controler().tell_voltage_control_changed();
+        }
+        [[nodiscard]] const std::set<int> & get_group_held_buses() const noexcept {return group_held_buses_;}
+        /**
+         * The voltage control of this grid in the labelling of `layout`, the one of another grid
+         * whose buses hold this one's: what a batch reads of a grid that played one of its rows.
+         * The elements outside `alive` (one per bus, grid ids) are disconnected first.
+         * `group_held`: see set_group_held_buses. Throws what a powerflow of this grid would refuse,
+         * but for controllers with different set-points (the caller has its own).
+         */
+        void plan_voltage_control(const SolverBusLayout & layout, std::vector<bool> alive,
+                                  const std::set<int> & group_held, VoltageControlPlan & plan);
         void set_sn_mva(real_type sn_mva) {
             check_positive_finite(sn_mva, "sn_mva");
             if(sn_mva == sn_mva_) return;
@@ -4800,6 +4822,7 @@ class LS2G_API LSGrid final
         bool keep_vinit_group_controlled_;  // see set_keep_vinit_at_group_controlled_buses
         bool uniform_voltage_start_;  // see set_uniform_voltage_start
         bool hold_frozen_regulators_;  // see set_hold_frozen_regulators
+        std::set<int> group_held_buses_;  // see set_group_held_buses
         real_type setpoint_change_tol_;  // see set_setpoint_change_tol (also held by every container)
         real_type sn_mva_;
         // An init_* / init_bus was called since the last successful check_grid() (see

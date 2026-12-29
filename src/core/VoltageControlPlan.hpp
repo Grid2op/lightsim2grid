@@ -160,10 +160,15 @@ class LS2G_API VoltageControlPlan
          * leaves the set EMPTY, which is what makes layer 2 produce the classical
          * split. It is not a shortcut past a real configuration: `LSGrid::ac_pf`
          * refuses such a grid outright, see `list_unsupported`.
+         *
+         * `also` (grid ids, may be null): more buses to hold in a group, whoever regulates them.
+         * The answer is the same as with the PV treatment, but another unit may join there
+         * without a change of the split (see LSGrid::set_group_held_buses).
          */
         void build_groups(const VoltageRegulators & units,
                           bool supports_voltage_control = true,
-                          bool hold_frozen = false);
+                          bool hold_frozen = false,
+                          const std::set<int> * also = nullptr);
 
         // ---- layer 2 -------------------------------------------------------------
         /**
@@ -228,6 +233,9 @@ class LS2G_API VoltageControlPlan
          * group regulating its bus, for the loop to switch it on by value. Left out, never
          * an error, where that cannot be: its own bus without a Q equation, its regulated
          * bus without a Vm unknown, or that bus regulated by a group already.
+         *
+         * `check_set_points` false: controllers that want their bus at different set-points are
+         * not refused, the group reads the first one's (for a caller with set-points of its own).
          */
         void build_controllers(const VoltageRegulators & units,
                                const SolverBusIdVect & id_me_to_solver,
@@ -235,7 +243,8 @@ class LS2G_API VoltageControlPlan
                                const SolverBusIdVect & bus_pq,
                                real_type sn_mva,
                                bool hold_frozen = false,
-                               bool hold_monitors = false);
+                               bool hold_monitors = false,
+                               bool check_set_points = true);
 
         // ---- the guard an algorithm without the bordered block needs ---------------
         /**
@@ -270,7 +279,8 @@ class LS2G_API VoltageControlPlan
          * Unlike a PV bus, whose magnitude is fixed, each of these keeps a Vm unknown
          * that a group's voltage row brings to its set-point -- so writing that
          * set-point into the starting voltage is a choice of starting point, not part
-         * of the system (see LSGrid::set_keep_vinit_at_group_controlled_buses).
+         * of the system (see LSGrid::set_keep_vinit_at_group_controlled_buses). Without the
+         * buses only `also` holds in a group (see build_groups): elsewhere they are PV.
          */
         [[nodiscard]] std::vector<int> group_controlled_solver_buses(const SolverBusIdVect & id_me_to_solver) const;
         /**
@@ -329,9 +339,10 @@ class LS2G_API VoltageControlPlan
                                                          const std::vector<Raw> & raws,
                                                          real_type sn_mva) const;
         /// group by regulated bus, check the setpoints agree, emit `controllers_`
-        void _group_and_emit(const std::vector<Raw> & raws, const std::map<int, PassiveBus> & passive);
+        void _group_and_emit(const std::vector<Raw> & raws, const std::map<int, PassiveBus> & passive, bool check_set_points);
 
         std::set<int> group_reg_buses_;   ///< layer 1, GRID bus ids
+        std::set<int> only_asked_buses_;  ///< the ones there for `also` only (see build_groups)
         std::set<int> pq_slack_buses_;    ///< layer 2's slack buses that are PQ, SOLVER bus ids
         VoltageControlSolverData controllers_;  ///< layer 3
         // The split itself has no member: it belongs to the solver-side cache

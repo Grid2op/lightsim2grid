@@ -9,6 +9,8 @@
 #ifndef VOLTAGE_CONTROL_DATA_H
 #define VOLTAGE_CONTROL_DATA_H
 
+#include <vector>
+
 #include "Utils.hpp"
 #include "ls2g_api.hpp"
 
@@ -90,6 +92,34 @@ struct LS2G_API VoltageControlSolverData
         grp_start = Eigen::VectorXi();
         grp_count = Eigen::VectorXi();
     }
+};
+
+/**
+ * What one row of a batch changes of the controllers, in the order of the plan's list: the bus each
+ * stands on, the one it regulates (-1: it holds nothing in this row), its set-point (pu) and its
+ * sharing key. Empty: the row changes nothing.
+ */
+struct LS2G_API VoltageControlRow
+{
+    Eigen::VectorXi bus;
+    Eigen::VectorXi reg_bus;
+    RealVect        v_set;
+    RealVect        weight;
+
+    bool empty() const { return bus.size() == 0; }
+};
+
+/**
+ * What the rows of a batch may ask of the controllers, in the order of the plan's list: the buses
+ * (solver ids) each may stand on, and regulate, besides its own. The Jacobian reserves the entries
+ * once. Empty: no row changes anything of them.
+ */
+struct LS2G_API VoltageControlReach
+{
+    std::vector<std::vector<int> > buses;
+    std::vector<std::vector<int> > reg_buses;
+
+    bool empty() const { return buses.empty(); }
 };
 
 } // namespace ls2g

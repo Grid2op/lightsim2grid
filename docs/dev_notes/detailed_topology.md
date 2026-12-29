@@ -212,8 +212,7 @@ and OpenLoadFlow turns it into a bus when it builds its own network. It has two 
 
 ### Proposal: regulate an element, not a bus
 
-**Implemented**, but for the batch rows that move a regulated element, which are refused (step 4 of
-"Order of the work" below).
+**Implemented**, the batches included.
 
 **Idea.** A regulator stores *what* it regulates, something physical, and
 never a bus. The bus is derived from it, by one rule that does not depend on the kind of
@@ -365,9 +364,16 @@ Two cases are `BATCH_UNSUPPORTED`, whether a unit is suspended or tripped: it st
 spread over several buses, whose shares would change (`_check_group_shares`), or it hid the control of a
 tap changer or a shunt that an outer loop would have to start (`_check_hidden_controls`).
 
-The rows left to `BATCH_UNSUPPORTED` at first: the new bus is already held by another control (two
-groups to merge, a PV bus), it is the angle reference, or the algorithm has no such capability (a
-plugin). The test is the usual one: each row against a one-off solve of the same grid.
+What was done for a row that moves one: the row is played on a copy of the grid, which gives its own
+control plan (`LSGrid::plan_voltage_control`), and the algorithm is told, per controller, where it stands,
+what it regulates and its weight (`VoltageControlRow`). A group then has no fixed list of units: each
+controller has a seat, whose entries are reserved for every bus some row sends it to
+(`VoltageControlReach`). A bus such a row brings a unit to, or takes one from, is held by a group in the
+whole batch, the base case included, even with one local unit (`LSGrid::set_group_held_buses`). So two
+groups can merge, and a PV bus can join one.
+
+The rows still refused: an algorithm without that capability (a plugin, the outer loops), `keep_jacobian`,
+held frozen regulators, a control the base grid suspends, a slack bus left without a unit. The test is the usual one: each row against a one-off solve of the same grid.
 
 **A contingency that trips the regulated element itself (decided): the row matches the one-off
 solve**, the control is suspended, as everywhere else in the batches. OpenLoadFlow's power flow does
@@ -517,8 +523,8 @@ and two ways to name a section. #369 and a warning for #368 do not depend on any
    setters refused; the loaders and `GridDelta` moved over;
 2. (done) `VoltageRegulatorState`, and the suspended controls;
 3. (done) the shared collection of the voltage-control plan: storage units and stations (#282, #368);
-4. the batches: a row tripping a regulated element (done), or moving one. For now the latter is *refused*
-   (`BaseBatchSweep::_prepare_regulated_elements`), or it would silently regulate the bus of the base grid.
+4. (done) the batches: a row tripping a regulated element, or moving one
+   (`BaseBatchSweep::_prepare_regulated_elements`).
 
 ## 4. No path for switch actions in the batches, `LightEnv` and remedial actions
 
@@ -872,7 +878,7 @@ that touches the saved state, and the fixtures are regenerated at each.
 3. **Section 3** (done): the regulated elements, in the order given there (its batches come at step 5).
 4. **Section 2** (done): `GridDelta`. After 2 and 3, as it stores the tags and the regulated elements.
 5. **The batches**: a row that trips a regulated element (done), that leaves a feeder alone on a bus
-   without section (done), or moves a regulated element (refused until then).
+   without section (done), or moves a regulated element (done).
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
    (section 4), the grid2op backend, the propagator (section 5), buses -> switches (section 7).
 

@@ -472,6 +472,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
         // _maybe_prepare_masks() which may already have sparsity built.
         if(mask_mode) algos[t]->set_may_mask_voltage_control(true);
         if(!_row_tripped_controllers_.empty()) algos[t]->set_may_trip_voltage_controllers(true);
+        if(!_voltage_reach_.empty()) algos[t]->set_voltage_control_reach(_voltage_reach_);
         // the refactorize fallback the member algo got (see _maybe_prepare_masks /
         // _push_switchable_to_algo): a fresh algo starts without it
         if(mask_mode || _has_pv_switching() || _row_slack_weights_vary() || !_row_tripped_droop_lines_.empty() ||
@@ -756,6 +757,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _prepare_gen_v_constraints();
     // ... and the voltage-control groups a per-row gen_v sets the v_set of
     _prepare_gen_v_vc();
+    _set_moved_v_set();
     // ... and, where asked, the OLF-style redistribution of what each row loses (it
     // reads the per-row injections above, the masks and the generator contingencies:
     // after all of them, before the "n" solve it leaves untouched)
@@ -786,6 +788,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _base_row_view_.masked = _base_masked_.empty() ? nullptr : &_base_masked_;
     // (whatever the last row of a previous compute() tripped is not the "n" case's)
     _algo.set_tripped_voltage_controllers(std::vector<int>());
+    if(!_voltage_reach_.empty()) _algo.set_row_voltage_control(VoltageControlRow());
     _algo.set_tripped_hvdc_lines(std::vector<int>());
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v

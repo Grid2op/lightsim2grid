@@ -480,11 +480,14 @@ that strands a bus; with it, the bus is masked and the element's injection left 
 the row leaves with no element at all (a merge), or does not use, strands nothing: it is
 masked, and the row solved, in either mode.
 
-A row cannot move or disconnect, by an action, an element whose voltage a generator, an SVC, a tap changer
-or a shunt regulates (:ref:`regulated-element`), nor move a generator that regulates another
-element: ``compute`` raises an error naming the row. A ``set_contingency_*`` mask can trip such an element: the
-voltage control is suspended for the row, as in a one-off solve. A regulator that is off, or out of service in the row, does not count, nor
-does the DC algorithm, where no voltage is regulated.
+A row can move an element whose voltage a generator, a storage unit, a converter station or an SVC regulates
+(:ref:`regulated-element`), or move a generator that regulates another element: in that row, the unit regulates the
+bus its element is on, alone or with the units that regulate the same bus, as in a one-off solve. An element the row
+disconnects, by its action or by a ``set_contingency_*`` mask, suspends the voltage control for the row.
+``compute`` raises an error naming the row when it cannot do it: the row moves a voltage control with an algorithm
+that runs outer loops, with ``keep_jacobian`` or on a grid with ``set_hold_frozen_regulators``; it gives one bus two
+set-points; or it lets a control that the base grid suspends regulate again. The DC algorithm regulates no voltage,
+and refuses none of this.
 
 On a grid loaded with its switches (:ref:`detailed-topology`), a row opens the breakers of what it disconnects,
 those of its masks then those of its action, and what this leaves on no bus is disconnected too (see

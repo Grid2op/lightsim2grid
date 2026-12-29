@@ -1656,7 +1656,7 @@ void LSGrid::fill_voltage_control_solver_data(VoltageControlSolverData & data, b
     data.clear();
     if(!ac) return;  // DC: no voltage control (no-op, SVC contributes nothing)
     VoltageControlPlan plan;
-    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_, &group_held_buses_);
     // layer 2 for the slack buses' voltage role; the split itself is the cache's
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
@@ -1723,8 +1723,28 @@ void LSGrid::_throw_if_voltage_control_needed() const
 std::set<int> LSGrid::get_group_controlled_buses() const
 {
     VoltageControlPlan plan;
-    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_, &group_held_buses_);
     return plan.group_controlled_buses();
+}
+
+void LSGrid::plan_voltage_control(const SolverBusLayout & layout, std::vector<bool> alive,
+                                  const std::set<int> & group_held, VoltageControlPlan & plan)
+{
+    GenericContainer::check_size(alive, static_cast<int>(total_bus()), "alive");
+    if(std::find(alive.begin(), alive.end(), false) != alive.end()){
+        for(GenericContainer * container : _all_containers()) container->disconnect_if_not_in_main_component(alive, substations_, algo_controler_);
+    }
+    _refresh_regulated_buses();
+    // the grid's own groups first: what they refuse, a powerflow refuses
+    const std::set<int> none;
+    for(const std::set<int> * also : {&none, &group_held}){
+        SolverBusIdVect bus_pv, bus_pq;
+        plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_, also);
+        plan.build_pv_pq(_pv_capable_containers(), layout.id_me_to_solver, layout.id_solver_to_me,
+                         layout.slack_bus_id_solver, bus_pv, bus_pq);
+        plan.build_controllers(_voltage_regulators(), layout.id_me_to_solver, layout.id_solver_to_me, bus_pq,
+                               sn_mva_, hold_frozen_regulators_, false, false);
+    }
 }
 
 std::set<int> LSGrid::get_pq_slack_solver_buses() const
@@ -1733,7 +1753,7 @@ std::set<int> LSGrid::get_pq_slack_solver_buses() const
     // it here would make a query that cannot fail start throwing on a configuration the
     // bordered formulation cannot express.
     VoltageControlPlan plan;
-    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_);
+    plan.build_groups(_voltage_regulators(), true, hold_frozen_regulators_, &group_held_buses_);
     SolverBusIdVect bus_pv, bus_pq;
     plan.build_pv_pq(_pv_capable_containers(), ac_cache_.id_me_to_solver, ac_cache_.id_solver_to_me,
                      ac_cache_.slack_bus_id_solver, bus_pv, bus_pq);
@@ -2093,7 +2113,8 @@ CplxVect LSGrid::_build_into_cache(
     if (rebuild_voltage_control){
         cache.voltage_control.build_groups(_voltage_regulators(),
                                            !is_ac_family || supports_voltage_control,
-                                           hold_frozen);
+                                           hold_frozen,
+                                           is_ac_family ? &group_held_buses_ : nullptr);
     }
     if (rebuild_split) {
         init_slack_bus(cache.id_me_to_solver, cache.id_solver_to_me, cache.slack_bus_id_me, cache.slack_bus_id_solver);
@@ -3263,7 +3284,9 @@ void LSGrid::generator_results(bool ac,
         for(const auto & gen_bus : gen_placed){
             const int gen_id = gen_bus.first;
             if(is_off(gen_id)) continue;
-            if(generators_.would_be_local_voltage_controller(gen_id)){
+            if(is_suspended(gen_id)){
+                q_mvar(gen_id) = target_q(gen_id);
+            } else if(generators_.would_be_local_voltage_controller(gen_id)){
                 shares.push_back(_gen_q_share(gen_id, gen_bus.second, outer_gen_target_p));
             } else if(!generators_.is_regulator_on(gen_id)){
                 q_mvar(gen_id) = target_q(gen_id);
@@ -5959,7 +5982,7 @@ std::vector<LimitViolation> LSGrid::get_physical_violations(bool ac, real_type t
                 release_plan, algo.get_V(), tol_vm_pu, no_mask,
                 [this](int gen_id){ return generators_.get_target_vm_pu(gen_id); },
                 [](int){ return false; },
-                [](const gen_pv_release_check::GenPvReleaseEntry &){ return false; }, out);
+                [](const gen_pv_release_check::GenPvReleaseEntry & entry){ return entry.reg_bus_solver; }, out);
         }
     }
     gen_p_check::GenPPlan gen_plan;

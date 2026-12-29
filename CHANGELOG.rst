@@ -238,9 +238,11 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] (C++) ``VoltageRegulatorState`` replaces the ``voltage_regulator_on`` boolean of the containers, and the
   setters of a regulated bus are gone.
 - [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep``: a row that trips an element another unit regulates, or strands
-  its bus, suspends that voltage control, and an action moving one is refused: the base grid's was silently kept.
+  its bus, suspends that voltage control: the base grid's was silently kept.
 - [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep`` on a grid with a detailed topology: a row disconnects what the
   breakers it opens leave on no bus (a feeder alone on a bus without busbar section), as a one-off solve does.
+- [BREAKING] (C++ / plugins) ``BaseAlgo`` has new virtual methods for the rows that move a voltage control
+  (``supports_moved_voltage_controllers``, ``set_voltage_control_reach``, ``set_row_voltage_control``): rebuild the plugins.
 - [BREAKING] ``GridDelta`` and ``compare_network_input``: the regulated buses are replaced by the regulated elements.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True, olf_rules=True)`` failed when a branch has both ends
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.
@@ -274,6 +276,8 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [FIXED] ``keep_jacobian`` turned on between two ``compute`` of a ``ScenarioSweep``: the actions it does not support
   are refused then too, they were no longer checked.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
+- [ADDED] ``ScenarioSweep.set_topo_actions``: a row can move, or disconnect, an element whose voltage a unit regulates,
+  or a generator that regulates another element. The unit regulates the bus its element is on in that row.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
