@@ -9831,6 +9831,12 @@ const std::string DocIterator::switch_retained = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocIterator::switch_fictitious = R"mydelimiter(
+    pypowsybl's ``fictitious`` flag: a switch of the model only, that stands for no device in
+    the substation. Read from the source grid; its position counts like any other's.
+
+)mydelimiter";
+
 const std::string DocIterator::BusbarSectionContainer = R"mydelimiter(
     Every busbar section of the grid's detailed topology, iterable by grid-wide id (see
     :func:`lightsim2grid.network.LSGrid.get_busbar_sections`). Each element is a
@@ -9908,6 +9914,7 @@ const std::string DocLSGrid::init_detailed_topology = R"mydelimiter(
     - ``sw_kind`` (list of int): one :class:`lightsim2grid.elements.SwitchKind` value per switch.
     - ``sw_open``, ``sw_retained`` (list of bool): the position of each switch (``True`` = open)
       and pypowsybl's ``retained`` flag.
+    - ``sw_fictitious`` (list of bool, optional): pypowsybl's ``fictitious`` flag. None is, by default.
 
     This declares only. Which node each element stands on is given by :func:`set_load_to_node_id`
     and friends, and which bus each element ends up on is the projection

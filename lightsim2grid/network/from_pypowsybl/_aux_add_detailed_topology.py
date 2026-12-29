@@ -102,7 +102,7 @@ class _DetailedTopologyScan:
         self.vl_ids = None               # voltage level ids, in substation order
         self.nb_nodes = None             # one per voltage level
         self.bbs = None                  # DataFrame: vl_pos, node, name, bus (bus-view bus or "")
-        self.switches = None             # DataFrame: vl_pos, node1, node2, kind, open, retained, name
+        self.switches = None             # DataFrame: vl_pos, node1, node2, kind, open, retained, fictitious, name
         self.terminals = {}              # key -> DataFrame indexed by element id: vl_pos, node, bus
         self.bus_key = None              # DataFrame indexed by bus-view bus id: key_group, key_idx
         self.bound_per_vl = None         # Series indexed by voltage level id
@@ -185,13 +185,14 @@ def _aux_scan_detailed_topology(net, sort_index):
         if kind is None:
             raise RuntimeError(f"init_from_pypowsybl: switch '{sw_id}' has an unknown kind {r['kind']!r}.")
         rows.append((int(vl_pos[r["voltage_level_id"]]), int(r["node1"]), int(r["node2"]), kind,
-                     bool(r["open"]), bool(r["retained"]), str(sw_id), 0))
+                     bool(r["open"]), bool(r["retained"]), bool(r["fictitious"]), str(sw_id), 0))
     for vp, n1, n2 in ic_rows:
-        rows.append((vp, n1, n2, _INTERNAL_CONNECTION, False, False, "", 1))
-    switches = pd.DataFrame(rows, columns=["vl_pos", "node1", "node2", "kind", "open", "retained", "name", "seq"])
+        rows.append((vp, n1, n2, _INTERNAL_CONNECTION, False, False, False, "", 1))
+    switches = pd.DataFrame(rows, columns=["vl_pos", "node1", "node2", "kind", "open", "retained",
+                                           "fictitious", "name", "seq"])
     switches["order"] = np.arange(switches.shape[0])
     switches = switches.sort_values(["vl_pos", "seq", "order"], kind="mergesort").reset_index(drop=True)
-    scan.switches = switches[["vl_pos", "node1", "node2", "kind", "open", "retained", "name"]]
+    scan.switches = switches[["vl_pos", "node1", "node2", "kind", "open", "retained", "fictitious", "name"]]
 
     # a switch or a terminal may reference a node past the nodes table: the
     # count is whatever the highest reference needs
@@ -269,7 +270,8 @@ def _aux_add_detailed_topology(model, scan, df_gen, df_load, df_line, df_trafo, 
         sw["vl_pos"].to_numpy(np.int32), sw["node1"].to_numpy(np.int32), sw["node2"].to_numpy(np.int32),
         [int(k) for k in sw["kind"].values],
         [bool(o) for o in sw["open"].values],
-        [bool(r) for r in sw["retained"].values])
+        [bool(r) for r in sw["retained"].values],
+        [bool(f) for f in sw["fictitious"].values])
     model.set_switch_names([str(n) for n in sw["name"].values])
     model.set_busbar_section_names([str(n) for n in bbs["name"].values])
 

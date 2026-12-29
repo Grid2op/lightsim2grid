@@ -285,6 +285,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
 - [ADDED] ``LSGrid.get_switches``, ``get_busbar_sections``, ``get_node_bus``,
   ``get_substation_topology`` and the ``node_id`` of every element.
+- [ADDED] the ``fictitious`` flag of the switches, read from pypowsybl and part of the saved state.
 - [ADDED] bus and switch actions on the same grid: disconnecting an element opens its breakers, any other bus
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.

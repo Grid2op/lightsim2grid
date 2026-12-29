@@ -1001,7 +1001,10 @@ void bind_gridmodel(py::module_& m) {
         .def("set_dcline_to_sub2_id", &LSGrid::set_dcline_to_sub2_id, DocLSGrid::set_dcline_to_sub2_id.c_str())
 
         // detailed topology (switches inside each substation)
-        .def("init_detailed_topology", &LSGrid::init_detailed_topology, DocLSGrid::init_detailed_topology.c_str())
+        .def("init_detailed_topology", &LSGrid::init_detailed_topology, DocLSGrid::init_detailed_topology.c_str(),
+             py::arg("nb_nodes_per_sub"), py::arg("bbs_sub"), py::arg("bbs_node"), py::arg("sw_sub"), py::arg("sw_node1"),
+             py::arg("sw_node2"), py::arg("sw_kind"), py::arg("sw_open"), py::arg("sw_retained"),
+             py::arg("sw_fictitious") = std::vector<bool>())
         .def("has_detailed_topology", &LSGrid::has_detailed_topology, DocLSGrid::has_detailed_topology.c_str())
         .def("set_switch_names", &LSGrid::set_switch_names, DocLSGrid::set_switch_names.c_str())
         .def("set_busbar_section_names", &LSGrid::set_busbar_section_names, DocLSGrid::set_busbar_section_names.c_str())

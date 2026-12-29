@@ -47,6 +47,7 @@ void SubstationTopology::_check(int nb_nodes,
                                 const std::vector<SwitchKind> & sw_kind,
                                 const std::vector<bool> & sw_open,
                                 const std::vector<bool> & sw_retained,
+                                const std::vector<bool> & sw_fictitious,
                                 const std::vector<std::string> & sw_names,
                                 int kind,
                                 int sub_id)
@@ -109,6 +110,7 @@ void SubstationTopology::_check(int nb_nodes,
     check_sw_len(sw_kind.size(), "sw_kind");
     check_sw_len(sw_open.size(), "sw_open");
     check_sw_len(sw_retained.size(), "sw_retained");
+    check_sw_len(sw_fictitious.size(), "sw_fictitious");
     if(!sw_names.empty()) check_sw_len(sw_names.size(), "sw_names");
     for(Eigen::Index i = 0; i < nb_sw; ++i){
         check_node(sw_node1(i), "switch (side 1)", i);
@@ -143,10 +145,12 @@ void SubstationTopology::init(int nb_nodes,
                               const IntVect & sw_node2,
                               const std::vector<SwitchKind> & sw_kind,
                               const std::vector<bool> & sw_open,
-                              const std::vector<bool> & sw_retained)
+                              const std::vector<bool> & sw_retained,
+                              const std::vector<bool> & sw_fictitious)
 {
     const std::vector<std::string> no_names;
-    _check(nb_nodes, bbs_node, no_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, no_names,
+    const std::vector<bool> fictitious = sw_fictitious.empty() ? std::vector<bool>(static_cast<std::size_t>(sw_node1.size()), false) : sw_fictitious;
+    _check(nb_nodes, bbs_node, no_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, fictitious, no_names,
            static_cast<int>(TopologyKind::BUS_BREAKER), -1);
     nb_nodes_ = nb_nodes;
     bbs_node_ = bbs_node;
@@ -156,6 +160,7 @@ void SubstationTopology::init(int nb_nodes,
     sw_kind_ = sw_kind;
     sw_open_ = sw_open;
     sw_retained_ = sw_retained;
+    sw_fictitious_ = fictitious;
     sw_names_.clear();
     kept_bbs_bus_ = IntVect();
     kind_ = nb_nodes_ > 0 ? TopologyKind::NODE_BREAKER : TopologyKind::BUS_BREAKER;
@@ -497,7 +502,7 @@ SubstationTopology::StateRes SubstationTopology::get_state() const
     sw_kind.reserve(sw_kind_.size());
     for(const SwitchKind kind : sw_kind_) sw_kind.push_back(static_cast<int>(kind));
     return StateRes(nb_nodes_, bbs_node, bbs_names_, sw_node1, sw_node2, sw_kind,
-                    sw_open_, sw_retained_, sw_names_, static_cast<int>(kind_),
+                    sw_open_, sw_retained_, sw_fictitious_, sw_names_, static_cast<int>(kind_),
                     std::vector<int>(kept_bbs_bus_.begin(), kept_bbs_bus_.end()));
 }
 
@@ -513,6 +518,7 @@ void SubstationTopology::set_state(StateRes & my_state)
     const std::vector<int> & sw_kind_v = std::get<SW_KIND>(my_state);
     const std::vector<bool> & sw_open = std::get<SW_OPEN>(my_state);
     const std::vector<bool> & sw_retained = std::get<SW_RETAINED>(my_state);
+    const std::vector<bool> & sw_fictitious = std::get<SW_FICTITIOUS>(my_state);
     const std::vector<std::string> & sw_names = std::get<SW_NAMES>(my_state);
     const int kind = std::get<TOPOLOGY_KIND>(my_state);
 
@@ -525,7 +531,7 @@ void SubstationTopology::set_state(StateRes & my_state)
     // kind, which it rejects), so nothing is trusted here either
     for(const int kind : sw_kind_v) sw_kind.push_back(static_cast<SwitchKind>(kind));
 
-    _check(nb_nodes, bbs_node, bbs_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, sw_names, kind, -1);
+    _check(nb_nodes, bbs_node, bbs_names, sw_node1, sw_node2, sw_kind, sw_open, sw_retained, sw_fictitious, sw_names, kind, -1);
     const std::vector<int> & kept = std::get<KEPT_BBS_BUS>(my_state);
     _check_kept_bbs_bus(kept, static_cast<int>(bbs_node_v.size()), kind, -1);
 
@@ -538,6 +544,7 @@ void SubstationTopology::set_state(StateRes & my_state)
     sw_kind_ = sw_kind;
     sw_open_ = sw_open;
     sw_retained_ = sw_retained;
+    sw_fictitious_ = sw_fictitious;
     sw_names_ = sw_names;
     kind_ = static_cast<TopologyKind>(kind);
     own_breakers_ready_ = false;
@@ -562,8 +569,8 @@ void SubstationTopology::check_valid(int sub_id, int nmax_busbar_per_sub) const
 {
     _check_kept_bbs_bus(std::vector<int>(kept_bbs_bus_.begin(), kept_bbs_bus_.end()), nb_busbar_sections(),
                         static_cast<int>(kind_), nmax_busbar_per_sub);
-    _check(nb_nodes_, bbs_node_, bbs_names_, sw_node1_, sw_node2_, sw_kind_, sw_open_, sw_retained_, sw_names_,
-           static_cast<int>(kind_), sub_id);
+    _check(nb_nodes_, bbs_node_, bbs_names_, sw_node1_, sw_node2_, sw_kind_, sw_open_, sw_retained_, sw_fictitious_,
+           sw_names_, static_cast<int>(kind_), sub_id);
     // the terminals are derived, but they are indexed against nb_nodes_ by
     // whoever consumes them: an entry out of range would be a bug in the
     // rebuild, and cheap to refuse here

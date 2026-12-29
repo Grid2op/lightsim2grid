@@ -4488,7 +4488,8 @@ void LSGrid::init_detailed_topology(const Eigen::Ref<const IntVect> & nb_nodes_p
                                     const Eigen::Ref<const IntVect> & sw_node2,
                                     const std::vector<int> & sw_kind,
                                     const std::vector<bool> & sw_open,
-                                    const std::vector<bool> & sw_retained)
+                                    const std::vector<bool> & sw_retained,
+                                    const std::vector<bool> & sw_fictitious)
 {
     const int n_sub = substations_.nb_sub();
     if(n_sub <= 0){
@@ -4522,6 +4523,7 @@ void LSGrid::init_detailed_topology(const Eigen::Ref<const IntVect> & nb_nodes_p
     check_sw_len(static_cast<Eigen::Index>(sw_kind.size()), "sw_kind");
     check_sw_len(static_cast<Eigen::Index>(sw_open.size()), "sw_open");
     check_sw_len(static_cast<Eigen::Index>(sw_retained.size()), "sw_retained");
+    if(!sw_fictitious.empty()) check_sw_len(static_cast<Eigen::Index>(sw_fictitious.size()), "sw_fictitious");
 
     // the substation of every busbar section / switch must exist, and the arrays
     // must be sorted by substation: the position in the array IS the grid-wide id
@@ -4566,10 +4568,12 @@ void LSGrid::init_detailed_topology(const Eigen::Ref<const IntVect> & nb_nodes_p
         for(Eigen::Index i = sw_begin; i < sw_end; ++i) my_sw_kind.push_back(static_cast<SwitchKind>(sw_kind[static_cast<std::size_t>(i)]));
         const std::vector<bool> my_sw_open(sw_open.begin() + sw_begin, sw_open.begin() + sw_end);
         const std::vector<bool> my_sw_retained(sw_retained.begin() + sw_begin, sw_retained.begin() + sw_end);
+        std::vector<bool> my_sw_fictitious;  // empty: none
+        if(!sw_fictitious.empty()) my_sw_fictitious.assign(sw_fictitious.begin() + sw_begin, sw_fictitious.begin() + sw_end);
         try{
             topologies[static_cast<std::size_t>(sub_id)].init(nb_nodes_per_sub(sub_id), my_bbs_node,
                                                               my_sw_node1, my_sw_node2, my_sw_kind,
-                                                              my_sw_open, my_sw_retained);
+                                                              my_sw_open, my_sw_retained, my_sw_fictitious);
         } catch(const std::exception & exc) {
             std::ostringstream exc_;
             exc_ << "LSGrid::init_detailed_topology: substation " << sub_id << ": " << exc.what();

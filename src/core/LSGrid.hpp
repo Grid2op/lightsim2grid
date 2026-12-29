@@ -3692,8 +3692,8 @@ class LS2G_API LSGrid final
          * Declare the detailed topology (the node-breaker view) of every substation
          * at once, from flat arrays: `nb_nodes_per_sub` has one entry per substation;
          * each busbar section is (`bbs_sub`, `bbs_node`) and each switch is (`sw_sub`,
-         * `sw_node1`, `sw_node2`, `sw_kind`, `sw_open`, `sw_retained`), node ids LOCAL
-         * to their substation. Both `bbs_sub` and `sw_sub` must be sorted (non-
+         * `sw_node1`, `sw_node2`, `sw_kind`, `sw_open`, `sw_retained`, and `sw_fictitious`,
+         * empty when none is), node ids LOCAL to their substation. Both `bbs_sub` and `sw_sub` must be sorted (non-
          * decreasing): the position of a switch / busbar section in these arrays is
          * then its grid-wide id, which is what `get_switches()`, `set_switch_names`,
          * ... speak.
@@ -3710,7 +3710,8 @@ class LS2G_API LSGrid final
                                     const Eigen::Ref<const IntVect> & sw_node2,
                                     const std::vector<int> & sw_kind,
                                     const std::vector<bool> & sw_open,
-                                    const std::vector<bool> & sw_retained);
+                                    const std::vector<bool> & sw_retained,
+                                    const std::vector<bool> & sw_fictitious = std::vector<bool>());
         [[nodiscard]] bool has_detailed_topology() const { return substations_.has_detailed_topology(); }
         void set_switch_names(const std::vector<std::string> & names) { substations_.set_switch_names(names); }
         void set_busbar_section_names(const std::vector<std::string> & names) { substations_.set_busbar_section_names(names); }

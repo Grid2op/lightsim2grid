@@ -727,6 +727,7 @@ class SwitchInfo
         SwitchKind kind;
         bool open;
         bool retained;
+        bool fictitious;
 
         inline SwitchInfo(const SwitchContainer & r_data, int my_id);
 };
@@ -808,7 +809,8 @@ inline SwitchInfo::SwitchInfo(const SwitchContainer & r_data, int my_id):
     node2(-1),
     kind(SwitchKind::BREAKER),
     open(false),
-    retained(false)
+    retained(false),
+    fictitious(false)
 {
     if(my_id < 0) return;
     if(my_id >= r_data.nb()) return;
@@ -823,6 +825,7 @@ inline SwitchInfo::SwitchInfo(const SwitchContainer & r_data, int my_id):
     kind = topo.sw_kind(local_id);
     open = topo.is_open(local_id);
     retained = topo.is_retained(local_id);
+    fictitious = topo.is_fictitious(local_id);
 }
 
 inline BusbarSectionInfo::BusbarSectionInfo(const BusbarSectionContainer & r_data, int my_id):
