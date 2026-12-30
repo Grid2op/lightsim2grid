@@ -59,6 +59,18 @@ bool OuterGridView::is_masked(int bus_solver) const
     return m != nullptr && std::binary_search(m->begin(), m->end(), bus_solver);
 }
 
+bool OuterGridView::control_suspended(TerminalKind unit, int el_id) const
+{
+    return row_ != nullptr && row_->suspended != nullptr &&
+           std::binary_search(row_->suspended->begin(), row_->suspended->end(), std::make_pair(unit, el_id));
+}
+
+bool OuterGridView::controller_out(int ctrl_pos) const
+{
+    return row_ != nullptr && row_->tripped_controllers != nullptr &&
+           std::binary_search(row_->tripped_controllers->begin(), row_->tripped_controllers->end(), ctrl_pos);
+}
+
 bool OuterGridView::_value(const std::vector<real_type> & v, int id, real_type & res)
 {
     if (id < 0 || static_cast<std::size_t>(id) >= v.size()) return false;
@@ -136,7 +148,8 @@ int OuterGridView::gen_bus_grid(int gen_id) const
 
 bool OuterGridView::gen_is_local_voltage_controller(int gen_id) const
 {
-    return gen_on(gen_id) && grid_.get_generators().would_be_local_voltage_controller(gen_id);
+    return gen_on(gen_id) && grid_.get_generators().would_be_local_voltage_controller(gen_id) &&
+           !control_suspended(TerminalKind::GEN, gen_id);
 }
 
 real_type OuterGridView::gen_target_p(int gen_id) const
@@ -194,7 +207,8 @@ int OuterGridView::storage_bus_solver(int storage_id) const
 
 bool OuterGridView::storage_is_local_voltage_controller(int storage_id) const
 {
-    return storage_on(storage_id) && grid_.get_storages().would_be_local_voltage_controller(storage_id);
+    return storage_on(storage_id) && grid_.get_storages().would_be_local_voltage_controller(storage_id) &&
+           !control_suspended(TerminalKind::STORAGE, storage_id);
 }
 
 real_type OuterGridView::storage_slack_weight(int storage_id) const
@@ -580,7 +594,7 @@ real_type OuterInjections::move_gen_target_p(const OuterGridView & view, int gen
     }
     const real_type delta = mw - gen_target_p_in_force(view, gen_id);
     cplx_type ds = {delta / sn_mva, 0.};
-    const bool pq = !grid.get_generators().is_regulator_on(gen_id);
+    const bool pq = !grid.get_generators().is_regulator_on(gen_id) || view.control_suspended(TerminalKind::GEN, gen_id);
     const real_type q_before = pq ? grid.gen_target_q_at_outer_target(
         gen_id, view.gen_target_p_override(gen_target_p, gen_id)) : 0.;
     gen_target_p[static_cast<std::size_t>(gen_id)] = mw;

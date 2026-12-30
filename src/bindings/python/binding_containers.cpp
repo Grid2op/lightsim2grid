@@ -697,7 +697,8 @@ void bind_containers(py::module_& m) {
         .def_readonly("node2", &SwitchInfo::node2, DocIterator::switch_node2.c_str())
         .def_readonly("kind", &SwitchInfo::kind, DocIterator::switch_kind.c_str())
         .def_readonly("open", &SwitchInfo::open, DocIterator::switch_open.c_str())
-        .def_readonly("retained", &SwitchInfo::retained, DocIterator::switch_retained.c_str());
+        .def_readonly("retained", &SwitchInfo::retained, DocIterator::switch_retained.c_str())
+        .def_readonly("fictitious", &SwitchInfo::fictitious, DocIterator::switch_fictitious.c_str());
 
     py::class_<BusbarSectionContainer>(m, "BusbarSectionContainer", DocIterator::BusbarSectionContainer.c_str())
         .def("__len__", [](const BusbarSectionContainer & data) { return data.nb(); })
@@ -745,5 +746,6 @@ void bind_containers(py::module_& m) {
         .def("sw_kind", &SubstationTopology::sw_kind)
         .def("is_open", &SubstationTopology::is_open)
         .def("is_retained", &SubstationTopology::is_retained)
+        .def("is_fictitious", &SubstationTopology::is_fictitious)
         .def("sw_name", &SubstationTopology::sw_name);
 }

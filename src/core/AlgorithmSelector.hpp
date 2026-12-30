@@ -314,6 +314,15 @@ class LS2G_API AlgorithmSelector final
         void set_tripped_voltage_controllers(const std::vector<int> & controllers) {
             get_prt_solver("set_tripped_voltage_controllers", false)->set_tripped_voltage_controllers(controllers);
         }
+        bool supports_moved_voltage_controllers() const {
+            return get_prt_solver("supports_moved_voltage_controllers", false)->supports_moved_voltage_controllers();
+        }
+        void set_voltage_control_reach(const VoltageControlReach & reach) {
+            get_prt_solver("set_voltage_control_reach", false)->set_voltage_control_reach(reach);
+        }
+        void set_row_voltage_control(const VoltageControlRow & row) {
+            get_prt_solver("set_row_voltage_control", false)->set_row_voltage_control(row);
+        }
         void set_may_mask_voltage_control(bool val) {
             get_prt_solver("set_may_mask_voltage_control", false)->set_may_mask_voltage_control(val);
         }

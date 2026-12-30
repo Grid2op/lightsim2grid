@@ -238,7 +238,11 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [BREAKING] (C++) ``VoltageRegulatorState`` replaces the ``voltage_regulator_on`` boolean of the containers, and the
   setters of a regulated bus are gone.
 - [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep``: a row that trips an element another unit regulates, or strands
-  its bus, is ``BATCH_UNSUPPORTED``, and an action moving one is refused: the bus of the base grid was silently kept.
+  its bus, suspends that voltage control: the base grid's was silently kept.
+- [BREAKING] ``ContingencyAnalysis`` / ``ScenarioSweep`` on a grid with a detailed topology: a row disconnects what the
+  breakers it opens leave on no bus (a feeder alone on a bus without busbar section), as a one-off solve does.
+- [BREAKING] (C++ / plugins) ``BaseAlgo`` has new virtual methods for the rows that move a voltage control
+  (``supports_moved_voltage_controllers``, ``set_voltage_control_reach``, ``set_row_voltage_control``): rebuild the plugins.
 - [BREAKING] ``GridDelta`` and ``compare_network_input``: the regulated buses are replaced by the regulated elements.
 - [FIXED] ``init_from_pypowsybl(detailed_topology=True, olf_rules=True)`` failed when a branch has both ends
   on one bus: the projection of the switches now leaves it out too, until its ends are separated.
@@ -260,12 +264,28 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
   is refused, as with a converter station; it was solved at the generator's.
 - [FIXED] disconnecting, connecting back or moving a unit that does not regulate, on the bus of a remote regulator,
   left the reactive power shared as before until something else rebuilt the control groups.
+- [FIXED] the ``ReactiveLimits`` loop in a batch: a unit held at its limit regulates again when its voltage calls for
+  it; another unit of its control group, tripped by the row, counted as holding the group.
+- [FIXED] ``modify_gen_v``: a generator the row trips no longer sets the voltage of its control group.
+- [FIXED] ``modify_gen_v``: a row that trips a storage unit regulating the bus of a generator was not solved, as if
+  their set-points still contradicted each other.
+- [FIXED] ``get_gen_results``: a storage unit or a converter station the row trips no longer takes a share of the
+  reactive power of the generators of its bus.
+- [FIXED] a batch row that trips the generator regulating the bus of a tap changer or of a shunt an outer loop moves is
+  ``BATCH_UNSUPPORTED``: it was solved as if they stayed idle.
+- [FIXED] a batch row that trips, or an action that places, a unit without voltage control on the bus of a control
+  group is ``BATCH_UNSUPPORTED``: the reactive power was shared as in the base grid.
+- [FIXED] ``keep_jacobian`` turned on between two ``compute`` of a ``ScenarioSweep``: the actions it does not support
+  are refused then too, they were no longer checked.
 - [FIXED] ``benchmarks/make_exotic_grid.cpp`` did not compile, then made a grid the solver refuses.
+- [ADDED] ``ScenarioSweep.set_topo_actions``: a row can move, or disconnect, an element whose voltage a unit regulates,
+  or a generator that regulates another element. The unit regulates the bus its element is on in that row.
 - [ADDED] the detailed topology: the switches inside each substation (pypowsybl's node-breaker
   view), read by ``init_from_pypowsybl(detailed_topology=True)`` and operated with
   ``LSGrid.set_switch_open`` / ``update_switches``. See ``docs/detailed_topology.rst``.
 - [ADDED] ``LSGrid.get_switches``, ``get_busbar_sections``, ``get_node_bus``,
   ``get_substation_topology`` and the ``node_id`` of every element.
+- [ADDED] the ``fictitious`` flag of the switches, read from pypowsybl and part of the saved state.
 - [ADDED] bus and switch actions on the same grid: disconnecting an element opens its breakers, any other bus
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.

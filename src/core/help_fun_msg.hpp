@@ -237,6 +237,7 @@ struct LS2G_API DocIterator
     static const std::string switch_kind;
     static const std::string switch_open;
     static const std::string switch_retained;
+    static const std::string switch_fictitious;
     static const std::string BusbarSectionContainer;
     static const std::string BusbarSectionInfo;
     static const std::string bbs_node;

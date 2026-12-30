@@ -1407,6 +1407,7 @@ std::unique_ptr<KindDef> make_switch()
         out.push_back(topo.sw_node2(local_id));
         out.push_back(static_cast<int>(topo.sw_kind(local_id)));
         out.push_back(topo.is_retained(local_id) ? 1. : 0.);
+        out.push_back(topo.is_fictitious(local_id) ? 1. : 0.);
     };
     k->add(F_OPEN, "open", VT::BOOL, PH_BUS,
            [](const BusInfo &, const LSGrid & g, int id){

@@ -19,6 +19,7 @@
 #include "Utils.hpp"
 #include "TaggedIdVec.hpp"
 #include "OuterEndState.hpp"
+#include "element_container/RegulatedElements.hpp"
 #include "element_container/SlackRedistribution.hpp"
 
 // feature test for code built against this header (eg gpusim2grid): an OuterResumePoint holds
@@ -161,8 +162,17 @@ struct OuterRowView
     Branches trafos;
     /// 1: this row disconnects that hvdc line (empty: none does)
     std::vector<char> hvdc_off;
+    /// the units whose voltage control this row suspends, sorted (null: none): what they regulate
+    /// has no bus in it. GEN, STORAGE, SVC, HVDC_SIDE_1 / _2 for a station, SHUNT for its sections,
+    /// TRAFO_SIDE_1 for a ratio tap changer (whatever the side it stands on)
+    const std::vector<std::pair<TerminalKind, int> > * suspended = nullptr;
+    /// the controllers of the voltage-control plan this row takes out (it trips the unit, or
+    /// suspends its control), positions in the plan's list, sorted (null: none)
+    const std::vector<int> * tripped_controllers = nullptr;
 
     void clear_overrides() {
+        suspended = nullptr;
+        tripped_controllers = nullptr;
         gens.clear();
         storages.clear();
         loads.clear();
@@ -207,6 +217,10 @@ class LS2G_API OuterGridView
         /// the row's stranded solver buses, sorted; null: none
         const std::vector<int> * masked() const { return row_ != nullptr ? row_->masked : nullptr; }
         bool is_masked(int bus_solver) const;
+        /// whether this row suspends the voltage control of that unit (see OuterRowView::suspended)
+        bool control_suspended(TerminalKind unit, int el_id) const;
+        /// whether this row takes that controller of the voltage-control plan out
+        bool controller_out(int ctrl_pos) const;
 
         // ----- generators ----------------------------------------------------------------
         /// connected in this row

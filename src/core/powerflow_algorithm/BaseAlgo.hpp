@@ -26,6 +26,7 @@
 #include "linear_solvers/OrderingConstraints.hpp"
 #include "BaseConstants.hpp"
 #include "AlgoConfig.hpp"
+#include "VoltageControlData.hpp"
 #include "linear_solvers/LinearSolverStats.hpp"
 #include "AdjointSolveInfo.hpp"
 #include "outer_loop/BaseOuterLoop.hpp"
@@ -557,6 +558,15 @@ class LS2G_API BaseAlgo : public BaseConstants
         virtual bool supports_tripped_voltage_controllers() const { return false; }
         virtual void set_may_trip_voltage_controllers(bool /*val*/) {}
         virtual void set_tripped_voltage_controllers(const std::vector<int> & /*controllers*/) {}
+
+        // A batch row in which some controllers stand on another bus, regulate another one, or
+        // share otherwise (see VoltageControlRow; empty: none), for the next solves.
+        // `set_voltage_control_reach` says once what the rows may ask, with the timing of
+        // set_may_mask_voltage_control. Leaving `supports_moved_voltage_controllers` false sees
+        // such a row refused, the other two are then never called.
+        virtual bool supports_moved_voltage_controllers() const { return false; }
+        virtual void set_voltage_control_reach(const VoltageControlReach & /*reach*/) {}
+        virtual void set_row_voltage_control(const VoltageControlRow & /*row*/) {}
 
         // A batch row tripping angle-droop hvdc lines (ids in the grid; empty: none), for the
         // next solves: no flow, on Jacobian entries already declared. Leaving

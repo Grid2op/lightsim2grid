@@ -396,6 +396,18 @@ class TestBusBreakerGrids(unittest.TestCase):
         assert not _load(net, detailed_topology="auto", buses_for_sub=True).has_detailed_topology()
 
 
+class TestFictitiousSwitch(unittest.TestCase):
+    def test_read(self):
+        """the flag is read, and changes nothing to where the elements are"""
+        net = pn.create_four_substations_node_breaker_network()
+        ref = _load(net, detailed_topology=True)
+        assert not any(sw.fictitious for sw in ref.get_switches())
+        net.update_switches(id="S1VL2_GH1_BREAKER", fictitious=True)
+        grid = _load(net, detailed_topology=True)
+        assert [sw.name for sw in grid.get_switches() if sw.fictitious] == ["S1VL2_GH1_BREAKER"]
+        assert [el.bus_id for el in grid.get_generators()] == [el.bus_id for el in ref.get_generators()]
+
+
 def _add_bus_breaker_part(net):
     """A bus-breaker voltage level of two buses joined by a closed switch, with a load,
     at the end of two lines from the first substation of the network. And a line that makes

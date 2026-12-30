@@ -472,6 +472,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::_compute_threaded(
         // _maybe_prepare_masks() which may already have sparsity built.
         if(mask_mode) algos[t]->set_may_mask_voltage_control(true);
         if(!_row_tripped_controllers_.empty()) algos[t]->set_may_trip_voltage_controllers(true);
+        if(!_voltage_reach_.empty()) algos[t]->set_voltage_control_reach(_voltage_reach_);
         // the refactorize fallback the member algo got (see _maybe_prepare_masks /
         // _push_switchable_to_algo): a fresh algo starts without it
         if(mask_mode || _has_pv_switching() || _row_slack_weights_vary() || !_row_tripped_droop_lines_.empty() ||
@@ -698,9 +699,13 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
 
         // the topological actions, resolved into what every hook below reads (a
         // no-op where none is registered -- ScenarioSweep only)
+        _undo_projected_trips();
         _maybe_resolve_topology(nb_steps);
+        // what the switches disconnect besides what the rows trip, as in a one-off solve
+        _prepare_projected_trips(nb_steps);
         // the per-row Ybus edit lists (a no-op where Ybus does not vary)
         _prepare_ybus_varying(ac_solver_used, static_cast<Eigen::Index>(nb_steps));
+        _refresh_defaults_vect_cache();
         // the rows the checks below find the batch does not support: none yet
         _reset_batch_unsupported_rows(nb_steps);
         // ... and settle, once, which contingencies split the grid and what they strand
@@ -717,8 +722,9 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // is rebuilt around it, nothing of the above depending on the reference
         _maybe_adopt_batch_reference(Vinit, ac_solver_used, Vinit_solver);
 
-        // a row that trips or moves what a unit regulates: left out, or refused
-        _check_regulated_elements(nb_steps);
+        // the rows that leave what a unit regulates without a bus: its control is suspended (one
+        // that moves it is refused)
+        _prepare_regulated_elements(nb_steps);
         // a regulating shunt a row trips is not supported under the outer loops: that row
         // is left out of the batch (after the two above, which say which rows are skipped anyway)
         _check_shunt_trips(nb_steps);
@@ -728,6 +734,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         _prepare_storage_trips(nb_steps);
         _check_svc_trips(nb_steps);
         _check_hvdc_trips(nb_steps);
+        // a row that changes how a voltage-control group shares its reactive power
+        _check_group_shares(nb_steps);
 
         // generator contingencies (ScenarioSweep and ContingencyAnalysis; no-op
         // elsewhere). Must run after
@@ -735,6 +743,8 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
         // _finish_preprocessing, whose "n" solve builds the Jacobian sparsity this has to
         // enlarge. See _maybe_prepare_gen_contingency.
         _maybe_prepare_gen_contingency(nb_steps);
+        // a row that lets a bus go, whose voltage a tap changer or a shunt would then regulate
+        _check_hidden_controls(nb_steps);
     }
 
     // the injections, on the other hand, are exactly what a second compute() came to
@@ -747,6 +757,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _prepare_gen_v_constraints();
     // ... and the voltage-control groups a per-row gen_v sets the v_set of
     _prepare_gen_v_vc();
+    _set_moved_v_set();
     // ... and, where asked, the OLF-style redistribution of what each row loses (it
     // reads the per-row injections above, the masks and the generator contingencies:
     // after all of them, before the "n" solve it leaves untouched)
@@ -777,6 +788,7 @@ void BaseBatchSweep<YbusPolicy, SbusPolicy, INIT>::compute(
     _base_row_view_.masked = _base_masked_.empty() ? nullptr : &_base_masked_;
     // (whatever the last row of a previous compute() tripped is not the "n" case's)
     _algo.set_tripped_voltage_controllers(std::vector<int>());
+    if(!_voltage_reach_.empty()) _algo.set_row_voltage_control(VoltageControlRow());
     _algo.set_tripped_hvdc_lines(std::vector<int>());
     bool n_powerflow_has_conv = _finish_preprocessing(
         nb_steps, nb_total_bus, Vinit_solver, max_iter, tol, timer_preproc, use_dc_lazy_v

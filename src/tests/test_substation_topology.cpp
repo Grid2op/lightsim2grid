@@ -187,6 +187,7 @@ TEST_CASE("a SubstationTopology declares nodes, busbar sections and switches", "
     CHECK_FALSE(topo.is_open(1));
     CHECK(topo.is_retained(0));
     CHECK_FALSE(topo.is_retained(1));
+    CHECK_FALSE(topo.is_fictitious(0));  // not given: none is
     // no names set: empty, not an error
     CHECK(topo.sw_name(0) == "");
     CHECK(topo.bbs_name(0) == "");

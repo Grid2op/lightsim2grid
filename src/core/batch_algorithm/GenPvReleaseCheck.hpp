@@ -275,13 +275,14 @@ inline void build_gen_pv_release_plan(const LSGrid & grid_model,
  * is this row's masked (stranded) solver buses -- sorted, may be nullptr -- whose voltage
  * means nothing: a machine is skipped when its regulated bus OR its own bus is masked.
  */
-template<class TargetVmOf, class IsGenOff>
+template<class TargetVmOf, class IsGenOff, class RegBusOf>
 inline void check_gen_pv_release_violations(const GenPvReleasePlan & plan,
                                             const Eigen::Ref<const CplxVect> & V,
                                             real_type tol_vm_pu,
                                             const std::vector<int> * masked_solver_ids,
                                             TargetVmOf target_vm_of,
                                             IsGenOff is_gen_off,
+                                            RegBusOf reg_bus_of,
                                             std::vector<LimitViolation> & out)
 {
     if(plan.empty()) return;
@@ -294,8 +295,10 @@ inline void check_gen_pv_release_violations(const GenPvReleasePlan & plan,
 
     for(std::size_t k = 0; k < plan.gens.size(); ++k){
         const GenPvReleaseEntry & entry = plan.gens[k];
-        if(entry.reg_bus_solver < 0 || entry.reg_bus_solver >= V.size()) continue;
-        if(is_masked(entry.reg_bus_solver)) continue;
+        // -1: what it regulates has no bus, released it would hold no voltage
+        const int reg_bus = reg_bus_of(entry);
+        if(reg_bus < 0 || reg_bus >= V.size()) continue;
+        if(is_masked(reg_bus)) continue;
         // a machine stranded outside the main component (its own bus masked) is out of
         // the solve, as when the contingency disconnects it: it releases nothing, even
         // when the bus it regulates stays in the main component
@@ -304,7 +307,7 @@ inline void check_gen_pv_release_violations(const GenPvReleasePlan & plan,
         if(is_gen && is_gen_off(entry.gen_id)) continue;
         const real_type target = is_gen ? target_vm_of(entry.gen_id) : entry.target_vm_pu;
         if(!std::isfinite(target) || target <= 0.) continue;
-        const real_type vm = std::abs(V(entry.reg_bus_solver));
+        const real_type vm = std::abs(V(reg_bus));
         if(!std::isfinite(vm)) continue;
 
         if(entry.at_min && (vm < target - tol_vm_pu)){

@@ -176,7 +176,8 @@ namespace ls2g {
 //     projection displaced and will put back: the angle droops it suspended and the angle
 //     reference. Appended.
 //     SubstationTopology::StateRes says whether the substation follows its switches (TopologyKind),
-//     and else the bus each busbar section keeps. SubstationContainer::StateRes carries the
+//     and else the bus each busbar section keeps; and which of its switches are fictitious.
+//     SubstationContainer::StateRes carries the
 //     OPTIONAL busbar sections of a grid without detailed topology.
 //     What a unit regulates is an element, (TerminalKind, id), in place of a bus: in the StateRes
 //     of the generators, the SVCs, the storage units, the shunts, the converter stations and the

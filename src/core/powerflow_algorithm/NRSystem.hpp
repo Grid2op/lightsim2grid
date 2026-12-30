@@ -1378,6 +1378,19 @@ class LS2G_API VoltageControl
         void set_tripped_controllers(const std::vector<int>& controllers) { tripped_controllers_ = controllers; }
         void set_may_trip_controllers(bool val) { may_trip_ = val; }
 
+        // A batch whose rows put controllers on other buses, or make them regulate other ones
+        // (VoltageControlRow, stored as set_tripped_controllers does). `reach` says once what the
+        // rows may ask, before the sparsity is built, and turns the MOVING form on: a controller
+        // keeps its seat, its Q column and its row (the voltage row of its group for the first
+        // one, its sharing row for the others), and that row may be any of
+        //     Vm(b) + sum s_m.Q_m = v_set       it is the first of the ones regulating b
+        //     w_ref.Q_j - w_j.Q_ref = 0         it shares with that first one
+        //     Q_j = held (0 for one that is gone)
+        // for each bus b it may regulate and each controller that may regulate one of them too (its
+        // `cluster_`). Its Q enters the reactive equation of the bus it stands on in the row.
+        void set_reach(const VoltageControlReach & reach) { reach_ = reach; }
+        void set_row(const VoltageControlRow & row) { row_ = row; }
+
         // Hold some controllers at a reactive output by value, for the next Newton solves:
         // an entry of `q_pu_per_controller` (in the plan's controller order) that is finite
         // holds that controller there (its sharing row, or the group's voltage row when
@@ -1484,15 +1497,17 @@ class LS2G_API VoltageControl
                 const int cnt   = data_.grp_count(g);
                 for (int off = 0; off < cnt; ++off) {
                     const int j = first + off;
-                    q_cols_[j] = ledger.add_q_unknown(data_.bus(j));
-                    q_rows_[j] = ledger.q_row(data_.bus(j));
-                    ctrl_vm_cols_[j] = ledger.vm_col(data_.bus(j));
+                    // (the plan's bus, whatever the row being solved makes of it)
+                    q_cols_[j] = ledger.add_q_unknown(seat_bus_(j));
+                    q_rows_[j] = ledger.q_row(seat_bus_(j));
+                    ctrl_vm_cols_[j] = ledger.vm_col(seat_bus_(j));
                 }
                 v_rows_[g]  = ledger.add_custom_row();
                 vm_cols_[g] = ledger.vm_col(data_.reg_bus(g));
                 share_rows_[g].assign(cnt - 1, -1);
                 for (int k = 0; k < cnt - 1; ++k) share_rows_[g][k] = ledger.add_custom_row();
             }
+            _register_reach(ledger);
         }
 
         // A group whose voltage row has an entry on a controller's Q column (an SVC's slope,
@@ -1508,6 +1523,7 @@ class LS2G_API VoltageControl
         // its ordering is AMD's.
         void declare_ordering_constraints(OrderingConstraints& out) const
         {
+            if (_moving_form()) { _declare_ordering_moving(out); return; }
             const int ng = data_.n_groups();
             for (int g = 0; g < ng; ++g) {
                 const int first = data_.grp_start(g);
@@ -1546,6 +1562,7 @@ class LS2G_API VoltageControl
             h_shareA_.assign(ng, std::vector<int>());
             h_shareB_.assign(ng, std::vector<int>());
             h_shareRef_.assign(ng, std::vector<std::vector<int> >());
+            if (_moving_form()) { _declare_entries_moving(sink); return; }
             for (int g = 0; g < ng; ++g) {
                 const int first = data_.grp_start(g);
                 const int cnt   = data_.grp_count(g);
@@ -1594,6 +1611,32 @@ class LS2G_API VoltageControl
                 }
             }
         }
+
+        // ----- the moving form (see set_reach) -----
+        bool _moving_form() const {
+            return !reach_.empty() && static_cast<int>(reach_.buses.size()) == data_.n_controllers();
+        }
+        // whether controller j regulates in the row being solved
+        bool _regulates(int j) const { return !_held(j) && !_masked_ctrl(j) && reg_of_(j) >= 0; }
+        // the first of the ones that regulate the bus j regulates
+        int _ref_moving(int j) const {
+            for (int m : cluster_[static_cast<std::size_t>(j)]) if (_regulates(m) && reg_of_(m) == reg_of_(j)) return m;
+            return j;
+        }
+        int _seat_row(int j) const {
+            const int g = data_.group(j);
+            const int off = j - data_.grp_start(g);
+            return off == 0 ? v_rows_[g] : share_rows_[g][static_cast<std::size_t>(off - 1)];
+        }
+        void _register_reach(const NRLedger& ledger);
+        void _declare_ordering_moving(OrderingConstraints& out) const;
+        void _declare_entries_moving(FeatureSink& sink);
+        void _fill_feature_values_moving(FeatureWriter& writer) const;
+        void _fill_custom_rows_moving(Eigen::Ref<RealVect> res,
+                                      const Eigen::Ref<const RealVect>& Vm,
+                                      const Eigen::Ref<const RealVect>& dx) const;
+        // the row's own buses, set-points and keys, over the ones of the plan (update_state)
+        void _apply_row();
 
         // held by value (set_held_controllers)
         bool _held_by_value(int j) const {
@@ -1695,6 +1738,7 @@ class LS2G_API VoltageControl
 
         void fill_feature_values(FeatureWriter& writer, const Eigen::Ref<const RealVect>& /*Va*/) const
         {
+            if (_moving_form()) { _fill_feature_values_moving(writer); return; }
             if (_holding_form()) { _fill_feature_values_holding(writer); return; }
             const int ng = data_.n_groups();
             const bool have_stranded = !group_stranded_.empty();
@@ -1748,6 +1792,7 @@ class LS2G_API VoltageControl
                               const Eigen::Ref<const RealVect>& Vm,
                               const Eigen::Ref<const RealVect>& dx) const
         {
+            if (_moving_form()) { _fill_custom_rows_moving(res, Vm, dx); return; }
             if (_holding_form()) { _fill_custom_rows_holding(res, Vm, dx); return; }
             const int ng = data_.n_groups();
             const bool have_stranded = !group_stranded_.empty();
@@ -1878,6 +1923,23 @@ class LS2G_API VoltageControl
         bool                           may_hold_ = false;    // see set_may_hold_controllers
         bool                           may_trip_ = false;    // see set_may_trip_controllers
         std::vector<int>               tripped_controllers_; // see set_tripped_controllers
+        VoltageControlReach            reach_;               // see set_reach
+        VoltageControlRow              row_;                 // see set_row
+        IntVect                        seat_bus_;            // per controller, its bus in the plan (data_.bus: in the row)
+        IntVect                        reg_of_;              // per controller, the bus it regulates in the row (-1: none)
+        RealVect                       v_set_of_;            // ... and its set-point
+        // (the moving form) per controller: the ones that may regulate a bus it may regulate,
+        // itself included, sorted; the buses it may stand on, with their vm columns; the ones it may
+        // regulate, with theirs; and the handles (q_row(bus), q_col), (row, vm_col(bus)), (row, q_col m)
+        std::vector<std::vector<int> > cluster_;
+        std::vector<std::vector<int> > stand_buses_;
+        std::vector<std::vector<int> > stand_q_rows_;
+        std::vector<std::vector<int> > stand_vm_cols_;
+        std::vector<std::vector<int> > aim_buses_;
+        std::vector<std::vector<int> > aim_vm_cols_;
+        std::vector<std::vector<int> > h_stand_;
+        std::vector<std::vector<int> > h_aim_;
+        std::vector<std::vector<int> > h_row_q_;
         std::vector<real_type>         hold_q_;              // see set_held_controllers, pu, NaN: not held
         // handle (share_row k, q_col m) per group, sharing row, controller (-1 where none):
         // the entries towards every other controller of the group (may_hold_)
@@ -2104,6 +2166,15 @@ public:
     void set_tripped_voltage_controllers(const std::vector<int> & controllers) {
         VoltageControl* vc = _find_extension<VoltageControl>();
         if (vc != nullptr) vc->set_tripped_controllers(controllers);
+    }
+    // see VoltageControl::set_reach / set_row. No-op without the extension.
+    void set_voltage_control_reach(const VoltageControlReach & reach) {
+        VoltageControl* vc = _find_extension<VoltageControl>();
+        if (vc != nullptr) vc->set_reach(reach);
+    }
+    void set_row_voltage_control(const VoltageControlRow & row) {
+        VoltageControl* vc = _find_extension<VoltageControl>();
+        if (vc != nullptr) vc->set_row(row);
     }
     void set_held_voltage_controllers(const std::vector<real_type> & q_pu_per_controller) {
         VoltageControl* vc = _find_extension<VoltageControl>();

@@ -72,6 +72,7 @@ ATTR_SWITCHES_STRUCTURE = [
     "node2",
     "kind",
     "retained",
+    "fictitious",
 ]
 ATTR_SWITCHES_SETPOINTS = [
     "open",

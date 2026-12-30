@@ -19,6 +19,7 @@ import unittest
 import numpy as np
 
 from lightsim2grid.network import LSGrid
+from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.tests._slack_helpers import join_slack_gen
 from lightsim2grid.elements import (SwitchKind, SwitchContainer, SwitchInfo,
                                     BusbarSectionContainer, BusbarSectionInfo,
@@ -124,6 +125,23 @@ class TestDetailedTopologyAPI(unittest.TestCase):
         assert switches[0].open
         with self.assertRaises(ValueError):  # out of bound: std::range_error
             switches[12]
+
+    def test_fictitious(self):
+        """none by default; the flags given are read back, kept by a copy, and part of the structure"""
+        assert not any(sw.fictitious for sw in self.grid.get_switches())
+        ids = lambda *vals: np.array(vals, dtype=np.int32)
+        kinds = [int(SwitchKind.BREAKER)] * 2
+        args = (ids(3, 0), ids(0), ids(0), ids(0, 0), ids(0, 0), ids(1, 2), kinds, [False, False], [True, True])
+        grid = make_plain_grid()
+        grid.init_detailed_topology(*args, sw_fictitious=[False, True])
+        for el in (grid, grid.copy(), pickle.loads(pickle.dumps(grid))):
+            assert [sw.fictitious for sw in el.get_switches()] == [False, True]
+            assert [el.get_substation_topology(0).is_fictitious(i) for i in range(2)] == [False, True]
+        other = make_plain_grid()
+        other.init_detailed_topology(*args)
+        assert compare_network_input(grid, other)
+        with self.assertRaisesRegex(RuntimeError, "sw_fictitious"):
+            make_plain_grid().init_detailed_topology(*args, sw_fictitious=[True])
 
     def test_busbar_sections(self):
         sections = self.grid.get_busbar_sections()

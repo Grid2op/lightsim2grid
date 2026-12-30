@@ -287,16 +287,13 @@ class TestBatches(_Base):
                 self._check_row(grid, lambda g: g.deactivate_dcline(0), hvdc_ids=[0])
                 self._check_row(grid, lambda g: g.deactivate_powerline(0), branch_ids=[0])
 
-    def test_refuses_what_it_regulates(self):
-        # the base case's regulated bus would be kept
-        for group in (("BAT",), ("VSC2",)):
+    def test_trips_what_it_regulates(self):
+        for group in (("BAT",), ("VSC2",), ("G3", "BAT", "VSC2")):
             with self.subTest(group=group):
                 grid = self.load(_meshed(group))
                 self.solve(grid)
                 load = next(el for el in grid.get_loads() if el.name == "LD5")
-                ca = self._ca(grid, load_ids=[load.id])
-                self.assertFalse(ca.converged_mask()[0])
-                self.assertIn("storage unit 0" if group == ("BAT",) else "station", ca.get_batch_unsupported_reasons()[0])
+                self._check_row(grid, lambda g: g.deactivate_load(load.id), load_ids=[load.id])
 
     def test_scenario_sweep(self):
         grid = self.load(_meshed(("G3", "BAT", "VSC2")))

@@ -113,11 +113,26 @@ what each row trips.
 
 A static generator, a storage unit, a static var compensator or an HVDC line can be tripped
 too (`sgens`, `storages`, `svcs`, `hvdcs` of `add_contingency`, each listed in the results). What the batch cannot do with a single analysis is reported ``BATCH_UNSUPPORTED`` for now: a
-row taking out every controller of the group regulating a slack bus, a
+row leaving no controller to the group regulating a slack bus, a
 shunt that regulates a voltage when the algorithm runs a ShuntVoltageControl outer loop (its
 sections belong to that loop), a static var compensator with a standby automaton or frozen at
-a reactive limit, an HVDC line in AC emulation in DC, and in AC an element whose voltage another unit
-regulates (:ref:`regulated-element`): the regulation is then suspended.
+a reactive limit, an HVDC line in AC emulation in DC, a unit that counts in how a voltage-control group
+standing on several buses shares its reactive power, and a unit whose bus a tap changer or a shunt would
+regulate next (an outer loop of the algorithm moves it, and it was idle).
+
+A contingency that trips an element another unit regulates (:ref:`regulated-element`), or cuts its bus
+off, suspends that voltage control, as in a one-off solve: the unit is PQ at its reactive set-point. An
+OpenLoadFlow security analysis keeps regulating the bus where the element was when an injection (a
+load...) is tripped: its powerflow and lightsim2grid do not.
+
+.. _sa_switches:
+
+On a grid loaded with its switches (:ref:`detailed-topology`), a contingency opens the breakers of what it
+trips, as ``deactivate_*`` does. What this leaves on no bus is disconnected in that row too: a feeder left alone
+on a bus without busbar section, the loads of such a bus once its last line is gone. The branches among them carry no flow,
+as the ones the contingency names; ``my_contingencies()`` lists what was registered only. A row is reported ``BATCH_UNSUPPORTED`` when these breakers
+split a bus in two (an element between two breakers, on a ring or a bay and a half), and when they leave one
+station of an HVDC line on no bus.
 
 Handling contingencies that split the grid
 -------------------------------------------

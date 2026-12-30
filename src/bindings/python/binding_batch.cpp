@@ -1311,8 +1311,9 @@ void bind_batch(py::module_& m) {
              "The (checked) actions registered with set_topo_actions.")
         .def("get_row_disconnected_branches", &ScenarioSweep::get_row_disconnected_branches<>, py::arg("row"),
              "The branches (gridmodel numbering, powerlines then transformers, sorted) row "
-             "`row` disconnects, by its masks and by its topological action together. Needs "
-             "a compute() when topological actions are registered.")
+             "`row` disconnects, by its masks and by its topological action together, with what its "
+             "switches then leave on no bus on a grid with a detailed topology. Needs a compute() for "
+             "the last two.")
         .def("set_contingency_gens", &ScenarioSweep::set_contingency_gens<>, py::arg("mask"),
              "Per-step generator contingency mask, shape (n_simul, n_gen), dtype bool. "
              "True means 'disconnect this generator for this simulation'.\n\n"
@@ -1335,7 +1336,7 @@ void bind_batch(py::module_& m) {
              "grows the Jacobian's dimension by roughly the number of PV buses, and "
              "every factorization and solve pays for it.\n\n"
              "A generator that is a controller of a voltage-control group leaves its group for "
-             "the step, the others keep regulating. A step taking out every controller of a group "
+             "the step, the others keep regulating. A step leaving no controller to a group "
              "regulating a slack bus is left out of the batch (LimitViolationType.BATCH_UNSUPPORTED, see "
              "get_batch_unsupported_reasons): the batch cannot free that bus' magnitude.")
         .def("set_contingency_shunts", &ScenarioSweep::set_contingency_shunts<>, py::arg("mask"),
@@ -1355,8 +1356,8 @@ void bind_batch(py::module_& m) {
              "Per-step storage unit contingency mask, shape (n_simul, n_storage), dtype bool. "
              "True means 'disconnect this storage unit for this simulation': it leaves the step's "
              "injection and its share of the distributed slack; the last controller of a bus turns "
-             "that bus PQ. A step tripping one on a bus a control group holds is left out of the "
-             "batch (LimitViolationType.BATCH_UNSUPPORTED). A step naming a unit in both this mask "
+             "that bus PQ, and one in a voltage-control group leaves it, as a generator does. "
+             "A step naming a unit in both this mask "
              "and its topological action keeps it out: the contingency wins (see set_topo_actions).")
         .def("set_contingency_svcs", &ScenarioSweep::set_contingency_svcs<>, py::arg("mask"),
              "Per-step static var compensator contingency mask, shape (n_simul, n_svc), dtype bool. "

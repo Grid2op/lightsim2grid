@@ -328,8 +328,11 @@ void YbusPolicy::Contingency::init_li_coeffs(
     li_coeffs.reserve(li_defaults.size());
     li_sbus_dp.assign(li_defaults.size(), {});
     li_rows.assign(li_defaults.begin(), li_defaults.end());
+    if(li_projected.size() == li_rows.size()){
+        for(size_t row = 0; row < li_rows.size(); ++row) li_rows[row].merge(li_projected[row]);
+    }
     size_t cont_id = 0;
-    for(const auto & this_cont: li_defaults){
+    for(const auto & this_cont: li_rows){
         std::vector<std::pair<int, cplx_type> > & sbus_dp = li_sbus_dp[cont_id];
         const std::vector<int> branch_ids(this_cont.branches.begin(), this_cont.branches.end());
         std::vector<Coeff> coeffs = _coeffs_for_branch_ids(branch_ids, grid_model, ac_solver_used, id_me_to_solver, n_line,

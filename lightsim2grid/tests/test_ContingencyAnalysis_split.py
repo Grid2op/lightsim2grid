@@ -204,8 +204,7 @@ class TestPartlyStrandedGroup(unittest.TestCase):
       is stranded. It needs nothing: the live one holds bus 9 alone, exactly as when
       the stranded one is disconnected (one contingency at a time).
     - generator 2 regulating bus 7 itself: the regulated bus is stranded and its
-      controller is live. That cannot be solved (one at a time refuses it too): the row
-      is skipped (NOT_SIMULATED) instead of running every iteration to a DIVERGENCE.
+      controller is live. Its control is suspended in that row, as one at a time.
     """
     MAX_IT = 30
     TOL = 1e-8
@@ -268,7 +267,7 @@ class TestPartlyStrandedGroup(unittest.TestCase):
             gen_regulates_bus(grid, leaf_gen, 9)
         self._check_partial(setup)
 
-    def test_stranded_regulated_bus_is_left_out(self):
+    def test_stranded_regulated_bus_suspends_the_control(self):
         def setup(grid, leaf_gen):
             grid.deactivate_gen(leaf_gen)
             gen_regulates_bus(grid, self.LIVE_GEN, self.LEAF_BUS)
@@ -276,23 +275,17 @@ class TestPartlyStrandedGroup(unittest.TestCase):
         nb_line = len(grid.get_lines())
         SA, V0, rows = self._batch(grid, [self.MESH_LINE, nb_line + self.TRAFO])
         row = rows[nb_line + self.TRAFO]
-        assert not SA.converged()[row]
-        types = [v.violation_type for v in SA.get_violations()[row]]
-        assert types == [LimitViolationType.BATCH_UNSUPPORTED], f"expected BATCH_UNSUPPORTED, got {types}"
-        assert SA.nb_solved() == 1, "the row left out should not reach the solver (only the mesh row)"
+        assert SA.converged()[row]
+        assert SA.nb_solved() == 2
         # the other row is solved as usual
         assert SA.converged()[rows[self.MESH_LINE]]
-        # one contingency at a time suspends the control, which the batch does not do yet
+        # one contingency at a time
         one = grid.copy()
         one.deactivate_trafo(self.TRAFO)
         one.consider_only_main_component(True)
         self.assertEqual(one.get_generators()[self.LIVE_GEN].voltage_regulator_state, VoltageRegulatorState.SUSPENDED)
         Vref = one.ac_pf(1.0 * V0, self.MAX_IT, self.TOL)
         self.assertGreater(len(Vref), 0)
-        # ... and its fallback does
-        SA.batch_unsupported_fallback = True
-        SA.compute(1.0 * V0, self.MAX_IT, self.TOL)
-        assert SA.converged()[row]
         live = [b for b in range(grid.total_bus()) if b != self.LEAF_BUS]
         np.testing.assert_allclose(SA.get_voltages()[row][live], Vref[live], rtol=0., atol=1e-8)
 

@@ -940,6 +940,28 @@ class LS2G_API LSGrid final
             algo_controler_.ac_algo_controler().tell_voltage_control_changed();
         }
         [[nodiscard]] bool get_hold_frozen_regulators() const noexcept {return hold_frozen_regulators_;}
+        /**
+         * Buses (grid ids) whose voltage is held by a control group whoever regulates them, a unit
+         * of the bus alone included (VoltageControlPlan::build_groups). The solution is the same;
+         * a batch asks it of its own grid, for the buses where a unit joins or leaves in some row.
+         * Not copied with the grid, nor saved.
+         */
+        void set_group_held_buses(const std::set<int> & buses) {
+            if(buses == group_held_buses_) return;
+            group_held_buses_ = buses;
+            algo_controler_.tell_pv_changed();
+            algo_controler_.ac_algo_controler().tell_voltage_control_changed();
+        }
+        [[nodiscard]] const std::set<int> & get_group_held_buses() const noexcept {return group_held_buses_;}
+        /**
+         * The voltage control of this grid in the labelling of `layout`, the one of another grid
+         * whose buses hold this one's: what a batch reads of a grid that played one of its rows.
+         * The elements outside `alive` (one per bus, grid ids) are disconnected first.
+         * `group_held`: see set_group_held_buses. Throws what a powerflow of this grid would refuse,
+         * but for controllers with different set-points (the caller has its own).
+         */
+        void plan_voltage_control(const SolverBusLayout & layout, std::vector<bool> alive,
+                                  const std::set<int> & group_held, VoltageControlPlan & plan);
         void set_sn_mva(real_type sn_mva) {
             check_positive_finite(sn_mva, "sn_mva");
             if(sn_mva == sn_mva_) return;
@@ -1373,6 +1395,11 @@ class LS2G_API LSGrid final
          * generators that state takes out of the distributed slack (disconnected, or
          * saturated by the batch's pre-pass). Their weights are not in a bus' total: the
          * generators there take the whole of that bus' share.
+         *
+         * `no_q_share` (nullable, sorted): the units (GEN, STORAGE, HVDC_SIDE_1 / _2) that take no
+         * share of a bus' reactive residual there: their voltage control is suspended, what they
+         * regulate having no bus (such a generator produces its reactive setpoint), or they are
+         * out (a storage unit, a station; `gen_off` says it of a generator).
          */
         /**
          * Each generator's share of the distributed slack (one per generator, summing to 1
@@ -1404,7 +1431,8 @@ class LS2G_API LSGrid final
                                const SlackWeightOverride * gen_weights = nullptr,
                                const SlackWeightOverride * storage_weights = nullptr,
                                const std::vector<bool> * load_off = nullptr,
-                               const std::vector<bool> * sgen_off = nullptr) const;
+                               const std::vector<bool> * sgen_off = nullptr,
+                               const std::vector<std::pair<TerminalKind, int> > * no_q_share = nullptr) const;
 
         //pickle
         LSGrid::StateRes get_state() const ;
@@ -3433,6 +3461,17 @@ class LS2G_API LSGrid final
         void set_substation_topology_kind(int sub_id, TopologyKind kind);
         /// take every substation off its switches, for a caller that works on buses only on a copy of its own
         void detach_switches();
+        /// where a terminal is: its substation and its node there (-1: not told), its bus (-1: it
+        /// is disconnected)
+        struct TerminalPlace {
+            int sub_id;
+            int node;
+            int bus;
+        };
+        [[nodiscard]] TerminalPlace get_terminal_place(TerminalKind kind, int el_id) const {
+            const TerminalState term = _terminal_state(kind, el_id);
+            return TerminalPlace{term.sub_id, term.node, term.on ? term.bus.cast_int() : GenericContainer::_deactivated_bus_id};
+        }
         /// the breakers (grid-wide ids) disconnecting this terminal opens, see SubstationTopology::own_breakers
         [[nodiscard]] std::vector<int> get_own_breakers(TerminalKind kind, int el_id);
         /**
@@ -3653,8 +3692,8 @@ class LS2G_API LSGrid final
          * Declare the detailed topology (the node-breaker view) of every substation
          * at once, from flat arrays: `nb_nodes_per_sub` has one entry per substation;
          * each busbar section is (`bbs_sub`, `bbs_node`) and each switch is (`sw_sub`,
-         * `sw_node1`, `sw_node2`, `sw_kind`, `sw_open`, `sw_retained`), node ids LOCAL
-         * to their substation. Both `bbs_sub` and `sw_sub` must be sorted (non-
+         * `sw_node1`, `sw_node2`, `sw_kind`, `sw_open`, `sw_retained`, and `sw_fictitious`,
+         * empty when none is), node ids LOCAL to their substation. Both `bbs_sub` and `sw_sub` must be sorted (non-
          * decreasing): the position of a switch / busbar section in these arrays is
          * then its grid-wide id, which is what `get_switches()`, `set_switch_names`,
          * ... speak.
@@ -3671,7 +3710,8 @@ class LS2G_API LSGrid final
                                     const Eigen::Ref<const IntVect> & sw_node2,
                                     const std::vector<int> & sw_kind,
                                     const std::vector<bool> & sw_open,
-                                    const std::vector<bool> & sw_retained);
+                                    const std::vector<bool> & sw_retained,
+                                    const std::vector<bool> & sw_fictitious = std::vector<bool>());
         [[nodiscard]] bool has_detailed_topology() const { return substations_.has_detailed_topology(); }
         void set_switch_names(const std::vector<std::string> & names) { substations_.set_switch_names(names); }
         void set_busbar_section_names(const std::vector<std::string> & names) { substations_.set_busbar_section_names(names); }
@@ -4582,11 +4622,12 @@ class LS2G_API LSGrid final
 
         /// the machines that take a share of their bus' reactive residual, as a flat list.
         /// `gen_off` (null, or one entry per generator): generators to leave out as if
-        /// disconnected -- what a batch row that disconnected them needs. `outer_target_p`: see
-        /// _gen_q_share
+        /// disconnected -- what a batch row that disconnected them needs. `no_q_share`: see
+        /// generator_results. `outer_target_p`: see _gen_q_share
         std::vector<QShare> _collect_q_residual_shares(const SolvedByAlgo & solved,
                                                        const std::vector<real_type> & outer_target_p,
-                                                       const std::vector<bool> * gen_off = nullptr) const;
+                                                       const std::vector<bool> * gen_off = nullptr,
+                                                       const std::vector<std::pair<TerminalKind, int> > * no_q_share = nullptr) const;
 
         /// each one's share of its bus' reactive residual (MVAr), in the order of `shares`
         /// (OpenLoadFlow's split under set_reactive_dispatch_olf)
@@ -4782,6 +4823,7 @@ class LS2G_API LSGrid final
         bool keep_vinit_group_controlled_;  // see set_keep_vinit_at_group_controlled_buses
         bool uniform_voltage_start_;  // see set_uniform_voltage_start
         bool hold_frozen_regulators_;  // see set_hold_frozen_regulators
+        std::set<int> group_held_buses_;  // see set_group_held_buses
         real_type setpoint_change_tol_;  // see set_setpoint_change_tol (also held by every container)
         real_type sn_mva_;
         // An init_* / init_bus was called since the last successful check_grid() (see

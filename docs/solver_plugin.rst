@@ -432,6 +432,14 @@ them to its ``NRSystem``. With the default (``false``), the batch reports those 
 ``BATCH_UNSUPPORTED``. ``supports_tripped_hvdc_lines`` and ``set_tripped_hvdc_lines`` (the ids of the
 row's lines in AC emulation) work the same way for a row tripping such a line.
 
+A row whose topological action moves a controller, or what it regulates, needs
+``supports_moved_voltage_controllers`` (``true``), ``set_voltage_control_reach`` (before the sparsity it
+affects: the other buses each controller may stand on, or regulate, in some row) and
+``set_row_voltage_control`` (per controller, in the plan's order, its bus, the bus it regulates, its
+set-point and its weight in this row; empty for the grid's own). One deriving from the built-in
+Newton-Raphson forwards them too, with ``set_refactor_fallback`` to its linear solver: such a row can put a
+zero where the first factorization had a pivot. With the default (``false``), ``compute`` refuses those rows.
+
 Nothing to do: the outer-loop hooks
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

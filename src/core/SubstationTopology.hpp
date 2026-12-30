@@ -76,6 +76,7 @@ class LS2G_API SubstationTopology final
             std::vector<int>,          // sw_kind_ (SwitchKind, as its integer value)
             std::vector<bool>,         // sw_open_
             std::vector<bool>,         // sw_retained_
+            std::vector<bool>,         // sw_fictitious_
             std::vector<std::string>,  // sw_names_ (optional: empty, or one per switch)
             int,                       // kind_ (TopologyKind, as its integer value)
             std::vector<int>           // kept_bbs_bus_ (BUS_BREAKER: one per busbar section, else empty)
@@ -89,6 +90,7 @@ class LS2G_API SubstationTopology final
             SW_KIND,
             SW_OPEN,
             SW_RETAINED,
+            SW_FICTITIOUS,
             SW_NAMES,
             TOPOLOGY_KIND,
             KEPT_BBS_BUS,
@@ -103,7 +105,7 @@ class LS2G_API SubstationTopology final
          * Declare the topology: `nb_nodes` nodes, one busbar section per entry of
          * `bbs_node`, one switch per entry of the `sw_*` vectors. Everything is
          * validated first (see check_valid), so a rejected call leaves the object
-         * untouched.
+         * untouched. `sw_fictitious` may be left empty: no switch is fictitious.
          */
         void init(int nb_nodes,
                   const IntVect & bbs_node,
@@ -111,7 +113,8 @@ class LS2G_API SubstationTopology final
                   const IntVect & sw_node2,
                   const std::vector<SwitchKind> & sw_kind,
                   const std::vector<bool> & sw_open,
-                  const std::vector<bool> & sw_retained);
+                  const std::vector<bool> & sw_retained,
+                  const std::vector<bool> & sw_fictitious = std::vector<bool>());
 
         /**
          * Whether the switches say on which bus the elements are (NODE_BREAKER, what declaring
@@ -144,6 +147,8 @@ class LS2G_API SubstationTopology final
         SwitchKind sw_kind(int sw_id) const { return sw_kind_[_checked_sw_id(sw_id, "sw_kind")]; }
         bool is_open(int sw_id) const { return sw_open_[_checked_sw_id(sw_id, "is_open")]; }
         bool is_retained(int sw_id) const { return sw_retained_[_checked_sw_id(sw_id, "is_retained")]; }
+        /// a switch of the model only, that stands for no device on the field (IIDM's flag)
+        bool is_fictitious(int sw_id) const { return sw_fictitious_[_checked_sw_id(sw_id, "is_fictitious")]; }
         const std::vector<bool> & sw_open() const { return sw_open_; }
         std::string sw_name(int sw_id) const;  // "" when no names were set
         const std::vector<std::string> & sw_names() const { return sw_names_; }
@@ -250,6 +255,7 @@ class LS2G_API SubstationTopology final
                            const std::vector<SwitchKind> & sw_kind,
                            const std::vector<bool> & sw_open,
                            const std::vector<bool> & sw_retained,
+                           const std::vector<bool> & sw_fictitious,
                            const std::vector<std::string> & sw_names,
                            int kind,
                            int sub_id);
@@ -279,6 +285,7 @@ class LS2G_API SubstationTopology final
         std::vector<SwitchKind> sw_kind_;
         std::vector<bool> sw_open_;
         std::vector<bool> sw_retained_;
+        std::vector<bool> sw_fictitious_;
         std::vector<std::string> sw_names_;  // optional
 
         // derived, never serialized

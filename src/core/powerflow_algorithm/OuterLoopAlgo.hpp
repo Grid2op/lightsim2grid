@@ -238,6 +238,8 @@ public:
     void set_tripped_voltage_controllers(const std::vector<int> & controllers) override {
         inner_.algo().set_tripped_voltage_controllers(controllers);
     }
+    // the loops declare their controls once, on the controllers as the plan has them
+    bool supports_moved_voltage_controllers() const override { return false; }
     void set_voltage_control_v_set(const Eigen::Ref<const RealVect> & v_set) override { inner_.algo().set_voltage_control_v_set(v_set); }
     bool supports_pv_pinning() const override { return inner_.algo().supports_pv_pinning(); }
     void set_start_polar_cache(bool val) override { inner_.algo().set_start_polar_cache(val); }
