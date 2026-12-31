@@ -11,8 +11,6 @@ Change Log
     from ``get_substations()`` / ``get_switches()`` / ``get_busbar_sections()`` and the
     ``node_id`` of each element, implement ``can_handle_switch()`` /
     ``get_switches_position()``, and route switch actions to ``update_switches``.
-  * the reverse direction, buses -> switches (grid2op's ``compute_switches_position``): the
-    core only projects switch states onto element buses.
   * switch contingencies (an N-1 on a breaker) in the batch algorithms
     (``ContingencyAnalysis`` / ``ScenarioSweep``): they edit Ybus coefficients per branch and
     know nothing of switches.
@@ -289,6 +287,7 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] bus and switch actions on the same grid: disconnecting an element opens its breakers, any other bus
   action takes its substation off its switches. See ``LSGrid.get_substation_topology_kind``.
 - [ADDED] ``LSGrid.preview_switches``: the bus of each element for some switch positions, the grid unchanged.
+- [ADDED] ``LSGrid.switches_from_buses``: the way back, which switches to move to have some elements on some buses.
 - [ADDED] ``LSGrid.set_angle_ref_element``: an angle reference that follows an element or a busbar section.
 - [ADDED] issue #282: storage units and VSC converter stations regulate the voltage of another element, alone or with
   other units (``set_storage_regulated_element``, ``set_hvdc_station_regulated_element``), as in OpenLoadFlow.

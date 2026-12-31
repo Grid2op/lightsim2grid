@@ -214,12 +214,43 @@ A ``BUS_BREAKER`` substation goes back to ``NODE_BREAKER``:
 - or with ``grid.set_substation_topology_kind(sub_id, TopologyKind.NODE_BREAKER)``: its switches as
   they are, the bus actions made there being dropped.
 
+To go back with the buses it has, let :ref:`the grid find the switches <detailed-topology-buses-to-switches>`:
+``grid.update_switches(*grid.switches_from_buses(sub_ids=[sub_id]))``.
+
 .. note::
     Disconnecting an element by its breakers can change more than this element: the buses of the
     substation may be numbered again (a busbar section losing its last feeder is not a bus any more),
     and what is left alone with it on a bus without busbar section is disconnected too. Look elements
     up by id rather than remembering their bus. A row of a :ref:`batch <sa_switches>` disconnects the
     same elements, on the bus numbers of the base grid.
+
+.. _detailed-topology-buses-to-switches:
+
+From buses to switches
+------------------------
+
+:func:`~lightsim2grid.network.LSGrid.switches_from_buses` answers the opposite question of
+:func:`~lightsim2grid.network.LSGrid.preview_switches`: which switches to operate to have some elements on
+some buses. The grid is not changed, and the result is what ``update_switches`` takes.
+
+.. code-block:: python
+
+    from lightsim2grid.elements import TerminalKind, TerminalTarget
+
+    # this load on bus 2, this line end off, the other elements staying together as they are
+    targets = [TerminalTarget(TerminalKind.LOAD, 3, 2), TerminalTarget(TerminalKind.LINE_SIDE_1, 0, -1)]
+    has_changed, new_open = grid.switches_from_buses(targets)
+    grid.update_switches(has_changed, new_open)
+
+- **A bus is a group of elements.** The numbers only say which elements go together: once the switches
+  have moved, they number the buses by the rule above, so the bus asked as ``2`` may be ``1``.
+- Every switch may move, but for the internal connections. Give ``operable`` (one ``bool`` per switch) to
+  keep some in place.
+- Few switches move, not provably the fewest: this is a hard problem in general, and the search is a
+  heuristic. Its answer is always checked before it is returned. When there is none a ``RuntimeError``
+  is raised, with the reason if the request is impossible (an element that nothing separates from another,
+  that reaches no busbar section, ...).
+- Only the final positions are given, not the order in which to operate the switches.
 
 Reading the result
 --------------------

@@ -9888,7 +9888,8 @@ const std::string DocIterator::SubstationTopology = R"mydelimiter(
 
 const std::string DocIterator::TerminalTarget = R"mydelimiter(
     Where one terminal (an element, or one end of a line, a transformer or an HVDC line) would go for
-    some switch positions, from :func:`lightsim2grid.network.LSGrid.preview_switches`: its ``kind``
+    some switch positions, from :func:`lightsim2grid.network.LSGrid.preview_switches`, or is asked to go, in
+    :func:`lightsim2grid.network.LSGrid.switches_from_buses` (which does not read ``sub_id``): its ``kind``
     (a :class:`lightsim2grid.elements.TerminalKind`), the ``el_id`` of the element, its ``sub_id`` and
     its ``local_bus`` there (1-based, ``-1``: disconnected).
 
@@ -10150,6 +10151,33 @@ const std::string DocLSGrid::preview_switches = R"mydelimiter(
     The rules between the two ends of a branch are applied, as a projection applies them. The
     clean-up of :func:`set_projection_keeps_main_component` is not: what is outside the main component
     is listed on the bus its switches give it.
+
+)mydelimiter";
+
+const std::string DocLSGrid::switches_from_buses = R"mydelimiter(
+    The way back from :func:`preview_switches`: switch positions that put some elements on the buses
+    asked for, without changing the grid. Returns the two arrays :func:`update_switches` takes, so
+    that ``grid.update_switches(*grid.switches_from_buses(targets))`` does it.
+
+    - ``targets``: a list of :class:`lightsim2grid.elements.TerminalTarget`, one per terminal to move:
+      ``TerminalTarget(kind, el_id, local_bus)``. The bus is local to its substation, from 1, or
+      ``-1`` to disconnect it. The other elements of these substations stay with the ones they are
+      with now.
+    - ``sub_ids``: other substations to find the switches of. One that does not follow them any more
+      (``TopologyKind.BUS_BREAKER``) gets the positions of all of its switches, for the buses its
+      elements are on: it follows them again once they are given to :func:`update_switches`.
+    - ``operable``: one ``bool`` per switch, ``False`` for one that must keep its position. By default
+      they can all move, but the internal connections.
+
+    **Buses are groups of elements here.** A bus number only says which elements go together: the
+    switches number the buses (busbar sections first), so the one asked as ``2`` may come out as ``1``.
+    An element on a bus number no other one has goes alone.
+
+    The switches only decide for their own substation: an element they put on a bus may still be off
+    because of the other end of its branch, or outside the main component.
+
+    Few switches move, though not provably the fewest possible. The positions are checked before they are
+    returned. Raises a ``RuntimeError`` when there are none, saying why if the request is impossible.
 
 )mydelimiter";
 

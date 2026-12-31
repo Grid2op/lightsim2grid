@@ -554,8 +554,8 @@ only, and nothing in them knows about switches or node ids.
 switches, the busbar sections, the element tables with their nodes, the internal connections per
 voltage level) and shares nothing with `_aux_add_detailed_topology.py`. They disagree on:
 
-- **fictitious breakers**: the propagator walks through them; the loader does not read the flag
-  and stores a plain breaker;
+- **fictitious breakers**: the propagator walks through them; the loader reads the flag (`SwitchInfo.fictitious`)
+  and projects them as plain breakers;
 - **converter stations**: a branch for the loader and for `SubstationTopology::label`, an injection
   for the propagator's "still fed" rule;
 - **bus-breaker voltage levels**: synthetic nodes and breakers in the loader, ignored by the
@@ -567,7 +567,7 @@ voltage level) and shares nothing with `_aux_add_detailed_topology.py`. They dis
 - the bus rule itself: powsybl's `isBusValid` in `label`, the propagator's own "fed" rule in
   `cut_off`.
 
-Running the propagator off an `LSGrid` would need, at least, the fictitious flag stored and a
+Running the propagator off an `LSGrid` would need, at least, the fictitious flag (done) and a
 binding for the node -> terminals index (`SubstationTopology::terminals()` is not bound). The
 propagator already turns a busbar-section contingency into the list of what it trips; a breaker
 contingency is refused (`add_contingencies` rejects switch names).
@@ -719,6 +719,23 @@ Not saved, as they follow from the rest: the resolved buses, the suspended regul
 of each element.
 
 ## 7. Buses -> switches: which switches give a requested bus assignment
+
+**Implemented**, in C++: `find_switch_positions` (`src/core/SwitchSearch.cpp`) for one substation,
+`LSGrid::switches_from_buses` for the grid. Steps 1 and 2 below, without step 3. What differs from the plan:
+
+- `switches_from_buses` takes the `TerminalTarget` that `preview_switches` returns, and returns the arrays
+  `update_switches` takes. An element not asked for stays with the ones it is with; a `BUS_BREAKER`
+  substation gets all of its switches, so that it goes back to them with the buses it has (section 6);
+- a terminal that reaches several sections joins them for its own bus, so it counts as a coupler in step 1;
+- once the buses are connected, every switch that moved is tried back in its position, and stays there
+  if the buses are still right;
+- `operable` keeps some switches in place: closed, they are contracted; open, they are left out;
+- a request is said impossible, with the elements concerned, when one of its buses is impossible even
+  alone. Otherwise the message says that none was found.
+
+Checked against every combination of positions on small random substations, and with the snapshot pairs of
+the proof of concept, through the loader, pypowsybl reading the answers back. The rest of this section
+is the analysis it was written from.
 
 **A separate problem from section 6** (grid2op's `compute_switches_position`, in the `[TODO]` of
 `CHANGELOG.rst`). Given a `NODE_BREAKER` substation and a target bus for each of its terminals,
@@ -880,7 +897,7 @@ that touches the saved state, and the fixtures are regenerated at each.
 5. **The batches**: a row that trips a regulated element (done), that leaves a feeder alone on a bus
    without section (done), or moves a regulated element (done).
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
-   (section 4), the grid2op backend, the propagator (section 5), buses -> switches (section 7).
+   (section 4), the grid2op backend, the propagator (section 5). Buses -> switches (section 7) is done.
 
 Why 6 before 3: the tag decides what a busbar section resolves to, and what a delta holds. The cost
 is that between steps 2 and 3 more actions renumber buses (a disconnection projects its

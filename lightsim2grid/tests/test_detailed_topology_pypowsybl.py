@@ -24,7 +24,8 @@ import pypowsybl.network as pn
 from lightsim2grid.network import GridDelta, init_from_pypowsybl, LSGrid
 from lightsim2grid.network.compare_lsgrid import compare_network_input
 from lightsim2grid.network.from_pypowsybl._aux_add_detailed_topology import _aux_scan_detailed_topology
-from lightsim2grid.elements import SlackStatus, SwitchKind, TerminalKind, TopologyKind, VoltageRegulatorState
+from lightsim2grid.elements import (SlackStatus, SwitchKind, TerminalKind, TerminalTarget, TopologyKind,
+                                    VoltageRegulatorState)
 
 
 def _load(net, **kwargs):
@@ -258,6 +259,120 @@ class TestPreview(unittest.TestCase):
                 self.assertEqual(_states_by_terminal(grid), {**before, **targets})
 
 
+def _groups(states):
+    """the terminals of `_states_by_terminal` bus by bus, and the disconnected ones: the numbers left out"""
+    buses = {}
+    for key, (sub_id, bus) in states.items():
+        buses.setdefault((sub_id, bus) if bus != -1 else -1, set()).add(key)
+    off = buses.pop(-1, set())
+    return off, set(frozenset(el) for el in buses.values())
+
+
+class TestSwitchesFromBuses(unittest.TestCase):
+    """`switches_from_buses` finds switches for some buses. pypowsybl, given these positions, agrees."""
+
+    def setUp(self):
+        self.net = pn.create_four_substations_node_breaker_network()
+        # (the ends of a branch each on their own, as the switches of a substation only decide there)
+        self.grid = _load(self.net, detailed_topology=True, only_main_component=False, keep_half_open_lines=True)
+        self.operable = [sw.id for sw in _operable(self.grid)]
+        self.nb_sw = len(self.grid.get_switches())
+
+    def _random_positions(self, rng, nb):
+        has_changed = np.zeros(self.nb_sw, dtype=bool)
+        has_changed[rng.choice(self.operable, size=nb, replace=False)] = True
+        return has_changed, rng.random(self.nb_sw) < 0.4
+
+    def test_buses_of_other_positions(self):
+        """asked for the buses that some positions give, from other positions"""
+        rng = np.random.default_rng(0)
+        names = [sw.name for sw in self.grid.get_switches()]
+        for i in range(40):
+            with self.subTest(i=i):
+                goal = self.grid.copy()
+                goal.update_switches(*self._random_positions(rng, 8))
+                targets = [TerminalTarget(TerminalKind(kind), el_id, bus)
+                           for (kind, el_id), (_, bus) in _states_by_terminal(goal).items()]
+                before = _states_by_terminal(self.grid)
+                has_changed, new_open = self.grid.switches_from_buses(targets)
+                assert _states_by_terminal(self.grid) == before
+                now, asked = ([sw.open for sw in grid.get_switches()] for grid in (self.grid, goal))
+                self.assertLessEqual(has_changed.sum(), np.sum(np.array(now) != np.array(asked)))
+                assert (new_open[~has_changed] == np.array(now)[~has_changed]).all()
+                self.grid.update_switches(has_changed, new_open)
+                self.assertEqual(_groups(_states_by_terminal(self.grid)), _groups(_states_by_terminal(goal)))
+                moved = np.flatnonzero(has_changed)
+                self.net.update_switches(id=[names[sw] for sw in moved], open=[bool(new_open[sw]) for sw in moved])
+                _check_same_partition(self, self.grid, self.net)
+
+    def test_nothing_to_move(self):
+        """every substation, nothing asked: no switch moves, whatever is off and why"""
+        rng = np.random.default_rng(1)
+        all_subs = list(range(self.grid.get_n_sub()))
+        for kwargs in ({}, {"only_main_component": False, "keep_half_open_lines": True}):
+            grid = _load(self.net, detailed_topology=True, **kwargs)
+            for _ in range(20):
+                grid.update_switches(*self._random_positions(rng, 4))
+                has_changed, new_open = grid.switches_from_buses(sub_ids=all_subs)
+                assert not has_changed.any()
+                assert new_open.tolist() == [sw.open for sw in grid.get_switches()]
+
+    def test_the_other_elements_stay(self):
+        """one element asked: the others of its substation are together as they were"""
+        load = [el for el in self.grid.get_loads() if el.connected][0]
+        before = _states_by_terminal(self.grid)
+        key = (TerminalKind.LOAD, load.id)
+        self.grid.update_switches(*self.grid.switches_from_buses([TerminalTarget(*key, -1)]))
+        after = _states_by_terminal(self.grid)
+        assert after.pop(key)[1] == -1
+        before.pop(key)
+        self.assertEqual(_groups(after), _groups(before))
+
+    def test_back_to_the_switches(self):
+        """a substation a bus action took off its switches goes back to them, with the buses it has"""
+        grid = self.grid
+        sub_id = [sub.id for sub in grid.get_substations() if sub.name == "S1VL2"][0]
+        n_sub = grid.get_n_sub()
+        moved = [el for el in grid.get_loads() if el.sub_id == sub_id and el.connected][:2]
+        assert len(moved) == 2
+        free = max(bus for sub, bus in _states_by_terminal(grid).values() if sub == sub_id) + 1
+        for el in moved:
+            grid.change_bus_load(el.id, sub_id + (free - 1) * n_sub)
+        assert grid.get_substation_topology_kind(sub_id) == TopologyKind.BUS_BREAKER
+        before = _groups(_states_by_terminal(grid))
+        has_changed, new_open = grid.switches_from_buses(sub_ids=[sub_id])
+        # all of its switches, and them only
+        self.assertEqual(set(np.flatnonzero(has_changed)), {sw.id for sw in _operable(grid) if sw.sub_id == sub_id})
+        grid.update_switches(has_changed, new_open)
+        assert grid.get_substation_topology_kind(sub_id) == TopologyKind.NODE_BREAKER
+        self.assertEqual(_groups(_states_by_terminal(grid)), before)
+
+    def test_operable(self):
+        load = [el for el in self.grid.get_loads() if el.connected][0]
+        target = [TerminalTarget(TerminalKind.LOAD, load.id, -1)]
+        moved = np.flatnonzero(self.grid.switches_from_buses(target)[0])
+        operable = [True] * self.nb_sw
+        operable[moved[0]] = False
+        assert not self.grid.switches_from_buses(target, operable=operable)[0][moved[0]]
+        with self.assertRaisesRegex(RuntimeError, "LOAD"):
+            self.grid.switches_from_buses(target, operable=[False] * self.nb_sw)
+
+    def test_refused(self):
+        grid = self.grid
+        load = grid.get_loads()[0]
+        for targets, kwargs, error, why in (
+                ([TerminalTarget(TerminalKind.LOAD, 1000, 1)], {}, IndexError, "does not exist"),
+                ([TerminalTarget(TerminalKind.BUSBAR_SECTION, 0, 1)], {}, RuntimeError, "only the elements"),
+                ([TerminalTarget(TerminalKind.LOAD, load.id, 0)], {}, RuntimeError, "cannot be on bus 0"),
+                ([TerminalTarget(TerminalKind.LOAD, load.id, bus) for bus in (1, 2)], {}, RuntimeError, "two buses"),
+                ([], {"sub_ids": [grid.get_n_sub()]}, IndexError, "does not exist"),
+                ([], {"operable": [True]}, RuntimeError, "one per switch")):
+            with self.assertRaisesRegex(error, why):
+                grid.switches_from_buses(targets, **kwargs)
+        with self.assertRaisesRegex(RuntimeError, "detailed topology"):
+            _load(self.net).switches_from_buses([])
+
+
 class TestBusActions(unittest.TestCase):
     """The mutators and the topology vector on a grid that follows its switches."""
 
@@ -438,6 +553,10 @@ class TestMixedGrid(unittest.TestCase):
         self.grid = _load(self.net, detailed_topology="auto", only_main_component=False)
         self.sub = [sub.id for sub in self.grid.get_substations() if sub.name == "VL_BB"][0]
         self.sw = {sw.name: sw.id for sw in self.grid.get_switches()}
+
+    def test_no_switches_to_find(self):
+        with self.assertRaisesRegex(RuntimeError, "has no switches"):
+            self.grid.switches_from_buses(sub_ids=[self.sub])
 
     def _line(self, name):
         return [el for el in self.grid.get_lines() if el.name == name][0]

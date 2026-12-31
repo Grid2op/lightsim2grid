@@ -721,6 +721,8 @@ void bind_containers(py::module_& m) {
         .def_readonly("res_theta_deg", &BusbarSectionInfo::res_theta_deg, DocIterator::res_theta_deg.c_str());
 
     py::class_<TerminalTarget>(m, "TerminalTarget", DocIterator::TerminalTarget.c_str())
+        .def(py::init([](TerminalKind kind, int el_id, int local_bus){ return TerminalTarget{kind, el_id, -1, local_bus}; }),
+             py::arg("kind"), py::arg("el_id"), py::arg("local_bus"), "What to ask :func:`lightsim2grid.network.LSGrid.switches_from_buses`.")
         .def_readonly("kind", &TerminalTarget::kind, "Which element, and which end of it: a TerminalKind.")
         .def_readonly("el_id", &TerminalTarget::el_id, "The id of the element.")
         .def_readonly("sub_id", &TerminalTarget::sub_id, "The substation of this terminal.")

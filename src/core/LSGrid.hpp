@@ -3525,6 +3525,27 @@ class LS2G_API LSGrid final
         [[nodiscard]] std::vector<TerminalTarget> preview_switches(
             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
             const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & new_open) const;
+        /// what update_switches takes: which switches are given, and their position (true: open)
+        using SwitchArray = Eigen::Array<bool, Eigen::Dynamic, 1>;
+        /**
+         * The way back from preview_switches: positions of the switches that put these terminals on
+         * these buses (TerminalTarget::local_bus, or -1: disconnected; its `sub_id` is not read), the
+         * grid being left as it is. The arrays are the ones update_switches takes.
+         *
+         * Concerned: the substations of these terminals, and `sub_ids`. Their other terminals stay
+         * where they are: on the bus their switches give them (whatever the other end of their branch
+         * or the main component does), or on their own in a BUS_BREAKER substation, all the switches of
+         * which are then given: it goes back to NODE_BREAKER with the buses it has.
+         *
+         * A bus is a group of terminals here: the switches number it, not the caller (see
+         * SubstationTopology::label). `operable` is false for the switches that must not move (one
+         * entry per switch, empty: they all can). See find_switch_positions for what is minimal, and
+         * when it throws.
+         */
+        [[nodiscard]] std::pair<SwitchArray, SwitchArray> switches_from_buses(
+            const std::vector<TerminalTarget> & targets,
+            const std::vector<int> & sub_ids = std::vector<int>(),
+            const std::vector<bool> & operable = std::vector<bool>()) const;
         void update_storages_p(const Eigen::Ref<const Eigen::Array<bool, Eigen::Dynamic, Eigen::RowMajor> > & has_changed,
                                const Eigen::Ref<const Eigen::Array<float, Eigen::Dynamic, Eigen::RowMajor> > & new_values);
 
