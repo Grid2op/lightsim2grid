@@ -90,7 +90,8 @@ class SwitchSearch
         void _spread(const std::vector<int> & owner, const Positions & tree, bool off_first, bool off_apart,
                      Positions & positions) const;
         void _polish(Positions & positions);
-        void _try(const std::vector<int> * sections, const std::vector<int> & order);
+        // not "_try": MSVC reads it as its __try keyword
+        void _try_order(const std::vector<int> * sections, const std::vector<int> & order);
         bool _is_valid(const Positions & positions);
         int _cost(const Positions & positions) const;
 
@@ -647,7 +648,7 @@ void SwitchSearch::_polish(Positions & positions)
     }
 }
 
-void SwitchSearch::_try(const std::vector<int> * sections, const std::vector<int> & order)
+void SwitchSearch::_try_order(const std::vector<int> * sections, const std::vector<int> & order)
 {
     std::vector<int> owner;
     Positions tree;
@@ -685,8 +686,8 @@ std::vector<bool> SwitchSearch::run()
         std::vector<std::vector<int> > choices;
         _section_choices(kNbChoices, choices);
         const auto try_all = [&](const std::vector<int> * sections){
-            _try(sections, order);
-            if(nb_bus_ > 1) _try(sections, reversed);
+            _try_order(sections, order);
+            if(nb_bus_ > 1) _try_order(sections, reversed);
         };
         for(const std::vector<int> & choice : choices) try_all(&choice);
         try_all(nullptr);
@@ -696,8 +697,8 @@ std::vector<bool> SwitchSearch::run()
             // every bus first in its turn
             for(std::size_t k = 1; !found_ && k < order.size(); ++k){
                 std::rotate(order.begin(), order.begin() + 1, order.end());
-                for(const std::vector<int> & choice : choices) _try(&choice, order);
-                _try(nullptr, order);
+                for(const std::vector<int> & choice : choices) _try_order(&choice, order);
+                _try_order(nullptr, order);
             }
         }
         if(!found_) _fail("none was found. Each bus is possible alone, but maybe not with the others.");
