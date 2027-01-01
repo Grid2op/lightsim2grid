@@ -296,6 +296,11 @@ TODO: a "combine mode" axis for ``ScenarioSweepCPP`` choosing between the curren
 - [ADDED] ``LSGrid.get_terminals_held_off``, ``get_droops_suspended``, ``get_substations_cut_off`` and
   ``get_angle_ref_bus_displaced``: what a projection of the switches remembers for the next one.
 - [ADDED] ``LSGrid.init_busbar_sections``: busbar sections a unit can regulate on a grid without switches.
+- [ADDED] ``ContingencyPropagator`` takes an ``LSGrid`` with a detailed topology in place of the pypowsybl network,
+  and propagates with its switches where they are.
+- [ADDED] ``LSGrid.set_dcline_station_names``: names of the converter stations, set by ``init_from_pypowsybl``.
+- [FIXED] ``ContingencyPropagator``: an internal connection to a node above all the others could trip the
+  equipment of another voltage level.
 
 
 [1.4.0] 2026-12-17

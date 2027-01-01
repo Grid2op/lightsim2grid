@@ -12,18 +12,27 @@ a node-breaker substation, up to the breakers.
 The four-substations network has a breaker on every feeder, so nothing propagates on it as
 delivered. The tests hang extra equipment on the feeder of LINE_S2S3 (node 6 of S2VL1, behind
 the breaker between nodes 5 and 6; the busbar section is node 0) to make it do so.
+
+`TestFromLSGrid` propagates from the detailed topology of an `LSGrid`, against the pypowsybl network
+it was loaded from.
 """
 
 import unittest
+import copy
 import json
 import os
 import pathlib
+import pickle
 import tempfile
+import warnings
+
+import numpy as np
 
 try:
     import pypowsybl.network as pn
     from lightsim2grid.network import (ContingencyPropagator, propagate_contingencies,
-                                       group_equivalent_contingencies)
+                                       group_equivalent_contingencies, init_from_pypowsybl)
+    from lightsim2grid.elements import TopologyKind
     HAS_PYPOWSYBL = True
 except ImportError:
     HAS_PYPOWSYBL = False
@@ -323,6 +332,21 @@ class TestPropagateContingencies(unittest.TestCase):
         self.assertEqual(propagate_contingencies(net, [["LINE_S2S3"]], internal_connections=False),
                          [["LINE_S2S3"]])
 
+    def test_internal_connection_to_a_node_above_the_others(self):
+        # the node behind an internal connection may be above every node with a switch or an
+        # element: it was mistaken for a node of the next voltage level, whose equipment went
+        # down with the load (S1VL2 comes right after S1VL1)
+        def network():
+            net = pn.create_four_substations_node_breaker_network()
+            net.create_loads(id="LOAD_IC", voltage_level_id="S1VL1", node=22, p0=1., q0=0.)
+            return net
+        first = int(network().get_switches(all_attributes=True)[["node1", "node2"]].max().max()) + 1
+        for node in range(first, first + 5):
+            with self.subTest(node=node):
+                net = network()
+                net.create_internal_connections(voltage_level_id="S1VL1", node1=22, node2=node)
+                self.assertEqual(propagate_contingencies(net, [["LOAD_IC"]]), [["LOAD_IC"]])
+
     def test_group_equivalent_contingencies(self):
         net = _net_with_stuff_on_the_feeder()
         propagated = propagate_contingencies(net, [["LINE_S2S3"], ["GH1"], ["LOAD_FEEDER"], ["GH1"]])
@@ -393,6 +417,161 @@ class TestContingencyPropagator(unittest.TestCase):
         self.assertEqual(propagator.propagate_contingencies(), [])
 
 
+def _networks():
+    """The networks of the tests above, by name."""
+    d, b = "DISCONNECTOR", "BREAKER"
+    res = {"four_substations": pn.create_four_substations_node_breaker_network(),
+           "feeder": _net_with_stuff_on_the_feeder(),
+           "feeder_breaker": _net_with_stuff_on_the_feeder(kind=b),
+           "feeder_load_break_switch": _net_with_stuff_on_the_feeder(kind="LOAD_BREAK_SWITCH"),
+           "feeder_open": _net_with_stuff_on_the_feeder(is_open=True),
+           "bay": _net_with_a_transformer_bay(True),
+           "bay_no_breaker": _net_with_a_transformer_bay(False),
+           "breakers_at_the_terminal": _net_with_lines_at_s2([(5, 40, b), (40, 41, b)], [("X", 40), ("M", 41)]),
+           "breakers_behind_a_disconnector": _net_with_lines_at_s2([(40, 42, d), (5, 42, b), (42, 41, b)],
+                                                                   [("X", 40), ("M", 41)]),
+           "dead_ends": _net_with_lines_at_s2([(40, 41, b)], [("X", 40), ("M", 41)]),
+           "junction_of_breakers": _net_with_lines_at_s2([(40, 43, d), (40, 42, b), (5, 42, b), (42, 41, b)],
+                                                         [("X", 40), ("M", 41)], [("W", 43)])}
+    net = _net_with_a_transformer_bay(True)
+    net.update_switches(id="S5_L5_B", fictitious=True)
+    res["fictitious"] = net
+    net = pn.create_four_substations_node_breaker_network()
+    net.create_loads(id="LOAD_IC", voltage_level_id="S2VL1", node=40, p0=1., q0=0.)
+    # through a node above all the others
+    net.create_internal_connections(voltage_level_id=["S2VL1"] * 2, node1=[6, 41], node2=[41, 40])
+    res["internal_connection"] = net
+    net = pn.create_four_substations_node_breaker_network()
+    net.create_batteries(id="BATT", voltage_level_id="S2VL1", node=22, max_p=10., min_p=-10., target_p=0., target_q=0.)
+    net.create_switches(id="SW_BATT", voltage_level_id="S2VL1", node1=6, node2=22, kind=d, open=False)
+    res["battery"] = net
+    return res
+
+
+@unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
+class TestFromLSGrid(unittest.TestCase):
+    """The detailed topology of an `LSGrid` gives what the pypowsybl network gives."""
+
+    @staticmethod
+    def _load(net, **kwargs):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return init_from_pypowsybl(net, detailed_topology=True, **kwargs)
+
+    def _check_same(self, net, grid):
+        """Every element of the network (busbar sections included) tripped alone, then with the next one."""
+        names = [name for getter in ("get_lines", "get_2_windings_transformers", "get_generators", "get_loads",
+                                     "get_shunt_compensators", "get_static_var_compensators", "get_batteries",
+                                     "get_hvdc_lines", "get_vsc_converter_stations", "get_lcc_converter_stations",
+                                     "get_busbar_sections") for name in getattr(net, getter)().index]
+        conts = [[name] for name in names] + [list(two) for two in zip(names[:-1], names[1:])]
+        ref = ContingencyPropagator(net, internal_connections=True)
+        res = ContingencyPropagator(grid)
+        ref.add_contingencies(conts)
+        res.add_contingencies(conts)
+        for cont, expected, found in zip(conts, ref.propagate_contingencies(), res.propagate_contingencies()):
+            self.assertEqual(found[:len(cont)], cont)
+            self.assertEqual(sorted(found), sorted(expected), msg=str(cont))
+        self.assertEqual(res.opened_sides(), ref.opened_sides())
+        self.assertEqual(res.dead_ends(), ref.dead_ends())
+        self.assertEqual(res.group_contingencies()[1], ref.group_contingencies()[1])
+        return ref
+
+    def test_same_as_the_network(self):
+        propagated, opened, dead = 0, 0, 0
+        for name, net in _networks().items():
+            with self.subTest(network=name):
+                ref = self._check_same(net, self._load(net))
+                propagated += sum(len(p) > len(c) for p, c in zip(ref.propagate_contingencies(), ref.contingencies))
+                opened += sum(len(el) for el in ref.opened_sides())
+                dead += sum(len(el) for el in ref.dead_ends())
+        # the comparison is worth something: each rule is met
+        self.assertGreater(min(propagated, opened, dead), 0)
+
+    def test_same_with_the_rules_of_the_loader(self):
+        # an element the loader disconnects still stands on its node
+        for name, net in _networks().items():
+            with self.subTest(network=name):
+                self._check_same(net, self._load(net, olf_rules=True))
+
+    def test_the_switches_are_read_where_they_are_now(self):
+        for name, net in _networks().items():
+            grid = self._load(net)
+            switches = {sw.name: sw.id for sw in grid.get_switches() if sw.name}
+            table = net.get_switches()
+            for sw_name in table.index[::7]:
+                with self.subTest(network=name, switch=sw_name):
+                    was_open = bool(table.loc[sw_name, "open"])
+                    grid.set_switch_open(switches[sw_name], not was_open)
+                    net.update_switches(id=sw_name, open=not was_open)
+                    self._check_same(net, grid)
+                    grid.set_switch_open(switches[sw_name], was_open)
+                    net.update_switches(id=sw_name, open=was_open)
+        # and only when the propagator is built
+        net = _net_with_stuff_on_the_feeder()
+        grid = self._load(net)
+        sw_feeder = next(sw.id for sw in grid.get_switches() if sw.name == "SW_FEEDER")
+        propagator = ContingencyPropagator(grid)
+        propagator.add_contingencies([["LINE_S2S3"]])
+        grid.set_switch_open(sw_feeder, True)
+        self.assertEqual(propagator.propagate_contingencies(), [["LINE_S2S3", "LOAD_FEEDER"]])
+        self.assertEqual(propagate_contingencies(grid, [["LINE_S2S3"]]), [["LINE_S2S3"]])
+
+    def test_a_copied_or_saved_grid(self):
+        grid = self._load(_net_with_stuff_on_the_feeder())
+        conts = [["LINE_S2S3"], ["HVDC1"], ["VSC1"], ["S1VL2_BBS1"]]
+        expected = propagate_contingencies(grid, conts)
+        self.assertEqual(expected[:2], [["LINE_S2S3", "LOAD_FEEDER"], ["HVDC1", "VSC1", "VSC2"]])
+        self.assertEqual(propagate_contingencies(copy.deepcopy(grid), conts), expected)
+        self.assertEqual(propagate_contingencies(pickle.loads(pickle.dumps(grid)), conts), expected)
+
+    def test_a_substation_off_its_switches(self):
+        # its switches say nothing of its buses any more: nothing propagates there, and it is said
+        net = _net_with_stuff_on_the_feeder()
+        grid = self._load(net)
+        sub_id = next(sub.id for sub in grid.get_substations() if sub.name == "S2VL1")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertEqual(propagate_contingencies(grid, [["LINE_S2S3"]]), [["LINE_S2S3", "LOAD_FEEDER"]])
+        grid.set_substation_topology_kind(sub_id, TopologyKind.BUS_BREAKER)
+        with self.assertWarnsRegex(UserWarning, "do not follow their switches"):
+            res = propagate_contingencies(grid, [["LINE_S2S3"], ["S1VL2_BBS1"]])
+        self.assertEqual(res[0], ["LINE_S2S3"])
+        self.assertEqual(sorted(res[1]), sorted(["S1VL2_BBS1", "SHUNT", "GH3", "GH2", "GH1", "TWT"]))
+        # back on its switches
+        grid.set_substation_topology_kind(sub_id, TopologyKind.NODE_BREAKER)
+        self.assertEqual(propagate_contingencies(grid, [["LINE_S2S3"]]), [["LINE_S2S3", "LOAD_FEEDER"]])
+
+    def test_refused_grids(self):
+        net = _net_with_stuff_on_the_feeder()
+        with self.assertRaisesRegex(ValueError, "no detailed topology"):
+            ContingencyPropagator(init_from_pypowsybl(net))
+        grid = self._load(net)
+        names = [load.name for load in grid.get_loads()]
+        grid.set_load_names(names[:-1] + [""])
+        with self.assertRaisesRegex(ValueError, "has no name"):
+            ContingencyPropagator(grid)
+        grid.set_load_names(names[:-1] + ["LINE_S2S3"])
+        with self.assertRaisesRegex(ValueError, "name of another element"):
+            ContingencyPropagator(grid)
+
+    def test_names_are_checked(self):
+        propagator = ContingencyPropagator(self._load(_net_with_stuff_on_the_feeder()))
+        for name in ("NOT_AN_ELEMENT", "SW_FEEDER", ""):
+            with self.assertRaises(ValueError):
+                propagator.add_contingencies([[name]])
+
+    def test_station_names(self):
+        net = pn.create_four_substations_node_breaker_network()
+        grid = init_from_pypowsybl(net)
+        table = net.get_hvdc_lines()
+        self.assertEqual({el.name: (el.station1.name, el.station2.name) for el in grid.get_dclines()},
+                         {name: (row["converter_station1_id"], row["converter_station2_id"])
+                          for name, row in table.iterrows()})
+        with self.assertRaises(RuntimeError):
+            grid.set_dcline_station_names(["A"], ["B", "C"])
+
+
 def _documented_n1_example():
     """The code of the full N-1 example of docs/network.rst (the block that follows "A full
     N-1 of the lines and transformers"), or None when the docs are not next to the package."""
@@ -415,8 +594,6 @@ def _documented_n1_example():
 @unittest.skipUnless(HAS_PYPOWSYBL, "pypowsybl is not installed")
 class TestDocumentedN1Example(unittest.TestCase):
     def test_the_example_runs_and_opens_one_end_where_the_propagation_does(self):
-        import numpy as np
-        from lightsim2grid.network import init_from_pypowsybl
         from lightsim2grid.contingencyAnalysis import ContingencyAnalysisCPP
         code = _documented_n1_example()
         if code is None:

@@ -201,6 +201,8 @@ def _aux_add_hvdc(model, net, sort_index, voltage_levels, bus_df, first_bus_per_
         elif ex_disc:
             model.deactivate_dcline_side2(hvdc_id)
     model.set_dcline_names(df_dc.index)
+    model.set_dcline_station_names([str(el) for el in df_dc["converter_station1_id"].values],
+                                   [str(el) for el in df_dc["converter_station2_id"].values])
     if olf_rules is not None and nb_dc and len(df_vsc):
         # a VSC station shares its bus' reactive power by its widest range over its curve,
         # as a generator (OpenLoadFlow's reactiveRangeCheckMode MAX)

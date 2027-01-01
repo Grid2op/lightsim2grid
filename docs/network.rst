@@ -731,6 +731,28 @@ grouping of any list of contingencies.
 A bus-breaker voltage level has a breaker per terminal: nothing propagates there. A line tripped
 on one side only is listed by name, as a name cannot say which side.
 
+.. _propagate-from-lsgrid:
+
+**From an LSGrid.** A grid loaded with its :doc:`detailed topology <detailed_topology>` holds the same
+switches: give it in place of the network, which is then not read again. The contingencies are
+propagated with the switches where they are in the grid when the object is built:
+
+.. code-block:: python
+
+    from lightsim2grid.network import init_from_pypowsybl, ContingencyPropagator
+
+    grid = init_from_pypowsybl(net, detailed_topology=True)
+    grid.set_switch_open(switch_id, True)
+    propagator = ContingencyPropagator(grid)
+
+The answer is the one of the network with the same switch positions, up to the order in which the equipment
+that goes down is listed, but for:
+
+- the dangling lines and the three-winding transformers: ``init_from_pypowsybl`` leaves them out, so the grid
+  knows neither their names nor that they stand on a node. Give the network when it has some;
+- a substation that a bus action took off its switches (see :ref:`detailed-topology-bus-actions`): nothing propagates
+  there, and a warning says so.
+
 **With a contingency analysis.** The propagated contingencies name pypowsybl elements;
 :class:`~lightsim2grid.contingencyAnalysis.ContingencyAnalysisCPP` takes ids: branch ids, the
 lines first and then the transformers, and the ids of the shunts, loads and generators, in the

@@ -252,6 +252,13 @@ some buses. The grid is not changed, and the result is what ``update_switches`` 
   that reaches no busbar section, ...).
 - Only the final positions are given, not the order in which to operate the switches.
 
+What a contingency takes down
+------------------------------
+
+The equipment that stands between the same breakers goes down together.
+:class:`~lightsim2grid.network.ContingencyPropagator` reads it off the switches of the grid, in their current
+positions: see :ref:`propagating contingencies from an LSGrid <propagate-from-lsgrid>`.
+
 Reading the result
 --------------------
 

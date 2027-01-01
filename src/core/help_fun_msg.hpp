@@ -627,6 +627,7 @@ struct LS2G_API DocLSGrid
     static const std::string get_synch_status_both_side;
     static const std::string set_line_names;
     static const std::string set_dcline_names;
+    static const std::string set_dcline_station_names;
     static const std::string set_trafo_names;
     static const std::string set_gen_names;
     static const std::string set_load_names;

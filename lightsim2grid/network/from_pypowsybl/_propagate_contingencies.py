@@ -50,13 +50,19 @@ Two more of `NodeBreakerTraverser`'s rules decide which breakers open:
   not crossed, and those breakers stay closed;
 * a breaker leading to a node with no terminal whose other closed switches are all breakers is
   walked through, and the breakers of that node open instead.
+
+The topology comes from a pypowsybl network, or from the detailed topology of an `LSGrid`: one
+reader each (`_PypowsyblTopology`, `_LSGridTopology`), the same walk for both.
 """
 
 import json
 import os
+import warnings
 
 import numpy as np
 import pandas as pd
+
+from ...lightsim2grid_cpp import LSGrid, SwitchKind, TopologyKind  # type: ignore
 
 # element tables whose terminals sit on a node: (getter, side suffixes)
 _NODE_TABLES = [
@@ -75,23 +81,34 @@ _NODE_TABLES = [
 ]
 
 
-class _PypowsyblTopology:
-    """What the walk needs of a network, read from a few bulk tables (only the columns it needs).
+# the same for an LSGrid: (getter, [(attribute of the substation, of the node, side)], is a branch).
+# The converter stations and the busbar sections are read apart.
+_GRID_TABLES = [
+    ("get_generators", (("sub_id", "node_id", 0),), False),
+    ("get_static_generators", (("sub_id", "node_id", 0),), False),
+    ("get_loads", (("sub_id", "node_id", 0),), False),
+    ("get_shunts", (("sub_id", "node_id", 0),), False),
+    ("get_svcs", (("sub_id", "node_id", 0),), False),
+    ("get_storages", (("sub_id", "node_id", 0),), False),
+    ("get_lines", (("sub1_id", "node1_id", 1), ("sub2_id", "node2_id", 2)), True),
+    ("get_trafos", (("sub1_id", "node1_id", 1), ("sub2_id", "node2_id", 2)), True),
+]
+
+
+class _NodeBreakerGraph:
+    """What the walk needs of a network, whatever it is read from.
 
     A node is an integer ``voltage level number * stride + node``, so that the whole network is
-    one graph. Only the edges the walk can cross are kept: a closed switch that is not a breaker
-    (or a fictitious one); the closed breakers are kept apart.
-    The one thing no bulk table gives is the internal connections (a link between two nodes with
-    no switch on it), which take one call per voltage level; see `internal_connections` of
-    `ContingencyPropagator`."""
+    one graph (`stride` is above any node number: an internal connection may lead to a node that no
+    switch nor element is on). Only the edges the walk can cross are kept: a closed switch that is not a breaker
+    (or a fictitious one); the closed breakers and the internal connections (a link between two
+    nodes with no switch on it) are kept apart.
 
-    def __init__(self, net, internal_connections=None):
-        self._net = net
-        self._internal_connections = internal_connections
-        vls = net.get_voltage_levels(attributes=["topology_kind"])
-        self._vl_ids = list(vls.index[vls["topology_kind"].astype(str) == "NODE_BREAKER"])
-        vl_index = pd.Index(self._vl_ids)
+    A subclass reads the elements, then calls `_build_graph`."""
 
+    stride = 1 << 32
+
+    def __init__(self):
         self.terminals = {}        # element id -> [node]
         self.side_of = {}          # equipment node -> the side of the terminal on it (1, 2, 3; 0 one-sided)
         self.station_to_hvdc = {}  # converter station id -> hvdc line id
@@ -101,33 +118,22 @@ class _PypowsyblTopology:
         self.known = set()         # every id the contingency may name
         self.busbar_sections = set()
         self.branches = set()      # lines, transformers, and dangling lines of a tie line
+        self._extra = {}           # node -> [node], the internal connections
 
-        # ---- the terminals: (element id, voltage level number, node, is a busbar section)
-        parts = []
-        for getter, sides in _NODE_TABLES:
-            cols = [c for side in sides for c in (f"voltage_level{side}_id", f"node{side}")]
-            if getter == "get_dangling_lines" and hasattr(net, "get_boundary_lines"):
-                getter = "get_boundary_lines"  # the old name is deprecated
-            df = getattr(net, getter)(attributes=cols)
-            self.known.update(df.index)
-            if getter == "get_busbar_sections":
-                self.busbar_sections.update(df.index)
-            if len(sides) > 1:
-                self.branches.update(df.index)
-            for side in sides:
-                code = vl_index.get_indexer(df[f"voltage_level{side}_id"].values)
-                keep = code >= 0
-                parts.append((df.index.values[keep], code[keep].astype(np.int64),
-                              df[f"node{side}"].values[keep].astype(np.int64),
-                              getter == "get_busbar_sections", int(side) if side else 0))
-        sw = net.get_switches(attributes=["voltage_level_id", "node1", "node2", "kind", "open", "fictitious"])
-        sw_code = vl_index.get_indexer(sw["voltage_level_id"].values)
-        sw = sw[sw_code >= 0]
-        sw_code = sw_code[sw_code >= 0].astype(np.int64)
-        n1, n2 = sw["node1"].values.astype(np.int64), sw["node2"].values.astype(np.int64)
+    def _add_hvdc_line(self, line, station1, station2):
+        self.known.add(line)
+        self.hvdc_stations[line] = [station1, station2]
+        self.station_to_hvdc[station1] = line
+        self.station_to_hvdc[station2] = line
 
-        highest = max([int(p[2].max()) for p in parts if p[2].size] + ([int(max(n1.max(), n2.max()))] if n1.size else [0]))
-        self.stride = highest + 1
+    def _add_internal_connection(self, a, b):
+        self._extra.setdefault(a, []).append(b)
+        self._extra.setdefault(b, []).append(a)
+
+    def _build_graph(self, parts, sw_code, n1, n2, closed, breaker):
+        """`parts`: the terminals, as (element ids, voltage level numbers, nodes, busbar sections or
+        not, side) blocks. The rest, one entry per switch: its voltage level, its two nodes, whether
+        it is closed, and whether it stops the walk (a breaker that is not fictitious)."""
         ids = np.concatenate([p[0] for p in parts]) if parts else np.empty(0, dtype=object)
         keys = np.concatenate([p[1] * self.stride + p[2] for p in parts]) if parts else np.empty(0, np.int64)
         is_bbs = np.concatenate([np.full(p[0].shape[0], p[3]) for p in parts]) if parts else np.empty(0, bool)
@@ -140,9 +146,6 @@ class _PypowsyblTopology:
 
         # ---- the edges the walk can cross
         k1, k2 = sw_code * self.stride + n1, sw_code * self.stride + n2
-        closed = ~sw["open"].values.astype(bool)
-        # powsybl does not open a fictitious breaker: the walk goes through it
-        breaker = (sw["kind"].astype(str).values == "BREAKER") & ~sw["fictitious"].values.astype(bool)
         passes = ~breaker & closed
         u, v = np.concatenate([k1[passes], k2[passes]]), np.concatenate([k2[passes], k1[passes]])
         order = np.argsort(u, kind="stable")
@@ -155,41 +158,11 @@ class _PypowsyblTopology:
         for a, b in zip(k1[brk].tolist(), k2[brk].tolist()):
             self._breakers.setdefault(a, []).append(b)
             self._breakers.setdefault(b, []).append(a)
-        # a node carrying equipment that no switch touches: only an internal connection can join it
-        unswitched = ~np.isin(keys, np.concatenate([k1, k2]))
-        self._suspect = set((keys[unswitched] // self.stride).tolist())
-        self._extra = {}           # node -> [node], the internal connections
-        self._ic_read = set()
-
-        hvdc = net.get_hvdc_lines(attributes=["converter_station1_id", "converter_station2_id"])
-        for line, s1, s2 in zip(hvdc.index, hvdc["converter_station1_id"], hvdc["converter_station2_id"]):
-            self.known.add(line)
-            self.hvdc_stations[line] = [s1, s2]
-            self.station_to_hvdc[s1] = line
-            self.station_to_hvdc[s2] = line
-        ties = net.get_tie_lines(attributes=["dangling_line1_id", "dangling_line2_id"])
-        for line, d1, d2 in zip(ties.index, ties["dangling_line1_id"], ties["dangling_line2_id"]):
-            self.known.add(line)
-            self.tie_dangling[line] = [d1, d2]
-            self.dangling_to_tie[d1] = line
-            self.dangling_to_tie[d2] = line
-            self.branches.update((d1, d2))
+        return keys, k1, k2
 
     def read_internal_connections(self, code):
-        """Make the internal connections of one voltage level part of the graph (once)."""
-        if code in self._ic_read:
-            return
-        self._ic_read.add(code)
-        wanted = self._internal_connections
-        if wanted is None:
-            wanted = code in self._suspect
-        if not wanted:
-            return
-        ic = self._net.get_node_breaker_topology(self._vl_ids[code]).internal_connections
-        base = code * self.stride
-        for a, b in zip(ic["node1"].values.tolist(), ic["node2"].values.tolist()):
-            self._extra.setdefault(base + a, []).append(base + b)
-            self._extra.setdefault(base + b, []).append(base + a)
+        """Make the internal connections of one voltage level part of the graph, when they were not
+        read with the rest."""
 
     def _has_terminal(self, node):
         return node in self._equip or node in self._bbs
@@ -307,6 +280,158 @@ class _PypowsyblTopology:
         return found, len(found) == 1 and found[0][0] in self.branches and not right_behind
 
 
+class _PypowsyblTopology(_NodeBreakerGraph):
+    """The graph of a pypowsybl network, read from a few bulk tables (only the columns it needs).
+
+    The one thing no bulk table gives is the internal connections, which take one call per voltage
+    level; see `internal_connections` of `ContingencyPropagator`."""
+
+    def __init__(self, net, internal_connections=None):
+        super().__init__()
+        self._net = net
+        self._internal_connections = internal_connections
+        vls = net.get_voltage_levels(attributes=["topology_kind"])
+        self._vl_ids = list(vls.index[vls["topology_kind"].astype(str) == "NODE_BREAKER"])
+        vl_index = pd.Index(self._vl_ids)
+
+        # ---- the terminals: (element id, voltage level number, node, is a busbar section)
+        parts = []
+        for getter, sides in _NODE_TABLES:
+            cols = [c for side in sides for c in (f"voltage_level{side}_id", f"node{side}")]
+            if getter == "get_dangling_lines" and hasattr(net, "get_boundary_lines"):
+                getter = "get_boundary_lines"  # the old name is deprecated
+            df = getattr(net, getter)(attributes=cols)
+            self.known.update(df.index)
+            if getter == "get_busbar_sections":
+                self.busbar_sections.update(df.index)
+            if len(sides) > 1:
+                self.branches.update(df.index)
+            for side in sides:
+                code = vl_index.get_indexer(df[f"voltage_level{side}_id"].values)
+                keep = code >= 0
+                parts.append((df.index.values[keep], code[keep].astype(np.int64),
+                              df[f"node{side}"].values[keep].astype(np.int64),
+                              getter == "get_busbar_sections", int(side) if side else 0))
+        sw = net.get_switches(attributes=["voltage_level_id", "node1", "node2", "kind", "open", "fictitious"])
+        sw_code = vl_index.get_indexer(sw["voltage_level_id"].values)
+        sw = sw[sw_code >= 0]
+        sw_code = sw_code[sw_code >= 0].astype(np.int64)
+        n1, n2 = sw["node1"].values.astype(np.int64), sw["node2"].values.astype(np.int64)
+
+        # powsybl does not open a fictitious breaker: the walk goes through it
+        breaker = (sw["kind"].astype(str).values == "BREAKER") & ~sw["fictitious"].values.astype(bool)
+        keys, k1, k2 = self._build_graph(parts, sw_code, n1, n2, ~sw["open"].values.astype(bool), breaker)
+        # a node carrying equipment that no switch touches: only an internal connection can join it
+        unswitched = ~np.isin(keys, np.concatenate([k1, k2]))
+        self._suspect = set((keys[unswitched] // self.stride).tolist())
+        self._ic_read = set()
+
+        hvdc = net.get_hvdc_lines(attributes=["converter_station1_id", "converter_station2_id"])
+        for line, s1, s2 in zip(hvdc.index, hvdc["converter_station1_id"], hvdc["converter_station2_id"]):
+            self._add_hvdc_line(line, s1, s2)
+        ties = net.get_tie_lines(attributes=["dangling_line1_id", "dangling_line2_id"])
+        for line, d1, d2 in zip(ties.index, ties["dangling_line1_id"], ties["dangling_line2_id"]):
+            self.known.add(line)
+            self.tie_dangling[line] = [d1, d2]
+            self.dangling_to_tie[d1] = line
+            self.dangling_to_tie[d2] = line
+            self.branches.update((d1, d2))
+
+    def read_internal_connections(self, code):
+        """Make the internal connections of one voltage level part of the graph (once)."""
+        if code in self._ic_read:
+            return
+        self._ic_read.add(code)
+        wanted = self._internal_connections
+        if wanted is None:
+            wanted = code in self._suspect
+        if not wanted:
+            return
+        ic = self._net.get_node_breaker_topology(self._vl_ids[code]).internal_connections
+        base = code * self.stride
+        for a, b in zip(ic["node1"].values.tolist(), ic["node2"].values.tolist()):
+            self._add_internal_connection(base + a, base + b)
+
+
+class _LSGridTopology(_NodeBreakerGraph):
+    """The graph of the detailed topology of an `LSGrid`, the switches in their current positions.
+
+    A substation that does not follow its switches (`TopologyKind.BUS_BREAKER`) has none to walk: as a
+    bus-breaker voltage level, nothing propagates there."""
+
+    def __init__(self, grid):
+        super().__init__()
+        if not grid.has_detailed_topology():
+            raise ValueError("ContingencyPropagator: this grid has no detailed topology, so nothing says what stands "
+                             "between the same breakers. Load it with init_from_pypowsybl(..., detailed_topology=True), "
+                             "or give the pypowsybl network.")
+        nb_sub = len(grid.get_substations())
+        follows = np.array([grid.get_substation_topology_kind(sub) == TopologyKind.NODE_BREAKER
+                            for sub in range(nb_sub)], dtype=bool)
+        left = [sub for sub in np.flatnonzero(~follows).tolist() if grid.get_substation_topology(sub).nb_nodes() > 0]
+        if left:
+            warnings.warn(f"ContingencyPropagator: {len(left)} substation(s) do not follow their switches any more, "
+                          f"after a bus action (substation {left[0]} for example): nothing propagates there. "
+                          "See LSGrid.switches_from_buses to put them back on their switches.")
+
+        # ---- the terminals
+        parts = []
+
+        def add_block(rows, is_bbs, side):
+            ids = np.array([row[0] for row in rows], dtype=object)
+            sub = np.array([row[1] for row in rows], dtype=np.int64)
+            node = np.array([row[2] for row in rows], dtype=np.int64)
+            keep = (sub >= 0) & (node >= 0)
+            keep[keep] = follows[sub[keep]]
+            parts.append((ids[keep], sub[keep], node[keep], is_bbs, side))
+
+        for getter, sides, is_branch in _GRID_TABLES:
+            elements = getattr(grid, getter)()
+            rows = [[] for _ in sides]
+            for el in elements:
+                self._add_name(el.name, getter, el.id)
+                if is_branch:
+                    self.branches.add(el.name)
+                for block, (sub_attr, node_attr, _) in zip(rows, sides):
+                    block.append((el.name, getattr(el, sub_attr), getattr(el, node_attr)))
+            for block, (_, _, side) in zip(rows, sides):
+                add_block(block, False, side)
+        stations = []
+        for el in grid.get_dclines():
+            self._add_name(el.name, "get_dclines", el.id)
+            for station in (el.station1, el.station2):
+                self._add_name(station.name, "get_dclines (converter stations)", el.id)
+                stations.append((station.name, station.sub_id, station.node_id))
+            self._add_hvdc_line(el.name, el.station1.name, el.station2.name)
+        add_block(stations, False, 0)
+        sections = []
+        for bbs in grid.get_busbar_sections():
+            self._add_name(bbs.name, "get_busbar_sections", bbs.id)
+            self.busbar_sections.add(bbs.name)
+            sections.append((bbs.name, bbs.sub_id, bbs.node))
+        add_block(sections, True, 0)
+
+        # ---- the switches
+        table = [(sw.sub_id, sw.node1, sw.node2, not sw.open, int(sw.kind), sw.fictitious) for sw in grid.get_switches()]
+        table = np.array(table, dtype=np.int64).reshape(-1, 6)
+        table = table[follows[table[:, 0]]]
+        internal = table[:, 4] == int(SwitchKind.INTERNAL_CONNECTION)
+        links, table = table[internal], table[~internal]
+        # powsybl does not open a fictitious breaker: the walk goes through it
+        breaker = (table[:, 4] == int(SwitchKind.BREAKER)) & (table[:, 5] == 0)
+        self._build_graph(parts, table[:, 0], table[:, 1], table[:, 2], table[:, 3] == 1, breaker)
+        for sub, a, b in links[:, :3].tolist():
+            self._add_internal_connection(sub * self.stride + a, sub * self.stride + b)
+
+    def _add_name(self, name, getter, el_id):
+        """The contingencies name the elements: each needs a name of its own."""
+        if not name or name in self.known:
+            problem = "has no name" if not name else f"has the name of another element ('{name}')"
+            raise ValueError(f"ContingencyPropagator: element {el_id} of LSGrid.{getter} {problem}, "
+                             "and the contingencies are given by names.")
+        self.known.add(name)
+
+
 def _read_contingencies(contingencies):
     """What `add_contingencies` is given, as a list of contingencies: read from the json file
     when it is a path, out of the ``"contingencies"`` of a whole powsybl list when it is one."""
@@ -345,9 +470,10 @@ def _terminals_of(topo, name):
 class ContingencyPropagator:
     """Propagate contingencies the way powsybl does on a node-breaker topology.
 
-    Built once from a pypowsybl network: it reads the topology (the switches, the terminals,
-    the hvdc and tie lines) at construction and keeps it, so that contingencies can be added
-    and propagated in several goes without reading the network again.
+    Built once from a pypowsybl network, or from an :class:`LSGrid` with a detailed topology: it
+    reads the topology (the switches, the terminals, the hvdc and tie lines) at construction and
+    keeps it, so that contingencies can be added and propagated in several goes without reading
+    the network again.
 
     Each contingency is a list of element names (lines, transformers, generators, loads,
     shunts, batteries, static var compensators, dangling and tie lines, converter stations,
@@ -379,7 +505,14 @@ class ContingencyPropagator:
       its tie line.
     * A name that is not an element of the network (a switch included) is an error, raised by
       :func:`add_contingencies`, since a silent pass-through would hide a typo.
-    * The topology is read at construction: build a new one after changing the network.
+    * The topology is read at construction: build a new one after changing the network, or after
+      moving a switch of the grid.
+    * An :class:`LSGrid` gives the same answer as the network it was loaded from (the equipment
+      that goes down may be listed in another order), with its switches where they are now. It does
+      not know the dangling lines nor the three-winding transformers, which
+      ``init_from_pypowsybl`` leaves out: give the network when it has some. Where a bus action
+      took a substation off its switches (see :func:`LSGrid.get_substation_topology_kind`),
+      nothing propagates, with a warning.
     """
 
     def __init__(self, net, internal_connections=None):
@@ -387,16 +520,18 @@ class ContingencyPropagator:
         Parameters
         ----------
         net:
-            a pypowsybl network.
+            a pypowsybl network, or an :class:`LSGrid` with a detailed topology
+            (``init_from_pypowsybl(..., detailed_topology=True)``).
         internal_connections:
-            pypowsybl has no bulk getter for the internal connections of a node-breaker voltage
-            level (links between two nodes with no switch on them), only one call per voltage
-            level, which is most of the running time on a large grid. ``None`` (default) makes
+            for a pypowsybl network only (an :class:`LSGrid` holds them all). pypowsybl has no
+            bulk getter for the internal connections of a node-breaker voltage level (links
+            between two nodes with no switch on them), only one call per voltage level, which is
+            most of the running time on a large grid. ``None`` (default) makes
             that call only for the voltage levels walked where a node carrying equipment has no
             switch, the mark of an internal connection; ``True`` always makes it (exact,
             slower); ``False`` never does.
         """
-        self._topo = _PypowsyblTopology(net, internal_connections)
+        self._topo = _LSGridTopology(net) if isinstance(net, LSGrid) else _PypowsyblTopology(net, internal_connections)
         self._contingencies = []
         self._ids = []         # aligned with _contingencies: the id each came with, or None
         self._propagated = []  # one entry per contingency, None until propagated
