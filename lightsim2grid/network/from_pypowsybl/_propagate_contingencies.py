@@ -79,11 +79,14 @@ class _PypowsyblTopology:
     """What the walk needs of a network, read from a few bulk tables (only the columns it needs).
 
     A node is an integer ``voltage level number * stride + node``, so that the whole network is
-    one graph. Only the edges the walk can cross are kept: a closed switch that is not a breaker
+    one graph (`stride` is above any node number: an internal connection may lead to a node that no
+    switch nor element is on). Only the edges the walk can cross are kept: a closed switch that is not a breaker
     (or a fictitious one); the closed breakers are kept apart.
     The one thing no bulk table gives is the internal connections (a link between two nodes with
     no switch on it), which take one call per voltage level; see `internal_connections` of
     `ContingencyPropagator`."""
+
+    stride = 1 << 32
 
     def __init__(self, net, internal_connections=None):
         self._net = net
@@ -126,8 +129,6 @@ class _PypowsyblTopology:
         sw_code = sw_code[sw_code >= 0].astype(np.int64)
         n1, n2 = sw["node1"].values.astype(np.int64), sw["node2"].values.astype(np.int64)
 
-        highest = max([int(p[2].max()) for p in parts if p[2].size] + ([int(max(n1.max(), n2.max()))] if n1.size else [0]))
-        self.stride = highest + 1
         ids = np.concatenate([p[0] for p in parts]) if parts else np.empty(0, dtype=object)
         keys = np.concatenate([p[1] * self.stride + p[2] for p in parts]) if parts else np.empty(0, np.int64)
         is_bbs = np.concatenate([np.full(p[0].shape[0], p[3]) for p in parts]) if parts else np.empty(0, bool)

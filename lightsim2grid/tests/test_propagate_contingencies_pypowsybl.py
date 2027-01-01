@@ -323,6 +323,21 @@ class TestPropagateContingencies(unittest.TestCase):
         self.assertEqual(propagate_contingencies(net, [["LINE_S2S3"]], internal_connections=False),
                          [["LINE_S2S3"]])
 
+    def test_internal_connection_to_a_node_above_the_others(self):
+        # the node behind an internal connection may be above every node with a switch or an
+        # element: it was mistaken for a node of the next voltage level, whose equipment went
+        # down with the load (S1VL2 comes right after S1VL1)
+        def network():
+            net = pn.create_four_substations_node_breaker_network()
+            net.create_loads(id="LOAD_IC", voltage_level_id="S1VL1", node=22, p0=1., q0=0.)
+            return net
+        first = int(network().get_switches(all_attributes=True)[["node1", "node2"]].max().max()) + 1
+        for node in range(first, first + 5):
+            with self.subTest(node=node):
+                net = network()
+                net.create_internal_connections(voltage_level_id="S1VL1", node1=22, node2=node)
+                self.assertEqual(propagate_contingencies(net, [["LOAD_IC"]]), [["LOAD_IC"]])
+
     def test_group_equivalent_contingencies(self):
         net = _net_with_stuff_on_the_feeder()
         propagated = propagate_contingencies(net, [["LINE_S2S3"], ["GH1"], ["LOAD_FEEDER"], ["GH1"]])
