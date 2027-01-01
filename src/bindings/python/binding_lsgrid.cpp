@@ -290,6 +290,8 @@ void bind_gridmodel(py::module_& m) {
         .def("set_line_names", &LSGrid::set_line_names, DocLSGrid::set_line_names.c_str())
         .def("get_line_names", &LSGrid::get_line_names, DocLSGrid::get_line_names.c_str())
         .def("set_dcline_names", &LSGrid::set_dcline_names, DocLSGrid::set_dcline_names.c_str())
+        .def("set_dcline_station_names", &LSGrid::set_dcline_station_names, py::arg("names1"), py::arg("names2"),
+             DocLSGrid::set_dcline_station_names.c_str())
         .def("set_trafo_names", &LSGrid::set_trafo_names, DocLSGrid::set_trafo_names.c_str())
         .def("get_trafo_names", &LSGrid::get_trafo_names, DocLSGrid::get_trafo_names.c_str())
         .def("set_line_current_limit_side1", &LSGrid::set_line_current_limit_side1, DocLSGrid::set_line_current_limit_side1.c_str())

@@ -5315,6 +5315,13 @@ const std::string DocLSGrid::set_dcline_names = R"mydelimiter(
 
 )mydelimiter";
 
+const std::string DocLSGrid::set_dcline_station_names = R"mydelimiter(
+    Set the names of the converter stations of the HVDC lines: those of side 1 then those of side 2,
+    one per HVDC line each (raises if a length does not match the number of HVDC lines). They are
+    read back with ``station1.name`` and ``station2.name`` of each element of :func:`get_dclines`.
+
+)mydelimiter";
+
 const std::string DocLSGrid::set_trafo_names = R"mydelimiter(
     Set the transformers' names, one per transformer (raises if the length does not match the
     number of transformers).

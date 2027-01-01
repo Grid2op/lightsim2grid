@@ -550,6 +550,21 @@ only, and nothing in them knows about switches or node ids.
 
 ## 5. `ContingencyPropagator` reads the node-breaker topology a second time
 
+**Done**: `ContingencyPropagator` takes an `LSGrid` with a detailed topology as well as a pypowsybl network. The walk
+is the same code (`_NodeBreakerGraph`), with one reader per source. What became of the points below:
+
+- the fictitious flag and the internal connections are read off the grid, all of them;
+- the rule of the propagator is unchanged: a converter station is an injection for it, and "fed" is not
+  `isBusValid`. It answers what powsybl trips, `label` what is a bus;
+- a substation in `BUS_BREAKER` has no switch to walk: nothing propagates there, with a warning when it has some;
+- the dangling lines and the three-winding transformers are still absent from the loader, hence from the grid: the
+  documentation says to give the network then;
+- no binding was needed for the terminals: each element gives its `sub_id` and `node_id`. The loader names the
+  converter stations (`set_dcline_station_names`), which a contingency can name;
+- a breaker contingency is still refused: it goes with the switch contingencies of section 4.
+
+What follows is the problem as it was.
+
 `lightsim2grid/network/from_pypowsybl/_propagate_contingencies.py` scans pypowsybl itself (the
 switches, the busbar sections, the element tables with their nodes, the internal connections per
 voltage level) and shares nothing with `_aux_add_detailed_topology.py`. They disagree on:
@@ -897,7 +912,7 @@ that touches the saved state, and the fixtures are regenerated at each.
 5. **The batches**: a row that trips a regulated element (done), that leaves a feeder alone on a bus
    without section (done), or moves a regulated element (done).
 6. **Merge.** Then, with no format change: the switch actions per row and the switch contingencies
-   (section 4), the grid2op backend, the propagator (section 5). Buses -> switches (section 7) is done.
+   (section 4), the grid2op backend. The propagator (section 5) and buses -> switches (section 7) are done.
 
 Why 6 before 3: the tag decides what a busbar section resolves to, and what a delta holds. The cost
 is that between steps 2 and 3 more actions renumber buses (a disconnection projects its

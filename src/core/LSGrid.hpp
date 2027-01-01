@@ -1757,6 +1757,12 @@ class LS2G_API LSGrid final
             GenericContainer::check_size(names, hvdc_lines_.nb(), "set_dcline_names");
             hvdc_lines_.set_names(names);
         }
+        /// the names of the converter stations, one per hvdc line and per side
+        void set_dcline_station_names(const std::vector<std::string> & names1, const std::vector<std::string> & names2){
+            GenericContainer::check_size(names1, hvdc_lines_.nb(), "set_dcline_station_names (side 1)");
+            GenericContainer::check_size(names2, hvdc_lines_.nb(), "set_dcline_station_names (side 2)");
+            hvdc_lines_.set_station_names(names1, names2);
+        }
         void set_trafo_names(const std::vector<std::string> & names){
             GenericContainer::check_size(names, trafos_.nb(), "set_trafo_names");
             trafos_.set_names(names);
